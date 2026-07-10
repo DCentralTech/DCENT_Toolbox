@@ -1,0 +1,319 @@
+# SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
+# SPDX-License-Identifier: GPL-3.0-only
+
+"""support command - generated support matrix from shipped code truth."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import json
+import sys
+
+from rich.console import Console
+from rich.table import Table
+
+from dcent_toolbox.core.antminer_roadmap import build_antminer_roadmap, build_antminer_roadmap_dict
+from dcent_toolbox.core.flash_readiness import build_flash_readiness, build_flash_readiness_dict
+from dcent_toolbox.core.support_matrix import build_support_matrix, build_support_matrix_dict
+
+
+def register(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "support",
+        help="Show generated support matrix",
+        description=(
+            "Show a generated support matrix built from shipped backend metadata and "
+            "currently test-backed planner truth. This stays proof-first: in-development "
+            "combinations are omitted or explicitly marked as evidence gaps."
+        ),
+    )
+    p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS, help="Output as JSON")
+    p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
+    p.add_argument(
+        "--flash-readiness",
+        action="store_true",
+        help="Show operator-facing DCENT_OS flash readiness across Toolbox, SD-card, OTA, and USB paths",
+    )
+    p.add_argument(
+        "--antminer-roadmap",
+        action="store_true",
+        help="Show planning-only Antminer S9-S23 preparedness roadmap from local RE/catalog data",
+    )
+    p.set_defaults(func=run)
+
+
+def _join(values: tuple[str, ...] | list[str]) -> str:
+    return ";".join(values)
+
+
+def _board_display(row) -> str:
+    if row.kind != "install":
+        return "-"
+    family = row.board_family or "unknown"
+    target = row.board_target or "unknown"
+    if target in ("", "unknown"):
+        return family
+    return f"{family}/{target}"
+
+
+def _row_identifier(row) -> str:
+    return row.backend_id if row.kind == "backend" else row.route_id
+
+
+def _row_status(row) -> str:
+    return "shipped-backend" if row.kind == "backend" else row.planner_outcome
+
+
+def _row_summary(row) -> str:
+    if row.kind == "backend":
+        return f"transports={_join(row.transports)} caps={_join(row.capabilities)}"
+    summary = []
+    if row.install_method:
+        summary.append(f"method={row.install_method}")
+    if row.capabilities:
+        summary.append(f"requires={_join(row.capabilities)}")
+    if row.local_inputs:
+        summary.append(f"inputs={_join(row.local_inputs)}")
+    if row.bundled_dependencies:
+        summary.append(f"bundled={_join(row.bundled_dependencies)}")
+    if row.proof_scope:
+        summary.append(f"scope={row.proof_scope}")
+    if row.notes:
+        summary.append(row.notes)
+    return " | ".join(summary)
+
+
+def _format_support_csv() -> str:
+    output = io.StringIO()
+    rows = build_support_matrix()
+    fieldnames = [
+        "kind",
+        "firmware",
+        "backend_id",
+        "board_family",
+        "device_family",
+        "board_target",
+        "planner_outcome",
+        "route_id",
+        "install_method",
+        "is_dcent_os_install",
+        "install_target_state",
+        "capabilities",
+        "transports",
+        "local_inputs",
+        "bundled_dependencies",
+        "proof_scope",
+        "notes",
+        "proof",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fieldnames)
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({
+            "kind": row.kind,
+            "firmware": row.firmware,
+            "backend_id": row.backend_id,
+            "board_family": row.board_family,
+            "device_family": row.device_family,
+            "board_target": row.board_target,
+            "planner_outcome": row.planner_outcome,
+            "route_id": row.route_id,
+            "install_method": row.install_method,
+            "is_dcent_os_install": str(row.is_dcent_os_install).lower(),
+            "install_target_state": row.install_target_state,
+            "capabilities": _join(row.capabilities),
+            "transports": _join(row.transports),
+            "local_inputs": _join(row.local_inputs),
+            "bundled_dependencies": _join(row.bundled_dependencies),
+            "proof_scope": row.proof_scope,
+            "notes": row.notes,
+            "proof": _join(row.proof),
+        })
+    return output.getvalue()
+
+
+def _format_flash_readiness_csv() -> str:
+    output = io.StringIO()
+    rows = build_flash_readiness()
+    fieldnames = [
+        "model",
+        "control_board",
+        "board_family",
+        "board_target",
+        "toolbox_state",
+        "toolbox_routes",
+        "sdcard_state",
+        "sdcard_commands",
+        "artifacts",
+        "blockers",
+        "next_steps",
+        "verdict",
+        "public_install_state",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fieldnames)
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({
+            "model": row.model,
+            "control_board": row.control_board,
+            "board_family": row.board_family,
+            "board_target": row.board_target,
+            "toolbox_state": row.toolbox_state,
+            "toolbox_routes": _join(row.toolbox_routes),
+            "sdcard_state": row.sdcard_state,
+            "sdcard_commands": _join(row.sdcard_commands),
+            "artifacts": _join(row.artifacts),
+            "blockers": _join(row.blockers),
+            "next_steps": _join(row.next_steps),
+            "verdict": row.verdict,
+            "public_install_state": row.public_install_state or row.verdict,
+        })
+    return output.getvalue()
+
+
+def _format_antminer_roadmap_csv() -> str:
+    output = io.StringIO()
+    rows = build_antminer_roadmap()
+    fieldnames = [
+        "generation",
+        "model_line",
+        "representative_models",
+        "control_board_families",
+        "board_targets",
+        "asic_families",
+        "image_targets",
+        "toolbox_state",
+        "firmware_image_state",
+        "flash_policy",
+        "blockers",
+        "next_steps",
+        "evidence",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fieldnames)
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({
+            "generation": row.generation,
+            "model_line": row.model_line,
+            "representative_models": _join(row.representative_models),
+            "control_board_families": _join(row.control_board_families),
+            "board_targets": _join(row.board_targets),
+            "asic_families": _join(row.asic_families),
+            "image_targets": _join(row.image_targets),
+            "toolbox_state": row.toolbox_state,
+            "firmware_image_state": row.firmware_image_state,
+            "flash_policy": row.flash_policy,
+            "blockers": _join(row.blockers),
+            "next_steps": _join(row.next_steps),
+            "evidence": _join(row.evidence),
+        })
+    return output.getvalue()
+
+
+def _print_support_table(console: Console) -> None:
+    rows = build_support_matrix()
+    table = Table(title=f"Support Matrix ({len(rows)})")
+    table.add_column("Kind", style="cyan", no_wrap=True)
+    table.add_column("Firmware")
+    table.add_column("Target")
+    table.add_column("Status")
+    table.add_column("Install")
+    table.add_column("Identifier")
+    table.add_column("Summary")
+
+    for row in rows:
+        table.add_row(
+            row.kind,
+            row.firmware,
+            _board_display(row),
+            _row_status(row),
+            row.install_target_state or "-",
+            _row_identifier(row),
+            _row_summary(row),
+        )
+
+    console.print(table)
+
+
+def _print_flash_readiness_table(console: Console) -> None:
+    rows = build_flash_readiness()
+    table = Table(title=f"DCENT_OS Flash Readiness ({len(rows)})")
+    table.add_column("Miner", style="cyan", no_wrap=True)
+    table.add_column("Control Board")
+    table.add_column("Target")
+    table.add_column("Toolbox")
+    table.add_column("SD Card")
+    table.add_column("Verdict")
+    table.add_column("Public Install")
+    table.add_column("Blockers")
+
+    for row in rows:
+        target = row.board_target if row.board_target != "unknown" else row.board_family
+        table.add_row(
+            row.model,
+            row.control_board,
+            target,
+            row.toolbox_state,
+            row.sdcard_state,
+            row.verdict,
+            row.public_install_state or row.verdict,
+            "\n".join(row.blockers) if row.blockers else "none",
+        )
+
+    console.print(table)
+
+
+def _print_antminer_roadmap_table(console: Console) -> None:
+    rows = build_antminer_roadmap()
+    table = Table(title=f"Antminer S9-S23 Preparedness Roadmap ({len(rows)})")
+    table.add_column("Gen", style="cyan", no_wrap=True)
+    table.add_column("Model Line")
+    table.add_column("Board Families")
+    table.add_column("Board Targets")
+    table.add_column("Images")
+    table.add_column("Policy")
+    table.add_column("Blockers")
+
+    for row in rows:
+        table.add_row(
+            row.generation,
+            row.model_line,
+            "\n".join(row.control_board_families),
+            "\n".join(row.board_targets) if row.board_targets else "none",
+            "\n".join(row.image_targets) if row.image_targets else "none",
+            row.flash_policy,
+            "\n".join(row.blockers) if row.blockers else "none",
+        )
+
+    console.print(table)
+
+
+def run(args: argparse.Namespace) -> None:
+    console = Console()
+    fmt = getattr(args, "output_format", "table")
+    flash_readiness = getattr(args, "flash_readiness", False)
+    antminer_roadmap = getattr(args, "antminer_roadmap", False)
+
+    if fmt == "json":
+        if antminer_roadmap:
+            data = build_antminer_roadmap_dict()
+        elif flash_readiness:
+            data = build_flash_readiness_dict()
+        else:
+            data = build_support_matrix_dict()
+        sys.stdout.write(json.dumps(data, indent=2) + "\n")
+    elif fmt == "csv":
+        if antminer_roadmap:
+            sys.stdout.write(_format_antminer_roadmap_csv())
+        elif flash_readiness:
+            sys.stdout.write(_format_flash_readiness_csv())
+        else:
+            sys.stdout.write(_format_support_csv())
+    elif antminer_roadmap:
+        _print_antminer_roadmap_table(console)
+    elif flash_readiness:
+        _print_flash_readiness_table(console)
+    else:
+        _print_support_table(console)

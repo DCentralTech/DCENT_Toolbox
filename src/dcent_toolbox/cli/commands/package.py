@@ -1,0 +1,1045 @@
+# SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
+# SPDX-License-Identifier: GPL-3.0-only
+
+"""package command - local firmware package inspection."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import io
+import json
+import re
+import sys
+import tarfile
+from pathlib import Path
+from typing import Any
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from rich.console import Console
+from rich.table import Table
+
+from dcent_toolbox.core.firmware_validator import (
+    SHA256_HEX_RE,
+    candidate_dcentaxe_manifest_path,
+    validate_dcentaxe_package_proof,
+)
+
+DEVICE_CONTACT = "none"
+INSPECTION_SCOPE = "local_artifact_only"
+PROOF_LADDER_STATE = "local_artifact_only"
+
+
+def register(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser(
+        "package",
+        help="Inspect local firmware package metadata only; no scan, upload, or device contact",
+    )
+    sub = p.add_subparsers(dest="package_action", help="Package action")
+
+    inspect_p = sub.add_parser(
+        "inspect",
+        help="Inspect local DCENT_axe package or DCENT_OS sysupgrade bytes; no device contact",
+        description=(
+            "Inspect a local firmware package without contacting a miner. "
+            "DCENT_axe inspection checks companion manifest/payload files, factory flash map, and OTA slot metadata. "
+            "DCENT_OS inspection checks sysupgrade tar metadata, payload hashes, and signature state. "
+            "This does not prove live miner health, inactive-slot capacity, boot success, or rollback. "
+            "It reports only the first proof-ladder rung: local_artifact_only."
+        ),
+    )
+    inspect_p.add_argument(
+        "path",
+        help="Local path to DCENT_axe manifest/payload/directory or DCENT_OS sysupgrade tar/MANIFEST.json",
+    )
+    inspect_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS, help="Output as JSON")
+    inspect_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
+    inspect_p.set_defaults(func=run_inspect)
+
+    p.set_defaults(func=lambda args: p.print_help())
+
+
+def run_inspect(args: argparse.Namespace) -> None:
+    console = Console()
+    fmt = getattr(args, "output_format", "table")
+    result = inspect_package(Path(args.path))
+
+    if fmt == "json":
+        sys.stdout.write(json.dumps(result, indent=2, default=str) + "\n")
+        return
+
+    if fmt == "csv":
+        sys.stdout.write(_format_csv(result))
+        return
+
+    _print_table(console, result)
+
+
+def inspect_package(input_path: Path) -> dict[str, Any]:
+    input_path = input_path.expanduser()
+    tar_result = _maybe_inspect_dcentos_sysupgrade_tar(input_path)
+    if tar_result is not None:
+        return tar_result
+    sdcard_result = _maybe_inspect_am3_bb_sdcard_tar(input_path)
+    if sdcard_result is not None:
+        return sdcard_result
+
+    manifest_path, selected_payload_path, required_payload_name, manifest_error = _resolve_manifest_path(input_path)
+
+    if manifest_error:
+        return _empty_result(input_path, manifest_path, False, manifest_error)
+
+    data, load_error = _load_manifest(manifest_path)
+    if load_error:
+        return _empty_result(input_path, manifest_path, False, load_error)
+
+    if _is_dcentos_sysupgrade_manifest(data):
+        return _inspect_dcentos_sysupgrade_manifest_file(input_path, manifest_path, data)
+
+    valid, validator_message, proof = validate_dcentaxe_package_proof(
+        manifest_path,
+        selected_payload_path=selected_payload_path,
+        required_payload_name=required_payload_name,
+        require_payload_files=True,
+    )
+
+    payloads = _inspect_payloads(manifest_path, data)
+    update_payload = _payload_by_name(payloads, "update")
+    factory_payload = _payload_by_name(payloads, "factory")
+    slot_size = _positive_int(data.get("ota", {}).get("slotSize") if isinstance(data.get("ota"), dict) else None)
+    update_fits_slot = data.get("ota", {}).get("updateFitsSlot") if isinstance(data.get("ota"), dict) else None
+    slot_fit = _slot_fit(slot_size, update_fits_slot, update_payload)
+
+    recommended_command = _recommended_command(
+        valid=valid,
+        manifest_path=manifest_path,
+        selected_payload_path=selected_payload_path,
+        required_payload_name=required_payload_name,
+        update_payload=update_payload,
+        factory_payload=factory_payload,
+    )
+
+    return {
+        "input_path": str(input_path),
+        "manifest_path": str(manifest_path),
+        "valid": valid,
+        "validity": "valid" if valid else "invalid",
+        "detail": validator_message,
+        "inspection_scope": INSPECTION_SCOPE,
+        "proof_ladder_state": PROOF_LADDER_STATE,
+        "package_family": "DCENT_axe",
+        "product": data.get("product", ""),
+        "family": data.get("family", ""),
+        "package_type": data.get("packageType", ""),
+        "board_target": data.get("boardTarget", ""),
+        "device_model": data.get("deviceModel", ""),
+        "version": data.get("version", ""),
+        "slot_size": slot_size,
+        "update_fits_slot": update_fits_slot,
+        "slot_fit": slot_fit,
+        "sha_status": _overall_sha_status(payloads),
+        "factory_flash_map_status": "verified"
+        if proof and proof.factory_flash_map_verified
+        else "invalid_or_missing",
+        "signature_status": _dcentaxe_signature_status(data, proof),
+        "payloads": payloads,
+        "recommended_command": recommended_command,
+        "next_step_state": "local_ok_target_action_required" if valid else "blocked_local_invalid",
+        "device_contact": DEVICE_CONTACT,
+    }
+
+
+def _empty_result(
+    input_path: Path,
+    manifest_path: Path | None,
+    valid: bool,
+    detail: str,
+) -> dict[str, Any]:
+    return {
+        "input_path": str(input_path),
+        "manifest_path": str(manifest_path) if manifest_path else "",
+        "valid": valid,
+        "validity": "valid" if valid else "invalid",
+        "detail": detail,
+        "inspection_scope": INSPECTION_SCOPE,
+        "proof_ladder_state": PROOF_LADDER_STATE,
+        "package_family": "",
+        "product": "",
+        "family": "",
+        "package_type": "",
+        "board_target": "",
+        "device_model": "",
+        "version": "",
+        "slot_size": None,
+        "update_fits_slot": None,
+        "slot_fit": "unknown",
+        "sha_status": "failed",
+        "payloads": [],
+        "recommended_command": "Fix local manifest/package before any install, OTA, or flash action",
+        "next_step_state": "blocked_local_invalid",
+        "device_contact": DEVICE_CONTACT,
+    }
+
+
+def _resolve_manifest_path(input_path: Path) -> tuple[Path, Path | None, str | None, str | None]:
+    if input_path.is_dir():
+        candidates = []
+        for pattern in ("*-manifest.json", "MANIFEST.json", "manifest.json"):
+            candidates.extend(sorted(input_path.glob(pattern)))
+        if len(candidates) == 1:
+            return candidates[0], None, None, None
+        if not candidates:
+            return input_path / "manifest.json", None, None, f"No manifest found in directory: {input_path}"
+        return candidates[0], None, None, f"Multiple manifests found in directory: {input_path}"
+
+    lower_name = input_path.name.lower()
+    if lower_name.endswith("-manifest.json") or lower_name == "manifest.json":
+        return input_path, None, None, None
+
+    manifest_path = candidate_dcentaxe_manifest_path(input_path)
+    if manifest_path is None:
+        return input_path.with_suffix(input_path.suffix + ".manifest.json"), input_path, None, (
+            "Input is not a DCENT_axe manifest, update payload, or factory payload"
+        )
+
+    required_payload_name = None
+    if lower_name.endswith("-update.bin"):
+        required_payload_name = "update"
+    elif lower_name.endswith("-factory.bin"):
+        required_payload_name = "factory"
+    return manifest_path, input_path, required_payload_name, None
+
+
+def _load_manifest(manifest_path: Path) -> tuple[dict[str, Any], str | None]:
+    if not manifest_path.exists():
+        return {}, f"Manifest not found: {manifest_path}"
+    if not manifest_path.is_file():
+        return {}, f"Manifest path is not a file: {manifest_path}"
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {}, f"Invalid manifest JSON: {exc}"
+    if not isinstance(data, dict):
+        return {}, "Manifest JSON must be an object"
+    return data, None
+
+
+def _inspect_payloads(manifest_path: Path, data: dict[str, Any]) -> list[dict[str, Any]]:
+    payloads = data.get("payloads")
+    if isinstance(payloads, dict):
+        rows = []
+        for name, payload in payloads.items():
+            if isinstance(payload, dict):
+                payload_with_name = {"name": name, **payload}
+            else:
+                payload_with_name = {"name": name}
+            rows.extend(_inspect_payloads_from_list(manifest_path, [payload_with_name]))
+        return rows
+
+    if not isinstance(payloads, list):
+        return []
+
+    return _inspect_payloads_from_list(manifest_path, payloads)
+
+
+def _inspect_payloads_from_list(manifest_path: Path, payloads: list[Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            rows.append({
+                "name": "",
+                "path": "",
+                "declared_size": None,
+                "local_size": None,
+                "size_status": "invalid_entry",
+                "sha256": "",
+                "local_sha256": "",
+                "sha_status": "invalid_entry",
+            })
+            continue
+
+        name = payload.get("name")
+        relative_path = payload.get("path")
+        declared_size = payload.get("size")
+        declared_sha = payload.get("sha256")
+        local_path = _resolve_manifest_relative_payload_path(manifest_path, relative_path)
+        local_size: int | None = None
+        local_sha = ""
+
+        if isinstance(declared_size, bool) or (declared_size is not None and not isinstance(declared_size, int)):
+            size_status = "invalid_declared"
+        elif local_path is None or not local_path.is_file():
+            size_status = "file_missing"
+        else:
+            local_size = local_path.stat().st_size
+            if declared_size is None:
+                size_status = "not_declared"
+            elif local_size == declared_size:
+                size_status = "ok"
+            else:
+                size_status = "mismatch"
+
+        sha_status = _payload_sha_status(local_path, declared_sha)
+        if sha_status in ("ok", "mismatch"):
+            try:
+                local_sha = hashlib.sha256(local_path.read_bytes()).hexdigest() if local_path else ""
+            except OSError:
+                local_sha = ""
+
+        rows.append({
+            "name": str(name or ""),
+            "path": str(relative_path or ""),
+            "declared_size": declared_size if isinstance(declared_size, int) and not isinstance(declared_size, bool) else None,
+            "local_size": local_size,
+            "size_status": size_status,
+            "sha256": declared_sha if isinstance(declared_sha, str) else "",
+            "local_sha256": local_sha,
+            "sha_status": sha_status,
+        })
+    return rows
+
+
+def _resolve_manifest_relative_payload_path(manifest_path: Path, relative_path: Any) -> Path | None:
+    if not isinstance(relative_path, str) or not relative_path.strip():
+        return None
+    candidate_rel = Path(relative_path)
+    if candidate_rel.is_absolute() or ".." in candidate_rel.parts:
+        return None
+
+    direct = manifest_path.parent / candidate_rel
+    if direct.is_file():
+        return direct
+
+    if candidate_rel.parts and candidate_rel.parts[0] == manifest_path.parent.name:
+        from_archive_root = manifest_path.parent.parent / candidate_rel
+        if from_archive_root.is_file():
+            return from_archive_root
+
+    return direct
+
+
+def _payload_sha_status(local_path: Path | None, declared_sha: Any) -> str:
+    if declared_sha is None:
+        return "not_declared"
+    if not isinstance(declared_sha, str):
+        return "invalid_declared"
+    if not SHA256_HEX_RE.match(declared_sha):
+        return "invalid_shape"
+    if local_path is None or not local_path.is_file():
+        return "file_missing"
+    try:
+        local_sha = hashlib.sha256(local_path.read_bytes()).hexdigest()
+    except OSError:
+        return "read_error"
+    return "ok" if local_sha == declared_sha else "mismatch"
+
+
+def _payload_by_name(payloads: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
+    for payload in payloads:
+        if payload.get("name") == name:
+            return payload
+    return None
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def _slot_fit(
+    slot_size: int | None,
+    update_fits_slot: Any,
+    update_payload: dict[str, Any] | None,
+) -> str:
+    if update_fits_slot is not True:
+        return "does_not_fit" if update_fits_slot is False else "unknown"
+    if slot_size is None or update_payload is None:
+        return "unknown"
+    update_size = update_payload.get("declared_size")
+    if isinstance(update_size, int) and update_size > slot_size:
+        return "does_not_fit"
+    return "fits"
+
+
+def _overall_sha_status(payloads: list[dict[str, Any]]) -> str:
+    required = [_payload_by_name(payloads, name) for name in ("factory", "update")]
+    if any(payload is None for payload in required):
+        return "failed"
+    statuses = [str(payload.get("sha_status")) for payload in required if payload]
+    if any(status in {"mismatch", "invalid_shape", "invalid_declared", "file_missing", "read_error"} for status in statuses):
+        return "failed"
+    if statuses and all(status == "ok" for status in statuses):
+        return "ok"
+    return "unchecked"
+
+
+def _dcentaxe_signature_status(data: dict[str, Any], proof: Any) -> str:
+    has_ota_signature = bool(data.get("otaSignature"))
+    has_bundle_signature = bool(data.get("signature"))
+    if proof and proof.ota_signature_verified and proof.bundle_signature_verified:
+        return "verified"
+    if has_ota_signature or has_bundle_signature:
+        return "present_unverified"
+    return "unsigned"
+
+
+def _maybe_inspect_dcentos_sysupgrade_tar(input_path: Path) -> dict[str, Any] | None:
+    if not input_path.is_file() or input_path.suffix.lower() not in {".tar", ".tgz", ".gz"}:
+        return None
+
+    try:
+        with tarfile.open(input_path, "r:*") as tar:
+            names = [member.name.rstrip("/") for member in tar.getmembers()]
+            prefixes = sorted({
+                name.split("/", 1)[0]
+                for name in names
+                if name.startswith("sysupgrade-") and "/" in name
+            })
+            if not prefixes:
+                return None
+            if len(prefixes) != 1:
+                return _empty_result(
+                    input_path,
+                    None,
+                    False,
+                    f"Multiple sysupgrade payload directories found: {', '.join(prefixes)}",
+                )
+
+            prefix = prefixes[0]
+            manifest_name = f"{prefix}/MANIFEST.json"
+            member_by_name = {
+                member.name.rstrip("/"): member
+                for member in tar.getmembers()
+                if member.isfile()
+            }
+            manifest_member = member_by_name.get(manifest_name)
+            if manifest_member is None:
+                return _empty_result(input_path, Path(manifest_name), False, "Package is missing MANIFEST.json")
+
+            manifest_file = tar.extractfile(manifest_member)
+            if manifest_file is None:
+                return _empty_result(input_path, Path(manifest_name), False, "Cannot read MANIFEST.json")
+            manifest_bytes = manifest_file.read()
+            try:
+                data = json.loads(manifest_bytes.decode("utf-8"))
+            except Exception as exc:
+                return _empty_result(input_path, Path(manifest_name), False, f"Invalid MANIFEST.json: {exc}")
+            if not isinstance(data, dict):
+                return _empty_result(input_path, Path(manifest_name), False, "MANIFEST.json must be an object")
+
+            if not _is_dcentos_sysupgrade_manifest(data):
+                return None
+
+            payloads = _inspect_dcentos_tar_payloads(tar, member_by_name, data)
+            sig_status, sig_detail = _inspect_dcentos_tar_signature(
+                tar,
+                member_by_name,
+                prefix,
+                manifest_bytes,
+                data,
+            )
+            return _dcentos_result(
+                input_path=input_path,
+                manifest_path=Path(manifest_name),
+                data=data,
+                prefix=prefix,
+                payloads=payloads,
+                signature_status=sig_status,
+                signature_detail=sig_detail,
+            )
+    except tarfile.TarError as exc:
+        return _empty_result(input_path, None, False, f"Invalid tar archive: {exc}")
+
+
+def _maybe_inspect_am3_bb_sdcard_tar(input_path: Path) -> dict[str, Any] | None:
+    if not input_path.is_file() or input_path.suffix.lower() not in {".tar", ".tgz", ".gz"}:
+        return None
+
+    board_family = "am3-bb"
+    board_target = "am3-bb-s19jpro"
+    payload_prefixes = (
+        "dcentos-am3-bb-s19jpro-sdcard",
+        # Legacy generic payload name kept for older artifacts.
+        "dcentos-am3-bb-sdcard",
+    )
+
+    try:
+        with tarfile.open(input_path, "r:*") as tar:
+            members = tar.getmembers()
+            names = [member.name.rstrip("/") for member in members]
+            prefixes = sorted({
+                name.split("/", 1)[0]
+                for name in names
+                if any(name.startswith(prefix) for prefix in payload_prefixes) and "/" in name
+            })
+            if not prefixes:
+                return None
+            if len(prefixes) != 1:
+                return _empty_result(
+                    input_path,
+                    None,
+                    False,
+                    f"Multiple AM3-BB SD-card payload directories found: {', '.join(prefixes)}",
+                )
+
+            prefix = prefixes[0]
+            member_by_name = {
+                member.name.rstrip("/"): member
+                for member in members
+                if member.isfile()
+            }
+            required = ("uramdisk.image.gz", "README.txt")
+            optional = ("rootfs.ext2",)
+            pending_boot_artifacts = (
+                "MLO",
+                "u-boot.img",
+                "uImage",
+                "devicetree.dtb or am335x-s19jpro.dtb",
+            )
+            payloads = []
+            errors = []
+            for filename in required + optional:
+                member = member_by_name.get(f"{prefix}/{filename}")
+                status = "ok" if member is not None and member.size > 0 else "missing"
+                if filename in required and status != "ok":
+                    errors.append(f"AM3-BB SD-card payload is missing required {filename}.")
+                payloads.append({
+                    "name": filename,
+                    "path": f"{prefix}/{filename}",
+                    "declared_size": None,
+                    "local_size": member.size if member is not None else None,
+                    "size_status": status if filename in required else ("ok" if status == "ok" else "missing_optional"),
+                    "sha256": "",
+                    "local_sha256": _tar_member_sha256(tar, member) if member is not None else "",
+                    "sha_status": "ok" if member is not None else "not_declared",
+                })
+
+            valid = not errors
+            detail = (
+                "Valid local AM3-BB S19j Pro SD payload tar; no block device "
+                "or miner contact was used. This is not a standalone bootable "
+                "SD image until verified AM335x/S19j Pro BB boot artifacts are "
+                f"added separately: {', '.join(pending_boot_artifacts)}."
+                if valid
+                else " ".join(errors)
+            )
+            return {
+                "input_path": str(input_path),
+                "manifest_path": "",
+                "valid": valid,
+                "validity": "valid" if valid else "invalid",
+                "detail": detail,
+                "inspection_scope": INSPECTION_SCOPE,
+                "proof_ladder_state": PROOF_LADDER_STATE,
+                "package_family": "DCENT_OS_AM3_BB_SDCARD",
+                "product": "DCENT_OS",
+                "family": "antminer",
+                "package_type": "sdcard_payload",
+                "board_family": board_family,
+                "board": board_target,
+                "board_target": board_target,
+                "device_model": board_target,
+                "version": "",
+                "slot_size": None,
+                "update_fits_slot": None,
+                "slot_fit": "not_applicable",
+                "sha_status": "ok" if valid else "failed",
+                "signature_status": "not_applicable",
+                "payloads": payloads,
+                "recommended_command": "Validate/stage locally with dcent sdcard am3-bb-validate or am3-bb-stage; add verified AM335x/S19j Pro BB boot artifacts before writing physical SD media.",
+                "next_step_state": "local_ok_boot_artifacts_pending" if valid else "blocked_local_invalid",
+                "device_contact": DEVICE_CONTACT,
+            }
+    except tarfile.TarError as exc:
+        return _empty_result(input_path, None, False, f"Invalid tar archive: {exc}")
+
+
+def _tar_member_sha256(tar: tarfile.TarFile, member: tarfile.TarInfo | None) -> str:
+    if member is None:
+        return ""
+    file_obj = tar.extractfile(member)
+    if file_obj is None:
+        return ""
+    # Stream in 64 KiB chunks so large rootfs blobs (100+ MB) don't
+    # get loaded into RAM all at once.
+    h = hashlib.sha256()
+    while chunk := file_obj.read(65536):
+        h.update(chunk)
+    return h.hexdigest()
+
+
+def _inspect_dcentos_sysupgrade_manifest_file(
+    input_path: Path,
+    manifest_path: Path,
+    data: dict[str, Any],
+) -> dict[str, Any]:
+    payloads = _inspect_payloads(manifest_path, data)
+    sig_status, sig_detail = _inspect_dcentos_filesystem_signature(manifest_path, data)
+    board = str(_first_present(data, "board", "board_target", "boardTarget") or "")
+    prefix = f"sysupgrade-{board}" if board else manifest_path.parent.name
+    return _dcentos_result(
+        input_path=input_path,
+        manifest_path=manifest_path,
+        data=data,
+        prefix=prefix,
+        payloads=payloads,
+        signature_status=sig_status,
+        signature_detail=sig_detail,
+    )
+
+
+def _is_dcentos_sysupgrade_manifest(data: dict[str, Any]) -> bool:
+    package_type = _first_present(data, "package_type", "packageType")
+    return (
+        data.get("product") == "DCENT_OS"
+        and data.get("family") == "antminer"
+        and package_type == "sysupgrade"
+    )
+
+
+def _first_present(data: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in data and data[key] not in (None, ""):
+            return data[key]
+    return None
+
+
+def _inspect_dcentos_tar_payloads(
+    tar: tarfile.TarFile,
+    member_by_name: dict[str, tarfile.TarInfo],
+    data: dict[str, Any],
+) -> list[dict[str, Any]]:
+    payloads = data.get("payloads")
+    if not isinstance(payloads, dict):
+        return []
+
+    rows = []
+    for name, payload in payloads.items():
+        if not isinstance(payload, dict):
+            rows.append(_invalid_payload_row(str(name)))
+            continue
+
+        path = payload.get("path")
+        declared_size = payload.get("size")
+        declared_sha = payload.get("sha256")
+        member = member_by_name.get(str(path)) if isinstance(path, str) else None
+        local_size = member.size if member is not None else None
+
+        if isinstance(declared_size, bool) or (declared_size is not None and not isinstance(declared_size, int)):
+            size_status = "invalid_declared"
+        elif member is None:
+            size_status = "file_missing"
+        elif declared_size is None:
+            size_status = "not_declared"
+        elif local_size == declared_size:
+            size_status = "ok"
+        else:
+            size_status = "mismatch"
+
+        local_sha = ""
+        sha_status = _payload_tar_sha_status(tar, member, declared_sha)
+        if sha_status in ("ok", "mismatch") and member is not None:
+            file_obj = tar.extractfile(member)
+            if file_obj is not None:
+                local_sha = hashlib.sha256(file_obj.read()).hexdigest()
+
+        rows.append({
+            "name": str(name),
+            "path": str(path or ""),
+            "declared_size": declared_size if isinstance(declared_size, int) and not isinstance(declared_size, bool) else None,
+            "local_size": local_size,
+            "size_status": size_status,
+            "sha256": declared_sha if isinstance(declared_sha, str) else "",
+            "local_sha256": local_sha,
+            "sha_status": sha_status,
+        })
+    return rows
+
+
+def _invalid_payload_row(name: str) -> dict[str, Any]:
+    return {
+        "name": name,
+        "path": "",
+        "declared_size": None,
+        "local_size": None,
+        "size_status": "invalid_entry",
+        "sha256": "",
+        "local_sha256": "",
+        "sha_status": "invalid_entry",
+    }
+
+
+def _payload_tar_sha_status(tar: tarfile.TarFile, member: tarfile.TarInfo | None, declared_sha: Any) -> str:
+    if declared_sha is None:
+        return "not_declared"
+    if not isinstance(declared_sha, str):
+        return "invalid_declared"
+    if not SHA256_HEX_RE.match(declared_sha):
+        return "invalid_shape"
+    if member is None:
+        return "file_missing"
+    file_obj = tar.extractfile(member)
+    if file_obj is None:
+        return "read_error"
+    local_sha = hashlib.sha256(file_obj.read()).hexdigest()
+    return "ok" if local_sha == declared_sha else "mismatch"
+
+
+def _inspect_dcentos_tar_signature(
+    tar: tarfile.TarFile,
+    member_by_name: dict[str, tarfile.TarInfo],
+    prefix: str,
+    manifest_bytes: bytes,
+    data: dict[str, Any],
+) -> tuple[str, str]:
+    sig_member = member_by_name.get(f"{prefix}/MANIFEST.sig")
+    key_member = member_by_name.get(f"{prefix}/release_ed25519.pub")
+    if sig_member is None:
+        return "unsigned", "Unsigned local package: target sysupgrade blocks install unless DCENT_ALLOW_UNSIGNED_SYSUPGRADE=1 is set in a controlled lab."
+    if key_member is None:
+        return "invalid", "Signed package is missing release_ed25519.pub."
+
+    sig_obj = tar.extractfile(sig_member)
+    key_obj = tar.extractfile(key_member)
+    if sig_obj is None or key_obj is None:
+        return "invalid", "Could not read package signature or release key."
+
+    return _verify_dcentos_manifest_signature(
+        manifest_bytes=manifest_bytes,
+        signature=sig_obj.read(),
+        pubkey_bytes=key_obj.read(),
+        data=data,
+        pubkey_path="release_ed25519.pub",
+    )
+
+
+def _inspect_dcentos_filesystem_signature(manifest_path: Path, data: dict[str, Any]) -> tuple[str, str]:
+    sig_path = manifest_path.with_name("MANIFEST.sig")
+    key_path = manifest_path.with_name("release_ed25519.pub")
+    if not sig_path.is_file():
+        return "unsigned", "Unsigned local package: target sysupgrade blocks install unless DCENT_ALLOW_UNSIGNED_SYSUPGRADE=1 is set in a controlled lab."
+    if not key_path.is_file():
+        return "invalid", "Signed package is missing release_ed25519.pub."
+    try:
+        return _verify_dcentos_manifest_signature(
+            manifest_bytes=manifest_path.read_bytes(),
+            signature=sig_path.read_bytes(),
+            pubkey_bytes=key_path.read_bytes(),
+            data=data,
+            pubkey_path=str(key_path),
+        )
+    except OSError as exc:
+        return "invalid", f"Could not read package signature or release key: {exc}"
+
+
+def _verify_dcentos_manifest_signature(
+    *,
+    manifest_bytes: bytes,
+    signature: bytes,
+    pubkey_bytes: bytes,
+    data: dict[str, Any],
+    pubkey_path: str,
+) -> tuple[str, str]:
+    payloads = data.get("payloads")
+    verification_key = payloads.get("verification_key") if isinstance(payloads, dict) else None
+    declared_key_sha = verification_key.get("sha256") if isinstance(verification_key, dict) else None
+    if not isinstance(declared_key_sha, str) or not SHA256_HEX_RE.match(declared_key_sha):
+        return "invalid", "Signed package manifest is missing payloads.verification_key.sha256."
+    actual_key_sha = hashlib.sha256(pubkey_bytes).hexdigest()
+    if actual_key_sha != declared_key_sha:
+        return "invalid", "release_ed25519.pub sha256 does not match MANIFEST.json."
+
+    try:
+        pubkey = serialization.load_pem_public_key(pubkey_bytes)
+        if not isinstance(pubkey, Ed25519PublicKey):
+            return "invalid", f"{pubkey_path} is not an Ed25519 public key."
+        pubkey.verify(signature, manifest_bytes)
+    except Exception as exc:
+        return "invalid", f"MANIFEST.sig verification failed: {exc}"
+    return "signed", "MANIFEST.sig verifies against release_ed25519.pub."
+
+
+def _dcentos_result(
+    *,
+    input_path: Path,
+    manifest_path: Path,
+    data: dict[str, Any],
+    prefix: str,
+    payloads: list[dict[str, Any]],
+    signature_status: str,
+    signature_detail: str,
+) -> dict[str, Any]:
+    board = str(_first_present(data, "board", "board_target", "boardTarget") or "")
+    package_type = str(_first_present(data, "package_type", "packageType") or "")
+    toolbox = data.get("toolbox") if isinstance(data.get("toolbox"), dict) else {}
+    target_side_sysupgrade = _first_present(data, "target_side_sysupgrade", "targetSideSysupgrade")
+    toolbox_target_side_sysupgrade = _first_present(toolbox, "target_side_sysupgrade", "targetSideSysupgrade")
+    toolbox_install_mode = str(_first_present(toolbox, "install_mode", "installMode") or "")
+    structural_errors = _dcentos_structural_errors(data, prefix, payloads, signature_status)
+    sha_status = _dcentos_overall_sha_status(payloads)
+    valid = not structural_errors and sha_status == "ok" and signature_status != "invalid"
+    detail_parts = []
+    if structural_errors:
+        detail_parts.extend(structural_errors)
+    else:
+        detail_parts.append(f"Valid local DCENT_OS sysupgrade manifest for {board or 'unknown board'}")
+    detail_parts.append(signature_detail)
+
+    return {
+        "input_path": str(input_path),
+        "manifest_path": str(manifest_path),
+        "valid": valid,
+        "validity": "valid" if valid else "invalid",
+        "detail": " ".join(detail_parts),
+        "inspection_scope": INSPECTION_SCOPE,
+        "proof_ladder_state": PROOF_LADDER_STATE,
+        "package_family": "DCENT_OS",
+        "product": data.get("product", ""),
+        "family": data.get("family", ""),
+        "package_type": package_type,
+        "board_family": data.get("board_family", ""),
+        "board": board,
+        "board_target": board,
+        "target_side_sysupgrade": target_side_sysupgrade,
+        "toolbox_install_mode": toolbox_install_mode,
+        "toolbox_target_side_sysupgrade": toolbox_target_side_sysupgrade,
+        "device_model": board,
+        "version": str(data.get("version") or ""),
+        "slot_size": None,
+        "update_fits_slot": None,
+        "slot_fit": "unknown",
+        "sha_status": sha_status,
+        "signature_status": signature_status,
+        "payloads": payloads,
+        "recommended_command": _recommended_dcentos_command(input_path, valid, signature_status),
+        "next_step_state": _dcentos_next_step_state(valid, signature_status),
+        "device_contact": DEVICE_CONTACT,
+    }
+
+
+def _dcentos_structural_errors(
+    data: dict[str, Any],
+    prefix: str,
+    payloads: list[dict[str, Any]],
+    signature_status: str,
+) -> list[str]:
+    errors = []
+    if data.get("product") != "DCENT_OS":
+        errors.append("Manifest product must be DCENT_OS.")
+    if data.get("family") != "antminer":
+        errors.append("Manifest family must be antminer.")
+    if _first_present(data, "package_type", "packageType") != "sysupgrade":
+        errors.append("Manifest package type must be sysupgrade.")
+    board = _first_present(data, "board", "board_target", "boardTarget")
+    if not isinstance(board, str) or not board:
+        errors.append("Manifest is missing board/board_target.")
+    elif prefix and prefix != f"sysupgrade-{board}":
+        errors.append(f"Sysupgrade directory {prefix} does not match board {board}.")
+    payload_names = {payload.get("name") for payload in payloads}
+    for required in ("kernel", "rootfs"):
+        if required not in payload_names:
+            errors.append(f"Manifest is missing required {required} payload.")
+    for required in ("kernel", "rootfs"):
+        payload = _payload_by_name(payloads, required)
+        if payload and payload.get("sha_status") != "ok":
+            errors.append(f"Payload {required} sha256 status is {payload.get('sha_status')}.")
+        if payload and payload.get("size_status") not in {"ok", "not_declared"}:
+            errors.append(f"Payload {required} size status is {payload.get('size_status')}.")
+    if signature_status == "invalid":
+        errors.append("Package signature is invalid.")
+    return errors
+
+
+def _dcentos_overall_sha_status(payloads: list[dict[str, Any]]) -> str:
+    required = [_payload_by_name(payloads, name) for name in ("kernel", "rootfs")]
+    if any(payload is None for payload in required):
+        return "failed"
+    statuses = [str(payload.get("sha_status")) for payload in required if payload]
+    return "ok" if statuses and all(status == "ok" for status in statuses) else "failed"
+
+
+def _recommended_dcentos_command(input_path: Path, valid: bool, signature_status: str) -> str:
+    if not valid:
+        return "Fix local manifest/package before any install or sysupgrade action"
+    if signature_status != "signed":
+        return "Sign package before install; unsigned sysupgrade requires controlled lab override"
+    return f"Local package is ready for a separate target dry-run: dcent install <target-ip> -f {_quote_path(input_path)} --dry-run"
+
+
+def _dcentos_next_step_state(valid: bool, signature_status: str) -> str:
+    if not valid:
+        return "blocked_local_invalid"
+    if signature_status != "signed":
+        return "local_ok_unsigned_lab_only"
+    return "local_ok_target_preflight_required"
+
+
+def _recommended_command(
+    *,
+    valid: bool,
+    manifest_path: Path,
+    selected_payload_path: Path | None,
+    required_payload_name: str | None,
+    update_payload: dict[str, Any] | None,
+    factory_payload: dict[str, Any] | None,
+) -> str:
+    if not valid:
+        return "Fix local manifest/package before any install, OTA, or flash action"
+
+    if selected_payload_path is not None and required_payload_name == "factory":
+        return f"Local factory payload is ready for an explicit USB dry-run: dcent flash --serial <PORT> --firmware {_quote_path(selected_payload_path)} --dry-run"
+    if selected_payload_path is not None and required_payload_name == "update":
+        return (
+            "Local update payload passed artifact checks; target preflight is still required. "
+            f"Review the target-contacting OTA plan first: dcent ota update <target-ip> --firmware {_quote_path(selected_payload_path)} --dry-run"
+        )
+
+    if update_payload and update_payload.get("path"):
+        update_path = manifest_path.parent / str(update_payload["path"])
+        return (
+            "Local update payload passed artifact checks; target preflight is still required. "
+            f"Review the target-contacting OTA plan first: dcent ota update <target-ip> --firmware {_quote_path(update_path)} --dry-run"
+        )
+    if factory_payload and factory_payload.get("path"):
+        factory_path = manifest_path.parent / str(factory_payload["path"])
+        return f"Local factory payload is ready for an explicit USB dry-run: dcent flash --serial <PORT> --firmware {_quote_path(factory_path)} --dry-run"
+    return "No install, OTA, or flash command recommended from local metadata"
+
+
+def _quote_path(path: Path) -> str:
+    text = str(path)
+    if re.search(r"\s", text):
+        return f'"{text}"'
+    return text
+
+
+def _format_size(value: Any) -> str:
+    if not isinstance(value, int):
+        return "unknown"
+    if value >= 1024 * 1024:
+        return f"{value / (1024 * 1024):.1f} MB"
+    if value >= 1024:
+        return f"{value / 1024:.1f} KB"
+    return f"{value} B"
+
+
+def _payload_sizes_summary(payloads: list[dict[str, Any]]) -> str:
+    parts = []
+    for payload in payloads:
+        name = payload.get("name") or "unknown"
+        declared = _format_size(payload.get("declared_size"))
+        local = _format_size(payload.get("local_size"))
+        parts.append(f"{name}={declared}/local:{local}")
+    return ";".join(parts)
+
+
+def _payloads_table_text(payloads: list[dict[str, Any]]) -> str:
+    if not payloads:
+        return "none"
+    parts = []
+    for payload in payloads:
+        parts.append(
+            f"{payload.get('name')}: {_format_size(payload.get('declared_size'))} "
+            f"(local {_format_size(payload.get('local_size'))}, sha {payload.get('sha_status')})"
+        )
+    return "\n".join(parts)
+
+
+def _format_csv(result: dict[str, Any]) -> str:
+    output = io.StringIO()
+    fieldnames = [
+        "input_path",
+        "manifest_path",
+        "valid",
+        "inspection_scope",
+        "proof_ladder_state",
+        "package_family",
+        "product",
+        "family",
+        "package_type",
+        "board_target",
+        "device_model",
+        "version",
+        "slot_size",
+        "update_fits_slot",
+        "slot_fit",
+        "payload_sizes",
+        "sha_status",
+        "factory_flash_map_status",
+        "signature_status",
+        "target_side_sysupgrade",
+        "toolbox_install_mode",
+        "toolbox_target_side_sysupgrade",
+        "next_step_state",
+        "recommended_command",
+        "detail",
+        "device_contact",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fieldnames)
+    writer.writeheader()
+    writer.writerow({
+        "input_path": result.get("input_path", ""),
+        "manifest_path": result.get("manifest_path", ""),
+        "valid": result.get("valid", False),
+        "inspection_scope": result.get("inspection_scope", INSPECTION_SCOPE),
+        "proof_ladder_state": result.get("proof_ladder_state", PROOF_LADDER_STATE),
+        "package_family": result.get("package_family", ""),
+        "product": result.get("product", ""),
+        "family": result.get("family", ""),
+        "package_type": result.get("package_type", ""),
+        "board_target": result.get("board_target", ""),
+        "device_model": result.get("device_model", ""),
+        "version": result.get("version", ""),
+        "slot_size": result.get("slot_size", ""),
+        "update_fits_slot": result.get("update_fits_slot", ""),
+        "slot_fit": result.get("slot_fit", ""),
+        "payload_sizes": _payload_sizes_summary(result.get("payloads", [])),
+        "sha_status": result.get("sha_status", ""),
+        "factory_flash_map_status": result.get("factory_flash_map_status", ""),
+        "signature_status": result.get("signature_status", ""),
+        "target_side_sysupgrade": result.get("target_side_sysupgrade", ""),
+        "toolbox_install_mode": result.get("toolbox_install_mode", ""),
+        "toolbox_target_side_sysupgrade": result.get("toolbox_target_side_sysupgrade", ""),
+        "next_step_state": result.get("next_step_state", ""),
+        "recommended_command": result.get("recommended_command", ""),
+        "detail": result.get("detail", ""),
+        "device_contact": result.get("device_contact", DEVICE_CONTACT),
+    })
+    return output.getvalue()
+
+
+def _print_table(console: Console, result: dict[str, Any]) -> None:
+    table = Table(title="Package Inspection")
+    table.add_column("Field", style="cyan", no_wrap=True)
+    table.add_column("Value")
+
+    table.add_row("Input", str(result.get("input_path", "")))
+    table.add_row("Manifest", str(result.get("manifest_path", "")))
+    table.add_row("Inspection scope", str(result.get("inspection_scope", INSPECTION_SCOPE)))
+    table.add_row("Proof ladder state", str(result.get("proof_ladder_state", PROOF_LADDER_STATE)))
+    table.add_row("Package family", str(result.get("package_family") or result.get("product") or "unknown"))
+    table.add_row("Local validity", "[green]valid[/green]" if result.get("valid") else "[red]invalid[/red]")
+    table.add_row("Package type", str(result.get("package_type") or "unknown"))
+    table.add_row("Board target", str(result.get("board_target") or "unknown"))
+    table.add_row("Device model", str(result.get("device_model") or "unknown"))
+    table.add_row("Version", str(result.get("version") or "unknown"))
+    table.add_row("Manifest slot fit", f"{result.get('slot_fit')} (slot {_format_size(result.get('slot_size'))})")
+    table.add_row("Payload sizes", _payloads_table_text(result.get("payloads", [])))
+    table.add_row("SHA status", str(result.get("sha_status", "unknown")))
+    if result.get("factory_flash_map_status"):
+        table.add_row("Factory flash map", str(result.get("factory_flash_map_status")))
+    if result.get("signature_status"):
+        table.add_row("Signature", str(result.get("signature_status")))
+    if result.get("package_family") == "DCENT_OS":
+        table.add_row("Target-side sysupgrade", str(result.get("target_side_sysupgrade")))
+        table.add_row("Toolbox install mode", str(result.get("toolbox_install_mode") or "unknown"))
+        table.add_row("Toolbox target sysupgrade", str(result.get("toolbox_target_side_sysupgrade")))
+    table.add_row("Next step state", str(result.get("next_step_state", "unknown")))
+    table.add_row("Suggested next step", str(result.get("recommended_command", "")))
+    table.add_row("Device contact", str(result.get("device_contact", DEVICE_CONTACT)))
+    table.add_row("Detail", str(result.get("detail", "")))
+
+    console.print(table)

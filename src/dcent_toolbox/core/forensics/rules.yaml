@@ -1,0 +1,648 @@
+# DCENT_Toolbox forensics expert system — rule catalogue
+#
+# This catalogue encodes the Wave 1-15 + RE-round R3-R10 corpus as
+# checked anomaly rules. No competitor has access to this corpus — every
+# rule cites the wave/round + memory rule it came from.
+#
+# Schema: version 1. See ``engine.py`` for the data model. Adding new
+# rules is purely additive — append to the ``rules:`` list. Breaking
+# schema changes (renaming keys, removing fields) bump the schema version
+# and the engine refuses to load older or newer schemas.
+#
+# Condition operators (engine.py::_eval_condition):
+#   ==, !=, <, <=, >, >=, contains, not_contains, regex, in, not_in,
+#   truthy, falsy, exists, missing
+#
+# Each rule's ``conditions`` block is an implicit AND over its entries.
+# Use ``any_of:`` for OR-of-clauses; use ``all_of:`` to nest AND inside
+# any_of. Path syntax is dotted lookup into the input state dict:
+#   - "preflight.dspic_probe.0x20" -> state["preflight"]["dspic_probe"]["0x20"]
+#   - "fingerprint.board_type" -> state["fingerprint"]["board_type"]
+
+schema_version: 1
+
+rules:
+
+  # ---------------------------------------------------------------------------
+  # Hardware / firmware blockers (Waves 1-15)
+  # ---------------------------------------------------------------------------
+
+  - id: pic-heartbeat-starvation
+    title: "PIC heartbeat starvation — voltage cut imminent"
+    wave: internal
+    severity: critical
+    conditions:
+      any_of:
+        - path: "preflight.findings"
+          op: contains
+          value: "dspic heartbeat"
+        - path: "preflight.findings"
+          op: contains
+          value: "heartbeat_missing"
+        - path: "doctor.heartbeat_age_s"
+          op: ">"
+          value: 2
+    finding: "PIC heartbeat older than 2s — PIC1704 OTP shutdown is imminent."
+    remediation: >-
+      Restart dspic_heartbeat supervisor; confirm fan_max_pwm ≤30 (PIC
+      watchdog is tighter than PIC16F1704); reseat hashboard; if the
+      condition persists across an AC cycle, pull the unit for bench
+      bring-up.
+
+  - id: dspic-fw-86-degraded
+    title: "dsPIC reports fw=0x86 (degraded / bootloader-only)"
+    wave: internal
+    severity: high
+    conditions:
+      any_of:
+        - path: "preflight.dspic_probe.0x20"
+          op: regex
+          value: "(?i)^0x86$"
+        - path: "preflight.dspic_probe.0x21"
+          op: regex
+          value: "(?i)^0x86$"
+        - path: "preflight.dspic_probe.0x22"
+          op: regex
+          value: "(?i)^0x86$"
+    finding: >-
+      dsPIC at an am2 slot is reporting fw=0x86 — bootloader-version
+      single-byte echo. Daemon refuses by default; install gate refuses
+      without --accept-degraded-hardware.
+    remediation: >-
+      Try a HARDER AC cycle (60+s unplug, not a quick power-cycle —
+      degraded state can survive a quick reseat). If still 0x86, the
+      dsPIC is bootloader-stuck; use pic-recovery dspic-jump-to-app
+      (--confirm-bricked) or dspic-reflash-fw86. NEVER override
+      DCENT_AM2_TRUST_DEGRADED_FW=1 on a production unit.
+
+  - id: bip320-rejection-bug
+    title: "Inherited BIP320 vbits != 0 rejection guard re-introduced"
+    wave: internal
+    severity: critical
+    conditions:
+      any_of:
+        - path: "doctor.share_submit_reject_rate"
+          op: ">"
+          value: 0.5
+        - path: "stratum.version_metadata_rejects"
+          op: ">"
+          value: 0
+        - path: "doctor.rx_frames_with_zero_nonces_ratio"
+          op: ">"
+          value: 0.9
+    finding: >-
+      BM1362 chips DO roll BIP320 version bits — a rejection guard on
+      version_bits_raw != 0 discards ~95% of valid hashing work. This
+      bug masked the AM2 path for weeks.
+    remediation: >-
+      Delete any pre-validate filter on version_bits_raw / vbits_delta /
+      flags beyond 0x80 job-response. The ONLY local gate is
+      dcentrald_stratum::validate_full_header(header_with_rolled_version,
+      share_target). Reconstruct rolled_version = (entry.version &
+      !0x1FFFE000) | ((vbits as u32) << 13 & 0x1FFFE000) and submit it as
+      version_bits + version.
+
+  - id: rx-zero-stall
+    title: "Chain UART RX = 0 — pre-work nonce-receive stall (lab unit BB pre-accepted-share era)"
+    wave: internal
+    severity: high
+    conditions:
+      all_of:
+        - path: "fingerprint.board_family"
+          op: in
+          value: ["am3-bb", "am2", "am3-aml"]
+        - any_of:
+          - path: "doctor.rx_parsed_frames_total"
+            op: "=="
+            value: 0
+          - path: "doctor.total_rx_frames"
+            op: "=="
+            value: 0
+    finding: >-
+      Chain UART RX = 0 across all chains. This was the lab unit BB
+      pre-accepted-share blocker — solved by adding the BM1362 [55 AA]
+      command preamble + bringing chain UARTs to 115200 with GetAddress.
+    remediation: >-
+      Confirm 88-byte serial work frame structure (preamble [55 AA],
+      cmd 0x21, len 0x56, 82-byte header payload, CRC16-CCITT-FALSE BE).
+      Verify chain UARTs are 115200 and GetAddress returns 1134 bytes.
+      Don't try LD_PRELOAD shim / 0x07 SHORT RESET / FPGA-direct chain
+      bypass / dsPIC ICSP bootloader — all four are banned dead paths.
+
+  - id: fastuart-handoff-incomplete
+    title: "FastUART handoff requires lab-only env-gate"
+    wave: internal
+    severity: medium
+    conditions:
+      any_of:
+        - path: "env.DCENT_AM3_BB_ENABLE_FAST_UART"
+          op: truthy
+        - path: "doctor.uart_baud_observed"
+          op: ">"
+          value: 115200
+        - path: "doctor.fastuart_handoff_pending"
+          op: truthy
+    finding: >-
+      FastUART (>115200) is still lab-only. On AM3-BB the chain
+      UART runs at 115200 by default; the FastUART handoff is not
+      production-ready (performance handoff + retry semantics
+      outstanding).
+    remediation: >-
+      Stay at 115200 chain UART for now. The AM3-BB FastUART path is
+      not certified for unattended runs; remove DCENT_AM3_BB_ENABLE_FAST_UART
+      from the operator's environment unless this is a bounded lab bench.
+
+  - id: am2-126-to-28-chip-collapse
+    title: "AM2 chain collapses 126 → 28 unique chips on per-chip-init"
+    wave: internal
+    severity: critical
+    conditions:
+      all_of:
+        - path: "fingerprint.board_family"
+          op: in
+          value: ["am2", "am2-zynq", "am2-s19jpro"]
+        - any_of:
+          - path: "doctor.unique_chipids"
+            op: "<"
+            value: 60
+          - path: "doctor.chain_init_duplicate_chipids"
+            op: ">"
+            value: 10
+    finding: >-
+      AM2 BM1362 per-chip A8/MiscCtrl×3/3C×3 init (proven on lab unit BB)
+      collapses chain addressing to 1 unique chipid + 62 duplicates,
+      killing the chain. Without skipping it, only 28 of 126 chips are
+      seen.
+    remediation: >-
+      Set DCENT_AM2_SKIP_115200_PER_CHIP=1. Preserves 28 unique chips
+      through to mining. Yield improvement (recover the missing 98
+      chips) tracked as R10-2 — needs RE on the 126→28 collapser.
+
+  - id: fpga-uart-relay-regs-unwritten
+    title: "FPGA UART relay regs 0x43D00030/0x43D00034 unwritten — chain UART RX = 0"
+    wave: internal
+    severity: high
+    conditions:
+      any_of:
+        - path: "doctor.uart_relay_reg_writes"
+          op: "=="
+          value: 0
+        - path: "doctor.chain_rx_zero"
+          op: truthy
+    finding: >-
+      Chain UART RX = 0 across ttyS1-4 with the FPGA UART relay registers
+      never written. The chip rail can read up (13.7V at ENABLE) while no
+      nonces arrive — the working hypothesis is that the FPGA UART relay
+      regs 0x43D00030 / 0x43D00034 need a write-once 0x00000002 on cold
+      boot to gate the chain UART TX path.
+    remediation: >-
+      Write 0x00000002 to 0x43D00030 + 0x43D00034 once during cold-boot.
+      Banned dead paths (never retry): LD_PRELOAD shim, 0x07 SHORT-form
+      RESET, FPGA-direct chain power bypass, dsPIC UART/ICSP bootloader,
+      APW PMBus telemetry.
+
+  - id: efuse-secure-boot-set
+    title: "SECURE_BOOT eFuse already set — BootROM AES-locked"
+    wave: internal
+    severity: critical
+    conditions:
+      any_of:
+        - path: "fingerprint.efuse_secure_boot_set"
+          op: truthy
+        - path: "preflight.aml_secure_boot"
+          op: truthy
+        - path: "doctor.bootrom_aes_locked"
+          op: truthy
+    finding: >-
+      eFuse SECURE_BOOT_SET = 1. The Amlogic BootROM will only accept
+      images signed by the per-SoC OTP-burned AES key. SD-card install
+      is structurally impossible on this unit.
+    remediation: >-
+      Stop. There is no software route to flip SECURE_BOOT back. Pivot
+      to rootfs-window install over a running stock/Braiins/VNish
+      kernel (route key amlogic-vnish-rootfs_window_lab or
+      stock-amlogic-stock-rootfs_window_lab). Document the unit's eFuse
+      state in the artifact bundle.
+
+  # ---------------------------------------------------------------------------
+  # VNish security findings (DCENT-2026-* IDs)
+  # ---------------------------------------------------------------------------
+
+  - id: vnish-atlas-backdoor
+    title: "VNish atlas@anthill.farm SSH backdoor key present"
+    wave: internal
+    severity: critical
+    conditions:
+      any_of:
+        - path: "audit.findings"
+          op: contains
+          value: "atlas@anthill.farm"
+        - path: "audit.findings"
+          op: contains
+          value: "DCENT-2026-001"
+        - path: "doctor.ssh_authorized_keys"
+          op: contains
+          value: "atlas@anthill.farm"
+    finding: >-
+      Hardcoded VNish root SSH backdoor key (atlas@anthill.farm) is
+      present in /etc/dropbear/authorized_keys. The vendor retains
+      unrestricted root SSH on this miner.
+    remediation: >-
+      Run `dcent clean <ip>` to scrub the key, the phone-home binary,
+      and the dashd RCE listener in one pass. Then `dcent harden <ip>`
+      to rotate the root password and lock down dropbear.
+
+  - id: vnish-monitor-ipsig-phonehome
+    title: "VNish monitor-ipsig phone-home binary present"
+    wave: internal
+    severity: high
+    conditions:
+      any_of:
+        - path: "audit.findings"
+          op: contains
+          value: "monitor-ipsig"
+        - path: "audit.findings"
+          op: contains
+          value: "DCENT-2026-003"
+        - path: "doctor.processes"
+          op: contains
+          value: "monitor-ipsig"
+    finding: >-
+      monitor-ipsig transmits miner IP / MAC / serial via UDP to
+      anthill.farm — privacy exfiltration that survives reboots.
+    remediation: >-
+      `kill $(pidof monitor-ipsig) 2>/dev/null; chmod 000 /usr/bin/monitor-ipsig`
+      or run `dcent clean <ip>`.
+
+  - id: vnish-dashd-rce-22322
+    title: "VNish daemons:22322 unauthenticated RCE listener"
+    wave: internal
+    severity: critical
+    conditions:
+      any_of:
+        - path: "audit.findings"
+          op: contains
+          value: "22322"
+        - path: "audit.findings"
+          op: contains
+          value: "DCENT-2026-012"
+        - path: "doctor.tcp_listeners"
+          op: contains
+          value: "22322"
+    finding: >-
+      Unauthenticated RCE listener on TCP/22322. Any host on the LAN can
+      execute commands as root. Critical exposure on a home network.
+    remediation: >-
+      `dcent clean <ip>` strips the daemons:22322 init-script entry +
+      kills the running listener. Verify no port 22322 LISTEN after
+      reboot.
+
+  - id: cve-2018-11220-hostname-injection
+    title: "Stock Bitmain hostname-injection RCE (CVE-2018-11220)"
+    wave: internal
+    severity: high
+    conditions:
+      any_of:
+        - path: "audit.findings"
+          op: contains
+          value: "CVE-2018-11220"
+        - path: "audit.findings"
+          op: contains
+          value: "hostname injection"
+        - all_of:
+          - path: "preflight.firmware_type"
+            op: "=="
+            value: "stock"
+          - path: "preflight.firmware_version"
+            op: regex
+            value: "(?i)20(1[678]|19\\.0[1-6])"
+    finding: >-
+      Stock Bitmain web UI before July 2019 is vulnerable to
+      CVE-2018-11220 — unauthenticated hostname-injection RCE. Both an
+      exploit surface for unlock AND an attack surface for the LAN.
+    remediation: >-
+      Either run `dcent unlock <ip>` to drop SSH + take ownership, OR
+      flash a hardened firmware (BraiinsOS / DCENT_OS). Don't leave the
+      stock CGI on the network as-is.
+
+  - id: empty-root-password
+    title: "Empty root password / well-known default credentials"
+    wave: internal
+    severity: critical
+    conditions:
+      any_of:
+        - path: "audit.findings"
+          op: contains
+          value: "empty root password"
+        - path: "audit.findings"
+          op: contains
+          value: "DCENT-2026-005"
+        - path: "credentials.ssh_creds"
+          op: contains
+          value: "root:"
+        - path: "credentials.ssh_creds"
+          op: contains
+          value: "root:root"
+        - path: "credentials.ssh_creds"
+          op: contains
+          value: "root:admin"
+    finding: >-
+      Working root credentials are empty or trivial defaults. Anyone on
+      the network can take this miner.
+    remediation: >-
+      `dcent harden <ip> --rotate-password` (or `dcent password <ip>
+      --set <strong>`). Confirm dropbear no longer accepts the default.
+
+  # ---------------------------------------------------------------------------
+  # Install / SD card blocker classes
+  # ---------------------------------------------------------------------------
+
+  - id: am3-bb-79-sd-reset-loop
+    title: "lab unit BB SD-card cold-boot reset loop"
+    wave: internal
+    severity: high
+    conditions:
+      all_of:
+        - path: "fingerprint.board_family"
+          op: in
+          value: ["am3-bb", "am3-bb-s19jpro"]
+        - any_of:
+          - path: "doctor.sd_boot_loops_observed"
+            op: ">"
+            value: 0
+          - path: "doctor.reset_loop_period_s"
+            op: regex
+            value: "^([89]|10)(\\.\\d+)?$"
+    finding: >-
+      Identical 8-10s LED-flash + network up/down reset loop on lab unit
+      with arbitrary SD content (including a no-uEnv probe). SD
+      presence itself is the trigger. NAND intact / LuxOS still boots
+      with the SD ejected.
+    remediation: >-
+      Do NOT keep retrying the same physical SD card. Try (a) a
+      different microSD card, (b) the VNish boot.bin verbatim flow
+      (SHA256 394bd527…, jumps go 0x88000000 instead of bootm), or (c)
+      a UART serial console capture off the BB J1 header before
+      re-attempting. Continue staging dcentrald to /tmp from running
+      LuxOS in the meantime — accepted-share proven.
+
+  - id: am3-bb-sd-content-trigger
+    title: "SD-card content alone triggers reset loop (variant-3 probe finding)"
+    wave: internal
+    severity: high
+    conditions:
+      all_of:
+        - path: "fingerprint.board_family"
+          op: in
+          value: ["am3-bb", "am3-bb-s19jpro"]
+        - path: "doctor.no_uenv_probe_loops"
+          op: truthy
+    finding: >-
+      The Phase 1B no-uEnv probe image proves the loop is NOT triggered
+      by our uenvcmd / kernel / DTB / initramfs. Arbitrary FAT content
+      reproduces the symptom — root cause is SD presence + carrier
+      hardware, not our payload.
+    remediation: >-
+      Don't re-author the SD payload looking for the bug. Treat the
+      carrier + microSD pairing as the suspect surface. Document the
+      probe-image SHA256 (2df074f8…) in the next handoff for the RE
+      team.
+
+  - id: vnish-bootbin-missing-on-am3-bb-sd
+    title: "AM3-BB SD card lacks VNish boot.bin verbatim (Phase 6A hypothesis)"
+    wave: internal
+    severity: medium
+    conditions:
+      all_of:
+        - path: "fingerprint.board_family"
+          op: in
+          value: ["am3-bb", "am3-bb-s19jpro"]
+        - any_of:
+          - path: "doctor.sd_first_partition_label"
+            op: not_contains
+            value: "ANTHILLOS"
+          - path: "doctor.sd_boot_bin_sha256"
+            op: not_contains
+            value: "394bd5271f25dd2a2d9939f2b5b7dd52f763a184a4ca18b9131f2544d9d846ba"
+    finding: >-
+      AM3-BB SD image does not carry the VNish v1.2.6 boot.bin verbatim
+      at FAT16 LBA 1 — our MLO + bootm path is the likely cause of the
+      lab unit 8-10s reset loop. VNish uses go 0x88000000 from a custom
+      48 KiB boot.bin (no MLO).
+    remediation: >-
+      Use `dcent sdcard install --from-vnish s19jpro-bb` to write a
+      verbatim VNish SD image, or rebuild with
+      `build_am3_bb_sd_vnish_bootbin_image.sh` which pins the boot.bin
+      SHA256 + bakes our payload behind it.
+
+  - id: cv1835-emmc-single-slot
+    title: "CV1835 eMMC is single-slot — no A/B fallback"
+    wave: internal
+    severity: high
+    conditions:
+      all_of:
+        - path: "fingerprint.board_family"
+          op: in
+          value: ["cv1835", "cv1835-s19jpro", "cvitek"]
+        - any_of:
+          - path: "env.DCENT_CV1835_EMMC_PROVEN"
+            op: falsy
+          - path: "doctor.cv1835_ab_fallback_enabled"
+            op: falsy
+    finding: >-
+      CV1835 has NO A/B slot fallback — a bad write to eMMC bricks the
+      unit until a recovery SD is built. U-Boot bootcount > 3 falls
+      back to /config/factory_kernel.bin only.
+    remediation: >-
+      Stay on `runtime-only` install routing until 3 successful
+      round-trips on a bench unit. Only set DCENT_CV1835_EMMC_PROVEN=1
+      AFTER a bench-validated 3-round-trip soak. NEVER on a live fleet
+      unit without bench proof.
+
+  - id: amlogic-sdc-burn-impossible
+    title: "Amlogic SDC-burn is structurally impossible (per-SoC OTP AES)"
+    wave: internal
+    severity: medium
+    conditions:
+      all_of:
+        - path: "fingerprint.board_family"
+          op: in
+          value: ["am3-aml", "amlogic"]
+        - any_of:
+          - path: "doctor.attempt_sd_burn"
+            op: truthy
+          - path: "doctor.requested_route"
+            op: contains
+            value: "amlogic-sd"
+    finding: >-
+      Amlogic BootROM only accepts SD images signed with the per-SoC
+      OTP-burned AES key. No SD-card builder exists for am3-AML
+      because it is structurally outside reach — not a missing feature.
+    remediation: >-
+      Use a rootfs-window route over a running kernel:
+      `stock-amlogic-stock-rootfs_window_lab` (stock-Bitmain source) or
+      `amlogic-vnish-rootfs_window_lab` (VNish source). Both gated on
+      restore-verified artifact + root SSH.
+
+  # ---------------------------------------------------------------------------
+  # PSU / Loki configuration anomalies
+  # ---------------------------------------------------------------------------
+
+  - id: loki-apw3-voltage-divergence
+    title: "Loki-modded APW3 reports ~12.8V rail (vs 13.7V chip spec)"
+    wave: internal
+    severity: medium
+    conditions:
+      any_of:
+        - path: "doctor.psu_rail_voltage_v"
+          op: "<"
+          value: 13.0
+        - all_of:
+          - path: "preflight.psu_override_model"
+            op: "=="
+            value: "APW3"
+          - path: "preflight.psu_override_voltage_v"
+            op: "<"
+            value: 13.0
+    finding: >-
+      Loki-modded APW3 sits at ~12.8V on the PSU rail (chip rail still
+      gets 13.7V via the dsPIC). This is the documented home-unit XIL
+      configuration — flag it so an operator doesn't mistake it for an
+      undervolt fault.
+    remediation: >-
+      Confirm the `[power.psu_override] enabled=true model="APW3"
+      voltage_v=12.8` runtime config is intentional. If running without
+      a Loki board, the override path is wrong — switch to standard
+      `Apw121215a` SMBus probing instead. The Loki Mod is a PSU
+      configuration, NOT a separate platform variant.
+
+  # ---------------------------------------------------------------------------
+  # Daemon-internal anti-regression rules
+  # ---------------------------------------------------------------------------
+
+  - id: stratum-bip320-vbits-gt0-rejection-guard
+    title: "Stratum vbits > 0 rejection guard re-introduced (LOAD-BEARING — must never recur)"
+    wave: internal
+    severity: critical
+    conditions:
+      any_of:
+        - path: "stratum.version_metadata_rejects"
+          op: ">"
+          value: 0
+        - path: "doctor.share_submit_filter_on_vbits_raw"
+          op: truthy
+    finding: >-
+      A filter on version_bits_raw != 0 is present in the share-submit
+      path. This is the exact regression class that masked AM2 for
+      weeks.
+      makes this filter ILLEGAL.
+    remediation: >-
+      Delete the filter immediately. The ONLY local gate is
+      `validate_full_header(rolled_header, share_target)`. Pin a
+      regression test that fails if vbits != 0 is ever rejected
+      pre-validation again.
+
+  - id: dspic-fw-byte-echo
+    title: "dsPIC repeated single-byte fw echo on ENABLE_VOLTAGE"
+    wave: internal
+    severity: high
+    conditions:
+      any_of:
+        - path: "doctor.dspic_enable_response"
+          op: regex
+          value: "^\\[?\\s*(0x)?82\\s*,?\\s*(0x)?82"
+        - path: "preflight.dspic_probe_signal"
+          op: "=="
+          value: "single-byte-echo"
+    finding: >-
+      dsPIC responded to ENABLE_VOLTAGE with [82, 82] repeated-byte
+      echo — a degraded state that prevents the chip rail from
+      actually engaging. Can survive a fresh AC cycle.
+    remediation: >-
+      Pull the unit and do a HARDER AC cycle (60+s PSU unplug, NOT a
+      quick power-cycle). Bench tools (pic-recovery dspic-jump-to-app)
+      may be needed if the state persists.
+
+  - id: fan-pwm-over-home-cap
+    title: "Fan PWM > 30 — home/space-heater cap exceeded"
+    wave: internal
+    severity: medium
+    conditions:
+      any_of:
+        - path: "doctor.fan_pwm_observed"
+          op: ">"
+          value: 30
+        - path: "preflight.fan_max_pwm"
+          op: ">"
+          value: 30
+    finding: >-
+      Fan PWM is set above the home/space-heater cap of 30%. The DCENT
+      safety posture is "cut hash power before raising noise"; fan
+      blasts are reserved for measured thermal need after power is cut.
+    remediation: >-
+      Re-enable the AM3-BB run guard (fan PWM capped at 10/home cap)
+      OR confirm this is an intentional lab override. Don't accept
+      "fans louder = fix" — that path masked the real thermal failure
+      modes on lab unit during bring-up.
+
+  - id: hash-on-disconnect-true
+    title: "hash_on_disconnect=true — wastes power during pool outage"
+    wave: internal
+    severity: low
+    conditions:
+      any_of:
+        - path: "preflight.hash_on_disconnect"
+          op: "=="
+          value: true
+        - path: "doctor.config_hash_on_disconnect"
+          op: truthy
+    finding: >-
+      hash_on_disconnect=true keeps the chips hashing into the void
+      during a Stratum disconnect. Wastes power and (in space-heater
+      mode) inverts the safety contract.
+    remediation: >-
+      Set hash_on_disconnect=false in the runtime config. The
+      home-fleet default is "stop hashing, keep manageability".
+
+  # ---------------------------------------------------------------------------
+  # Catch-alls / informational
+  # ---------------------------------------------------------------------------
+
+  - id: unknown-firmware
+    title: "Firmware type unknown — fingerprint did not classify"
+    wave: internal
+    severity: info
+    conditions:
+      any_of:
+        - path: "preflight.firmware_type"
+          op: "=="
+          value: "unknown"
+        - path: "preflight.firmware_type"
+          op: "=="
+          value: ""
+    finding: >-
+      Fingerprint could not classify firmware. Most rules in this
+      catalog are firmware-aware; running them blind is best-effort.
+    remediation: >-
+      Run `dcent fingerprint <ip> --deep` and `dcent password <ip>` to
+      establish root SSH, then re-run forensics.
+
+  - id: artifact-state-no-restore-evidence
+    title: "Install artifact directory has no restore-verified evidence"
+    wave: internal
+    severity: info
+    conditions:
+      any_of:
+        - path: "artifact_state.state"
+          op: in
+          value: ["none", "evidence_gap", "no_artifact"]
+        - path: "artifact_state.state"
+          op: missing
+    finding: >-
+      No restore-verified install artifact bundle exists for this
+      miner under ./artifacts/<ip>/. Any rootfs-window install will be
+      refused with `artifact_state != restore_verified`.
+    remediation: >-
+      Capture exact-target boot artifacts (MLO / u-boot.img / uImage /
+      DTB / EEPROM) before any install attempt. The install executor
+      revalidates restore evidence before the writer runs.

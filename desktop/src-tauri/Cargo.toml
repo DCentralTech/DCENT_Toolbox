@@ -1,0 +1,32 @@
+[package]
+name        = "dcent-toolbox-desktop"
+version     = { workspace = true }
+edition     = { workspace = true }
+license     = { workspace = true }
+repository  = { workspace = true }
+authors     = { workspace = true }
+description = "Tauri 2.0 desktop wrapper around the dcent CLI"
+
+# Tauri 2.0 expects this manifest to live under `src-tauri/` and to be
+# referenced by `tauri.conf.json::build::frontendDist` indirectly via the
+# parent directory. See https://v2.tauri.app/start/migrate/from-tauri-1/.
+
+[build-dependencies]
+tauri-build = { workspace = true }
+
+[dependencies]
+tauri      = { workspace = true }
+serde      = { workspace = true }
+serde_json = { workspace = true }
+tokio      = { workspace = true }
+thiserror  = { workspace = true }
+
+[features]
+# This feature is used by Tauri's CLI to switch between dev and prod
+# bundling modes. Required by the Tauri 2.0 boilerplate.
+default       = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[[bin]]
+name = "dcent-toolbox-desktop"
+path = "src/main.rs"

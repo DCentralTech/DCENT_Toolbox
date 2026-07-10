@@ -1,0 +1,87 @@
+
+        ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+       ░▒▓█  D C E N T R A L   R E L E A S E   G R O U P   ·   2 0 2 6  █▓▒░
+        ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+
+   ██████╗  ██████╗███████╗███╗   ██╗████████╗     ██████╗  ██████╗ ██╗  ██╗
+   ██╔══██╗██╔════╝██╔════╝████╗  ██║╚══██╔══╝     ██╔══██╗██╔═══██╗╚██╗██╔╝
+   ██║  ██║██║     █████╗  ██╔██╗ ██║   ██║        ██████╔╝██║   ██║ ╚███╔╝
+   ██║  ██║██║     ██╔══╝  ██║╚██╗██║   ██║        ██╔══██╗██║   ██║ ██╔██╗
+   ██████╔╝╚██████╗███████╗██║ ╚████║   ██║        ██████╔╝╚██████╔╝██╔╝ ██╗
+   ╚═════╝  ╚═════╝╚══════╝╚═╝  ╚═══╝   ╚═╝        ╚═════╝  ╚═════╝ ╚═╝  ╚═╝
+
+    ╶───────────────────────────────────────────────────────────────────────╴
+       D C E N T R A L   p r e s e n t s  ::  DCENT_TOOLBOX  ::  KEYGEN / 0
+    ╶───────────────────────────────────────────────────────────────────────╴
+
+ ░▒▓ ════════════════════════════════════════════════════════════════════ ▓▒░
+ ▓▒░  R E L E A S E   I N F O                                              ░▒▓
+ ░▒▓ ════════════════════════════════════════════════════════════════════ ▓▒░
+
+   PRODUCT .... DCENT_TOOLBOX — the 1337 Bitcoin miner hacking toolbox
+   SUPPLIER ... D-CENTRAL TECHNOLOGIES — est. 2016 — Bitcoin Mining Hackers
+   TYPE ....... OPEN-SOURCE MINER TOOLKIT · 6 ecosystems · 7 control boards
+   LICENSE .... GPL-3.0 · MIT · 0% DevFee · NO cloud · NO lock-in
+   RELEASED ... 2026 — built on asic-rs · GPL-3.0 · no lock-in
+
+   Plan first. Write only after proof gates. PARTIAL is not PROVEN.
+
+ ░▒▓ ════════════════════════════════════════════════════════════════════ ▓▒░
+ ▓▒░  I N S T A L L   N O T E S                                            ░▒▓
+ ░▒▓ ════════════════════════════════════════════════════════════════════ ▓▒░
+
+   1. pip install -e .                   ... source install until PyPI is live
+   2. dcent doctor 192.168.1.100         ... the canonical first step.
+   3. dcent tui --scan 192.168.1.0/24    ... full keygen dashboard. press R.
+   4. dcent help getting-started         ... if you have never done this.
+   5. dcent nfo                          ... you are reading it. greetz.
+
+   No cloud. No DevFee. No license server. You keep the keys and logs.
+   Mount the chiptune: omega.it ships in the package. open it in OpenMPT.
+
+ ░▒▓ ════════════════════════════════════════════════════════════════════ ▓▒░
+ ▓▒░  G R O U P   N E W S                                                  ░▒▓
+ ░▒▓ ════════════════════════════════════════════════════════════════════ ▓▒░
+
+   5 platforms proven for native DCENT_OS mining:
+     am1-s9 (BM1387) -> am2-s17 (BM1398) -> am3-aml S21 (BM1368)
+     -> am3-bb S19j Pro (BM1362) -> am2-zynq XIL S19j Pro (BM1362)
+   Hardened across multiple review waves: +997 tests, 0 regressions.
+   Proof stays honest: PARTIAL is not PROVEN; upload is not mining.
+
+ ░▒▓ ════════════════════════════════════════════════════════════════════ ▓▒░
+ ▓▒░  G R E E T S                                                          ░▒▓
+ ░▒▓ ════════════════════════════════════════════════════════════════════ ▓▒░
+
+   [ OPEN SOURCE CREWS — MINING ]
+     MUJINA · ESP-MINER · ASIC-RS · SKOT · CKPOOL ·
+     PUBLIC-POOL · OCEAN · SOLO.CKPOOL.ORG
+
+   [ BITCOIN RE & HACKER FORERUNNERS ]
+     THE ZYNQ-IO OPEN-HW CREW · THE BCB100 OPEN-HW DROP · BITAXE / OSMU ·
+     NERDMINER · THE SEEDSIGNER + KRUX FOLK · RASPIBLITZ ·
+     THE MINING-FIRMWARE RE WAVE 2024-2026 ·
+     THE OPEN MINING-KNOWLEDGE KEEPERS
+
+   [ DEMOSCENE — GENRE RESPECT ]
+     KEYGEN MUSIC · TRACKER COMPOSERS · ANSI/ASCII ARTISTS ·
+     THE CRACKTRO + INTRO CODERS WHO MADE THE AESTHETIC
+
+   [ INSIDE CREW — D-CENTRAL ]
+     CODE: KRYPT · VIBES: KRYPT · MUSIC: OMEGA v2 / DCENTRAL ·
+     ASCII: KRYPT · RE: THE D-CENTRAL MINING HACKERS · LOKI MOD AUTHOR ·
+     THE D-CENTRAL TEAM · EST. 2016 · BITCOIN MINING HACKERS
+
+ ░▒▓ ════════════════════════════════════════════════════════════════════ ▓▒░
+ ▓▒░  J O I N   U S                                                        ░▒▓
+ ░▒▓ ════════════════════════════════════════════════════════════════════ ▓▒░
+
+   We don't recruit. We open-source. Fork it: https://d-central.tech/
+   Run a node. Run a miner. Heat your home with the timechain.
+
+    ╶─── KEEP MINING · STAY DECENTRALIZED · OWN YOUR KEYS ───╴
+    ──── the network is decentralized because YOU run a node ────
+
+        ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+       ░▒▓█  E O F  ·  D C E N T R A L   R . G .  ·  greetz to all  █▓▒░
+        ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀

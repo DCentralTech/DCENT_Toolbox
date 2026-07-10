@@ -1,0 +1,166 @@
+name: dcent one-file build (UNSIGNED)
+
+# W12 "One Tool To Rule Them All" — one-file installer pipeline.
+#
+# Builds the `dcent` one-file binary on Windows / macOS / Linux from
+# `packaging/pyinstaller/dcent.spec` so a non-Python operator can download
+# and run a single executable.
+#
+# REL-26: these binaries are UNSIGNED. D-Central does not yet hold Apple
+# Developer ID or Windows Authenticode certificates, so there is deliberately
+# NO code-signing step here — a secret-gated "signing" scaffold would still
+# ship unsigned bytes and mislead downloaders into trusting them. macOS
+# Gatekeeper / Windows SmartScreen WILL warn on these artifacts; that is
+# expected for an unsigned build. Users who want a trusted install should
+# `pip install dcent-toolbox` instead.
+#
+# TODO(signing) — when certs are provisioned, add signing AFTER the build and
+# BEFORE the smoke/upload, gated on the presence of the cert secret:
+#   macOS:  security import <p12> into a temp keychain
+#           -> codesign --force --options runtime --sign "<Developer ID>" dist/dcent
+#           -> xcrun notarytool submit dist/dcent --apple-id ... --team-id ... --wait
+#           -> xcrun stapler staple dist/dcent
+#   Windows: signtool sign /fd sha256 /f cert.pfx /p <pw>
+#           /tr http://timestamp.digicert.com /td sha256 dist/dcent.exe
+# Only after the artifact is verifiably signed may the "(UNSIGNED)" label drop.
+#
+# Self-rooted for the PUBLIC dcent-toolbox repo where THIS subtree is the
+# repository root: working-directory is `.` and the path filters are
+# repo-root-relative (no prefix). In the monorepo
+# this file lives under `.github/workflows/` and is
+# inert — GitHub only runs workflows from the repository-root
+# `.github/workflows/`.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "toolbox-v*"
+    branches: [master, main]
+    paths:
+      - "packaging/pyinstaller/**"
+      - ".github/workflows/dcent-build.yml"
+      - "pyproject.toml"
+      - "src/**"
+  pull_request:
+    paths:
+      - "packaging/pyinstaller/**"
+      - ".github/workflows/dcent-build.yml"
+      # REL-22: product code + packaging metadata affect the one-file build,
+      # so a PR that breaks the binary must trigger this gate, not skip it.
+      - "src/**"
+      - "pyproject.toml"
+
+permissions:
+  contents: read
+
+# REL-25: cancel superseded in-flight runs for the same ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Fast, platform-independent gate: validate the spec is well-formed BEFORE
+  # spending matrix minutes on full PyInstaller builds.
+  # ---------------------------------------------------------------------------
+  validate-spec:
+    name: Validate one-file spec
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+      NO_COLOR: "1"
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package with test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Validate dcent.spec (entry/datas/hiddenimports well-formed)
+        run: python -m pytest tests/test_pyinstaller_spec.py -v
+
+  # ---------------------------------------------------------------------------
+  # One-file build matrix. Produces the UNSIGNED shippable binary per OS in CI
+  # (not the operator's local build). See REL-26 header note re: signing.
+  # ---------------------------------------------------------------------------
+  build:
+    name: Build one-file UNSIGNED (${{ matrix.os }})
+    needs: validate-spec
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: dcent-linux-x86_64
+            binary: dist/dcent
+          - os: macos-latest
+            artifact: dcent-macos-arm64
+            binary: dist/dcent
+          # REL-42: macos-latest is Apple Silicon (arm64). macos-13 is the
+          # Intel (x86_64) runner, so Intel-Mac users get a native binary too
+          # instead of being silently limited to arm64 or `pip install`.
+          - os: macos-13
+            artifact: dcent-macos-x86_64
+            binary: dist/dcent
+          - os: windows-latest
+            artifact: dcent-windows-x86_64
+            binary: dist/dcent.exe
+    env:
+      PYTHONUTF8: "1"
+      NO_COLOR: "1"
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dcent-toolbox[all] + PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[all]"
+          python -m pip install "pyinstaller>=6.0"
+
+      - name: Build one-file binary
+        run: python packaging/pyinstaller/build.py --clean
+
+      # REL-26: NO code-signing step. See the TODO(signing) block in the header
+      # for exactly what real macOS notarization / Windows Authenticode signing
+      # would require once certs exist. Until then these artifacts are UNSIGNED
+      # and are labelled as such — no secret-gated echo "signing" scaffold that
+      # would mislead downloaders into trusting unsigned bytes.
+
+      - name: Smoke-test produced binary
+        run: "${{ matrix.binary }} --version"
+
+      - name: Upload one-file artifact (UNSIGNED)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.binary }}
+          if-no-files-found: error

@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
+# SPDX-License-Identifier: GPL-3.0-only
+
+"""Canonical NAND / MTD flash-layout constants — the single source of truth.
+
+The partition roles, offsets, and window sizes the install / backup / recovery
+path depends on were restated as bare magic numbers across many files: the
+Amlogic rootfs window (``0x2800000``) alone appeared in six source files, its
+offset (``0x5700000``) in four, and the S9 U-Boot env size (``131072``) in four.
+A single wrong offset bricks a unit, and a value changed in one file but not
+another produces an install/backup plan that disagrees with itself. This module
+is the ONE place they live; a drift gate (``tests/test_nand_layout.py``) asserts
+every consumer agrees with it.
+
+NOTHING is imported here from the toolbox — pure constants, so even the deep
+install/backup modules can depend on it without an import cycle.
+
+⚠️ The write-path shell templates in :mod:`core.stage1_builder` restate the same
+offsets INLINE and are byte-sensitive (pinned by the ``switch_firmware``
+byte-identical tests) — do NOT rewrite those templates to interpolate these
+constants. The drift gate instead asserts the numbers stay in sync.
+"""
+
+from __future__ import annotations
+
+# ── Bitmain Amlogic (A113D) rootfs window ──────────────────────────────────
+# Live lab unit RE: stock Amlogic boots its rootfs as a uImage at /dev/mtd5 offset
+# 0x5700000 (mtd5 base 0x06100000, nandrootfs 0x0B800000); the writable window
+# is 0x2800000 (40 MiB) / 320 erase blocks.
+AMLOGIC_ROOTFS_MTD = "/dev/mtd5"
+AMLOGIC_ROOTFS_OFFSET_HEX = "0x5700000"
+AMLOGIC_ROOTFS_OFFSET = 0x5700000
+AMLOGIC_ROOTFS_WINDOW_HEX = "0x2800000"
+AMLOGIC_ROOTFS_WINDOW_BYTES = 0x2800000  # 40 MiB
+AMLOGIC_ROOTFS_ERASE_BLOCKS = 320
+
+# ── S9 / S17 / S19 Zynq U-Boot environment ─────────────────────────────────
+# The env partition (/dev/mtd4) is 512K but only 128KB is used per copy. Before
+# mtd4 exists, the BraiinsOS install writes a primary + redundant env copy
+# within mtd0 at 0x700000 / 0x720000 (see stage1_builder).
+S9_UBOOT_ENV_SIZE = 131072  # 128 KiB per environment copy
+S9_UBOOT_ENV_PRIMARY_OFFSET = 0x700000
+S9_UBOOT_ENV_REDUNDANT_OFFSET = 0x720000
+
+# ── AM2 (S19j Pro Zynq) firmware-slot / full-NAND partitions ────────────────
+# A/B firmware slots are UBI on mtd7 (firmware1) and mtd8 (firmware2); a
+# full-NAND backup must also cover the U-Boot env (mtd4). Never raw-write mtd4
+# on weak-ECC pl35x-nand — use fw_setenv (load-bearing rule).
+AM2_UBOOT_ENV_MTD = "/dev/mtd4"
+AM2_FIRMWARE1_MTD = "/dev/mtd7"
+AM2_FIRMWARE2_MTD = "/dev/mtd8"
+AM2_REQUIRED_FULL_NAND_DEVS = (AM2_UBOOT_ENV_MTD, AM2_FIRMWARE1_MTD, AM2_FIRMWARE2_MTD)
+
+# ── S9 BraiinsOS 10-partition role map (documentation-grade) ────────────────
+# The roles the install path touches (see stage1_builder.py). mtd5 (miner_cfg)
+# and mtd9 (factory) are NEVER written.
+S9_PARTITION_ROLES = {
+    "mtd0": "boot: BOOT.bin + u-boot.img@0x80000 + system.bit.gz@0x300000 + env copies",
+    "mtd2": "kernel (fit.itb)",
+    "mtd4": "uboot_env",
+    "mtd5": "miner_cfg (never write)",
+    "mtd7": "firmware1 (ubi0)",
+    "mtd8": "firmware2 (ubi1)",
+    "mtd9": "factory (never write)",
+}

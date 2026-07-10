@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "product": "DCENT_axe",
+  "family": "bitaxe",
+  "packageType": "esp32-factory-and-ota-bundle",
+  "boardTarget": "bitaxe-gamma",
+  "deviceModel": "gamma",
+  "version": "0.3.0",
+  "createdAtUtc": "2026-04-29T00:00:00Z",
+  "ota": {
+    "appPartition": "ota_0",
+    "slotSize": 3145728,
+    "updateFitsSlot": true
+  },
+  "signatureAlgorithm": null,
+  "keyId": null,
+  "signature": null,
+  "otaSignatureAlgorithm": null,
+  "otaKeyId": null,
+  "otaSignature": null,
+  "payloads": [
+    {
+      "name": "factory",
+      "path": "dcentaxe-bitaxe-gamma-0.3.0-factory.bin",
+      "size": 8,
+      "sha256": "f24e362e035d283300dae0402c8a6d48cf39e21cddd9327893e3dc0fbf3314c1"
+    },
+    {
+      "name": "update",
+      "path": "dcentaxe-bitaxe-gamma-0.3.0-update.bin",
+      "size": 7,
+      "sha256": "e718fe8d631badd39cf66ee04a7f9472c010f4530dbd649b2d64acace5083b9c"
+    },
+    {
+      "name": "manifest",
+      "path": "dcentaxe-bitaxe-gamma-0.3.0-manifest.json",
+      "size": null,
+      "sha256": null
+    }
+  ]
+}

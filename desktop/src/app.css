@@ -1,0 +1,89 @@
+/* Minimal scaffold styling. Intentionally no design system / no
+   external CSS — the scaffold is meant to compile, render, and stay
+   tiny. Polish lands post-S6. */
+
+:root {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  color: #e7e7ea;
+  background-color: #15171c;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+#app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+button {
+  font-family: inherit;
+  font-size: inherit;
+  background: #2a2f3a;
+  color: #fff;
+  border: 1px solid #3a4050;
+  border-radius: 4px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #343a47;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+input[type="text"] {
+  font-family: inherit;
+  font-size: inherit;
+  background: #1d2028;
+  color: #fff;
+  border: 1px solid #3a4050;
+  border-radius: 4px;
+  padding: 6px 10px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+table th, table td {
+  border-bottom: 1px solid #2a2f3a;
+  padding: 6px 8px;
+  text-align: left;
+}
+
+table tr:hover td {
+  background: #1d2028;
+  cursor: pointer;
+}
+
+pre {
+  background: #0e1014;
+  border: 1px solid #2a2f3a;
+  border-radius: 4px;
+  padding: 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+a {
+  color: #7eb3ff;
+  cursor: pointer;
+}

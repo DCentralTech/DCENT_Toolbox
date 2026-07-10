@@ -1,0 +1,195 @@
+# SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
+# SPDX-License-Identifier: GPL-3.0-only
+
+"""Central miner model — flows through the entire system."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Optional
+
+
+class MinerMake(str, Enum):
+    """Miner manufacturer."""
+    BITMAIN = "bitmain"
+    MICROBT = "microbt"
+    CANAAN = "canaan"
+    BITAXE = "bitaxe"
+    UNKNOWN = "unknown"
+
+
+class FirmwareType(str, Enum):
+    """Detected firmware type."""
+    STOCK_BITMAIN = "stock"
+    BRAIINSOS = "braiinsos"
+    VNISH = "vnish"
+    DCENTOS = "dcentos"
+    LUXOS = "luxos"
+    STOCK_WHATSMINER = "stock_whatsminer"
+    STOCK_CANAAN = "stock_canaan"
+    BITAXE = "bitaxe"
+    UNKNOWN = "unknown"
+
+
+def platform_family_for_firmware(firmware: FirmwareType | str) -> str:
+    """Return the canonical platform family string for a firmware label."""
+    if isinstance(firmware, FirmwareType):
+        key = firmware.value
+    else:
+        key = firmware or "unknown"
+
+    family_map = {
+        "stock": "stock-bitmain",
+        "braiinsos": "braiinsos",
+        "vnish": "vnish",
+        "dcentos": "dcent_os",
+        "luxos": "luxos",
+        "stock_whatsminer": "stock-whatsminer",
+        "stock_canaan": "stock-canaan",
+        "bitaxe": "bitaxe",
+        "unknown": "unknown",
+    }
+    return family_map.get(key, key)
+
+
+class MinerStatus:
+    """Live miner status from API/SSH."""
+
+    def __init__(
+        self,
+        hashrate_ghs: float = 0.0,
+        accepted: int = 0,
+        rejected: int = 0,
+        hw_errors: int = 0,
+        uptime: int = 0,
+        temps: list[float] | None = None,
+        fan_speeds: list[int] | None = None,
+        power_w: float = 0.0,
+    ):
+        self.hashrate_ghs = hashrate_ghs
+        self.accepted = accepted
+        self.rejected = rejected
+        self.hw_errors = hw_errors
+        self.uptime = uptime
+        self.temps = temps or []
+        self.fan_speeds = fan_speeds or []
+        self.power_w = power_w
+
+    def to_dict(self) -> dict:
+        return {
+            "hashrate_ghs": self.hashrate_ghs,
+            "accepted": self.accepted,
+            "rejected": self.rejected,
+            "hw_errors": self.hw_errors,
+            "uptime": self.uptime,
+            "temps": self.temps,
+            "fan_speeds": self.fan_speeds,
+            "power_w": self.power_w,
+        }
+
+
+@dataclass
+class PlatformProfile:
+    """Best-effort platform facts used for planning and mixed-fleet output."""
+
+    firmware_family: str = "unknown"
+    firmware_variant: str = ""
+    board_family: str = "unknown"
+    board_target: str = "unknown"
+    #: The hash ASIC (e.g. "BM1370"), when identifiable — from a device-reported
+    #: ASICModel or resolved from the board catalog for a single-chip target.
+    #: Empty when unknown or ambiguous (a multi-chip generation is NOT guessed).
+    asic: str = ""
+    transports: list[str] = field(default_factory=list)
+    capabilities: list[str] = field(default_factory=lambda: ["detect"])
+    detection_confidence: str = "low"
+    evidence: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "firmware_family": self.firmware_family,
+            "firmware_variant": self.firmware_variant,
+            "board_family": self.board_family,
+            "board_target": self.board_target,
+            "asic": self.asic,
+            "transports": list(self.transports),
+            "capabilities": list(self.capabilities),
+            "detection_confidence": self.detection_confidence,
+            "evidence": list(self.evidence),
+        }
+
+
+@dataclass
+class PoolConfig:
+    """Mining pool configuration."""
+    url: str = ""
+    worker: str = ""
+    password: str = ""
+
+    def to_dict(self) -> dict:
+        return {"url": self.url, "worker": self.worker, "password": self.password}
+
+
+@dataclass
+class Miner:
+    """Central miner model — all commands operate on this."""
+    ip: str
+    make: MinerMake = MinerMake.UNKNOWN
+    model: str = ""
+    firmware: FirmwareType = FirmwareType.UNKNOWN
+    firmware_version: str = ""
+    ports_open: list[int] = field(default_factory=list)
+    credentials: Optional[tuple[str, str]] = None
+    owner_password: str = ""
+    session_token: str = ""
+    status: Optional[MinerStatus] = None
+    pools: list[PoolConfig] = field(default_factory=list)
+    boards: list[dict] = field(default_factory=list)
+    hostname: str = ""
+    mac: str = ""
+    platform: PlatformProfile = field(default_factory=PlatformProfile)
+    # True only when a positive miner signal fired (HTTP miner signature,
+    # stock-Bitmain digest challenge, CGMiner API on 4028, or an
+    # authenticated SSH firmware probe). A bare open port is NOT a miner —
+    # routers / NAS / printers also listen on 80/22. Discovery filters on
+    # this so non-miners stop showing up as "Bitmain" rows.
+    confirmed_miner: bool = False
+
+    @property
+    def has_http(self) -> bool:
+        return 80 in self.ports_open
+
+    @property
+    def has_ssh(self) -> bool:
+        return 22 in self.ports_open
+
+    @property
+    def has_api(self) -> bool:
+        return 4028 in self.ports_open
+
+    def to_dict(self) -> dict:
+        platform = self.platform.to_dict()
+        if platform["firmware_family"] == "unknown" and self.firmware != FirmwareType.UNKNOWN:
+            platform["firmware_family"] = platform_family_for_firmware(self.firmware)
+        if not platform["firmware_variant"] and self.firmware_version:
+            platform["firmware_variant"] = self.firmware_version
+        if platform["board_family"] == "unknown" and self.firmware == FirmwareType.BITAXE:
+            platform["board_family"] = "esp32-bitaxe"
+        if platform["board_target"] == "unknown" and self.model:
+            platform["board_target"] = self.model
+
+        return {
+            "ip": self.ip,
+            "make": self.make.value,
+            "model": self.model,
+            "firmware": self.firmware.value,
+            "firmware_version": self.firmware_version,
+            "ports_open": self.ports_open,
+            "hostname": self.hostname,
+            "mac": self.mac,
+            "status": self.status.to_dict() if self.status else None,
+            "pools": [p.to_dict() for p in self.pools],
+            "boards": self.boards,
+            "platform": platform,
+        }

@@ -1,0 +1,969 @@
+/* Textual CSS for the DCENT_OS Toolbox keygen TUI.
+ *
+ * KEYGEN UX PASS (2026-05-12) · DAC TOKEN SYSTEM (2026-05-16, V1-C3)
+ * ─────────────────────────────────────────────
+ * The full-screen "doom-fire" background is GONE — invisible on most
+ * terminals and the main perf cost. The keygen vibe is now: a demoscene
+ * sine-wave text scroller (#bounce-scroller), the wave-text shimmer, the
+ * rainbow border, the chiptune, and this cracktro colour theme.
+ *
+ * PALETTE IS A REAL TOKEN SYSTEM NOW (H10 / audit-11).
+ * ─────────────────────────────────────────────
+ * The locked 16-entry DAC + 5 translucent surfaces below are GENERATED
+ * from `tui/palette.py::DAC` into the DCENT-DAC-TOKENS sentinel block.
+ * Every rule sources its colour from a `$dcent-*` token — there are no
+ * raw hex literals in this file any more, so a mistyped digit can't
+ * silently drift one panel's neon, and the four formerly-undocumented
+ * near-blacks + the sixth green are now named. Editing a colour means
+ * editing `palette.py::DAC`; `tests/test_palette.py` regression-pins
+ * the committed truecolor block == what palette.py generates, so this
+ * is a token *refactor* (same pixels) not a re-theme.
+ *
+ * NO_COLOR / colour degradation: `palette.resolve_mode()` maps
+ * `NO_COLOR` / `DCENT_TUI_PALETTE` / colour-system → truecolor /
+ * ansi16 / mono and `palette.build_tcss()` re-splices this block in
+ * the resolved mode (curated ANSI-16 / curated mono — never the
+ * down-sampler's guess). `--no-fx` parks animation; `NO_COLOR` is the
+ * orthogonal colour switch — both compose.
+ *
+ * Token roles (see palette.py::DAC for the canonical table):
+ *   $dcent-bg          near-black screen fill
+ *   $dcent-chrome      title/footer/header bg
+ *   $dcent-panel-deep  inset body bg (overview)
+ *   $dcent-select-bg   row-cursor / selected bg
+ *   $dcent-hover-bg    row-hover bg
+ *   $dcent-green       read-risk / OK / safe / logo
+ *   $dcent-green-dim   readable body text on dark
+ *   $dcent-cyan        info / selection / devices / detail
+ *   $dcent-magenta     lab-risk / accepted-share / pool accent
+ *   $dcent-amber       write-risk / warn / chrome / boot
+ *   $dcent-yellow      write-risk inline markup tags only
+ *   $dcent-red         destructive / danger / error
+ *   $dcent-white       primary body text / peak highlight
+ *   $dcent-dim         disabled / secondary / list border
+ *   $dcent-brand-orange / $dcent-bond  LOCKED — ParticlesLogo brand
+ *     mark ONLY (isolated in particles_logo.py; never used here — the
+ *     brand-vs-scene separation audit-11 praised is preserved).
+ *   $dcent-panel* / $dcent-scrim*  translucent surfaces (not DAC).
+ *
+ * Border conventions (multi-panel cracktro look):
+ *   #devices-container → heavy $dcent-cyan
+ *   #log-container     → heavy $dcent-amber
+ *   .output-panel      → heavy $dcent-amber
+ *   detail Pools tab   → heavy $dcent-magenta
+ *   detail Overview    → heavy $dcent-green
+ *   modals default     → heavy $dcent-cyan or risk colour
+ *
+ */
+
+/* >>> DCENT-DAC-TOKENS (generated from tui/palette.py) >>> */
+/* Canonical truecolor DAC - edit tui/palette.py::DAC, never raw hex. */
+$dcent-bg: #04060a;
+$dcent-chrome: #080c10;
+$dcent-panel-deep: #060a0e;
+$dcent-select-bg: #003344;
+$dcent-hover-bg: #001a22;
+$dcent-green: #39ff14;
+$dcent-green-dim: #b8e6b8;
+$dcent-cyan: #1ff0ff;
+$dcent-magenta: #ff2bd6;
+$dcent-amber: #ffb000;
+$dcent-yellow: #ffd000;
+$dcent-red: #ff4444;
+$dcent-white: #e8fffb;
+$dcent-dim: #5a6a72;
+$dcent-brand-orange: #F08020;  /* LOCKED brand */
+$dcent-bond: #0d0d0d;  /* LOCKED brand */
+/* Translucent surfaces (not DAC; mode-invariant alpha tints). */
+$dcent-panel: rgba(4, 8, 14, 0.82);
+$dcent-panel-cyan: rgba(2, 6, 10, 0.85);
+$dcent-panel-amber: rgba(10, 6, 2, 0.85);
+$dcent-scrim-72: rgba(0, 0, 0, 0.72);
+$dcent-scrim-80: rgba(0, 0, 0, 0.80);
+/* <<< DCENT-DAC-TOKENS <<< */
+
+Screen {
+    background: $dcent-bg;
+    color: $dcent-white;
+    /* Bottom-to-top: `bg` (unused now the doom-fire is gone, kept for any
+     * future cheap background), `base` holds the UI content, `fx-overlay`
+     * tops the stack for the (invisible) scanline overlay. */
+    layers: bg base fx-overlay;
+}
+
+/* ---- FX HOOKS ---- */
+.fx-scanlines {
+    layer: fx-overlay;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    display: none;
+}
+
+.fx-rainbow-border {
+    /* Animated rainbow border tick source; invisible. */
+}
+
+.fx-wave {
+    /* Per-character cyan→white shimmer ramp. */
+    height: 1;
+    width: auto;
+    content-align: center middle;
+}
+
+.fx-scroller {
+    /* Sine-wave bouncing text scroller; geometry on #bounce-scroller. */
+    width: 100%;
+}
+
+/* ---- bounce scroller — demoscene sine-wave text marquee ---- */
+#bounce-scroller {
+    /* Self-animating; height matches BounceScroller(height=3) default
+     * (3-row scroller, gentle ±1-row wave — readable). Bold cyan base —
+     * the widget cycles per-char neon colours over it. */
+    width: 100%;
+    height: 3;
+    color: $dcent-cyan;
+    text-style: bold;
+    content-align: center middle;
+}
+
+/* ---- overlay layering (explicit IDs) ---- */
+#fx-scanline-overlay {
+    layer: fx-overlay;
+    width: 100%;
+    height: 100%;
+    dock: top;
+    background: transparent;
+}
+
+/* ---- root frame ---- */
+#screen-root {
+    layer: base;
+    width: 100%;
+    height: 100%;
+    padding: 1 2;
+    layout: vertical;
+    background: transparent;
+}
+
+/* Static fallback colour before first rainbow-timer tick.
+ * Keygen style: heavy border on the outermost frame. */
+.rainbow-border {
+    border: heavy $dcent-cyan;
+}
+
+/* ---- title bar ---- */
+/* Full-width accent strip — bold amber on near-black.
+ * Text content set in screens/main.py. */
+.title-bar {
+    height: 1;
+    content-align: center middle;
+    color: $dcent-amber;
+    background: $dcent-chrome;
+    text-style: bold;
+    border-bottom: heavy $dcent-amber;
+    margin-bottom: 1;
+}
+
+/* ---- banner block (logo + wave-text + #bounce-scroller) ---- */
+.banner {
+    height: auto;
+    align: center top;
+    background: transparent;
+}
+
+#logo {
+    width: 100%;
+    height: auto;
+    color: $dcent-green;
+    text-style: bold;
+    content-align: center middle;
+}
+
+/* D-Central particles logo (supremacy/s1-01). Hidden by default; the
+ * `L` keybind on MainScreen adds the .show-particles class to #banner
+ * which swaps #logo <-> #particles-logo. The particles widget owns its
+ * own pulse timer — no CSS animation here.
+ *
+ * MUST be `display: none`, NOT `visibility: hidden`: in Textual a
+ * `visibility: hidden` widget STILL occupies its full layout footprint.
+ * The medium ParticlesLogo is ~18 rows; with the old `dock: top;
+ * visibility: hidden` it reserved an invisible 18-row block at the top
+ * of #banner in the default text-logo mode — the large black void
+ * above the DCENT_TOOLBOX logo. `display: none` removes it from layout
+ * entirely so the inactive logo costs zero rows. (No `dock` needed: the
+ * visible logo renders in normal #banner flow; `.banner` is
+ * `align: center top`.) */
+#particles-logo {
+    height: auto;
+    display: none;
+}
+
+.show-particles #particles-logo {
+    display: block;
+}
+
+.show-particles #logo {
+    display: none;
+}
+
+#wave-text {
+    width: auto;
+    height: 1;
+    /* Bold cyan — WaveText widget cycles per-char colours over this base. */
+    color: $dcent-cyan;
+    text-style: bold;
+    content-align: center middle;
+    margin-top: 1;
+}
+
+/* #bounce-scroller geometry + base colour live in the FX HOOKS section
+ * above, next to .fx-scroller. */
+
+/* ---- box defaults ---- */
+/* Named panels below override the colour; .box is the generic fallback. */
+.box {
+    border: heavy $dcent-cyan;
+    padding: 0 1;
+    background: $dcent-panel;
+}
+
+/* .box-title Statics — bold amber, centered.
+ * Text content set in screens/main.py as "░▒▓ LABEL ▓▒░". */
+.box-title {
+    color: $dcent-amber;
+    text-style: bold;
+    height: 1;
+    width: 100%;
+    content-align: center middle;
+}
+
+/* (POOL / STATS panels were removed from the main screen — they live in
+ *  the per-miner detail page now. The neon-magenta / neon-green palette
+ *  is reused for the detail page's Pools / Overview tabs.) */
+
+/* ---- devices ---- */
+/* DEVICES panel — neon cyan */
+#devices-container {
+    border: heavy $dcent-cyan;
+    height: auto;
+    margin-top: 1;
+    background: $dcent-panel-cyan;
+}
+
+#devices-table {
+    height: auto;
+    width: 100%;
+    background: transparent;
+}
+
+#devices-empty-hint {
+    height: auto;
+    width: 100%;
+    padding: 1;
+    color: $dcent-white;
+    background: $dcent-panel-deep;
+    border: heavy $dcent-dim;
+    content-align: center middle;
+    text-align: center;
+}
+
+/* DataTable component classes — keygen highlight.
+ * Cursor row: cyan on near-black (never neon-on-neon).
+ * Header: amber bold. */
+#devices-table > .datatable--header {
+    color: $dcent-amber;
+    text-style: bold;
+    background: $dcent-chrome;
+}
+
+#devices-table > .datatable--cursor {
+    background: $dcent-select-bg;
+    color: $dcent-cyan;
+    text-style: bold;
+}
+
+#devices-table > .datatable--hover {
+    background: $dcent-hover-bg;
+    color: $dcent-white;
+}
+
+/* ---- live output log ---- */
+/* LIVE OUTPUT panel — warm amber */
+#log-container {
+    border: heavy $dcent-amber;
+    height: auto;
+    margin-top: 1;
+    background: $dcent-panel-amber;
+}
+
+#log-block {
+    height: auto;
+    width: 100%;
+    color: $dcent-green-dim;
+}
+
+/* ---- f-key footer bar — retro BBS status line ---- */
+/* Bold amber-on-dark, top border for separation.
+ * Content set in screens/main.py; all required substrings preserved. */
+.fkey-bar {
+    height: 1;
+    color: $dcent-amber;
+    text-style: bold;
+    background: $dcent-chrome;
+    content-align: center middle;
+    border-top: heavy $dcent-amber;
+    margin-top: 1;
+}
+
+/* =======================================================================
+ *  COMMAND SURFACE (wave-3)
+ * ======================================================================= */
+
+.main-row {
+    height: auto;
+    layout: horizontal;
+}
+
+.left-column {
+    width: 1fr;
+    height: auto;
+}
+
+.right-column {
+    width: 1fr;
+    height: auto;
+    margin-left: 1;
+}
+
+.main-row.output-hidden #right-column {
+    display: none;
+}
+
+/* ---- output panel — amber accent to match LIVE OUTPUT ---- */
+.output-panel {
+    height: auto;
+    width: 100%;
+    border: heavy $dcent-amber;
+    padding: 0 1;
+    background: $dcent-panel-amber;
+}
+
+.output-panel-root {
+    height: auto;
+    width: 100%;
+}
+
+.output-panel-header {
+    height: 1;
+    width: 100%;
+    color: $dcent-amber;
+    text-style: bold;
+}
+
+.output-panel-body {
+    /* Wave-4 audit MED-9: height:1fr gives the panel remaining space. */
+    height: 1fr;
+    min-height: 8;
+    width: 100%;
+    background: transparent;
+    border: none;
+}
+
+.output-panel-footer {
+    height: 2;
+    width: 100%;
+    color: $dcent-green-dim;
+    margin-top: 1;
+}
+
+/* ---- selected-row marker ---- */
+.row-selected {
+    background: $dcent-select-bg;
+    color: $dcent-cyan;
+    text-style: bold;
+}
+
+/* ---- palette modal — magenta frame ---- */
+.palette {
+    align: center middle;
+    background: $dcent-scrim-72;
+}
+
+.palette-root {
+    width: 80%;
+    max-width: 100;
+    height: 70%;
+    background: $dcent-bg;
+    border: heavy $dcent-magenta;
+    padding: 1 2;
+}
+
+.palette-title {
+    height: 1;
+    color: $dcent-magenta;
+    text-style: bold;
+    content-align: left middle;
+    margin-bottom: 1;
+}
+
+.palette-input {
+    height: 3;
+    border: heavy $dcent-cyan;
+    margin-bottom: 1;
+}
+
+.palette-list {
+    height: 1fr;
+    border: heavy $dcent-dim;
+    background: transparent;
+}
+
+/* ---- device menu modal — amber frame ---- */
+.device-menu {
+    align: center middle;
+    background: $dcent-scrim-72;
+}
+
+.device-menu-root {
+    width: 70%;
+    max-width: 90;
+    height: 70%;
+    background: $dcent-bg;
+    border: heavy $dcent-amber;
+    padding: 1 2;
+}
+
+.device-menu-title {
+    height: auto;
+    color: $dcent-amber;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+.device-menu-body {
+    height: 1fr;
+    background: transparent;
+}
+
+.device-menu-list {
+    height: auto;
+    background: transparent;
+    border: none;
+}
+
+.device-menu-footer {
+    height: 1;
+    color: $dcent-amber;
+    content-align: center middle;
+    margin-top: 1;
+}
+
+/* ---- arg prompt modal — green frame ---- */
+.arg-prompt {
+    align: center middle;
+    background: $dcent-scrim-72;
+}
+
+.arg-prompt-root {
+    width: 70%;
+    max-width: 90;
+    height: 70%;
+    background: $dcent-bg;
+    border: heavy $dcent-green;
+    padding: 1 2;
+}
+
+.arg-prompt-title {
+    height: 1;
+    color: $dcent-green;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+.arg-prompt-body {
+    height: 1fr;
+    background: transparent;
+}
+
+.arg-prompt-field-label {
+    color: $dcent-green-dim;
+    margin-top: 1;
+}
+
+.arg-prompt-field {
+    margin-bottom: 1;
+}
+
+.arg-prompt-error {
+    height: 1;
+    color: $dcent-red;
+    content-align: left middle;
+}
+
+.arg-prompt-footer {
+    height: 3;
+    align: center middle;
+    margin-top: 1;
+}
+
+/* ---- DCENT_OS install wizard — magenta/cyan cracktro modal ---- */
+.install-wizard {
+    align: center middle;
+    background: $dcent-scrim-80;
+}
+
+.install-wizard-root {
+    width: 88%;
+    max-width: 128;
+    height: 84%;
+    background: $dcent-bg;
+    border: heavy $dcent-magenta;
+    padding: 1 2;
+}
+
+.install-wizard-title {
+    height: 1;
+    color: $dcent-magenta;
+    text-style: bold;
+    content-align: center middle;
+    margin-bottom: 1;
+}
+
+.install-wizard-stepper {
+    height: auto;
+    color: $dcent-cyan;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+.install-wizard-body-wrap {
+    height: 1fr;
+    background: $dcent-panel-cyan;
+    border: heavy $dcent-cyan;
+    padding: 1;
+}
+
+.install-wizard-body {
+    height: auto;
+    color: $dcent-white;
+}
+
+.install-wizard-hint {
+    height: auto;
+    color: $dcent-amber;
+    text-style: bold;
+    content-align: center middle;
+    margin-top: 1;
+}
+
+/* ---- proof-ladder confirm modal — risk-coloured frames ---- */
+.confirm {
+    align: center middle;
+    background: $dcent-scrim-80;
+}
+
+.confirm-root {
+    width: 80%;
+    max-width: 110;
+    height: 80%;
+    background: $dcent-bg;
+    padding: 1 2;
+}
+
+.confirm.confirm-read .confirm-root {
+    border: heavy $dcent-green;
+}
+
+.confirm.confirm-write .confirm-root {
+    border: heavy $dcent-amber;
+}
+
+.confirm.confirm-destructive .confirm-root {
+    border: heavy $dcent-red;
+}
+
+.confirm.confirm-lab .confirm-root {
+    border: heavy $dcent-magenta;
+}
+
+.confirm-title {
+    height: 1;
+    margin-bottom: 1;
+}
+
+.confirm-targets {
+    height: auto;
+    color: $dcent-green-dim;
+    margin-bottom: 1;
+}
+
+.confirm-warning {
+    height: auto;
+    color: $dcent-red;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+.confirm-state {
+    height: auto;
+    margin-bottom: 1;
+}
+
+.confirm-body {
+    height: 1fr;
+    background: transparent;
+    border: heavy $dcent-dim;
+}
+
+.confirm-output {
+    height: 100%;
+    background: transparent;
+    border: none;
+}
+
+.confirm-prompt {
+    height: 1;
+    color: $dcent-amber;
+    text-style: bold;
+    content-align: center middle;
+    margin-top: 1;
+}
+
+/* ---- help modal — amber frame ---- */
+.help-modal {
+    align: center middle;
+    background: $dcent-scrim-80;
+}
+
+.help-modal-root {
+    width: 80%;
+    max-width: 110;
+    height: 80%;
+    background: $dcent-bg;
+    border: heavy $dcent-amber;
+    padding: 1 2;
+}
+
+.help-modal-title {
+    height: 1;
+    color: $dcent-amber;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+.help-modal-body {
+    height: 1fr;
+    background: transparent;
+}
+
+.help-modal-footer {
+    height: 1;
+    color: $dcent-cyan;
+    content-align: center middle;
+    margin-top: 1;
+}
+
+/* ---- local reading modal — bundled manifesto/whitepaper viewer ---- */
+.reading-modal {
+    align: center middle;
+    background: $dcent-scrim-80;
+}
+
+.reading-modal-root {
+    width: 84%;
+    max-width: 118;
+    height: 86%;
+    background: $dcent-bg;
+    border: heavy $dcent-magenta;
+    padding: 1 2;
+}
+
+.reading-modal-title {
+    height: auto;
+    color: $dcent-magenta;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+.reading-modal-meta {
+    height: auto;
+    color: $dcent-cyan;
+    margin-bottom: 1;
+}
+
+.reading-modal-body {
+    height: 1fr;
+    background: $dcent-panel-deep;
+    border: heavy $dcent-cyan;
+    padding: 1;
+}
+
+.reading-modal-text {
+    height: auto;
+    color: $dcent-white;
+}
+
+.reading-modal-footer {
+    height: auto;
+    color: $dcent-dim;
+    content-align: center middle;
+    margin-top: 1;
+}
+
+/* ---- risk badges ---- */
+.risk-badge-read        { color: $dcent-green; text-style: bold; }
+.risk-badge-write       { color: $dcent-amber; text-style: bold; }
+.risk-badge-destructive { color: $dcent-red; text-style: bold; }
+.risk-badge-lab         { color: $dcent-magenta; text-style: bold; }
+
+/* =================================================================== */
+/* MinerDetailScreen — wave 4                                          */
+/* =================================================================== */
+
+.detail-root {
+    background: $dcent-bg;
+    height: 100%;
+    padding: 1 2;
+}
+
+.detail-header {
+    height: 2;
+    background: $dcent-chrome;
+    color: $dcent-white;
+    text-style: bold;
+    padding: 0 1;
+    border: heavy $dcent-cyan;
+    margin-bottom: 1;
+}
+
+.detail-tabs {
+    height: 1fr;
+    background: $dcent-bg;
+}
+
+.detail-footer {
+    height: 1;
+    background: $dcent-chrome;
+    color: $dcent-amber;
+    text-style: bold;
+    content-align: center middle;
+    border-top: heavy $dcent-cyan;
+    margin-top: 1;
+}
+
+.detail-tab-status {
+    height: 1;
+    color: $dcent-cyan;
+    padding: 0 1;
+}
+
+.detail-tab-summary {
+    height: auto;
+    color: $dcent-white;
+    padding: 0 1;
+    margin-bottom: 1;
+}
+
+.detail-tab-body {
+    height: 1fr;
+    background: $dcent-bg;
+}
+
+.detail-tab-footer {
+    height: auto;
+    color: $dcent-dim;
+    padding: 0 1;
+    margin-top: 1;
+}
+
+.detail-tab-search-row {
+    height: 3;
+    margin-bottom: 1;
+}
+
+.detail-tab-search {
+    width: 1fr;
+}
+
+.overview-body {
+    height: 1fr;
+    background: $dcent-panel-deep;
+    color: $dcent-white;
+    padding: 1;
+    border: heavy $dcent-cyan;
+}
+
+.logs-body {
+    background: $dcent-bg;
+    color: $dcent-green-dim;
+    border: heavy $dcent-green;
+}
+
+/* ---- fleet ops menu (F2) — cyan frame ---- */
+.fleet-ops {
+    align: center middle;
+    background: $dcent-scrim-72;
+}
+
+.fleet-ops-root {
+    width: 80%;
+    max-width: 110;
+    height: 80%;
+    background: $dcent-bg;
+    border: heavy $dcent-cyan;
+    padding: 1 2;
+}
+
+.fleet-ops-title {
+    height: 1;
+    color: $dcent-cyan;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+.fleet-ops-scope {
+    height: auto;
+    color: $dcent-green-dim;
+    margin-bottom: 1;
+}
+
+.fleet-ops-body {
+    height: 1fr;
+    background: transparent;
+}
+
+.fleet-ops-list {
+    height: auto;
+    background: transparent;
+    border: none;
+}
+
+.fleet-ops-footer {
+    height: 1;
+    color: $dcent-cyan;
+    content-align: center middle;
+    margin-top: 1;
+}
+
+/* ---- fleet plan table (per-target plan view) ---- */
+.fleet-plan {
+    align: center middle;
+    background: $dcent-scrim-80;
+}
+
+.fleet-plan-root {
+    width: 90%;
+    max-width: 130;
+    height: 80%;
+    background: $dcent-bg;
+    padding: 1 2;
+}
+
+.fleet-plan.fleet-plan-write .fleet-plan-root {
+    border: heavy $dcent-amber;
+}
+
+.fleet-plan.fleet-plan-destructive .fleet-plan-root {
+    border: heavy $dcent-red;
+}
+
+.fleet-plan.fleet-plan-lab .fleet-plan-root {
+    border: heavy $dcent-magenta;
+}
+
+.fleet-plan-title {
+    height: 1;
+    margin-bottom: 1;
+}
+
+.fleet-plan-summary {
+    height: auto;
+    color: $dcent-green-dim;
+    margin-bottom: 1;
+}
+
+.fleet-plan-body {
+    height: 1fr;
+    background: transparent;
+}
+
+.fleet-plan-prompt {
+    height: auto;
+    color: $dcent-amber;
+    text-style: bold;
+    content-align: center middle;
+    margin-top: 1;
+}
+
+/* ── TUI usability pass (2026-06-02) ──────────────────────────────── */
+/* Pick-a-target picker (TUI-1) — shown when an action has no target. */
+.target-picker-root {
+    width: 70%;
+    max-width: 80;
+    height: auto;
+    max-height: 80%;
+    background: $dcent-bg;
+    border: heavy $dcent-cyan;
+    padding: 1 2;
+}
+
+.target-picker-title {
+    height: 1;
+    color: $dcent-cyan;
+    text-style: bold;
+}
+
+.target-picker-why {
+    height: auto;
+    color: $dcent-white;
+    margin: 1 0;
+}
+
+.target-picker-body {
+    height: auto;
+    max-height: 12;
+    background: transparent;
+}
+
+.target-picker-footer {
+    height: 1;
+    color: $dcent-dim;
+    margin-top: 1;
+}
+
+/* Task launcher (TUI-5) — "What do you want to do?" landing menu. */
+.launcher-root {
+    width: 75%;
+    max-width: 90;
+    height: auto;
+    max-height: 85%;
+    background: $dcent-bg;
+    border: heavy $dcent-magenta;
+    padding: 1 2;
+}
+
+.launcher-title {
+    height: 1;
+    color: $dcent-magenta;
+    text-style: bold;
+}
+
+.launcher-hint {
+    height: auto;
+    color: $dcent-dim;
+    margin: 1 0;
+}
+
+.launcher-body {
+    height: auto;
+    max-height: 16;
+    background: transparent;
+}
+
+.launcher-footer {
+    height: 1;
+    color: $dcent-dim;
+    margin-top: 1;
+}

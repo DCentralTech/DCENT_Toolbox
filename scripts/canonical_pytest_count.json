@@ -1,0 +1,14 @@
+{
+  "recorded_date": "2026-07-05",
+  "command": ["py", "-3", "-m", "pytest"],
+  "cwd": "projects/dcent-toolbox",
+  "expected": {
+    "passed": 5638,
+    "skipped": 77,
+    "failed": 0,
+    "errors": 0,
+    "xfailed": 0,
+    "xpassed": 0
+  },
+  "notes": "Canonical Windows full-suite count for the backend production-readiness Wave 0 gate. Recorded with Python 3.12.10 / pytest 9.0.3. Update only after running the exact command from the recorded cwd."
+}

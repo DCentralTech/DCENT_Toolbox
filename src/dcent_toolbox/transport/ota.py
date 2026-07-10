@@ -1,0 +1,540 @@
+# SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
+# SPDX-License-Identifier: GPL-3.0-only
+
+"""OTA (Over-The-Air) firmware update transport for ESP32 devices."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+
+from dcent_toolbox.core.firmware_validator import (
+    discover_dcentaxe_manifest_for_image,
+    validate_dcentaxe_esp_flash,
+    validate_dcentaxe_package_proof,
+    validate_esp32_binary,
+)
+from dcent_toolbox.transport.http import (
+    auth_status_password_set,
+    http_get_json,
+    issue_bearer_session,
+)
+
+
+OTA_UPLOAD_ACCEPTED = "accepted"
+OTA_UPLOAD_REJECTED = "rejected"
+OTA_UPLOAD_FAILED_BEFORE_UPLOAD = "failed_before_upload"
+OTA_UPLOAD_UNKNOWN_AFTER_UPLOAD = "unknown_after_upload"
+
+REBOOT_WAIT_DEVICE_ONLINE_AFTER_UPLOAD = "device_online_after_upload"
+REBOOT_WAIT_TIMEOUT = "timeout"
+
+
+@dataclass(frozen=True)
+class OtaUploadResult:
+    """Structured OTA upload evidence."""
+
+    state: str
+    message: str
+    http_status: int | None = None
+
+    @property
+    def accepted(self) -> bool:
+        return self.state == OTA_UPLOAD_ACCEPTED
+
+    @property
+    def unknown_after_upload(self) -> bool:
+        return self.state == OTA_UPLOAD_UNKNOWN_AFTER_UPLOAD
+
+
+@dataclass(frozen=True)
+class RebootWaitResult:
+    """Structured post-upload reachability evidence."""
+
+    state: str
+    message: str
+    version: str | None = None
+    model: str | None = None
+    board_target: str | None = None
+    device_model: str | None = None
+
+    @property
+    def online(self) -> bool:
+        return self.state == REBOOT_WAIT_DEVICE_ONLINE_AFTER_UPLOAD
+
+
+def _candidate_manifest_path(firmware_path: Path) -> Path | None:
+    # Content-triggered discovery (suffix candidate OR a manifest that
+    # references this image by payload basename) so signed headers are still
+    # loaded for a co-located, renamed-but-referenced bundle.
+    return discover_dcentaxe_manifest_for_image(firmware_path)
+
+
+def _string_value(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _dict_value(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _load_signed_manifest_headers(
+    firmware_path: Path,
+    *,
+    expected_board_target: str | None = None,
+    expected_device_model: str | None = None,
+) -> dict[str, str]:
+    manifest_path = _candidate_manifest_path(firmware_path)
+    if not manifest_path or not manifest_path.exists():
+        return {}
+
+    valid, msg, proof = validate_dcentaxe_package_proof(
+        manifest_path,
+        selected_payload_path=firmware_path,
+        required_payload_name="update",
+        expected_board_target=expected_board_target,
+        expected_device_model=expected_device_model,
+        require_payload_files=True,
+        require_factory_flash_map=True,
+        require_signatures=True,
+    )
+    if not valid or proof is None:
+        raise ValueError(msg)
+
+    manifest = proof.manifest
+    update_payload = manifest.update_payload
+    sha256 = update_payload.get("sha256")
+    size = update_payload.get("size")
+    version = manifest.version
+    key_id = manifest.data.get("otaKeyId") or manifest.data.get("keyId")
+    signature = manifest.data.get("otaSignature") or manifest.data.get("signature")
+    if not all([sha256, size, version]):
+        raise ValueError("Manifest update payload is missing required size, sha256, or version")
+    if bool(key_id) != bool(signature):
+        raise ValueError("Manifest OTA signature metadata is missing key/signature pairing")
+    if not key_id and not signature:
+        return {}
+
+    return {
+        "X-DCENT-Payload-SHA256": str(sha256),
+        "X-DCENT-Payload-Size": str(size),
+        "X-DCENT-Version": str(version),
+        "X-DCENT-Key-Id": str(key_id),
+        "X-DCENT-Signature": str(signature),
+    }
+
+
+async def ota_update(
+    ip: str,
+    firmware_path: str | Path,
+    password: str | None = None,
+    timeout: int = 120,
+    on_progress: Callable[[int, str], None] | None = None,
+    expected_board_target: str | None = None,
+    expected_device_model: str | None = None,
+    accept_unsigned_esp_lab_only: bool = False,
+) -> tuple[bool, str]:
+    """Upload firmware to an ESP32 device via WiFi OTA.
+
+    Returns ``(accepted, message)``. Ambiguous outcomes such as timeouts and
+    connection loss are not accepted, because they do not prove that the device
+    accepted, booted, or selected the new firmware.
+    """
+    result = await ota_update_detailed(
+        ip,
+        firmware_path,
+        password=password,
+        timeout=timeout,
+        on_progress=on_progress,
+        expected_board_target=expected_board_target,
+        expected_device_model=expected_device_model,
+        accept_unsigned_esp_lab_only=accept_unsigned_esp_lab_only,
+    )
+    return result.accepted, result.message
+
+
+async def ota_update_detailed(
+    ip: str,
+    firmware_path: str | Path,
+    password: str | None = None,
+    timeout: int = 120,
+    on_progress: Callable[[int, str], None] | None = None,
+    expected_board_target: str | None = None,
+    expected_device_model: str | None = None,
+    accept_unsigned_esp_lab_only: bool = False,
+) -> OtaUploadResult:
+    """Upload firmware to an ESP32 device and return upload evidence.
+
+    This function proves only local validation and upload response facts. It
+    does not prove boot, expected version, rollback acceptance, miner health,
+    or mining/share flow.
+
+    This is the LAST line of defense before any device contact: it routes
+    through the SHARED fail-closed ESP gate
+    (:func:`firmware_validator.validate_dcentaxe_esp_flash`). The gate is
+    content-triggered, so a renamed official image cannot bypass the
+    signed-manifest requirement. ``accept_unsigned_esp_lab_only`` is fail-closed
+    by default and is threaded from the CLI/TUI operator override.
+    """
+    firmware_path = Path(firmware_path)
+
+    valid, msg = validate_esp32_binary(firmware_path)
+    if not valid:
+        return OtaUploadResult(
+            OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
+            f"Validation failed: {msg}",
+        )
+
+    gate = validate_dcentaxe_esp_flash(
+        firmware_path,
+        required_payload_name="update",
+        accept_unsigned_esp_lab_only=accept_unsigned_esp_lab_only,
+        expected_board_target=expected_board_target,
+        expected_device_model=expected_device_model,
+    )
+    if not gate.ok:
+        return OtaUploadResult(
+            OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
+            f"Manifest validation failed: {gate.detail}",
+        )
+    if gate.manifest_verified:
+        msg = f"{msg}; {gate.detail}"
+
+    if on_progress:
+        on_progress(5, f"Validated: {msg}")
+
+    try:
+        firmware_data = firmware_path.read_bytes()
+    except OSError as e:
+        return OtaUploadResult(
+            OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
+            f"Cannot read firmware: {e}",
+        )
+
+    if on_progress:
+        on_progress(10, f"Uploading {len(firmware_data)} bytes...")
+
+    metadata = await http_get_json(
+        f"http://{ip}/api/system/update/metadata",
+        timeout=5.0,
+        headers={"X-Requested-With": "XMLHttpRequest"},
+    )
+    info = await http_get_json(
+        f"http://{ip}/api/system/info",
+        timeout=5.0,
+        headers={"X-Requested-With": "XMLHttpRequest"},
+    )
+    upload_endpoint = "/api/system/OTA"
+    headers = {
+        "Content-Type": "application/octet-stream",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+
+    if metadata:
+        upload_endpoint = metadata.get("uploadEndpoint") or upload_endpoint
+        board_target_header = metadata.get("boardTargetHeader")
+        board_target = metadata.get("boardTarget")
+        device_model_header = metadata.get("deviceModelHeader")
+        device_model = metadata.get("deviceModel")
+        if board_target_header and board_target:
+            headers[str(board_target_header)] = str(board_target)
+        if device_model_header and device_model:
+            headers[str(device_model_header)] = str(device_model).lower()
+    elif info and info.get("boardTarget"):
+        headers["X-DCENT-Board-Target"] = str(info["boardTarget"])
+        runtime = info.get("dcentaxe") or {}
+        runtime_model = runtime.get("runtimeDeviceModel")
+        if runtime_model:
+            headers["X-DCENT-Device-Model"] = str(runtime_model).lower()
+
+    board_target = headers.get("X-DCENT-Board-Target")
+    device_model = headers.get("X-DCENT-Device-Model")
+    try:
+        headers.update(
+            _load_signed_manifest_headers(
+                firmware_path,
+                expected_board_target=board_target or expected_board_target,
+                expected_device_model=device_model or expected_device_model,
+            )
+        )
+    except ValueError as exc:
+        return OtaUploadResult(OTA_UPLOAD_FAILED_BEFORE_UPLOAD, str(exc))
+
+    auth_status = await http_get_json(
+        f"http://{ip}/api/auth/status",
+        timeout=5.0,
+        headers={"X-Requested-With": "XMLHttpRequest"},
+    )
+    if auth_status_password_set(auth_status):
+        if not password:
+            return OtaUploadResult(
+                OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
+                "Owner password required for OTA. Pass --password.",
+            )
+        token = await issue_bearer_session(ip, password, label="toolbox-ota")
+        if not token:
+            return OtaUploadResult(
+                OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
+                "Failed to create bearer session for OTA",
+            )
+        headers["Authorization"] = f"Bearer {token}"
+
+    url = f"http://{ip}{upload_endpoint}"
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
+            resp = await client.post(
+                url,
+                content=firmware_data,
+                headers=headers,
+            )
+
+        if resp.status_code == 200:
+            if on_progress:
+                on_progress(90, "Upload accepted; verification pending...")
+            return OtaUploadResult(
+                OTA_UPLOAD_ACCEPTED,
+                "OTA upload accepted - reboot/update not yet verified",
+                resp.status_code,
+            )
+        return OtaUploadResult(
+            OTA_UPLOAD_REJECTED,
+            f"OTA upload failed: HTTP {resp.status_code} - {resp.text[:200]}",
+            resp.status_code,
+        )
+
+    except httpx.ReadError:
+        if on_progress:
+            on_progress(90, "Connection lost after upload attempt; state unknown")
+        return OtaUploadResult(
+            OTA_UPLOAD_UNKNOWN_AFTER_UPLOAD,
+            "OTA upload state unknown after connection loss; reboot/update not verified",
+        )
+
+    except httpx.ReadTimeout:
+        if on_progress:
+            on_progress(90, "Timeout after upload attempt; state unknown")
+        return OtaUploadResult(
+            OTA_UPLOAD_UNKNOWN_AFTER_UPLOAD,
+            "OTA upload state unknown after timeout; reboot/update not verified",
+        )
+
+    except (httpx.WriteError, httpx.WriteTimeout, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as e:
+        return OtaUploadResult(
+            OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
+            f"OTA upload failed before accepted response: {e}",
+        )
+
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return OtaUploadResult(OTA_UPLOAD_FAILED_BEFORE_UPLOAD, f"OTA upload failed: {e}")
+
+
+async def otawww_update_detailed(
+    ip: str,
+    www_path: str | Path,
+    password: str | None = None,
+    timeout: int = 120,
+    on_progress: Callable[[int, str], None] | None = None,
+) -> OtaUploadResult:
+    """Upload an AxeOS web UI bundle (``www.bin``) via the OTAWWW endpoint.
+
+    AxeOS serves its web UI from a separate ``www`` partition; ``www.bin`` is
+    pushed to ``/api/system/OTAWWW`` (distinct from firmware ``/api/system/OTA``).
+    Like :func:`ota_update_detailed`, this proves ONLY upload-response facts —
+    it does not prove the web UI booted, rendered, or matches a version.
+    Ambiguous outcomes (timeout / connection loss) are ``unknown_after_upload``,
+    never accepted.
+    """
+    www_path = Path(www_path)
+    try:
+        www_data = www_path.read_bytes()
+    except OSError as e:
+        return OtaUploadResult(
+            OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
+            f"Cannot read www bundle: {e}",
+        )
+    if not www_data:
+        return OtaUploadResult(
+            OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
+            "www bundle is empty",
+        )
+
+    if on_progress:
+        on_progress(10, f"Uploading {len(www_data)} bytes to OTAWWW...")
+
+    headers = {
+        "Content-Type": "application/octet-stream",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+
+    auth_status = await http_get_json(
+        f"http://{ip}/api/auth/status",
+        timeout=5.0,
+        headers={"X-Requested-With": "XMLHttpRequest"},
+    )
+    if auth_status_password_set(auth_status):
+        if not password:
+            return OtaUploadResult(
+                OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
+                "Owner password required for OTAWWW. Pass --password.",
+            )
+        token = await issue_bearer_session(ip, password, label="toolbox-otawww")
+        if not token:
+            return OtaUploadResult(
+                OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
+                "Failed to create bearer session for OTAWWW",
+            )
+        headers["Authorization"] = f"Bearer {token}"
+
+    url = f"http://{ip}/api/system/OTAWWW"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
+            resp = await client.post(url, content=www_data, headers=headers)
+        if resp.status_code == 200:
+            if on_progress:
+                on_progress(90, "OTAWWW upload accepted; verification pending...")
+            return OtaUploadResult(
+                OTA_UPLOAD_ACCEPTED,
+                "OTAWWW upload accepted - web UI swap not yet verified",
+                resp.status_code,
+            )
+        return OtaUploadResult(
+            OTA_UPLOAD_REJECTED,
+            f"OTAWWW upload failed: HTTP {resp.status_code} - {resp.text[:200]}",
+            resp.status_code,
+        )
+    except (httpx.ReadError, httpx.ReadTimeout):
+        return OtaUploadResult(
+            OTA_UPLOAD_UNKNOWN_AFTER_UPLOAD,
+            "OTAWWW upload state unknown after connection loss/timeout; not verified",
+        )
+    except (httpx.WriteError, httpx.WriteTimeout, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as e:
+        return OtaUploadResult(
+            OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
+            f"OTAWWW upload failed before accepted response: {e}",
+        )
+    except (httpx.HTTPError, OSError, ValueError) as e:
+        return OtaUploadResult(OTA_UPLOAD_FAILED_BEFORE_UPLOAD, f"OTAWWW upload failed: {e}")
+
+
+async def wait_for_reboot(
+    ip: str,
+    timeout: int = 60,
+    on_progress: Callable[[int, str], None] | None = None,
+) -> tuple[bool, str]:
+    """Wait for a device to come back online after OTA update.
+
+    Returns ``(online, message)``. Online reachability is not expected-version,
+    rollback, miner-health, or mining proof.
+    """
+    result = await wait_for_reboot_detailed(ip, timeout=timeout, on_progress=on_progress)
+    return result.online, result.message
+
+
+async def wait_for_reboot_detailed(
+    ip: str,
+    timeout: int = 60,
+    on_progress: Callable[[int, str], None] | None = None,
+) -> RebootWaitResult:
+    """Wait for /api/system/info and return post-upload reachability evidence."""
+    url = f"http://{ip}/api/system/info"
+    # Wave-9 perf: get_event_loop() is deprecated in 3.12+. This is an
+    # async function so a running loop is guaranteed.
+    start = asyncio.get_running_loop().time()
+
+    if on_progress:
+        on_progress(0, f"Waiting for {ip} to reboot...")
+
+    await asyncio.sleep(5)
+
+    while (asyncio.get_running_loop().time() - start) < timeout:
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(5.0)) as client:
+                resp = await client.get(url)
+                if resp.status_code == 200:
+                    try:
+                        data = resp.json()
+                    except ValueError:
+                        if on_progress:
+                            on_progress(100, "Online, but status JSON could not be parsed")
+                        return RebootWaitResult(
+                            REBOOT_WAIT_DEVICE_ONLINE_AFTER_UPLOAD,
+                            (
+                                "Device online after upload, but status JSON could not be parsed; "
+                                "expected version not observed"
+                            ),
+                        )
+
+                    metadata: dict[str, Any] = {}
+                    try:
+                        metadata_resp = await client.get(
+                            f"http://{ip}/api/system/update/metadata",
+                            headers={"X-Requested-With": "XMLHttpRequest"},
+                        )
+                        if metadata_resp.status_code == 200:
+                            metadata_json = metadata_resp.json()
+                            metadata = _dict_value(metadata_json)
+                    except (httpx.HTTPError, ValueError, OSError):
+                        metadata = {}
+
+                    runtime = _dict_value(data.get("dcentaxe"))
+                    version = (
+                        _string_value(metadata.get("currentVersion"))
+                        or _string_value(data.get("version"))
+                        or "unknown"
+                    )
+                    model = (
+                        _string_value(data.get("ASICModel"))
+                        or _string_value(metadata.get("deviceModel"))
+                        or "unknown"
+                    )
+                    board_target = (
+                        _string_value(metadata.get("boardTarget"))
+                        or _string_value(data.get("boardTarget"))
+                        or _string_value(data.get("board_target"))
+                    )
+                    device_model = (
+                        _string_value(metadata.get("deviceModel"))
+                        or _string_value(runtime.get("runtimeDeviceModel"))
+                        or _string_value(data.get("deviceModel"))
+                        or _string_value(data.get("device_model"))
+                    )
+                    observed_parts = [f"version: {version}", f"model: {model}"]
+                    if board_target:
+                        observed_parts.append(f"board: {board_target}")
+                    if device_model:
+                        observed_parts.append(f"device_model: {device_model}")
+                    if on_progress:
+                        on_progress(100, f"Online. Version: {version}, Model: {model}")
+                    return RebootWaitResult(
+                        REBOOT_WAIT_DEVICE_ONLINE_AFTER_UPLOAD,
+                        (
+                            f"Device online after upload - {', '.join(observed_parts)}; "
+                            "expected version not observed"
+                        ),
+                        version=version,
+                        model=model,
+                        board_target=board_target,
+                        device_model=device_model,
+                    )
+        except (httpx.ConnectError, httpx.ReadError, httpx.TimeoutException, OSError):
+            pass
+
+        elapsed = asyncio.get_running_loop().time() - start
+        pct = min(95, int(elapsed / timeout * 100))
+        if on_progress:
+            on_progress(pct, f"Waiting... ({int(elapsed)}s/{timeout}s)")
+
+        await asyncio.sleep(3)
+
+    return RebootWaitResult(
+        REBOOT_WAIT_TIMEOUT,
+        f"Device did not come back online within {timeout}s",
+    )

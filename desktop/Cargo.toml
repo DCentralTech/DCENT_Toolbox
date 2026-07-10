@@ -1,0 +1,24 @@
+# Workspace root for the DCENT_Toolbox desktop wrapper.
+#
+# The real Tauri crate lives at `src-tauri/`. This top-level workspace
+# manifest exists so `cargo check` / `cargo build` can be run from the
+# desktop root for smoke checks and editor tooling.
+
+[workspace]
+members = ["src-tauri"]
+resolver = "2"
+
+[workspace.package]
+version     = "0.1.0"
+edition     = "2021"
+license     = "GPL-3.0-or-later"
+repository  = "https://github.com/D-Central-Tech/dcent-toolbox"
+authors     = ["D-Central Technologies <hello@d-central.tech>"]
+
+[workspace.dependencies]
+tauri        = { version = "2", features = [] }
+tauri-build  = { version = "2", features = [] }
+serde        = { version = "1",  features = ["derive"] }
+serde_json   = "1"
+tokio        = { version = "1",  features = ["process", "rt-multi-thread", "macros", "io-util"] }
+thiserror    = "1"

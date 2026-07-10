@@ -1,0 +1,16 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 🔒 Security vulnerability
+    url: https://github.com/DCentralTech/DCENT_Toolbox/blob/main/SECURITY.md
+    about: Do NOT open a public issue. Email security@d-central.tech — see our security & responsible-use policy.
+  # REL-27: blank issues are disabled, so give Q&A a home instead of forcing
+  # every how-to question into a bug/feature issue template.
+  - name: 💬 Questions & ideas
+    url: https://github.com/DCentralTech/DCENT_Toolbox/discussions
+    about: Ask how-to questions and share setups.
+  - name: 💬 D-Central Technologies
+    url: https://d-central.tech/
+    about: Repairs, hardware, and the blog.
+  - name: 📖 Documentation
+    url: https://github.com/DCentralTech/DCENT_Toolbox/tree/main/docs
+    about: Getting started, supported platforms, configuration, and FAQ.

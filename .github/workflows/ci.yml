@@ -1,0 +1,119 @@
+name: CI
+
+# Self-rooted PR/push test gate for the PUBLIC dcent-toolbox repo.
+#
+# This is the mirror of the monorepo-root `.github/workflows/dcent-toolbox-ci.yml`
+# but rewritten to run when THIS subtree is the repository root: working-
+# directory is `.` and the `**` path filters are
+# removed. The monorepo-root CI does NOT travel with the exported subtree,
+# so without this workflow the public repo would have NO PR/test CI at all
+# and a broken release could only be caught by `twine check` in
+# publish-pypi.yml. (In the monorepo this file lives under
+# `.github/workflows/` and is inert — GitHub only
+# runs workflows from the repository-root `.github/workflows/`.)
+
+on:
+  workflow_dispatch:
+  push:
+    # `master` is the canonical branch (project branching policy: no
+    # remote, no `main`). Keeping `main` too so the gate still fires if
+    # the repo is published with a `main` default.
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# REL-25: cancel superseded in-flight runs for the same ref so a rapid
+# push/PR series doesn't pile up redundant matrix runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline-tests:
+    name: Offline tests (${{ matrix.os }} · Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # REL-08: the package is advertised OS-Independent + py3.9+, so the
+        # gate must actually exercise that grid (Linux/Windows/macOS × 3.9-3.13).
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        exclude:
+          # macos-latest runners are arm64; actions/setup-python has no arm64
+          # Python 3.9 build, so that cell can't provision. 3.10+ arm64 is fine.
+          - os: macos-latest
+            python-version: "3.9"
+    defaults:
+      run:
+        shell: bash
+        working-directory: .
+    env:
+      PYTHONUTF8: "1"
+      NO_COLOR: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package with test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Compile Python sources
+        run: python -m compileall -q src tests
+
+      - name: Lint (ruff bug-class gate)
+        run: python -m ruff check src tests
+
+      - name: Run offline pytest suite
+        run: python -m pytest
+
+      - name: CLI smoke checks
+        run: |
+          python -m dcent_toolbox --help
+          python -m dcent_toolbox install --help
+          python -m dcent_toolbox unlock --help
+          python -m dcent_toolbox support --json
+          python -m dcent_toolbox changelog --brief
+          python -m dcent_toolbox sdcard guide --model S9
+
+      - name: Non-destructive unlock safety smokes
+        run: |
+          python -m dcent_toolbox unlock 192.0.2.10
+          python -m dcent_toolbox unlock --method ping 192.0.2.10
+
+      # Permanent guard against the pip-install-dead regression class
+      # (commit 58680e06): the editable install + pytest pythonpath
+      # mask import-time failures that only bite a real pruned wheel.
+      # This builds the wheel and smokes it in a venv with NO source on
+      # path (no tools/ dir reachable) — the real distribution shape.
+      # REL-08: this step must be cross-platform now that the matrix includes
+      # Windows. A venv puts entry points in `bin/` on POSIX but `Scripts/` on
+      # Windows, and `/tmp` isn't the right scratch dir off-Linux — use
+      # $RUNNER_TEMP and detect the venv bin dir. (Runs under `shell: bash`, so
+      # Git Bash resolves the `.exe` suffix on Windows automatically.)
+      - name: Clean-wheel install smoke (no source on path)
+        run: |
+          python -m pip install --upgrade build
+          python -m build --wheel
+          VENV="${RUNNER_TEMP}/wheelsmoke"
+          python -m venv "$VENV"
+          if [ -d "$VENV/Scripts" ]; then VBIN="$VENV/Scripts"; else VBIN="$VENV/bin"; fi
+          "$VBIN/python" -m pip install -q dist/*.whl
+          cd "$RUNNER_TEMP"  # ensure the package source tree is NOT importable
+          "$VBIN/dcent" --version
+          "$VBIN/dcent" --help
+          "$VBIN/dcent" support --json
+          "$VBIN/dcent" stratum --help
+          "$VBIN/dcent" asic init-gen --help
+          "$VBIN/dcent" doctor --help

@@ -1,0 +1,233 @@
+[build-system]
+# setuptools>=77 for the PEP 639 SPDX `license = "GPL-3.0-only"` string.
+# setuptools-scm is intentionally NOT a build requirement: the version is
+# static (`version = "2.5.0"` below) with no `[tool.setuptools_scm]` table,
+# so it contributes nothing to versioning — its only effect would be to
+# register a `git ls-files` file-finder that packs EVERY SCM-tracked file
+# (the project docs, internal development notes the 34 MB BraiinsOS blob) into the published
+# sdist, bypassing the curated package allowlist. sdist contents are
+# described explicitly in MANIFEST.in instead.
+requires = ["setuptools>=77.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dcent-toolbox"
+version = "2.5.0"
+description = "Open-source Bitcoin miner management CLI — scan, unlock, flash, diagnose"
+readme = "README.md"
+license = "GPL-3.0-only"
+requires-python = ">=3.9"
+authors = [
+    {name = "D-Central Technologies", email = "dev@d-central.tech"},
+]
+keywords = ["bitcoin", "mining", "asic", "antminer", "whatsminer", "firmware"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: System Administrators",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Hardware",
+    "Topic :: System :: Networking",
+    "Topic :: Utilities",
+]
+# Core dependencies. The TUI stack (textual, numpy) is intentionally
+# kept OUT of core deps so the published core package delivers the original
+# CLI mission (scan / unlock / flash / diagnose) without dragging in heavy
+# GUI deps. The `tui` subcommand handles
+# ImportError gracefully and asks the user to install the `[tui]`
+# extra from the active source checkout until PyPI is published.
+#
+# Extras index (combine freely):
+#   [tui]    — `dcent tui` keygen-aesthetic Textual dashboard
+#   [audio]  — chiptune playback inside the TUI
+#   [axe]    — DCENT_axe USB-serial flash wizard (esptool + pyserial)
+#              (also provides the pyserial driver for the BB U-Boot/UART
+#              live-console rescue in locked_install/uboot_console.py)
+#   [amlogic]— pyamlboot host tool for the locked Amlogic A113D USB-OTG
+#              downgrade-unlock live burn (locked_install/amlogic_otg_unlock.py).
+#              The burn tool is discovered on PATH via shutil.which; pyamlboot
+#              installs a `boot.py` console script. The driver degrades cleanly
+#              with an actionable message when neither pyamlboot nor a built
+#              aml_burn_tool is present, so this extra is a convenience, not a
+#              hard requirement. The actual USB-OTG burn is operator-gated
+#              (--live-burn --yes).
+#   [ssh]    — paramiko (faster SSH path; toolbox falls back to node.js)
+#   [grpc]   — BraiinsOS gRPC backend
+#   [all]    — every extra above EXCEPT [asic-rs]. asic-rs-py is deliberately
+#              excluded: it builds PyO3 bindings from source and needs a Rust
+#              toolchain that most hosts lack, so bundling it into [all] would
+#              break `pip install ".[all]"` on a stock machine. Install it
+#              on its own with [asic-rs] when a Rust toolchain is present.
+# The full TUI experience is `pip install -e ".[tui,audio,axe]"`
+# from a source checkout until PyPI is published.
+dependencies = [
+    "rich>=13.0",
+    "httpx>=0.25",
+    "cryptography>=42.0",
+    # paramiko is CORE (not optional) so the published core package has a
+    # working SSH transport on every platform — notably Windows, where
+    # the node.js fallback isn't packaged in the wheel and `sshpass` does not
+    # exist. Without this, `dcent install`/`dcent diagnose` silently had no
+    # SSH layer on a clean Windows host (BETA-BLOCKER A2c-1). paramiko ships
+    # prebuilt wheels for Windows/macOS/manylinux and cryptography is already
+    # core, so this adds no build prerequisite.
+    "paramiko>=3.0",
+]
+
+[project.optional-dependencies]
+# Retained as a documented back-compat alias so the future `[ssh]` extra still
+# resolves; paramiko is now a CORE dependency (see above), so this extra
+# installs nothing new.
+ssh = ["paramiko>=3.0"]
+grpc = ["grpcio>=1.50"]
+# asic-rs Rust bindings — wide multi-vendor device support.
+# `dcent scan --use-asic-rs` falls back gracefully if this extra is not
+# installed (many systems won't have the Rust toolchain to build the
+# PyO3 bindings from source until upstream ships manylinux wheels).
+asic-rs = ["asic-rs-py>=0.5"]
+# Textual TUI dashboard. numpy is used for the OMEGA chiptune mixer and
+# Mandelbrot vibes shader.
+tui = ["textual>=0.60", "numpy>=1.24"]
+esp = ["esptool>=4.7,<=4.9.0", "pyserial>=3.5"]
+# DCENT_axe wizard: USB-serial first-flash (esptool wrapper) + OTA push.
+# Alias for [esp] kept so the `[axe]` extra matches the wave-4 install-wizard
+# naming. Either extra installs the same deps.
+axe = ["esptool>=4.7,<=4.9.0", "pyserial>=3.5"]
+# Locked Amlogic A113D USB-OTG downgrade-unlock host tool. pyamlboot is the
+# pure-Python USB-update (world-mode) driver (installs a `boot.py` console
+# script discovered on PATH); aml_burn_tool is the compiled alternative the
+# operator builds separately. The OTG burn driver degrades cleanly when the
+# tool is absent, so this extra is OPTIONAL convenience — never required to
+# import or plan. The live burn is operator-gated (--live-burn --yes).
+amlogic = ["pyamlboot>=1.0.0"]
+# Audio: OMEGA v2 chiptune playback. sounddevice ships PortAudio in its
+# wheel for Windows / macOS / manylinux — no apt prereqs. Player auto-mutes
+# if sounddevice or a default output device is unreachable, so the package
+# stays usable on headless CI without this extra installed.
+audio = ["sounddevice>=0.4.6"]
+# W12 — `dcent bot` SAFE Telegram chat-ops controller. The transport uses
+# httpx, which is ALREADY a core dependency, so this extra is a documentation
+# alias (it installs nothing new). It exists so the `[bot]` extra matches the
+# user-facing guidance the CLI prints when httpx is somehow absent.
+bot = ["httpx>=0.25"]
+# W1-E — `dcent pdu` SNMP rack-PDU driver (APDU MIB, enterprise 23273).
+# pysnmp is the pure-Python SNMP v2c engine. It is OPTIONAL: the toolbox
+# (and the `snmp` vendor registration / dry-run planning) imports fine
+# without it, and a live SNMP get/set raises a clear
+# `pip install dcent-toolbox[snmp]` hint when it is absent.
+snmp = ["pysnmp>=5.0"]
+all = [
+    "textual>=0.60",
+    "numpy>=1.24",
+    "paramiko>=3.0",
+    "grpcio>=1.50",
+    "esptool>=4.7,<=4.9.0",
+    "pyserial>=3.5",
+    "sounddevice>=0.4.6",
+    "pyamlboot>=1.0.0",
+    "pysnmp>=5.0",
+]
+dev = [
+    "pytest>=7.0",
+    "pytest-asyncio>=0.21",
+    "pytest-cov>=4.0",
+    "pytest-timeout>=2.1",
+    "ruff>=0.6",
+    "build>=1.0",
+    # `twine check dist/*` is the pre-publish metadata gate. It is needed
+    # from a plain `.[dev]` install because PEP 639 SPDX license metadata
+    # emits Metadata-Version 2.4, which older upload tooling rejects — twine
+    # verifies the built artifacts are uploadable before tagging a release.
+    "twine>=5.1",
+    # The TUI test modules import `textual` at collection time (they do not
+    # skip-guard like the other optional-feature tests), so a `.[dev]` install
+    # — what CI, contributors, and the standalone-export gate all use — must
+    # pull the TUI deps for `pytest` to collect the full suite cleanly.
+    "textual>=0.60",
+    "numpy>=1.24",
+]
+
+[project.scripts]
+dcent = "dcent_toolbox.cli.app:main"
+
+[project.urls]
+Homepage = "https://d-central.tech"
+Repository = "https://github.com/DCentralTech/DCENT_Toolbox"
+Issues = "https://github.com/DCentralTech/DCENT_Toolbox/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"dcent_toolbox" = ["py.typed"]
+"dcent_toolbox.audio" = ["assets/*.it", "MUTE_BINDING.md"]
+# `dcent tui` loads this stylesheet from its install location at startup
+# (cli/app.py). Declare it explicitly so it is never dropped from the wheel.
+"dcent_toolbox.tui" = ["*.tcss"]
+"dcent_toolbox.tui.assets" = ["readings/*.txt", "readings/*.pdf"]
+# forensics expert system rule catalogue
+"dcent_toolbox.core.forensics" = ["rules.yaml"]
+# Vendored standalone helper scripts (asic-RE engines, Stratum proxy, SSH node
+# fallback) — bundled so the wheel / standalone checkout is self-contained.
+"dcent_toolbox._tools" = ["*.py", "*.js"]
+
+[tool.ruff]
+# Production lint gate. Scoped to the *bug class* — undefined names,
+# syntax errors, repeated dict keys, broken `__all__` — NOT a
+# whole-codebase reformat. `ruff check src tests` is GREEN and is wired
+# into CI (dcent-toolbox-ci.yml). Style/volume rules are on a
+# documented baseline below (tracked follow-up, not a regression).
+target-version = "py39"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# F = pyflakes (real-bug detectors), E9 = syntax / IndentationError.
+select = ["F", "E9"]
+# Documented baseline — these remaining ignores are high-volume *non-bug*
+# style findings. Auto-fixing 400+ imports across re-export surfaces / PEP
+# 562 modules is a regression risk disproportionate to the (cosmetic)
+# benefit, so F401/F841 stay on the baseline. F541 (empty f-strings) WAS
+# swept and is now ENFORCED — removing an `f` prefix from a placeholder-less
+# string is semantically inert, so it carries no regression risk. The gate
+# catches every correctness-class F rule (F8xx undefined-name/export, F6xx
+# repeated-key, F7xx syntax). Tightening F401/F841 is a tracked cleanup pass.
+ignore = [
+    "F401",  # unused-import — many are deliberate re-exports
+    "F841",  # unused local variable — cosmetic
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Re-export idiom: names imported purely to expose them.
+"__init__.py" = ["F401", "F403"]
+# PEP 562 lazy `__getattr__` re-export modules. The names listed in
+# `__all__` ARE resolvable — lazily, on attribute access — so the whole
+# CLI imports without the standalone tools/ scripts (pruned pip dist).
+# ruff's F822 does not model module __getattr__; these are NOT broken
+# exports. See the pip-install-blocker fix (commit 58680e06).
+"src/dcent_toolbox/core/stratum/proxy.py" = ["F822"]
+"src/dcent_toolbox/core/asic/init_gen.py" = ["F822"]
+"src/dcent_toolbox/tui/install/wizard_steps/plan.py" = ["F822"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Hard backstop so a stuck test/teardown is bounded instead of hanging
+# forever (Windows pytest-asyncio loop-teardown can deadlock — see the
+# event_loop_policy fixture in conftest.py). `thread` method works
+# cross-platform and times each item including its fixture teardown.
+timeout = 120
+timeout_method = "thread"
+# Phase 2C (2026-05-15): pin the test import root to this checkout's
+# `src/` so pytest exercises THIS working tree's `dcent_toolbox`, not a
+# stale editable install (.pth) that may point at a different git
+# worktree. Without this, an editable install made from another
+# worktree shadows local source and tests silently run against old
+# code. `pythonpath` prepends to sys.path before collection (pytest>=7).
+pythonpath = ["src"]

@@ -1,0 +1,888 @@
+"""W19-followup-2: planner runtime-only resolution for am2 Zynq sub-variants.
+
+Wave 19 added `zynq-am2-bm1398` (S19 Pro) and `zynq-am2-bm1362`
+(S19j Pro Zynq) PROFILE_TABLE entries to
+`dcentrald-api/src/routes/restore_to_stock.rs`. The parallel toolbox
+work is install-side route resolution for the same am2 sub-variants:
+the detector must produce a distinct `board_target` for each, the
+canonicalization layer must accept the new strings, and the planner
+must resolve `runtime-only` (not `evidence-gap`) when a local
+`--runtime-binary` is present.
+
+These tests are the test-backed proofs cited by the new
+`InstallSupportFact` rows added in `core/installer.py` for:
+- `braiinsos-am2-s19pro-runtime`
+- `braiinsos-am2-s19jpro-zynq-runtime`
+
+The tests are parallel to (and modeled after) the existing
+`test_create_install_plan_runtime_only_for_am2_when_runtime_binary_present`
+test in `tests/test_install.py`. They are kept in a separate file
+because that test file is currently corrupted on disk (NUL bytes); the
+existing test still loads from its `__pycache__/.pyc`. Touching the
+corrupted source would lose the original tests, so the new tests live
+here.
+
+Memory rule citations:
+- — lab unit single-board mining target.
+- — chain UART
+  RX=0 cold-boot blocker on S19j Pro Zynq.
+- — am2 Zynq sub-variants
+  share the am2 family but require distinct board_targets.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from dcent_toolbox.core import installer
+from dcent_toolbox.core.installer import (
+    InstallPlan,
+    _canonical_board_family,
+    _canonical_board_target,
+    _runtime_service_recovery_plan,
+    create_install_plan,
+)
+from dcent_toolbox.core.miner import Miner
+from dcent_toolbox.core.preflight import detect_board_family, detect_board_target, MinerState
+
+
+# ---------------------------------------------------------------------------
+# Local helpers (mirror the helpers from the original tests/test_install.py
+# without depending on it — that file is currently corrupted on disk).
+# ---------------------------------------------------------------------------
+
+
+def _make_gather_output(
+    *,
+    firmware_type: str,
+    model: str,
+    hwid: str,
+    uio_count: int,
+    arch: str = "armv7l",
+    soc: str = "zynq",
+    firmware_version: str = "22.08.1-plus",
+    hostname: str = "miner",
+    mac: str = "aa:bb:cc:dd:ee:ff",
+    mtd_count: int = 5,
+) -> str:
+    """Build a GATHER_STATE_CMD-shaped output string for parse_miner_state.
+
+    The shape mirrors `dcent_toolbox.core.preflight.GATHER_STATE_CMD`'s
+    stdout: KEY=value lines plus a terminating GATHER_DONE marker.
+    """
+    lines = [
+        "KERNEL_VER=4.4.0-xilinx",
+        f"HOSTNAME={hostname}",
+        f"ARCH={arch}",
+        f"MAC={mac}",
+        f"FW_TYPE={firmware_type}",
+        f"FW_VER={firmware_version}",
+        f"SOC={soc}",
+        f"UIO_COUNT={uio_count}",
+        f"MTD_COUNT={mtd_count}",
+        # No HAS_UBI block — am2 runtime-only path doesn't need UBI here.
+        "HAS_UBI=no",
+        "HAS_FLASH_ERASE=yes",
+        "HAS_NANDWRITE=yes",
+        "HAS_UBIUPDATEVOL=yes",
+        "HAS_UBIFORMAT=yes",
+        "HAS_NANDDUMP=yes",
+        "HAS_SHA256SUM=yes",
+        "TMP_FREE_KB=180000",
+        "RAM_MB=512",
+        "NAND_BLOCK0=ok",
+        f"HWID={hwid}",
+        f"MODEL={model}",
+        "GATHER_DONE",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+class _FakeSSHSession:
+    """Minimal SSH session double matching the shape installer expects."""
+
+    user = "root"
+    password = "root"
+    is_connected = True
+
+    def __init__(self, output: str, exit_code: int = 0):
+        self.output = output
+        self.exit_code = exit_code
+        self.uploaded: list[tuple] = []
+        self.closed = False
+
+    async def connect(self):
+        return None
+
+    async def upload_bytes(self, data: bytes, remote_path: str, mode: int = 0o644):
+        self.uploaded.append((data, remote_path, mode))
+
+    async def exec_command(self, cmd: str, timeout: float = 30.0):
+        return self.exit_code, self.output
+
+    def close(self):
+        self.closed = True
+
+
+def _make_runtime_binary(tmp_path) -> str:
+    """Drop a fake `dcentrald` runtime binary on disk and return its path."""
+    binary = tmp_path / "dcentrald"
+    binary.write_bytes(b"runtime-binary")
+    return str(binary)
+
+
+# ---------------------------------------------------------------------------
+# Detector unit tests — preflight.detect_board_target must disambiguate
+# am2 sub-variants WITHOUT regressing the existing am2-s17 case.
+# ---------------------------------------------------------------------------
+
+
+def test_detect_board_target_for_s19pro_am2_zynq():
+    """S19 Pro Zynq am2 BM1398 → `am2-s19pro`."""
+    state = MinerState(
+        arch="armv7l",
+        soc="zynq",
+        model="Antminer S19 Pro",
+        hwid="am2-s19pro",
+        uio_count=19,
+    )
+    assert detect_board_family(state) == "am2"
+    assert detect_board_target(state) == "am2-s19pro"
+
+
+def test_detect_board_target_for_s19jpro_am2_zynq():
+    """S19j Pro Zynq am2 BM1362 → `am2-s19jpro-zynq`."""
+    state = MinerState(
+        arch="armv7l",
+        soc="zynq",
+        model="Antminer S19j Pro",
+        hwid="am2",
+        uio_count=19,
+    )
+    assert detect_board_family(state) == "am2"
+    assert detect_board_target(state) == "am2-s19jpro-zynq"
+
+
+def test_detect_board_target_s19j_checked_before_s19():
+    """The S19j check must fire BEFORE the S19 Pro check so a unit
+    reporting "Antminer S19j Pro" is NOT mis-routed to am2-s19pro.
+    """
+    state = MinerState(
+        arch="armv7l",
+        soc="zynq",
+        # Has both s19j and s19 substrings; s19j must win.
+        model="Antminer S19j Pro",
+        hwid="am2",
+        uio_count=19,
+    )
+    assert detect_board_target(state) == "am2-s19jpro-zynq"
+
+
+def test_detect_board_target_existing_am2_s17_unchanged():
+    """The existing am2-s17 detector must still resolve to am2-s17."""
+    state = MinerState(
+        arch="armv7l",
+        soc="zynq",
+        model="Antminer S17",
+        hwid="am2-s17",
+        uio_count=19,
+    )
+    assert detect_board_family(state) == "am2"
+    assert detect_board_target(state) == "am2-s17"
+
+
+def test_detect_board_target_am2_unknown_fallback_intact():
+    """An am2 board with no recognisable model/hwid still falls back to
+    `unknown` — the new branches catch S19 Pro / S19j before the
+    catch-all but do not consume every am2 input.
+    """
+    state = MinerState(
+        arch="armv7l",
+        soc="zynq",
+        model="",
+        hwid="am2",
+        uio_count=19,
+    )
+    # Family is am2 but no recognisable sub-variant signal.
+    assert detect_board_family(state) == "am2"
+    assert detect_board_target(state) == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# BraiinsOS bosminer-model resolution (2026-05-16)
+#
+# ROOT CAUSE pinned here: a BraiinsOS S19j Pro Zynq (am2) does NOT
+# populate /config/CONF_MINER_TYPE, so GATHER_STATE leaves `state.model`
+# empty. With empty model AND empty hwid the classifier fell through to
+# the generic `uio_count <= 16` Zynq heuristic and mis-bucketed the live
+# lab unit unit as `am1`/`unknown` (package targets am2-s19j → BLOCKER).
+# BraiinsOS DOES expose an authoritative model via `bosminer model -d`
+# (`bosminer_detected_model`) + /etc/bosminer.toml (`bosminer_toml_model`),
+# both already captured by GATHER_STATE. The classifiers now resolve the
+# model from those when CONF_MINER_TYPE is empty — additive (state.model
+# still wins first), so every CONF_MINER_TYPE target is unaffected.
+# ---------------------------------------------------------------------------
+
+
+def test_braiinsos_s19jpro_resolves_am2_via_bosminer_detected_model():
+    """Live lab unit shape: BraiinsOS S19j Pro Zynq, empty CONF_MINER_TYPE,
+    `bosminer model -d` → 'Antminer S19J Pro'. Must classify am2 /
+    am2-s19jpro-zynq (NOT the old am1/unknown mis-bucket)."""
+    state = MinerState(
+        arch="armv7l",
+        soc="0x3",            # Zynq SoC id, as live lab unit reports
+        model="",             # BraiinsOS does not write CONF_MINER_TYPE
+        hwid="",
+        uio_count=12,         # would hit the am1 `uio<=16` heuristic
+        firmware_type="braiinsos",
+        bosminer_detected_model="Antminer S19J Pro",
+        bosminer_toml_model="Antminer S19J Pro",
+    )
+    assert detect_board_family(state) == "am2"
+    assert detect_board_target(state) == "am2-s19jpro-zynq"
+
+
+def test_bosminer_toml_model_used_when_detected_model_absent():
+    """Resolution falls through to bosminer_toml_model when the live
+    `bosminer model -d` probe produced nothing (older bosminer)."""
+    state = MinerState(
+        arch="armv7l",
+        soc="0x3",
+        model="",
+        hwid="",
+        uio_count=12,
+        firmware_type="braiinsos",
+        bosminer_detected_model="",
+        bosminer_toml_model="Antminer S19j Pro",
+    )
+    assert detect_board_family(state) == "am2"
+    assert detect_board_target(state) == "am2-s19jpro-zynq"
+
+
+def test_conf_miner_type_still_wins_over_bosminer_hint_additive():
+    """ADDITIVE GUARANTEE: an explicit /config/CONF_MINER_TYPE must STILL
+    take precedence over the bosminer hint, so every target that already
+    classified off state.model is byte-for-byte unaffected."""
+    state = MinerState(
+        arch="armv7l",
+        soc="zynq",
+        model="Antminer S17",          # explicit CONF_MINER_TYPE
+        hwid="am2-s17",
+        uio_count=19,
+        bosminer_detected_model="Antminer S19j Pro",  # must NOT override
+    )
+    assert detect_board_family(state) == "am2"
+    assert detect_board_target(state) == "am2-s17"
+
+
+def test_no_bosminer_hint_keeps_legacy_am1_fallback():
+    """REGRESSION GUARD: with NO model anywhere (no CONF_MINER_TYPE and no
+    bosminer fields) the legacy `uio<=16` Zynq → am1 heuristic is
+    unchanged — the fix only adds a model source, it does not alter the
+    no-model fallback path."""
+    state = MinerState(
+        arch="armv7l",
+        soc="zynq",
+        model="",
+        hwid="",
+        uio_count=12,
+        bosminer_detected_model="",
+        bosminer_toml_model="",
+    )
+    assert detect_board_family(state) == "am1"
+
+
+# ---------------------------------------------------------------------------
+# Canonicalization unit tests — _canonical_board_target must round-trip the
+# new canonical strings AND map raw inputs forward.
+# ---------------------------------------------------------------------------
+
+
+def test_canonical_board_target_am2_s19pro_round_trip():
+    """`am2-s19pro` is canonical-already and must round-trip cleanly."""
+    assert _canonical_board_target("am2-s19pro") == "am2-s19pro"
+    # Raw "s19pro" forward-compat.
+    assert _canonical_board_target("s19pro") == "am2-s19pro"
+
+
+def test_canonical_board_target_am2_s19jpro_zynq_round_trip():
+    """`am2-s19jpro-zynq` is canonical and aliases are forward-compat."""
+    assert _canonical_board_target("am2-s19jpro-zynq") == "am2-s19jpro-zynq"
+    # Forward-compat aliases.
+    assert _canonical_board_target("am2-s19jpro") == "am2-s19jpro-zynq"
+    assert _canonical_board_target("s19jpro-zynq") == "am2-s19jpro-zynq"
+    assert _canonical_board_target("s19j-zynq") == "am2-s19jpro-zynq"
+
+
+def test_canonical_board_target_does_not_collide_with_amlogic_or_am3_bb():
+    """The new am2 Zynq targets must not collide with the Amlogic (am3-aml)
+    or BeagleBone (am3-bb) S19j Pro targets.
+    """
+    # am3-bb is its own canonicalization branch (W12-A).
+    assert _canonical_board_target("am3-bb-s19jpro") == "am3-bb-s19jpro"
+    assert _canonical_board_target("am3-bb") == "am3-bb"
+    # Amlogic S19j (without the -zynq suffix and not matched by am2 branch).
+    assert _canonical_board_target("amlogic-s19j") == "amlogic-s19j"
+    # And the existing am2-s17 must still canonicalize.
+    assert _canonical_board_target("am2-s17") == "am2-s17"
+
+
+def test_canonical_board_family_for_am2_sub_variants():
+    """All am2 sub-variants must share the `am2` board_family — only
+    the board_target differs.
+    """
+    assert _canonical_board_family("am2") == "am2"
+    # The full canonical board_target string still maps to the family
+    # via the `startswith("am2")` branch.
+    assert _canonical_board_family("am2-s19pro") == "am2"
+    assert _canonical_board_family("am2-s19jpro-zynq") == "am2"
+    assert _canonical_board_family("am2-s17") == "am2"
+
+
+# ---------------------------------------------------------------------------
+# Planner integration tests — create_install_plan must resolve runtime-only
+# for am2 S19 Pro Zynq AND am2 S19j Pro Zynq when a runtime binary is
+# present. These are the tests cited as "proof" by the new
+# InstallSupportFact rows.
+# ---------------------------------------------------------------------------
+
+
+def test_create_install_plan_runtime_only_for_am2_s19pro_when_runtime_binary_present(
+    monkeypatch, tmp_path
+):
+    """S19 Pro Zynq am2 + --runtime-binary → planner runtime-only."""
+
+    async def _ssh_open(ip: str, timeout: float = 3.0) -> bool:
+        return True
+
+    async def _session(ip: str, password: str = ""):
+        return _FakeSSHSession(
+            _make_gather_output(
+                firmware_type="braiinsos",
+                model="Antminer S19 Pro",
+                hwid="am2-s19pro",
+                uio_count=19,
+            )
+        )
+
+    monkeypatch.setattr(installer, "_check_ssh_port", _ssh_open)
+    monkeypatch.setattr(installer, "_try_ssh_connect", _session)
+
+    plan = asyncio.run(
+        create_install_plan(
+            Miner(ip="192.168.1.99"),
+            package=None,
+            runtime_binary_path=_make_runtime_binary(tmp_path),
+        )
+    )
+
+    assert plan.board_family == "am2"
+    assert plan.board_target == "am2-s19pro"
+    assert plan.route_id == "braiinsos-am2-s19pro-runtime"
+    assert plan.planner_outcome == "runtime-only"
+    assert plan.planner_reason == (
+        "Runtime validation can be run now. Persistent flash is a "
+        "separate guarded lab route that requires restore-verified "
+        "evidence and --accept-am2-persistent-beta --i-have-recovery."
+    )
+    assert plan.required_capabilities == ["auth-ssh", "runtime-install"]
+    assert "auth-ssh" in plan.available_capabilities
+    assert "runtime-install" in plan.available_capabilities
+    assert plan.missing_capabilities == []
+
+
+def test_am2_s19jpro_zynq_runtime_recovery_uses_xil_quiet_handoff():
+    plan = InstallPlan(
+        miner=Miner(ip="10.0.0.109"),
+        method=None,
+        source_firmware="braiinsos",
+        board_family="am2",
+        board_target="am2-s19jpro-zynq",
+    )
+
+    recovery = _runtime_service_recovery_plan(plan)
+
+    assert recovery.label == "XIL quiet bosminer handoff"
+    assert "xil_prepare_dcentos_quiet.sh" in recovery.stop_cmd
+    assert "kill -9" not in recovery.stop_cmd
+    assert "killall" not in recovery.stop_cmd
+    assert recovery.restart_cmd.startswith("/tmp/xil_quiet_stop.sh")
+
+
+def test_create_install_plan_runtime_only_for_am2_s19jpro_zynq_when_runtime_binary_present(
+    monkeypatch, tmp_path
+):
+    """S19j Pro Zynq am2 + --runtime-binary → planner runtime-only.
+
+    Critically asserts the resolved target is `am2-s19jpro-zynq` (NOT
+    `amlogic-s19j` or `am3-bb-s19jpro`). Three distinct S19j Pro
+    targets exist; the am2 family gate alone disambiguates them.
+    """
+
+    async def _ssh_open(ip: str, timeout: float = 3.0) -> bool:
+        return True
+
+    async def _session(ip: str, password: str = ""):
+        return _FakeSSHSession(
+            _make_gather_output(
+                firmware_type="braiinsos",
+                model="Antminer S19j Pro",
+                # Zynq-am2 distinguishing signal: HWID contains "am2"
+                # and uio_count >= 19. detect_board_family() then
+                # returns "am2", and the new detector branch maps this
+                # to am2-s19jpro-zynq (not amlogic-s19j).
+                hwid="am2",
+                uio_count=19,
+            )
+        )
+
+    monkeypatch.setattr(installer, "_check_ssh_port", _ssh_open)
+    monkeypatch.setattr(installer, "_try_ssh_connect", _session)
+
+    plan = asyncio.run(
+        create_install_plan(
+            Miner(ip="192.168.1.99"),
+            package=None,
+            runtime_binary_path=_make_runtime_binary(tmp_path),
+        )
+    )
+
+    assert plan.board_family == "am2"
+    assert plan.board_target == "am2-s19jpro-zynq"
+    # MUST NOT be the Amlogic S19j route — that would pick up
+    # vnish-amlogic-s19j-evidence-gap or ship the Amlogic planner state.
+    assert plan.board_target != "amlogic-s19j"
+    assert plan.board_target != "am3-bb-s19jpro"
+    assert plan.route_id == "braiinsos-am2-s19jpro-zynq-runtime"
+    assert plan.planner_outcome == "runtime-only"
+    assert "quiet handoff" in plan.planner_reason
+    assert "Persistent flash is a separate guarded lab route" in plan.planner_reason
+    assert plan.runtime_args == ["--s19j-hybrid"]
+    assert plan.required_capabilities == ["auth-ssh", "runtime-install"]
+    assert "auth-ssh" in plan.available_capabilities
+    assert "runtime-install" in plan.available_capabilities
+    assert plan.missing_capabilities == []
+
+
+def test_create_install_plan_runtime_only_for_am2_s19jpro_zynq_dcentos_source_when_runtime_binary_present(
+    monkeypatch, tmp_path
+):
+    """DCENT_OS-source S19j Pro Zynq am2 + --runtime-binary → runtime-only.
+
+    XIL lab unit production-readiness sibling of the braiinsos runtime test
+    directly above. The lab unit unit was persistently flashed with
+    DCENT_OS, so its `firmware_type` is now "dcentos" (NOT "braiinsos").
+    This proves the dcentos-source sibling fact
+    (`dcentos-am2-s19jpro-zynq-runtime`) makes the SAFE, NON-destructive
+    (stage-to-/tmp, NO NAND write) runtime validation of a candidate
+    `dcentrald` reachable on an already-DCENT_OS am2 unit. The dcentos
+    source firmware is the ONLY difference vs the braiinsos route: same
+    runtime_args (`--s19j-hybrid`), same XIL quiet-handoff planner_reason
+    substrings, same required_capabilities. Persistent install stays
+    blocked behind the unchanged restore-verified +
+    --accept-am2-persistent-beta --i-have-recovery gate.
+    """
+
+    async def _ssh_open(ip: str, timeout: float = 3.0) -> bool:
+        return True
+
+    async def _session(ip: str, password: str = ""):
+        return _FakeSSHSession(
+            _make_gather_output(
+                firmware_type="dcentos",
+                model="Antminer S19j Pro",
+                # Same Zynq-am2 distinguishing signal as the braiinsos
+                # test: HWID contains "am2" and uio_count >= 19, so
+                # detect_board_target() resolves am2-s19jpro-zynq. The
+                # detector is firmware-agnostic; only the source fact
+                # gating differs by firmware_type.
+                hwid="am2",
+                uio_count=19,
+            )
+        )
+
+    monkeypatch.setattr(installer, "_check_ssh_port", _ssh_open)
+    monkeypatch.setattr(installer, "_try_ssh_connect", _session)
+
+    plan = asyncio.run(
+        create_install_plan(
+            Miner(ip="192.168.1.99"),
+            package=None,
+            runtime_binary_path=_make_runtime_binary(tmp_path),
+        )
+    )
+
+    assert plan.board_family == "am2"
+    assert plan.board_target == "am2-s19jpro-zynq"
+    # MUST NOT be the Amlogic S19j route nor the BB route.
+    assert plan.board_target != "amlogic-s19j"
+    assert plan.board_target != "am3-bb-s19jpro"
+    # The dcentos-source sibling route — NOT the braiinsos one.
+    assert plan.route_id == "dcentos-am2-s19jpro-zynq-runtime"
+    assert plan.route_id != "braiinsos-am2-s19jpro-zynq-runtime"
+    assert plan.planner_outcome == "runtime-only"
+    # Same XIL quiet-handoff contract text as the braiinsos route
+    # (`_is_xil_quiet_runtime` is keyed on board_target, firmware-agnostic).
+    assert "quiet handoff" in plan.planner_reason
+    assert "Persistent flash is a separate guarded lab route" in plan.planner_reason
+    assert plan.runtime_args == ["--s19j-hybrid"]
+    assert plan.required_capabilities == ["auth-ssh", "runtime-install"]
+    assert "auth-ssh" in plan.available_capabilities
+    assert "runtime-install" in plan.available_capabilities
+    assert plan.missing_capabilities == []
+    # Runtime-only is NON-destructive: no persistent flash method committed.
+    assert plan.method is None
+    assert plan.execution_mode == "runtime_only"
+
+
+# ---------------------------------------------------------------------------
+# Q1.4E (2026-05-15) — am2 S19j Pro Zynq persistent-lab route tests.
+#
+# DevOps Q1 finding 4E adds a NEW `braiinsos-am2-s19jpro-zynq-persistent-lab`
+# InstallSupportFact modeled after the AM3-BB rootfs-window pattern. The
+# fact must NOT win against the existing runtime-only fact unless ALL of
+# these gates are satisfied at planning time:
+#
+#   1. `--accept-am2-persistent-beta --i-have-recovery` flag (→ accept_am2_persistent_beta=True
+#      kwarg on `create_install_plan`).
+#   2. `artifact_state == "restore_verified"` for this exact unit.
+#   3. `root-ssh` in plan.available_capabilities.
+#   4. serial/SD recovery is staged (`am2_recovery_staged=True`).
+#
+# These tests pin those gates so the route stays opt-in and the existing
+# runtime-only contract for am2 S19j Pro Zynq does not regress.
+# ---------------------------------------------------------------------------
+
+
+def _persistent_lab_plan_skeleton(artifact_state="none", root_ssh=False, accepted=False):
+    """Build an InstallPlan in the post-planner state used by
+    `_matched_install_support_fact`. Bypasses the SSH/gather path."""
+    plan = InstallPlan(
+        miner=Miner(ip="10.0.0.109"),
+        method=None,
+        source_firmware="braiinsos",
+        board_family="am2",
+        board_target="am2-s19jpro-zynq",
+    )
+    plan.am2_persistent_beta_accepted = accepted
+    plan.am2_recovery_staged = accepted
+    plan.artifact_state = artifact_state
+    plan.available_capabilities = ["auth-ssh"]
+    if root_ssh:
+        plan.available_capabilities.append("root-ssh")
+    return plan
+
+
+def test_persistent_lab_route_fact_is_registered():
+    """The new InstallSupportFact must be discoverable in the support matrix."""
+    facts = installer.iter_install_support_facts()
+    route_ids = [f.route_id for f in facts]
+    assert "braiinsos-am2-s19jpro-zynq-persistent-lab" in route_ids
+    fact = next(f for f in facts if f.route_id == "braiinsos-am2-s19jpro-zynq-persistent-lab")
+    assert fact.planner_outcome == "supported"
+    assert fact.install_method == "target_sysupgrade"
+    assert "root-ssh" in fact.required_capabilities
+    assert "restore-verified" in fact.required_capabilities
+    assert "recovery-staged" in fact.required_capabilities
+    assert fact.proof_scope == "exact_target_lab_only"
+
+
+def test_create_install_plan_am2_s19jpro_zynq_persistent_lab_requires_all_gates():
+    """Without the accept flag, the matched fact stays runtime-only even
+    when artifact_state is restore_verified and root SSH is present."""
+    plan = _persistent_lab_plan_skeleton(
+        artifact_state="restore_verified",
+        root_ssh=True,
+        accepted=False,
+    )
+    fact = installer._matched_install_support_fact(plan)
+    assert fact is not None
+    # Without --accept-am2-persistent-beta --i-have-recovery, the persistent-lab fact must NOT win.
+    assert fact.route_id == "braiinsos-am2-s19jpro-zynq-runtime"
+
+
+def test_persistent_lab_route_requires_restore_verified_artifact():
+    """With the accept flag but no restore_verified evidence, the route stays
+    runtime-only — operator opt-in alone does not bypass the artifact gate."""
+    plan = _persistent_lab_plan_skeleton(
+        artifact_state="none",
+        root_ssh=True,
+        accepted=True,
+    )
+    fact = installer._matched_install_support_fact(plan)
+    assert fact is not None
+    assert fact.route_id == "braiinsos-am2-s19jpro-zynq-runtime"
+
+
+def test_persistent_lab_route_requires_root_ssh():
+    """With the accept flag and restore_verified evidence but no root SSH,
+    the route stays runtime-only."""
+    plan = _persistent_lab_plan_skeleton(
+        artifact_state="restore_verified",
+        root_ssh=False,
+        accepted=True,
+    )
+    fact = installer._matched_install_support_fact(plan)
+    assert fact is not None
+    assert fact.route_id == "braiinsos-am2-s19jpro-zynq-runtime"
+
+
+def test_persistent_lab_route_requires_recovery_staged():
+    plan = _persistent_lab_plan_skeleton(
+        artifact_state="restore_verified",
+        root_ssh=True,
+        accepted=True,
+    )
+    plan.am2_recovery_staged = False
+    fact = installer._matched_install_support_fact(plan)
+    assert fact is not None
+    assert fact.route_id == "braiinsos-am2-s19jpro-zynq-runtime"
+
+
+def test_persistent_lab_route_wins_with_all_gates():
+    """All route gates green -> persistent-lab route wins."""
+    plan = _persistent_lab_plan_skeleton(
+        artifact_state="restore_verified",
+        root_ssh=True,
+        accepted=True,
+    )
+    fact = installer._matched_install_support_fact(plan)
+    assert fact is not None
+    assert fact.route_id == "braiinsos-am2-s19jpro-zynq-persistent-lab"
+    assert fact.planner_outcome == "supported"
+    assert fact.install_method == "target_sysupgrade"
+
+
+def test_create_install_plan_accept_am2_persistent_beta_kwarg_flows_through(
+    monkeypatch, tmp_path
+):
+    """Plumbing test: `accept_am2_persistent_beta=True` reaches the plan and
+    is reflected in `plan.am2_persistent_beta_accepted`."""
+
+    async def _ssh_open(ip: str, timeout: float = 3.0) -> bool:
+        return True
+
+    async def _session(ip: str, password: str = ""):
+        return _FakeSSHSession(
+            _make_gather_output(
+                firmware_type="braiinsos",
+                model="Antminer S19j Pro",
+                hwid="am2",
+                uio_count=19,
+            )
+        )
+
+    monkeypatch.setattr(installer, "_check_ssh_port", _ssh_open)
+    monkeypatch.setattr(installer, "_try_ssh_connect", _session)
+
+    plan = asyncio.run(
+        installer.create_install_plan(
+            Miner(ip="10.0.0.109"),
+            package=None,
+            runtime_binary_path=_make_runtime_binary(tmp_path),
+            accept_am2_persistent_beta=True,
+            am2_recovery_staged=True,
+        )
+    )
+    assert plan.am2_persistent_beta_accepted is True
+    # Without artifact_state=restore_verified and root_ssh, the planner
+    # still routes runtime-only — gate is opt-in, not opt-out.
+    assert plan.board_target == "am2-s19jpro-zynq"
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 (2026-06-07) — am2 Zynq LuxOS / VNish persistent-lab EVIDENCE-GAP
+# routes. The braiinsos- and dcentos-source persistent-lab routes are the
+# proven dual-slot A/B machinery. am2 LuxOS and am2 VNish share the SAME
+# BraiinsOS-class dual-slot UBI layout, so the SAME inactive-slot
+# target_sysupgrade machinery applies — but a live AM2 LuxOS/VNish
+# uninstall+install round-trip has never been validated (the revert helpers
+# are proven on AM3-BB only). These tests pin that the four new facts are:
+#   * registered + observable (truthful classifier output)
+#   * `planner_outcome="evidence-gap"` (NOT "supported")
+#   * carrying the SAME install_method / required_capabilities / proof_scope
+#     as the proven braiinsos-am2-s19jpro-zynq-persistent-lab sibling, so the
+#     route inherits every brick-safety gate when (and only when) it is
+#     promoted — without lowering any gate while it stays evidence-gap.
+# And that a live luxos/vnish am2 install plan is FAIL-CLOSED: evidence-gap
+# with NO flash method committed, never auto-executed.
+# ---------------------------------------------------------------------------
+
+
+_BRAIINSOS_AM2_PERSISTENT_LAB_CAPS = (
+    "auth-ssh",
+    "root-ssh",
+    "backup",
+    "restore-verified",
+    "recovery-staged",
+    "persistent-install",
+)
+
+
+def _fact_by_route_id(route_id: str):
+    facts = installer.iter_install_support_facts()
+    return next((f for f in facts if f.route_id == route_id), None)
+
+
+def test_luxos_am2_s19jpro_zynq_persistent_lab_route_registered():
+    fact = _fact_by_route_id("luxos-am2-s19jpro-zynq-persistent-lab")
+    assert fact is not None
+    assert fact.source_firmware == "luxos"
+    assert fact.board_family == "am2"
+    assert fact.board_target == "am2-s19jpro-zynq"
+    # EVIDENCE-GAP — not "supported": the route is observable but the
+    # planner never commits a flash method off it.
+    assert fact.planner_outcome == "evidence-gap"
+    # Reuses the proven inactive-slot machinery + braiinsos gate set.
+    assert fact.install_method == "target_sysupgrade"
+    assert fact.required_capabilities == _BRAIINSOS_AM2_PERSISTENT_LAB_CAPS
+    assert fact.proof_scope == "exact_target_lab_only"
+
+
+def test_luxos_am2_s19pro_zynq_persistent_lab_route_registered():
+    fact = _fact_by_route_id("luxos-am2-s19pro-zynq-persistent-lab")
+    assert fact is not None
+    assert fact.source_firmware == "luxos"
+    assert fact.board_family == "am2"
+    assert fact.board_target == "am2-s19pro"
+    assert fact.planner_outcome == "evidence-gap"
+    assert fact.install_method == "target_sysupgrade"
+    assert fact.required_capabilities == _BRAIINSOS_AM2_PERSISTENT_LAB_CAPS
+    assert fact.proof_scope == "exact_target_lab_only"
+
+
+def test_vnish_am2_s19jpro_zynq_persistent_lab_route_registered():
+    fact = _fact_by_route_id("vnish-am2-s19jpro-zynq-persistent-lab")
+    assert fact is not None
+    assert fact.source_firmware == "vnish"
+    assert fact.board_family == "am2"
+    assert fact.board_target == "am2-s19jpro-zynq"
+    assert fact.planner_outcome == "evidence-gap"
+    assert fact.install_method == "target_sysupgrade"
+    assert fact.required_capabilities == _BRAIINSOS_AM2_PERSISTENT_LAB_CAPS
+    assert fact.proof_scope == "exact_target_lab_only"
+
+
+def test_vnish_am2_s19pro_zynq_persistent_lab_route_registered():
+    fact = _fact_by_route_id("vnish-am2-s19pro-zynq-persistent-lab")
+    assert fact is not None
+    assert fact.source_firmware == "vnish"
+    assert fact.board_family == "am2"
+    assert fact.board_target == "am2-s19pro"
+    assert fact.planner_outcome == "evidence-gap"
+    assert fact.install_method == "target_sysupgrade"
+    assert fact.required_capabilities == _BRAIINSOS_AM2_PERSISTENT_LAB_CAPS
+    assert fact.proof_scope == "exact_target_lab_only"
+
+
+def test_phase4_luxos_vnish_am2_routes_inherit_braiinsos_gates():
+    """Every new Phase-4 route must carry the EXACT install_method,
+    required_capabilities, transports, local_inputs and proof_scope as the
+    proven braiinsos-am2-s19jpro-zynq-persistent-lab sibling — so the route
+    inherits every brick-safety gate (root-ssh, restore-verified,
+    signed-package, fw_setenv-only) when promoted. Only the source_firmware,
+    route_id, planner_outcome and notes differ.
+    """
+    braiinsos = _fact_by_route_id("braiinsos-am2-s19jpro-zynq-persistent-lab")
+    assert braiinsos is not None
+    for route_id in (
+        "luxos-am2-s19jpro-zynq-persistent-lab",
+        "luxos-am2-s19pro-zynq-persistent-lab",
+        "vnish-am2-s19jpro-zynq-persistent-lab",
+        "vnish-am2-s19pro-zynq-persistent-lab",
+    ):
+        fact = _fact_by_route_id(route_id)
+        assert fact is not None, route_id
+        # SAME gate-bearing fields as the proven braiinsos sibling.
+        assert fact.install_method == braiinsos.install_method, route_id
+        assert fact.required_capabilities == braiinsos.required_capabilities, route_id
+        assert fact.transports == braiinsos.transports, route_id
+        assert fact.local_inputs == braiinsos.local_inputs, route_id
+        assert fact.proof_scope == braiinsos.proof_scope, route_id
+        # But evidence-gap, NOT supported (braiinsos is "supported").
+        assert fact.planner_outcome == "evidence-gap", route_id
+        assert braiinsos.planner_outcome == "supported"
+
+
+def test_no_stock_am2_persistent_install_route_registered():
+    """Stock-am2 stays architecturally BLOCKED — NO stock-source am2 Zynq
+    persistent/install route may be registered (a stock XIL S19j Pro is
+    single-slot 3-partition and must revert to BraiinsOS first).
+    """
+    facts = installer.iter_install_support_facts()
+    stock_am2_install_routes = [
+        f
+        for f in facts
+        if f.source_firmware == "stock"
+        and f.board_family == "am2"
+        and f.install_method  # an actual install method (not "" evidence-gap)
+    ]
+    assert stock_am2_install_routes == []
+
+
+def _evidence_gap_plan_for(firmware_type: str):
+    """Run create_install_plan against a clean am2 S19j Pro Zynq unit on the
+    given source firmware (no --firmware, no --runtime-binary)."""
+
+    async def _ssh_open(ip: str, timeout: float = 3.0) -> bool:
+        return True
+
+    async def _session(ip: str, password: str = ""):
+        return _FakeSSHSession(
+            _make_gather_output(
+                firmware_type=firmware_type,
+                model="Antminer S19j Pro",
+                hwid="am2",
+                uio_count=19,
+            )
+        )
+
+    import dcent_toolbox.core.installer as _inst
+
+    plan = None
+
+    def _run(monkeypatch):
+        monkeypatch.setattr(_inst, "_check_ssh_port", _ssh_open)
+        monkeypatch.setattr(_inst, "_try_ssh_connect", _session)
+        return asyncio.run(
+            create_install_plan(Miner(ip="192.168.1.99"), package=None)
+        )
+
+    return _run
+
+
+def test_create_install_plan_luxos_am2_s19jpro_zynq_is_evidence_gap_no_flash(
+    monkeypatch,
+):
+    """FAIL-CLOSED: a live LuxOS am2 S19j Pro Zynq install plan resolves to
+    the new evidence-gap route with NO flash method committed — the planner
+    never auto-runs it; live install stays operator-gated."""
+    plan = _evidence_gap_plan_for("luxos")(monkeypatch)
+
+    assert plan.board_family == "am2"
+    assert plan.board_target == "am2-s19jpro-zynq"
+    assert plan.source_firmware == "luxos"
+    assert plan.route_id == "luxos-am2-s19jpro-zynq-persistent-lab"
+    assert plan.planner_outcome == "evidence-gap"
+    # The whole point: NO install method is committed for an evidence-gap
+    # route. Nothing live can run off it.
+    assert plan.method is None
+
+
+def test_create_install_plan_vnish_am2_s19jpro_zynq_is_evidence_gap_no_flash(
+    monkeypatch,
+):
+    """FAIL-CLOSED: a live VNish am2 S19j Pro Zynq install plan resolves to
+    the new evidence-gap route with NO flash method committed (distinct from
+    the VNish-on-Amlogic SD recovery route — this is the Zynq dual-slot
+    path)."""
+    plan = _evidence_gap_plan_for("vnish")(monkeypatch)
+
+    assert plan.board_family == "am2"
+    assert plan.board_target == "am2-s19jpro-zynq"
+    assert plan.source_firmware == "vnish"
+    assert plan.route_id == "vnish-am2-s19jpro-zynq-persistent-lab"
+    assert plan.planner_outcome == "evidence-gap"
+    assert plan.method is None

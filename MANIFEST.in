@@ -1,0 +1,27 @@
+# Curated sdist contents for the public dcent-toolbox release.
+#
+# setuptools-scm's git-ls-files file-finder is intentionally NOT a build
+# requirement (see [build-system] in pyproject.toml), so the published
+# source archive must be described EXPLICITLY here rather than packing
+# every SCM-tracked file. The allowlist below keeps dev-only material and
+# any heavy vendored blobs out of the sdist.
+
+include README.md
+include LICENSE
+include THIRD_PARTY_NOTICES.md
+include CHANGELOG.md
+include pyproject.toml
+
+# Package source + the package-data the wheel already ships.
+graft src/dcent_toolbox
+
+# Never ship dev/lab/internal trees or heavy vendored blobs in the sdist.
+prune docs
+prune packages
+prune packaging
+exclude CLAUDE.md
+
+# Housekeeping.
+global-exclude __pycache__
+global-exclude *.py[cod]
+global-exclude *.so

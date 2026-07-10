@@ -1,0 +1,82 @@
+# systemd unit for the DCENT_Toolbox host-side fleet daemon.
+#
+# `dcent serve` is a LOCAL fleet monitor: it polls your miners and exposes
+# Prometheus /metrics + a /status JSON endpoint on localhost. It is NOT the
+# on-miner dcentrald exporter — this runs on your workstation or a small
+# always-on host (a Pi, a NAS, an old laptop).
+#
+# Install (system-wide; runs as a dedicated unprivileged user):
+#   sudo useradd --system --no-create-home --shell /usr/sbin/nologin dcent || true
+#   sudo cp dcent-serve.service /etc/systemd/system/
+#   # edit the [Service] ExecStart line to match your network range / fleet
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now dcent-serve
+#   systemctl status dcent-serve
+#   curl -s http://127.0.0.1:9833/metrics | head
+#
+# Per-user (no root; recommended for a single operator's workstation):
+#   mkdir -p ~/.config/systemd/user
+#   cp dcent-serve.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now dcent-serve
+#   loginctl enable-linger "$USER"   # keep it running after logout
+#
+# Prometheus scrape config (prometheus.yml):
+#   scrape_configs:
+#     - job_name: dcent-fleet
+#       static_configs:
+#         - targets: ['127.0.0.1:9833']
+
+[Unit]
+Description=DCENT_Toolbox host-side fleet daemon (dcent serve)
+Documentation=https://d-central.tech
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+# --- Adjust these to your environment ---------------------------------------
+# Either scan a range:
+ExecStart=/usr/local/bin/dcent serve --bind 127.0.0.1 --port 9833 --scan 192.168.1.0/24 --interval 30
+# ...or pin a fixed fleet (skips discovery — faster, no LAN scan):
+# ExecStart=/usr/local/bin/dcent serve --bind 127.0.0.1 --port 9833 --targets 192.168.1.50,192.168.1.51 --interval 30
+
+# Optional rules-engine notification secrets (read from the environment by the
+# DefaultActionDispatcher; never logged). Prefer an EnvironmentFile with 0600
+# perms over inline Environment= so secrets don't show in `systemctl show`.
+# EnvironmentFile=-/etc/dcent/serve.env
+#   serve.env example (chmod 600):
+#     DCENT_NOTIFY_TG_TOKEN=123456:abcdef
+#     DCENT_NOTIFY_TG_CHAT=987654321
+#     DCENT_NOTIFY_SMTP_USER=alerts@example.com
+#     DCENT_NOTIFY_SMTP_PASS=app-password
+
+# Rules registry + audit DB live under ~/.dcent (override with DCENT_HOME):
+# Environment=DCENT_HOME=/var/lib/dcent
+# StateDirectory=dcent        # systemd creates /var/lib/dcent owned by User=
+
+User=dcent
+Group=dcent
+
+Restart=on-failure
+RestartSec=10
+
+# --- Hardening (the daemon only needs outbound network + ~/.dcent) ----------
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+# If you set DCENT_HOME under /var/lib, grant write there:
+# ReadWritePaths=/var/lib/dcent
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

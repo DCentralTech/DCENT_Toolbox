@@ -1,0 +1,676 @@
+# SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
+# SPDX-License-Identifier: GPL-3.0-only
+
+"""Board catalog — one reconciled source of board truth.
+
+Before this module, "what board is ``am2-s19jpro-zynq``, which family/ASIC/
+control-board does it belong to" was answered by ~6 hand-maintained tables that
+could silently disagree: ``iter_install_support_facts`` (board_target↔family,
+but **no ASIC**), ``antminer_roadmap`` (the only board_target↔ASIC join, at
+generation granularity), ``BITAXE_DCENTOS_ESP_TARGETS`` (ESP targets↔ASIC),
+plus family sets scattered in ``preflight``, ``verifier`` and
+``firmware_validator``. Adding one SKU meant editing all of them — the
+"architecture, not configuration" failure the platform work targets.
+
+:class:`BoardDescriptor` unifies them. The catalog is **ingested**, not
+transcribed: :func:`build_board_catalog` *calls* the existing producers
+(``build_antminer_roadmap()`` + ``iter_install_support_facts()`` +
+``BITAXE_DCENTOS_ESP_TARGETS``) and merges them, so it cannot drift from its
+sources by construction. It is purely additive — nothing imports it yet, so
+importing it changes no behaviour. Its guarantee is enforced by
+``tests/test_board_catalog_consistency.py``, a fail-closed drift gate that
+asserts every board_target / board_family / capability referenced anywhere
+resolves here.
+
+Provenance rules (no invented data):
+
+* ``board_family`` for an **installable** target is taken verbatim from its
+  install fact (the authoritative install classifier). For a
+  roadmap/BITAXE-only target it is derived from the target's canonical prefix.
+* ``asic_families`` is taken from the roadmap row (generation granularity — a
+  target inherits its generation's ASIC set; per-target ASIC disambiguation,
+  e.g. amlogic-s21=BM1368 vs amlogic-s21pro=BM1370, is a separate hardening
+  step) and from the BITAXE target table.
+* ``control_board_families`` / ``representative_models`` / ``generation`` come
+  from the roadmap row.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Optional
+
+from dcent_toolbox.core import generated_capability as capability_schema
+
+
+__all__ = [
+    "BoardDescriptor",
+    "EspBoardVersionDescriptor",
+    "build_board_catalog",
+    "iter_esp_board_versions",
+    "lookup_esp_board_version",
+    "iter_boards",
+    "lookup_board",
+    "lookup_by_model",
+    "known_board_targets",
+    "known_board_families",
+    "resolve_board_family",
+    "is_known_board_family",
+    "asic_chips_for_target",
+    "resolve_asic_for_target",
+    "families_for_board_type",
+    "board_catalog_dict",
+    "BOARD_FAMILY_ALIASES",
+    "BOARD_TYPE_TO_FAMILIES",
+    "DCENT_OS_DEVICE_FAMILY_VALUES",
+    "DCENT_OS_INSTALL_TARGET_STATE_VALUES",
+    "device_family_for_board_family",
+    "device_family_for_board_target",
+    "install_target_state_for_device_family",
+    "install_target_state_for_board_family",
+    "install_target_state_for_board_target",
+]
+
+DCENT_OS_DEVICE_FAMILY_VALUES: tuple[str, ...] = tuple(
+    member.value for member in capability_schema.DeviceFamily
+)
+
+DCENT_OS_INSTALL_TARGET_STATE_VALUES: tuple[str, ...] = (
+    "enabled",
+    "disabled_coming_later",
+)
+
+_DCENT_OS_INSTALL_ENABLED_DEVICE_FAMILIES: frozenset[str] = frozenset({
+    "antminer",
+    "esp",
+})
+
+_DEVICE_FAMILY_BY_BOARD_FAMILY: dict[str, str] = {
+    "am1": "antminer",
+    "am2": "antminer",
+    "am3-bb": "antminer",
+    "amlogic": "antminer",
+    "cv1835": "antminer",
+    "bcb100": "antminer",
+    "esp32-s3": "esp",
+    "whatsminer-h616": "whatsminer",
+    "avalon-k230": "avalon",
+    "avalon-home": "avalon",
+    "innosilicon-armv7": "innosilicon",
+}
+
+
+# Canonical board_family for a board_target, derived from the target's prefix.
+# Order matters — longer/more-specific prefixes first. Used only for
+# roadmap/BITAXE-only targets; installable targets take family from their fact.
+_FAMILY_BY_PREFIX: tuple[tuple[str, str], ...] = (
+    ("am3-bb-", "am3-bb"),
+    ("am1-", "am1"),
+    ("am2-", "am2"),
+    ("amlogic-", "amlogic"),
+    ("cv1835-", "cv1835"),
+    ("bcb100-", "bcb100"),
+    ("bitaxe-", "esp32-s3"),
+    ("innosilicon-", "innosilicon-armv7"),
+    ("whatsminer-", "whatsminer-h616"),
+    # Roadmap uses "xil-*" for Xilinx Zynq variants the install facts spell
+    # "am2-*"/"amlogic-*"/"cv1835-*"; a Xilinx board is the am2 (Zynq) family.
+    ("xil-", "am2"),
+    ("future-", "future"),
+)
+
+# Reconciliation aliases: a family label some table uses that is really an
+# existing canonical family. ``verifier.DEFAULT_PARTIAL_YIELD_FLOORS`` keys the
+# Amlogic (S21/S19j-Pro "am3" generation) floor as "am3-aml"; the install
+# classifier calls that family "amlogic". The network detector labels the ESP
+# family "esp32-bitaxe" while the install/flash tables call it "esp32-s3". Each
+# alias pair is the SAME family under two names.
+BOARD_FAMILY_ALIASES: dict[str, str] = {
+    "am3-aml": "amlogic",
+    "esp32-bitaxe": "esp32-s3",
+}
+
+# Coarse, family-level board_target fallbacks that the runtime classifier
+# (``preflight._classify_board_target_heuristic``) legitimately emits when it
+# can identify the control-board family but not the exact SKU (e.g. a
+# BeagleBone board whose model probe is inconclusive). They ARE valid
+# board_target strings the system routes on, so the catalog must know them —
+# but they are not installable SKUs and carry no ASIC claim (family granularity
+# only). Seeded explicitly (family is not derivable from these prefix-less
+# strings) and cross-checked against the live classifier by
+# ``tests/test_board_catalog_consistency.py::test_classifier_board_targets_resolve``.
+_CLASSIFIER_FALLBACK_BOARDS: tuple[tuple[str, str], ...] = (
+    ("am3-bb", "am3-bb"),
+    ("bcb100", "bcb100"),
+    ("bcb100-s19", "bcb100"),
+)
+
+# Planning/research rows that do not yet have a production install source.
+# These keep simulator and support-matrix coverage tied to the catalog without
+# implying a customer-installable artifact. If a future source-of-truth producer
+# grows these rows, this pass only augments the existing descriptor.
+_RESEARCH_PREVIEW_BOARDS: tuple[
+    tuple[
+        str,
+        str,
+        tuple[str, ...],
+        tuple[str, ...],
+        tuple[str, ...],
+        tuple[str, ...],
+        tuple[str, ...],
+        str,
+    ],
+    ...,
+] = (
+    (
+        "whatsminer-m60s",
+        "whatsminer-h616",
+        ("K-series",),
+        ("H616",),
+        ("WhatsMiner M60S",),
+        ("WhatsMiner M60S",),
+        ("stock-whatsminer",),
+        "whatsminer-h616",
+    ),
+    (
+        "avalon-q-k230",
+        "avalon-k230",
+        ("A3197/A3198",),
+        ("K230",),
+        ("Avalon Q",),
+        ("Avalon Q",),
+        ("stock-canaan",),
+        "avalonminer",
+    ),
+    (
+        "avalon-nano3",
+        "avalon-home",
+        ("A319x",),
+        ("K230/K210",),
+        ("Avalon Nano 3",),
+        ("Avalon Nano 3",),
+        ("stock-canaan",),
+        "avalonminer-home",
+    ),
+)
+
+# Crosswalk from the SoC-level ``board_fingerprint.BoardType`` taxonomy to the
+# install-classifier board_family taxonomy. A Zynq board is am1 (S9) or am2
+# (S17/S19); "bbb" is the BeagleBone am3-bb family; "cvitek" is cv1835.
+BOARD_TYPE_TO_FAMILIES: dict[str, tuple[str, ...]] = {
+    "zynq": ("am1", "am2"),
+    "bbb": ("am3-bb",),
+    "amlogic": ("amlogic",),
+    "cvitek": ("cv1835",),
+    "bcb100": ("bcb100",),
+    "unknown": (),
+}
+
+_BM_CHIP_RE = re.compile(r"BM\d{3,4}[a-z]?", re.IGNORECASE)
+
+# Per-target ASIC truth for board_targets whose GENERATION carries more than one
+# chip, so the row-granularity ingestion would otherwise attach the whole set.
+# This is the load-bearing safety split the antminer_roadmap documents in prose
+# ("S21 Pro / S21 XP carry BM1370 (3 nm) not BM1368"): base S21 / S21 Hydro / CV
+# S21 are BM1368, while S21 Pro and S21 XP are BM1370. Encoding it structurally
+# (not by substring ordering + notes) lets the route-safety gate assert a BM1370
+# unit can never resolve to the BM1368 path and vice versa. Seeded from the
+# roadmap — no invented data. A target NOT listed here keeps its generation's
+# ASIC set (honest "this generation includes these chips").
+_PER_TARGET_ASIC: dict[str, tuple[str, ...]] = {
+    "am2-s17": ("BM1397", "BM1397E"),
+    "am2-s17plus": ("BM1396",),
+    "am2-t17": ("BM1397",),
+    "am2-t17plus": ("BM1396",),
+    "amlogic-s21": ("BM1368",),
+    "cv1835-s21": ("BM1368",),
+    "xil-s21-hydro": ("BM1368",),
+    "amlogic-s21pro": ("BM1370",),
+    "amlogic-s21xp": ("BM1370",),
+}
+
+
+@dataclass(frozen=True)
+class BoardDescriptor:
+    """One reconciled board_target and everything known about it."""
+
+    board_target: str
+    board_family: str
+    asic_families: tuple[str, ...] = ()
+    control_board_families: tuple[str, ...] = ()
+    representative_models: tuple[str, ...] = ()
+    product_families: tuple[str, ...] = ()
+    source_firmwares: tuple[str, ...] = ()
+    generation: str = ""
+    #: True when at least one install fact references this target (it is a real
+    #: install-route target, not a planning/catalog-only row).
+    installable: bool = False
+    #: Which producers contributed to this descriptor (provenance/audit).
+    sources: tuple[str, ...] = ()
+    #: Classifier match tokens (populated by the classifier-unification step;
+    #: empty in the spine so no behaviour depends on it yet).
+    match_tokens: tuple[str, ...] = field(default=())
+
+    @property
+    def asic_chips(self) -> tuple[str, ...]:
+        """BM#### chip identifiers extracted from ``asic_families`` (dedup,
+        ordered). ``('6x BM1366',)`` yields ``('BM1366',)``.
+
+        Safety-critical targets are PER-TARGET disambiguated via
+        ``_PER_TARGET_ASIC`` — notably the BM1370-vs-BM1368 split, so
+        ``amlogic-s21`` reports ``{BM1368}`` while ``amlogic-s21pro`` /
+        ``amlogic-s21xp`` report ``{BM1370}`` (enforced by
+        ``tests/test_asic_route_safety.py``). Targets NOT in that map keep their
+        generation's whole ASIC set (e.g. the am1-s9 family's
+        ``{BM1387, BM1391, BM1393}``) — for those, ``asic_chips`` is
+        generation granularity, so treat a multi-chip result as "this
+        generation includes these chips", not a per-target guarantee.
+        """
+        seen: list[str] = []
+        for token in self.asic_families:
+            for match in _BM_CHIP_RE.findall(token):
+                canon = match.upper()
+                if canon not in seen:
+                    seen.append(canon)
+        return tuple(seen)
+
+    def to_dict(self) -> dict:
+        device_family = device_family_for_board_family(self.board_family)
+        return {
+            "board_target": self.board_target,
+            "board_family": self.board_family,
+            "device_family": device_family,
+            "install_target_state": install_target_state_for_device_family(device_family),
+            "asic_families": list(self.asic_families),
+            "asic_chips": list(self.asic_chips),
+            "control_board_families": list(self.control_board_families),
+            "representative_models": list(self.representative_models),
+            "product_families": list(self.product_families),
+            "source_firmwares": list(self.source_firmwares),
+            "generation": self.generation,
+            "installable": self.installable,
+            "sources": list(self.sources),
+            "match_tokens": list(self.match_tokens),
+        }
+
+
+@dataclass(frozen=True)
+class EspBoardVersionDescriptor:
+    """One ESP/Bitaxe runtime board_version row mirrored from dcentaxe-hal."""
+
+    board_version: str
+    board_target: str
+    model_key: str
+    asic: str
+    chip_count: int
+    power_controller: str
+    fan_controller: str
+    temp_sensor: str
+    has_ina260: bool
+    display_kind: str
+    live_proof: str
+    support_status: str
+
+    def to_dict(self) -> dict:
+        return {
+            "board_version": self.board_version,
+            "board_target": self.board_target,
+            "model_key": self.model_key,
+            "asic": self.asic,
+            "chip_count": self.chip_count,
+            "power_controller": self.power_controller,
+            "fan_controller": self.fan_controller,
+            "temp_sensor": self.temp_sensor,
+            "has_ina260": self.has_ina260,
+            "display_kind": self.display_kind,
+            "live_proof": self.live_proof,
+            "support_status": self.support_status,
+        }
+
+
+ESP_BOARD_VERSION_PROFILES: tuple[EspBoardVersionDescriptor, ...] = (
+    EspBoardVersionDescriptor("2.2", "bitaxe-max", "Max", "BM1397", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("102", "bitaxe-max", "Max", "BM1397", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("0.11", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("201", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("202", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("203", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("204", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("205", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("207", "bitaxe-ultra", "Ultra", "BM1366", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("302", "bitaxe-hex-ultra", "HexUltra", "BM1366", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("303", "bitaxe-hex-ultra", "HexUltra", "BM1366", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("400", "bitaxe-supra", "Supra", "BM1368", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("401", "bitaxe-supra", "Supra", "BM1368", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("402", "bitaxe-supra", "Supra", "BM1368", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("403", "bitaxe-supra", "Supra", "BM1368", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("600", "bitaxe-gamma", "Gamma", "BM1370", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "focused-run", "supported"),
+    EspBoardVersionDescriptor("601", "bitaxe-gamma", "Gamma", "BM1370", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "focused-run", "supported"),
+    EspBoardVersionDescriptor("602", "bitaxe-gamma", "Gamma", "BM1370", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "focused-run", "supported"),
+    EspBoardVersionDescriptor("603", "bitaxe-gamma", "Gamma", "BM1370", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "focused-run", "supported"),
+    EspBoardVersionDescriptor("650", "bitaxe-gamma-duo", "GammaDuo", "BM1370", 2, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("701", "bitaxe-hex-supra", "HexSupra", "BM1368", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "focused-run", "experimental"),
+    EspBoardVersionDescriptor("702", "bitaxe-hex-supra", "HexSupra", "BM1368", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "focused-run", "experimental"),
+    EspBoardVersionDescriptor("801", "bitaxe-gt", "GammaTurbo", "BM1370", 2, "Tps546", "Emc2103", "Emc2103", False, "Ssd1306", "focused-run", "experimental"),
+    EspBoardVersionDescriptor("900", "dcent-axe-bm1397", "DcentAxeBm1397", "BM1397", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("910", "dcent-axe-quad-bm1397", "DcentAxeQuadBm1397", "BM1397", 4, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("920", "dcent-axe-hex-bm1397", "DcentAxeHexBm1397", "BM1397", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
+)
+
+
+def _family_from_target(board_target: str) -> str:
+    for prefix, family in _FAMILY_BY_PREFIX:
+        if board_target.startswith(prefix):
+            return family
+    return "unknown"
+
+
+class _Acc:
+    """Mutable accumulator used only while merging producers."""
+
+    __slots__ = (
+        "board_target", "board_family", "asic_families", "control_board_families",
+        "representative_models", "product_families", "source_firmwares",
+        "generation", "installable", "sources",
+    )
+
+    def __init__(self, board_target: str) -> None:
+        self.board_target = board_target
+        self.board_family = ""
+        self.asic_families: list[str] = []
+        self.control_board_families: list[str] = []
+        self.representative_models: list[str] = []
+        self.product_families: list[str] = []
+        self.source_firmwares: list[str] = []
+        self.generation = ""
+        self.installable = False
+        self.sources: list[str] = []
+
+    @staticmethod
+    def _add(seq: list[str], values) -> None:
+        for v in values:
+            if v and v not in seq:
+                seq.append(v)
+
+    def freeze(self) -> BoardDescriptor:
+        family = self.board_family or _family_from_target(self.board_target)
+        return BoardDescriptor(
+            board_target=self.board_target,
+            board_family=family,
+            asic_families=tuple(self.asic_families),
+            control_board_families=tuple(self.control_board_families),
+            representative_models=tuple(self.representative_models),
+            product_families=tuple(self.product_families),
+            source_firmwares=tuple(sorted(set(self.source_firmwares))),
+            generation=self.generation,
+            installable=self.installable,
+            sources=tuple(self.sources),
+        )
+
+
+def build_board_catalog() -> tuple[BoardDescriptor, ...]:
+    """Ingest every board producer and return the merged descriptor set.
+
+    Deterministic (sorted by ``board_target``). Pure — no I/O, no device
+    contact. Recomputed fresh each call; callers that want the cached view use
+    :func:`iter_boards`.
+    """
+    # Local imports keep this module import-cheap and avoid a cycle with
+    # installer (which imports a lot of the tree).
+    from dcent_toolbox.core.antminer_roadmap import build_antminer_roadmap
+    from dcent_toolbox.core.installer import (
+        BITAXE_DCENTOS_ESP_TARGETS,
+        iter_install_support_facts,
+    )
+
+    acc: dict[str, _Acc] = {}
+
+    def get(target: str) -> _Acc:
+        if target not in acc:
+            acc[target] = _Acc(target)
+        return acc[target]
+
+    # Pass 1 — install facts are authoritative for board_family + installable.
+    for fact in iter_install_support_facts():
+        target = fact.board_target
+        if not target:
+            continue
+        a = get(target)
+        # First fact to name the family wins; facts for one target agree.
+        if not a.board_family and fact.board_family:
+            a.board_family = fact.board_family
+        a.installable = True
+        a._add(a.product_families, (fact.product_family,))
+        a._add(a.source_firmwares, (fact.source_firmware,))
+        if "install-facts" not in a.sources:
+            a.sources.append("install-facts")
+
+    # Pass 2 — roadmap adds the ASIC/control-board/model/generation join.
+    for row in build_antminer_roadmap():
+        for target in row.board_targets:
+            if not target:
+                continue
+            a = get(target)
+            a._add(a.asic_families, row.asic_families)
+            a._add(a.control_board_families, row.control_board_families)
+            a._add(a.representative_models, row.representative_models)
+            if not a.generation:
+                a.generation = row.generation
+            if "antminer-roadmap" not in a.sources:
+                a.sources.append("antminer-roadmap")
+
+    # Pass 3 — BITAXE ESP targets carry their own ASIC + display name.
+    for entry in BITAXE_DCENTOS_ESP_TARGETS:
+        # (board_target, display_name, asic, note)
+        target = entry[0]
+        display = entry[1] if len(entry) > 1 else ""
+        asic = entry[2] if len(entry) > 2 else ""
+        a = get(target)
+        a._add(a.asic_families, (asic,))
+        a._add(a.representative_models, (display,))
+        if not a.generation:
+            a.generation = "bitaxe"
+        if "bitaxe-targets" not in a.sources:
+            a.sources.append("bitaxe-targets")
+
+    # Pass 4 — coarse family-level fallback targets the classifier emits.
+    for target, family in _CLASSIFIER_FALLBACK_BOARDS:
+        a = get(target)
+        if not a.board_family:
+            a.board_family = family
+        if "classifier-fallback" not in a.sources:
+            a.sources.append("classifier-fallback")
+
+    # Pass 5 - research/experimental family rows that are known enough for
+    # host-only simulation and support-matrix binding, but not production
+    # install/release claims.
+    for (
+        target,
+        family,
+        asics,
+        control_boards,
+        models,
+        products,
+        firmwares,
+        generation,
+    ) in _RESEARCH_PREVIEW_BOARDS:
+        a = get(target)
+        if not a.board_family:
+            a.board_family = family
+        a._add(a.asic_families, asics)
+        a._add(a.control_board_families, control_boards)
+        a._add(a.representative_models, models)
+        a._add(a.product_families, products)
+        a._add(a.source_firmwares, firmwares)
+        if not a.generation:
+            a.generation = generation
+        if "research-preview" not in a.sources:
+            a.sources.append("research-preview")
+
+    # Per-target ASIC disambiguation (the BM1370-vs-BM1368 safety split and any
+    # other documented per-target chip). REPLACES the generation set for the
+    # listed targets so asic_chips is per-target truth, not a whole-row mix.
+    for target, chips in _PER_TARGET_ASIC.items():
+        if target in acc:
+            acc[target].asic_families = list(chips)
+            if "per-target-asic" not in acc[target].sources:
+                acc[target].sources.append("per-target-asic")
+
+    return tuple(acc[t].freeze() for t in sorted(acc))
+
+
+# ── Cached read-only views ────────────────────────────────────────────────
+_CATALOG: Optional[tuple[BoardDescriptor, ...]] = None
+_BY_TARGET: Optional[dict[str, BoardDescriptor]] = None
+_ESP_BY_VERSION: Optional[dict[str, EspBoardVersionDescriptor]] = None
+
+
+def _ensure() -> tuple[tuple[BoardDescriptor, ...], dict[str, BoardDescriptor]]:
+    global _CATALOG, _BY_TARGET
+    if _CATALOG is None or _BY_TARGET is None:
+        _CATALOG = build_board_catalog()
+        _BY_TARGET = {d.board_target: d for d in _CATALOG}
+    return _CATALOG, _BY_TARGET
+
+
+def iter_boards() -> tuple[BoardDescriptor, ...]:
+    """Return every board descriptor (cached, sorted by ``board_target``)."""
+    return _ensure()[0]
+
+
+def iter_esp_board_versions() -> tuple[EspBoardVersionDescriptor, ...]:
+    """Return ESP/Bitaxe runtime board_version descriptors."""
+    return ESP_BOARD_VERSION_PROFILES
+
+
+def lookup_esp_board_version(board_version: str) -> Optional[EspBoardVersionDescriptor]:
+    """Return the ESP descriptor for a runtime board_version, or ``None``."""
+    global _ESP_BY_VERSION
+    if _ESP_BY_VERSION is None:
+        _ESP_BY_VERSION = {d.board_version: d for d in ESP_BOARD_VERSION_PROFILES}
+    return _ESP_BY_VERSION.get(board_version.strip())
+
+
+def lookup_board(board_target: str) -> Optional[BoardDescriptor]:
+    """Return the descriptor for ``board_target`` or ``None``."""
+    return _ensure()[1].get(board_target)
+
+
+def lookup_by_model(model: str) -> Optional[BoardDescriptor]:
+    """Best-effort: first board whose representative models include ``model``.
+
+    Case-insensitive substring match. Roadmap models are per-generation, so
+    this can be ambiguous across variants of one generation; it is a
+    convenience lookup, not the install classifier.
+    """
+    if not model:
+        return None
+    needle = model.strip().lower()
+    for descriptor in iter_boards():
+        for candidate in descriptor.representative_models:
+            if needle == candidate.lower() or needle in candidate.lower():
+                return descriptor
+    return None
+
+
+def known_board_targets() -> frozenset:
+    """Every board_target the catalog knows."""
+    return frozenset(_ensure()[1])
+
+
+def known_board_families() -> frozenset:
+    """Every canonical board_family across the catalog (post-alias)."""
+    return frozenset(d.board_family for d in iter_boards())
+
+
+def resolve_board_family(name: str) -> str:
+    """Map a family label through :data:`BOARD_FAMILY_ALIASES` to canonical."""
+    return BOARD_FAMILY_ALIASES.get(name, name)
+
+
+def device_family_for_board_family(board_family: str) -> str:
+    """Return the DCENT_OS device-family token for a toolbox board family."""
+    family = resolve_board_family((board_family or "").strip())
+    return _DEVICE_FAMILY_BY_BOARD_FAMILY.get(family, "unknown")
+
+
+def device_family_for_board_target(board_target: str) -> str:
+    """Return the DCENT_OS device-family token for a board target."""
+    descriptor = lookup_board(board_target)
+    if descriptor is not None:
+        return device_family_for_board_family(descriptor.board_family)
+    return device_family_for_board_family(_family_from_target(board_target or ""))
+
+
+def install_target_state_for_device_family(device_family: str) -> str:
+    """Return whether DCENT_OS install is enabled for a device family."""
+    family = (device_family or "unknown").strip()
+    if family in _DCENT_OS_INSTALL_ENABLED_DEVICE_FAMILIES:
+        return "enabled"
+    return "disabled_coming_later"
+
+
+def install_target_state_for_board_family(board_family: str) -> str:
+    """Return the DCENT_OS install posture for a toolbox board family."""
+    return install_target_state_for_device_family(
+        device_family_for_board_family(board_family)
+    )
+
+
+def install_target_state_for_board_target(board_target: str) -> str:
+    """Return the DCENT_OS install posture for a board target."""
+    return install_target_state_for_device_family(
+        device_family_for_board_target(board_target)
+    )
+
+
+def is_known_board_family(name: str) -> bool:
+    """True if ``name`` (after alias resolution) is a catalog board_family."""
+    return resolve_board_family(name) in known_board_families()
+
+
+def resolve_asic_for_target(board_target: str) -> str:
+    """Return the SINGLE ASIC chip for ``board_target``, or ``""``.
+
+    Deliberately conservative for safety: returns a chip ONLY when the target
+    resolves to exactly one chip (e.g. ``am2-s19jpro-zynq`` → ``BM1362``,
+    ``amlogic-s21pro`` → ``BM1370``). A multi-chip generation set (e.g. the
+    am1-s9 family) or an unknown target returns ``""`` — we never guess WHICH
+    chip of a generation a device is, which is exactly what would let a BM1370
+    unit be mislabelled BM1368. Callers wanting the full set use
+    :func:`asic_chips_for_target`.
+    """
+    chips = asic_chips_for_target(board_target)
+    if len(chips) == 1:
+        return next(iter(chips))
+    return ""
+
+
+def asic_chips_for_target(board_target: str) -> frozenset:
+    """BM#### chips associated with ``board_target`` (empty if unknown).
+
+    The safety-critical BM1370-vs-BM1368 split IS per-target here:
+    ``asic_chips_for_target("amlogic-s21")`` is ``{BM1368}`` and
+    ``asic_chips_for_target("amlogic-s21pro")`` is ``{BM1370}`` (see
+    ``_PER_TARGET_ASIC`` + ``tests/test_asic_route_safety.py``). Non-safety
+    multi-chip generations (e.g. the am1-s9 family) still return the whole
+    generation set — see :attr:`BoardDescriptor.asic_chips`.
+    """
+    descriptor = lookup_board(board_target)
+    return frozenset(descriptor.asic_chips) if descriptor else frozenset()
+
+
+def families_for_board_type(board_type: str) -> tuple[str, ...]:
+    """Map a ``board_fingerprint.BoardType`` value to catalog families."""
+    return BOARD_TYPE_TO_FAMILIES.get(board_type, ())
+
+
+def board_catalog_dict() -> dict:
+    """Machine-readable catalog view (schema_version envelope, sorted)."""
+    return {
+        "schema_version": 1,
+        "kind": "board_catalog",
+        "boards": [d.to_dict() for d in iter_boards()],
+        "esp_board_versions": [d.to_dict() for d in iter_esp_board_versions()],
+    }
