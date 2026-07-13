@@ -11,8 +11,13 @@ address 0x00 (the reset vector).  Verifying this prefix before any install
 operation catches a corrupted or wrong PIC firmware early rather than after
 a failed bring-up.
 
-The check is **read-only** and slots directly into the existing GATHER_STATE
-i2cget/i2cdump preflight pipeline.  It never writes to the PIC.
+The check is **read-only** — it never writes to the PIC. It is a utility
+guard: as of this writing it is NOT yet invoked by the install/flash preflight
+pipeline (``core.preflight.run_preflight_checks`` does not collect the 16-byte
+PIC application-flash prefix and never calls this function). Wiring it into
+GATHER_STATE is a tracked follow-up; until then callers must invoke it
+explicitly. There is no reset-vector backstop elsewhere in the pipeline, so do
+NOT assume a corrupt reset vector is otherwise caught before install.
 
 Canonical reset-vector prefix (16 bytes, hex):
     80 31 0F 28 FF 3F FF 3F 7E 14 80 31 20 00 7F 08

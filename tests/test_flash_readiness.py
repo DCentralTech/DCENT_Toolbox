@@ -93,3 +93,35 @@ def test_schema_and_matrix_surface_unchanged():
     assert doc["kind"] == "flash_readiness"
     states = {r["sdcard_state"] for r in doc["rows"]}
     assert SDCARD_STATE_STRUCTURAL_NA in states
+
+
+def test_am2_s19jpro_sd_complete_signed_but_boot_unproven():
+    """Host complete+signed AM2 SD exists; cold-boot still unproven → not Supported."""
+    rows = _rows_by_board_target()
+    am2 = rows["am2-s19jpro-zynq"]
+    assert am2.sdcard_state == "complete-signed-boot-unproven"
+    assert "Experimental" in (am2.sd_boot_class or "")
+    assert "Supported" not in (am2.sd_boot_class or "").replace("not Supported", "")
+    # Must not claim public Supported for SD boot without cold-boot evidence.
+    assert "cold-boot" in (am2.sd_boot_class or "").lower() or "unproven" in (am2.sd_boot_class or "").lower()
+    assert any("stage_am2_sd_artifacts" in c or "package_am2_sd_release" in c for c in am2.sdcard_commands)
+    assert any("lab unit" in b or "CLEAN" in b or "clean unit" in b.lower() for b in am2.blockers)
+    assert any("am2-s19jpro-sd-recovery" in a for a in am2.artifacts)
+
+
+def test_install_readiness_dict_aggregate_go_false():
+    from dcent_toolbox.core.flash_readiness import build_install_readiness_dict
+
+    doc = build_install_readiness_dict()
+    assert doc["kind"] == "install_readiness"
+    assert doc["aggregate_public_install_go"] is False
+    assert "aggregate_public_install_go" in doc
+    assert "go" not in doc  # real schema uses aggregate_public_install_go
+    assert "install-path" in doc["campaign"]
+    assert any(r.get("board_target") == "am1-s9" for r in doc["rows"])
+    s9 = next(r for r in doc["rows"] if r["board_target"] == "am1-s9")
+    assert "Public Beta Supported" in (s9.get("sd_boot_class") or "")
+    am2 = next(r for r in doc["rows"] if r["board_target"] == "am2-s19jpro-zynq")
+    assert am2["sdcard_state"] == "complete-signed-boot-unproven"
+    assert "Experimental" in (am2.get("sd_boot_class") or "")
+    assert "Blocked by Missing Signed Artifact" not in (am2.get("sd_boot_class") or "")

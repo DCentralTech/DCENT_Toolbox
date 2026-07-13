@@ -50,6 +50,11 @@ class FlashReadinessRow:
     next_steps: tuple[str, ...]
     verdict: str
     public_install_state: str = ""
+    # Install-path release vocabulary (2026-07-09). Optional; empty means
+    # derive from toolbox/sdcard fields for older rows.
+    install_path_class: str = ""
+    sd_boot_class: str = ""
+    toolbox_install_class: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -66,6 +71,9 @@ class FlashReadinessRow:
             "next_steps": list(self.next_steps),
             "verdict": self.verdict,
             "public_install_state": self.public_install_state or self.verdict,
+            "install_path_class": self.install_path_class,
+            "sd_boot_class": self.sd_boot_class,
+            "toolbox_install_class": self.toolbox_install_class,
         }
 
 
@@ -144,10 +152,13 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             ),
             next_steps=(
                 "Use dcent install with the S9 sysupgrade tar for Toolbox flashing.",
-                "Use the S9 SD builder/writer for removable boot, then sd_nand_install.sh only after booted on AM1/S9.",
+                "Use the S9 SD builder/writer for removable boot (keep card); sd_nand_install.sh is lab NAND-from-SD only.",
             ),
             verdict="route-ready-capstone-gated",
             public_install_state="route-ready-public-artifact-live-capstone-gated",
+            install_path_class="Public Beta Supported (SD-try + artifact); NAND live capstone open",
+            sd_boot_class="Public Beta Supported (boot-only; keep card)",
+            toolbox_install_class="Public Beta Supported (operator-gated live capstone)",
         ),
         _esp_readiness_row(
             "Bitaxe Max",
@@ -286,38 +297,46 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
                 "dcentos-am2-s19jpro-zynq-runtime",
                 "dcentos-am2-s19jpro-zynq-persistent-lab",
             ),
-            sdcard_state="not-implemented",
-            sdcard_commands=(),
-            artifacts=("dcentos/output/beta-xil-20260617/DCENTOS_XIL3_S19jPro_beta20260617.tar",),
+            # Host-complete signed SD bundle exists under releases/am2-sd/… but
+            # witnessed cold-boot is still open → Experimental, not Supported.
+            sdcard_state="complete-signed-boot-unproven",
+            sdcard_commands=(
+                "bash dcentos/scripts/stage_am2_sd_artifacts.sh --artifacts-dir <boot-feed>",
+                "bash dcentos/scripts/build_am2_s19jpro_sd_disk_image.sh --payload-tar <XIL3.tar> --artifacts <dir>",
+                "bash dcentos/scripts/package_am2_sd_release.sh --image <complete.img> --label <slug> --require-complete",
+                "releases/am2-sd/am2-s19jpro-sd-recovery-lab-complete/ (host-built complete+signed)",
+            ),
+            artifacts=(
+                "dcentos/output/beta-xil-20260617/DCENTOS_XIL3_S19jPro_beta20260617.tar",
+                "dcentos/releases/am2-sd/am2-s19jpro-sd-recovery-lab-complete/dcentos-am2-s19jpro-sd-recovery-lab-complete.img",
+            ),
             blockers=(
-                "Operator-Ed25519-signed sysupgrade package: persistent "
-                "flash of an UNSIGNED package is correctly refused "
-                "(Gate-8a / package-load). Signing requires the "
-                "operator's private key custody — cannot be automated. "
-                "This is the single true remaining gate to a general "
-                "operator-installable persistent package.",
-                "General-operator first-boot SSH/MCP/dashboard "
-                "manageability hardening on a freshly persistent-flashed "
-                "unit (proven on lab units; not yet a turnkey "
-                "any-operator experience).",
-                "Per-unit hardware variance (Loki/APW PSU-override "
-                "config) is operator-supplied per unit; the route "
-                "handles it via [power.psu_override], not a code gap.",
+                "Signed sysupgrade tar exists locally (XIL3 beta20260617); "
+                "unsigned packages are still refused for persistent write.",
+                "Live Toolbox install requires a CLEAN unit: full-NAND "
+                "readback_verified + restore_action_proof.verified=true before "
+                "TARGET_SYSUPGRADE. Home unit lab unit (EEPROM 0x51 / dsPIC 0x22) is "
+                "NOT public install GO evidence.",
+                "AM2 SD: host complete+signed image packaged (CE-410 complete "
+                "manifest true), but witnessed cold-boot on clean hardware is "
+                "still open — class is Experimental (boot/recovery), not "
+                "Supported. SD is not a NAND installer.",
+                "Public HTTPS publication + dual-target witnessed capstone still open.",
             ),
             next_steps=(
-                "PROVEN (do not regress this to 'blocked'): native "
-                "accepted DCENT_OS shares on lab unit (20/20, 2026-05-15, "
-                "commit 2b6d46f3); persistent NAND flash + native "
-                "cold-boot DCENT_OS 0.9.0 on lab unit (2026-05-17, commit "
-                "0d8b9f53; live-reconfirmed 2026-05-19); restore-verified "
-                "rollback round-trip on lab unit (2026-05-16, persistent "
-                "lab executor proven).",
-                "To promote to operator-'supported': supply an "
-                "operator-Ed25519-signed package + close general-operator "
-                "first-boot manageability; then flip toolbox_state to "
-                "'persistent-supported' (Phase 2).",
+                "PROVEN host-side: mining lab evidence; signed XIL3 offline; "
+                "restore-verified ladder; CE-026 offline nandsim; complete "
+                "signed AM2 SD bundle under releases/am2-sd/…",
+                "Operator: formal KEY-CEREMONY closeout; AM2 SD cold-boot "
+                "witness; live Toolbox install on clean unit per "
+                "internal development notes "
+                "HTTPS publish + dual capstone.",
             ),
             verdict="lab-gated",
+            public_install_state="artifact-supported-live-gated-sd-experimental",
+            install_path_class="Artifact Supported; live Blocked (clean unit); SD Public Beta Experimental (complete+signed, boot unproven)",
+            sd_boot_class="Public Beta Experimental (complete signed host image; cold-boot unproven)",
+            toolbox_install_class="Guarded lab / live Blocked until clean unit + restore_action + capstone",
         ),
         FlashReadinessRow(
             model="Antminer S19j Pro",
@@ -556,5 +575,23 @@ def build_flash_readiness_dict() -> dict[str, object]:
     return {
         "schema_version": 1,
         "kind": "flash_readiness",
+        "rows": [row.to_dict() for row in rows],
+    }
+
+
+def build_install_readiness_dict() -> dict[str, object]:
+    """Install-path matrix projection for ``dcent support --install-readiness``.
+
+    Same underlying rows as flash readiness, with explicit install-path
+    vocabulary fields and a campaign pointer. Schema is additive (v1).
+    """
+
+    rows = build_flash_readiness()
+    return {
+        "schema_version": 1,
+        "kind": "install_readiness",
+        "campaign": "internal development notes",
+        "matrix": "internal development notes",
+        "aggregate_public_install_go": False,
         "rows": [row.to_dict() for row in rows],
     }

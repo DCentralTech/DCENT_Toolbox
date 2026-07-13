@@ -419,6 +419,85 @@ def test_dcent_install_list_routes_explain_xil25_refuses_before_probe(
     assert payload["errors"][0]["details"]["targets"] == ["10.0.0.25"]
 
 
+def test_dcent_install_list_routes_explain_evidence_gap_refuses_before_probe(
+    monkeypatch, capsys,
+):
+    """`--list-routes --explain 192.168.1.78` (the lab unit evidence-gap unit)
+    must refuse with the evidence-gap double-gate BEFORE any contact — the
+    explain path runs detect_firmware + create_install_plan (the SSH
+    GATHER_STATE dsPIC I2C probe), so it needs the same authorization the
+    destructive flow does. Previously only lab unit was gated on this branch."""
+    async def _fail_detect(*args, **kwargs):
+        raise AssertionError(
+            "--list-routes --explain lab unit must not contact the evidence-gap target"
+        )
+
+    async def _fail_plan(*args, **kwargs):
+        raise AssertionError(
+            "--list-routes --explain lab unit must not build a plan (SSH GATHER probe)"
+        )
+
+    monkeypatch.setattr(install_command, "detect_firmware", _fail_detect)
+    monkeypatch.setattr(install_command, "create_install_plan", _fail_plan)
+
+    args = _make_install_args(
+        list_routes=True,
+        explain="192.168.1.78",
+        output_format="json",
+    )
+    install_command.run(args)
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["success"] is False
+    assert payload["errors"][0]["code"] == "evidence_gap_target_blocked"
+    assert payload["errors"][0]["details"]["targets"] == ["192.168.1.78"]
+
+
+def test_dcent_install_list_routes_explain_evidence_gap_allows_with_full_triad(
+    monkeypatch, capsys,
+):
+    """With the full triad (--accept-evidence-gap-target + typed-ack + --yes)
+    the operator has explicitly authorized contacting lab unit, so the explain probe
+    proceeds to the (mocked) planner. Proves the new gate is an authorization
+    gate, not a hard block."""
+    captured_plan_calls: list[str] = []
+
+    async def _fake_detect(miner: Miner, password=None):
+        miner.firmware = FirmwareType.BRAIINSOS
+        miner.model = "Antminer S19j Pro"
+        return miner
+
+    async def _fake_create_install_plan(miner, package=None, password=""):
+        captured_plan_calls.append(miner.ip)
+        plan = installer.InstallPlan(miner=miner, method=None, source_firmware="braiinsos")
+        plan.board_family = "am2"
+        plan.board_target = "am2-s19jpro-zynq"
+        plan.source_firmware = "braiinsos"
+        plan.planner_outcome = "runtime-only"
+        plan.route_id = "braiinsos-am2-s19jpro-zynq-runtime"
+        plan.available_capabilities = ["auth-ssh", "root-ssh"]
+        plan.artifact_state = ""
+        return plan
+
+    monkeypatch.setattr(install_command, "detect_firmware", _fake_detect)
+    monkeypatch.setattr(install_command, "create_install_plan", _fake_create_install_plan)
+
+    args = _make_install_args(
+        list_routes=True,
+        explain="192.168.1.78",
+        output_format="json",
+        accept_evidence_gap_target=True,
+        acknowledge_evidence_gap="INSTALL EVIDENCE-GAP 192.168.1.78",
+        yes=True,
+    )
+    install_command.run(args)
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["explain_ip"] == "192.168.1.78"
+    assert payload["explain"]["matched_route_id"] == "braiinsos-am2-s19jpro-zynq-runtime"
+    assert captured_plan_calls == ["192.168.1.78"]
+
+
 # ---------------------------------------------------------------------------
 # CLI integration — `--route <key>`
 # ---------------------------------------------------------------------------

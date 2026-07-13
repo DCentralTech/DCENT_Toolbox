@@ -20,8 +20,14 @@ share the same (false) identity, which can cause:
 * Silent misclassification of the board family / SKU
 
 The guard is **always** read-only: it never writes to the EEPROM or the
-filesystem.  It is wired into the preflight checks that run before any
-install or flash operation.
+filesystem.  It is a utility guard and, as of this writing, is NOT yet invoked
+by the install/flash preflight pipeline (``core.preflight.run_preflight_checks``
+never calls it); wiring it is a tracked follow-up. In the meantime the live
+install path is still protected for the on-EEPROM case by
+``core.preflight.check_hardware_identity``, which blocks a live 0x50-0x52 read
+whose first byte is neither 0x04 nor 0x05 (the template's 0xAA first byte is
+rejected there). The placeholder-in-a-FILE case this guard targets is what
+remains uncovered until it is wired in.
 
 Real board identity must always come from a live I²C read of the hashboard
 EEPROM at addresses 0x50–0x52 (per platform: am2 → i2c-0; am3-aml → i2c-1).

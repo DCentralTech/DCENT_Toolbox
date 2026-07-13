@@ -53,8 +53,8 @@ from enum import Enum
 # the on-device fw_setenv writer) or to runtime-only — so build_stage1 is
 # never reached with a raw-mtd4 method on AM2 in normal flow. This guard
 # makes that invariant STRUCTURAL: even if a future planner change regressed
-# and routed an AM2 board to SYSUPGRADE/UBI_CREATE/STOCK_PHASE2, the raw
-# env-flip template can never be emitted for a weak-ECC family — build_stage1
+# and routed an AM2 board to UBI_REPLACE/UBI_CREATE/SYSUPGRADE/STOCK_PHASE2, the
+# raw env-flip template can never be emitted for a weak-ECC family — build_stage1
 # raises instead. am1-s9 (healthy NAND, NOT weak-ECC) is intentionally NOT in
 # this set: its historical raw mtd4 write is in-scope-safe.
 WEAK_ECC_ENV_BOARD_FAMILIES = frozenset({"am2"})
@@ -262,13 +262,33 @@ progress 55 "UBI volumes created"
 stage "flash_rootfs"
 progress 60 "Writing rootfs to UBI"
 ubiupdatevol /dev/ubi0_1 "$STAGING/rootfs.squashfs" || error "ubiupdatevol rootfs failed"
-progress 75 "Rootfs written"
+# Readback-verify the rootfs volume against the uploaded squashfs BEFORE the
+# U-Boot env commit (mirrors _STOCK_PHASE2_BODY / _UBI_CREATE_INACTIVE_BODY). A
+# silent bad-PEB write returns 0 but yields a corrupt squashfs — abort before
+# the env flip flips the boot selector onto an unbootable slot.
+RF_SIZE=$(wc -c < "$STAGING/rootfs.squashfs")
+RF_SRC=$(sha256sum "$STAGING/rootfs.squashfs" | cut -d' ' -f1)
+RF_RB=$(dd if=/dev/ubi0_1 2>/dev/null | head -c "$RF_SIZE" | sha256sum | cut -d' ' -f1)
+if [ "$RF_RB" != "$RF_SRC" ]; then
+    error "rootfs readback mismatch on ubi0_1 (got $RF_RB, expected $RF_SRC) — aborting before the env flip"
+fi
+progress 75 "Rootfs written + readback-verified"
 '''
 
 _KERNEL_FLASH_UBI = r'''
 stage "flash_kernel"
 progress 57 "Writing kernel to UBI"
 ubiupdatevol /dev/ubi0_0 "$STAGING/kernel.bin" || error "ubiupdatevol kernel failed"
+# Readback-verify the kernel volume BEFORE the env commit (mirrors
+# _KERNEL_FLASH_UBI_INACTIVE). A corrupt/truncated kernel would hang bootm, so
+# abort before the slot flip on a mismatch.
+K_SIZE=$(wc -c < "$STAGING/kernel.bin")
+K_SRC=$(sha256sum "$STAGING/kernel.bin" | cut -d' ' -f1)
+K_RB=$(dd if=/dev/ubi0_0 2>/dev/null | head -c "$K_SIZE" | sha256sum | cut -d' ' -f1)
+if [ "$K_RB" != "$K_SRC" ]; then
+    error "kernel readback mismatch on ubi0_0 (got $K_RB, expected $K_SRC) — aborting before the env flip"
+fi
+progress 59 "Kernel written + readback-verified"
 '''
 
 # ── UBI_CREATE_INACTIVE method (in-place A/B onto the inactive slot) ─────────
@@ -709,20 +729,25 @@ def build_stage1(
 
     Raises:
         ValueError: if a method that emits a raw /dev/mtd4 env-flip
-            (SYSUPGRADE / UBI_CREATE / STOCK_PHASE2 with has_uboot_env) is
-            requested for a weak-ECC board family (e.g. am2). Those families
+            (UBI_REPLACE / SYSUPGRADE / UBI_CREATE / STOCK_PHASE2 with
+            has_uboot_env) is requested for a weak-ECC board family (e.g. am2).
+            Those families
             must flip the U-Boot env via fw_setenv (the on-device
             TARGET_SYSUPGRADE path), never a raw erase/write.
     """
     # Defense-in-depth: a weak-ECC env family (am2 pl35x-nand) must NEVER get
     # a raw /dev/mtd4 erase/write. The raw env-flip templates
     # (_UBOOT_ENV_FLASH / _STOCK_PHASE2_ENV_FLASH) are appended for
-    # SYSUPGRADE / UBI_CREATE / STOCK_PHASE2 when has_uboot_env is set; refuse
-    # to build any of those for an am2-class target. The planner already
+    # UBI_REPLACE / UBI_CREATE / SYSUPGRADE / STOCK_PHASE2 when has_uboot_env is
+    # set — this tuple MUST match the methods the env-flash tail below (and the
+    # STOCK_PHASE2 env flash) actually emit a raw mtd4 write for, or an unlisted
+    # method (UBI_REPLACE was the gap) would slip a raw pl35x-nand erase past the
+    # guard. Refuse any of them for an am2-class target. The planner already
     # routes am2 to TARGET_SYSUPGRADE/runtime (no stage1.sh) — this makes that
     # invariant structural so a planner regression can never silently brick an
     # am2 unit through the toolbox stage1 path.
     _emits_raw_mtd4_env = has_uboot_env and method in (
+        InstallMethod.UBI_REPLACE,
         InstallMethod.SYSUPGRADE,
         InstallMethod.UBI_CREATE,
         InstallMethod.STOCK_PHASE2,

@@ -362,11 +362,16 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     s19jpro = next(row for row in rows if row["board_target"] == "am2-s19jpro-zynq")
     assert s19jpro["toolbox_state"] == "persistent-lab-gated"
     assert s19jpro["verdict"] == "lab-gated"
-    assert s19jpro["artifacts"] == [
+    assert s19jpro["sdcard_state"] == "complete-signed-boot-unproven"
+    assert (
         "dcentos/output/beta-xil-20260617/DCENTOS_XIL3_S19jPro_beta20260617.tar"
-    ]
+        in s19jpro["artifacts"]
+    )
+    assert any("am2-s19jpro-sd-recovery" in a for a in s19jpro["artifacts"])
     assert "dcentos-am2-s19jpro-zynq-runtime" in s19jpro["toolbox_routes"]
     assert "dcentos-am2-s19jpro-zynq-persistent-lab" in s19jpro["toolbox_routes"]
+    # Host SD complete+signed is Experimental, not Supported install GO.
+    assert "Experimental" in (s19jpro.get("sd_boot_class") or "")
 
     esp = [row for row in rows if row["board_family"] == "esp32-s3"]
     assert [row["board_target"] for row in esp] == [

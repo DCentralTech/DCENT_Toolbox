@@ -4089,6 +4089,34 @@ def _emit_unknown_route_error(
         )
 
 
+def _evidence_gap_block_reason(
+    args: argparse.Namespace, eg_ips: list[str]
+) -> str | None:
+    """Return a refusal reason if the evidence-gap double-gate is NOT satisfied
+    for ``eg_ips``, else ``None`` (fully authorized).
+
+    Single source of truth for the ``--accept-evidence-gap-target`` +
+    typed-ack + ``--yes`` triad. Used by the probing ``--list-routes
+    --explain <ip>`` path so it enforces the SAME operator authorization the
+    main install flow requires before contacting an evidence-gap target such
+    as `lab unit` (per the DCENT_OS firmware repo § Live-Hardware Safety). The
+    reason strings match the main-flow gate verbatim.
+    """
+    if not bool(getattr(args, "accept_evidence_gap_target", False)):
+        return "--accept-evidence-gap-target was not supplied."
+    ack_string = (getattr(args, "acknowledge_evidence_gap", None) or "").strip()
+    expected_acks = {EVIDENCE_GAP_ACK_TEMPLATE.format(ip=ip) for ip in eg_ips}
+    if not ack_string or ack_string not in expected_acks:
+        return (
+            "--acknowledge-evidence-gap was missing or did not "
+            f"match the expected typed-ack string. Required one "
+            f"of: {sorted(expected_acks)}."
+        )
+    if not bool(getattr(args, "yes", False)):
+        return "--yes was not supplied (double-ack still requires --yes)."
+    return None
+
+
 def _emit_evidence_gap_block(
     console: Console,
     fmt: str,
@@ -4996,6 +5024,25 @@ def run(args: argparse.Namespace) -> None:
                 targets=[explain_ip],
             )
             return
+        # --list-routes --explain <ip> is NOT local-only: _handle_list_routes
+        # -> _compute_route_explain_reasons runs detect_firmware +
+        # create_install_plan, and create_install_plan issues the SSH
+        # GATHER_STATE dsPIC I2C probe. So an evidence-gap target (lab unit) must
+        # clear the SAME double-gate the destructive flow requires (below,
+        # ~L5100) before this probing path may contact it — otherwise
+        # `--list-routes --explain 192.168.1.78` fingerprints + I2C-probes a
+        # protected unit with none of --accept-evidence-gap-target/typed-ack/-y.
+        if explain_ip and explain_ip in EVIDENCE_GAP_IPS:
+            eg_reason = _evidence_gap_block_reason(args, [explain_ip])
+            if eg_reason is not None:
+                _emit_evidence_gap_block(
+                    console,
+                    fmt,
+                    mode="route_registry",
+                    targets=[explain_ip],
+                    reason=eg_reason,
+                )
+                return
         _handle_list_routes(args, console, fmt)
         return
     if getattr(args, "route", None) and getattr(args, "explain_only", False):

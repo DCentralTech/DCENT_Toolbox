@@ -27,9 +27,9 @@ class DeepDiagResult:
     soc_type: str = "unknown"
     soc_id: str = ""
 
-    # CPU
-    cpu_online: int = 0
-    cpu_possible: int = 0
+    # CPU  (None = probe not read — never conflate an unread count with a real 0)
+    cpu_online: int | None = None
+    cpu_possible: int | None = None
     cpu_freq_mhz: int = 0
     cpu_boot_failures: bool = False
 
@@ -54,13 +54,13 @@ class DeepDiagResult:
     i2c_devices: dict[str, list[str]] = field(default_factory=dict)
     hash_boards_detected: int = 0
 
-    # Fans
-    fan_pwm_pct: int = 0
+    # Fans  (fan_pwm_pct None = PWM register not read, NOT commanded-0)
+    fan_pwm_pct: int | None = None
     fan_rpms: list[int] = field(default_factory=list)
     dead_fans: int = 0
 
-    # Temperature
-    soc_temp_c: float = 0.0
+    # Temperature  (soc_temp_c None = die temp not measured, never a real 0C)
+    soc_temp_c: float | None = None
     vccint_mv: int = 0
     vccaux_mv: int = 0
     board_temps: list[float] = field(default_factory=list)
@@ -118,21 +118,26 @@ class DeepDiagResult:
         }
 
 
-def assess_fans(fan_rpms: list[int], fan_pwm_pct: int) -> tuple[int, str | None]:
+def assess_fans(fan_rpms: list[int], fan_pwm_pct: int | None) -> tuple[int, str | None]:
     """S5-2: count dead fans + build an optional failure message. Pure/testable.
 
     A 0-RPM channel is a DEAD fan only when something proves the fans SHOULD be
     spinning: another fan on the board is spinning, or the PWM is commanded > 0.
     At PWM 0 with all fans idle, 0 RPM is expected (mirrors the false-dead-fan
-    caution in the probe). Returns ``(dead_count, failure_msg_or_None)``; an
-    empty rpm list (no readable tachometer) returns ``(0, None)`` — the caller
-    raises a WARNING for that case instead of silently scoring a clean 100.
+    caution in the probe). ``fan_pwm_pct`` may be ``None`` when the PWM register
+    was never read (non-Zynq board / devmem failed) — an UNKNOWN PWM is not a
+    commanded-on signal, so it never on its own promotes a 0-RPM channel to
+    dead; the caller flags the all-zero-with-unknown-PWM case as a WARNING.
+    Returns ``(dead_count, failure_msg_or_None)``; an empty rpm list (no readable
+    tachometer) returns ``(0, None)`` — the caller raises a WARNING for that case
+    instead of silently scoring a clean 100.
     """
     if not fan_rpms:
         return 0, None
     spinning = [r for r in fan_rpms if r > 0]
     zero = [r for r in fan_rpms if r == 0]
-    if zero and (spinning or fan_pwm_pct > 0):
+    pwm_commanded = fan_pwm_pct is not None and fan_pwm_pct > 0
+    if zero and (spinning or pwm_commanded):
         why = "other fans spin" if spinning else f"PWM={fan_pwm_pct}%"
         return len(zero), (
             f"{len(zero)} fan(s) reporting 0 RPM while {why} (seized/disconnected)"
@@ -194,6 +199,24 @@ async def run_deep_diagnostics(
             result.cpu_online = int(parts[1]) - int(parts[0]) + 1
         else:
             result.cpu_online = 1
+
+    # cpu_possible was declared + emitted in to_dict but never assigned (always
+    # reported 0). Read it so the count is real; both fields stay None if unread.
+    cpu_possible = await run("cat /sys/devices/system/cpu/possible 2>/dev/null")
+    if cpu_possible:
+        try:
+            parts = cpu_possible.split("-")
+            result.cpu_possible = (
+                int(parts[1]) - int(parts[0]) + 1 if len(parts) == 2 else 1
+            )
+        except ValueError:
+            pass
+
+    # dmesg-derived signals (CPU-boot / kernel / AXI / NAND errors) are only
+    # meaningful if the kernel log is readable; a restricted (kernel.dmesg_restrict)
+    # or non-root dmesg yields empty output that would otherwise score as "clean".
+    # Probe availability once and warn at the end if it was blind.
+    dmesg_readable = bool(await run("dmesg 2>/dev/null | head -1"))
 
     cpu_fail = await run("dmesg 2>/dev/null | grep -c 'CPU.*failed' 2>/dev/null")
     if cpu_fail and cpu_fail.isdigit() and int(cpu_fail) > 0:
@@ -320,6 +343,15 @@ async def run_deep_diagnostics(
         result.dead_fans, dead_fan_msg = assess_fans(result.fan_rpms, result.fan_pwm_pct)
         if dead_fan_msg:
             result.failures.append(dead_fan_msg)
+        elif result.fan_pwm_pct is None and all(r == 0 for r in result.fan_rpms):
+            # Every tachometer reads 0 but the commanded PWM was never read
+            # (non-Zynq board, or devmem failed) — a seized bank is
+            # indistinguishable from intentionally-idle fans. Do NOT score a
+            # clean 0-dead; surface it as unverified.
+            result.warnings.append(
+                "all fans reading 0 RPM but commanded PWM is unknown — fan "
+                "health unconfirmed (possible seized bank)"
+            )
     else:
         # No readable tachometer at all — do NOT silently score a clean 100.
         result.warnings.append(
@@ -345,11 +377,20 @@ async def run_deep_diagnostics(
                 temp = int(line.strip()) / 1000.0  # millidegrees
                 result.board_temps.append(round(temp, 1))
 
-    # Temperature safety thresholds
-    if result.soc_temp_c > 85:
+    # Temperature safety thresholds. soc_temp_c is None when the die temp could
+    # not be measured (non-Zynq board, or Zynq XADC path absent) — never treat an
+    # unread sensor as a cold, safe chip.
+    if result.soc_temp_c is not None and result.soc_temp_c > 85:
         result.failures.append(f"SoC over-temperature: {result.soc_temp_c}C (limit 85C)")
-    elif result.soc_temp_c > 75:
+    elif result.soc_temp_c is not None and result.soc_temp_c > 75:
         result.warnings.append(f"SoC temperature elevated: {result.soc_temp_c}C")
+    elif result.soc_temp_c is None and not result.board_temps:
+        # Neither the SoC die nor any board sensor was readable — thermal health
+        # is unverified; do NOT let a possibly-overheating unit score a clean 100.
+        result.warnings.append(
+            "SoC die temperature unreadable (XADC + hwmon temps absent) — "
+            "thermal health could not be verified"
+        )
 
     for temp in result.board_temps:
         if temp > 95:
@@ -415,5 +456,29 @@ async def run_deep_diagnostics(
         result.nand_errors = int(nand_err)
         if result.nand_errors > 0:
             result.warnings.append(f"NAND errors in dmesg: {result.nand_errors}")
+
+    # dmesg was unreadable → the four dmesg-derived error signals above are
+    # unverified, NOT proven-clean.
+    if not dmesg_readable:
+        result.warnings.append(
+            "kernel log (dmesg) unreadable — CPU-boot / kernel / AXI / NAND "
+            "error signals could not be verified"
+        )
+
+    # Coverage floor: absence-of-data must not read as health. If almost none of
+    # the core hardware probes returned data (an SSH-reachable but stripped /
+    # unresponsive target), flag the score as partial rather than verified-healthy.
+    core_probe_hits = sum(bool(x) for x in (
+        result.soc_id,
+        result.ram_total_mb,
+        result.mtd_partitions,
+        result.fan_rpms or result.board_temps,
+        result.cpu_online,
+    ))
+    if core_probe_hits <= 1:
+        result.warnings.append(
+            f"health_score is partial: only {core_probe_hits}/5 core hardware "
+            "probes returned data — treat as indeterminate, not verified-healthy"
+        )
 
     return result

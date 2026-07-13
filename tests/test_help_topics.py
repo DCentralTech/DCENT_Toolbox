@@ -262,6 +262,11 @@ def test_operator_workflow_copy_is_discoverable():
     getting_started = TOPIC_REGISTRY["getting-started"]
     install = TOPIC_REGISTRY["install"]
     sdcard = TOPIC_REGISTRY["sdcard"]
+    # Install-path honesty (2026-07-09): S9 is the public SD-boot try path;
+    # do not claim SD-first is canonical for every miner.
+    assert "S9" in sdcard.summary
+    assert "keep the card" in sdcard.summary or "keep card" in sdcard.summary.lower()
+    assert "canonical" not in sdcard.summary or "only where" in sdcard.summary
     fleet = TOPIC_REGISTRY["fleet"]
     tuning = TOPIC_REGISTRY["tuning"]
     diag = TOPIC_REGISTRY["diag"]

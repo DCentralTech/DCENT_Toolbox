@@ -353,9 +353,23 @@ ESP_BOARD_VERSION_PROFILES: tuple[EspBoardVersionDescriptor, ...] = (
     EspBoardVersionDescriptor("701", "bitaxe-hex-supra", "HexSupra", "BM1368", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "focused-run", "experimental"),
     EspBoardVersionDescriptor("702", "bitaxe-hex-supra", "HexSupra", "BM1368", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "focused-run", "experimental"),
     EspBoardVersionDescriptor("801", "bitaxe-gt", "GammaTurbo", "BM1370", 2, "Tps546", "Emc2103", "Emc2103", False, "Ssd1306", "focused-run", "experimental"),
-    EspBoardVersionDescriptor("900", "dcent-axe-bm1397", "DcentAxeBm1397", "BM1397", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "experimental"),
+    # DCENT_axe legacy 3-digit rows — kept as resolvable aliases of the
+    # canonical 9### registry rows below (BOARD_VERSION_REGISTRY.md §5
+    # migration 900→9010 / 910→9040 / 920→9060). Row 900 is Tps546 +
+    # has_ina260=False per firmware truth (dcent-axe-BM1397 netlist, PREFAB
+    # R-10; the old Ds4432u/True row here was exactly the power-inversion-class
+    # drift flagged by FULL_PREFAB_REVIEW_2026-07-11 M-5).
+    EspBoardVersionDescriptor("900", "dcent-axe-bm1397", "DcentAxeBm1397", "BM1397", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "host", "experimental"),
     EspBoardVersionDescriptor("910", "dcent-axe-quad-bm1397", "DcentAxeQuadBm1397", "BM1397", 4, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
     EspBoardVersionDescriptor("920", "dcent-axe-hex-bm1397", "DcentAxeHexBm1397", "BM1397", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
+    # DCENT_axe canonical `9###` registry rows (wired live 2026-07-11,
+    # FULL_PREFAB_REVIEW_2026-07-11 H-3) — byte-parallel with
+    # dcentaxe-hal/src/board.rs `BoardVersionProfile::ALL` (same numbers, same
+    # order); the drift gate in tests/test_board_catalog_consistency.py pins
+    # the two lists in parity.
+    EspBoardVersionDescriptor("9010", "dcent-axe-bm1397", "DcentAxeBm1397", "BM1397", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("9040", "dcent-axe-quad-bm1397", "DcentAxeQuadBm1397", "BM1397", 4, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("9060", "dcent-axe-hex-bm1397", "DcentAxeHexBm1397", "BM1397", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
 )
 
 

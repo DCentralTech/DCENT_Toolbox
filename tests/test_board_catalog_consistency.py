@@ -248,7 +248,7 @@ def _rust_esp_board_version_profiles() -> dict[str, dict]:
     )
     src = board_rs.read_text(encoding="utf-8")
     array = re.search(
-        r"pub const ALL: \[BoardVersionProfile; 26\] = \[(?P<body>.*?)\n\s*\];",
+        r"pub const ALL: \[BoardVersionProfile; 29\] = \[(?P<body>.*?)\n\s*\];",
         src,
         re.S,
     )
@@ -281,8 +281,8 @@ def test_esp_board_version_catalog_mirrors_dcentaxe_hal_registry():
     rust_rows = _rust_esp_board_version_profiles()
     mirrored = {row.board_version: row.to_dict() for row in bc.iter_esp_board_versions()}
 
-    assert len(rust_rows) == 26
-    assert len(mirrored) == 26
+    assert len(rust_rows) == 29
+    assert len(mirrored) == 29
     assert mirrored == rust_rows
 
 
@@ -311,6 +311,28 @@ def test_esp_board_version_lookup_pins_power_and_display_traps():
     assert dcent_hex.board_target == "dcent-axe-hex-bm1397"
     assert dcent_hex.display_kind == "Ssd1306"
     assert dcent_hex.live_proof == "host"
+
+    # M-5 (FULL_PREFAB_REVIEW_2026-07-11): row 900 must carry the firmware
+    # power truth — TPS546 VRM, no INA260 (dcent-axe-BM1397 netlist, PREFAB
+    # R-10). A Ds4432u/has_ina260=True regression here is the
+    # power-inversion-class drift the review flagged.
+    dcent_single_legacy = bc.lookup_esp_board_version("900")
+    assert dcent_single_legacy is not None
+    assert dcent_single_legacy.power_controller == "Tps546"
+    assert dcent_single_legacy.has_ina260 is False
+
+    # H-3: the canonical 9### registry rows are wired live and identical to
+    # their legacy aliases (BOARD_VERSION_REGISTRY.md §5 migration).
+    for canonical, legacy in (("9010", "900"), ("9040", "910"), ("9060", "920")):
+        canon = bc.lookup_esp_board_version(canonical)
+        alias = bc.lookup_esp_board_version(legacy)
+        assert canon is not None, canonical
+        assert alias is not None, legacy
+        assert canon.to_dict() == {**alias.to_dict(), "board_version": canonical}
+    dcent_single = bc.lookup_esp_board_version("9010")
+    assert dcent_single.board_target == "dcent-axe-bm1397"
+    assert dcent_single.power_controller == "Tps546"
+    assert dcent_single.has_ina260 is False
 
 
 # ── Runtime PRODUCERS (classifier / detector / flash_readiness) resolve ────

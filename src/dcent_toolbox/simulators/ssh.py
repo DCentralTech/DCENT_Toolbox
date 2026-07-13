@@ -23,7 +23,8 @@ assertions. So a functional-SSH code path can be validated fully offline::
 Answer resolution (first match wins):
   * an explicit ``transcript`` entry (longest substring of the command),
   * ``echo OK`` → ``"OK"`` (the credential probe),
-  * a heredoc write ``cat > <path> << EOF`` → ``""`` (write succeeds),
+  * a heredoc write ``cat > <path> << EOF`` → ``""`` (write succeeds), or the
+    chained ``&& echo <sentinel>`` token on success (success-sentinel writers),
   * a file read ``cat <path>`` → ``files[path]`` if known, else the MAC for the
     eth0 address file, else ``""`` (an absent file, like a real ``cat``),
   * ``hostname`` / ``uname`` / ``uptime`` → coherent values from the profile,
@@ -75,8 +76,16 @@ class SimSSHCommand:
         stripped = cmd.strip()
         if "echo OK" in cmd:
             return "OK"
-        # a heredoc write — `cat > <path> << 'EOF' ... EOF` — succeeds
+        # a heredoc write — `cat > <path> << 'EOF' ... EOF` — succeeds. If the
+        # writer chains `&& echo <sentinel>` (the restore/flash success-sentinel
+        # discipline), a real shell prints the sentinel to stdout on success —
+        # mirror that so sentinel-gated callers (config restore) validate offline.
         if stripped.startswith("cat >"):
+            marker = "&& echo "
+            idx = cmd.find(marker)
+            if idx != -1:
+                tail = cmd[idx + len(marker):].strip()
+                return tail.split()[0] if tail else ""
             return ""
         # a file read — `cat <path> ...`
         if stripped.startswith("cat "):

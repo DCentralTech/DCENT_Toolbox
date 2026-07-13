@@ -5,9 +5,10 @@ Background: the AM2 control board's U-Boot env partition (/dev/mtd4) is a
 weak-ECC pl35x-nand that was bricked TWICE by a raw dd/flash_erase/nandwrite
 env-flip (the lab unit/.74 corruption class). The proven-safe AM2 flip is
 fw_setenv (libubootenv) via the on-device TARGET_SYSUPGRADE writer. The
-toolbox stage1 generator owns three raw-/dev/mtd4 env-flip templates
-(_UBOOT_ENV_FLASH for SYSUPGRADE/UBI_CREATE, _STOCK_PHASE2_ENV_FLASH for
-STOCK_PHASE2). The planner already routes every am2 path to
+toolbox stage1 generator owns two raw-/dev/mtd4 env-flip templates
+(_UBOOT_ENV_FLASH appended by the env-flash tail for UBI_REPLACE/UBI_CREATE/
+SYSUPGRADE, _STOCK_PHASE2_ENV_FLASH for STOCK_PHASE2). The planner already
+routes every am2 path to
 TARGET_SYSUPGRADE/runtime (proven by
 test_installer_target_sysupgrade_emission.py), so build_stage1 is never
 reached with a raw-mtd4 method on am2 in normal flow.
@@ -32,8 +33,11 @@ from dcent_toolbox.core.stage1_builder import (
 _SHA = "a" * 64
 
 # The methods whose generated stage1.sh appends a raw /dev/mtd4 env-flip
-# template when has_uboot_env is set.
+# template when has_uboot_env is set. UBI_REPLACE was previously (and
+# incorrectly) omitted from the guard even though the env-flash tail appends
+# _UBOOT_ENV_FLASH for it too — this list is the regression pin for that gap.
 _RAW_MTD4_METHODS = (
+    InstallMethod.UBI_REPLACE,
     InstallMethod.SYSUPGRADE,
     InstallMethod.UBI_CREATE,
     InstallMethod.STOCK_PHASE2,
@@ -128,12 +132,32 @@ def test_am2_with_no_uboot_env_is_not_refused():
     """A method that would emit raw mtd4 only when has_uboot_env is True must
     NOT be refused for am2 when has_uboot_env is False (no template emitted)."""
     script = build_stage1(
-        method=InstallMethod.UBI_REPLACE,  # never emits raw mtd4
+        method=InstallMethod.UBI_REPLACE,  # emits raw mtd4 ONLY when has_uboot_env=True (here False)
         rootfs_sha256=_SHA,
         has_uboot_env=False,
         board_family="am2",
     )
     assert "flash_erase /dev/mtd4" not in script
+
+
+def test_ubi_create_stage1_readback_verifies_rootfs_and_kernel_before_env():
+    """UBI_CREATE (am1 S9 10-partition, no-UBI) must readback-verify BOTH the
+    rootfs and the kernel volume BEFORE the raw /dev/mtd4 env flip — mirroring
+    its hardened siblings (STOCK_PHASE2 / UBI_CREATE_INACTIVE), so a silent
+    bad-PEB write can't commit the boot selector onto a corrupt slot."""
+    s = build_stage1(
+        method=InstallMethod.UBI_CREATE,
+        rootfs_sha256=_SHA,
+        kernel_sha256=_SHA,
+        env_sha256=_SHA,
+        has_kernel=True,
+        has_uboot_env=True,
+        board_family="am1",
+    )
+    assert "rootfs readback mismatch on ubi0_1" in s
+    assert "kernel readback mismatch on ubi0_0" in s
+    # readback must precede the raw mtd4 env commit (abort-before-flip).
+    assert s.index("rootfs readback mismatch on ubi0_1") < s.index("flash_erase /dev/mtd4")
 
 
 def test_stage1_flash_fan_policy_is_bounded_by_default_with_explicit_emergency_override():

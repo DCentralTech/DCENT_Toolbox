@@ -15,7 +15,11 @@ from rich.console import Console
 from rich.table import Table
 
 from dcent_toolbox.core.antminer_roadmap import build_antminer_roadmap, build_antminer_roadmap_dict
-from dcent_toolbox.core.flash_readiness import build_flash_readiness, build_flash_readiness_dict
+from dcent_toolbox.core.flash_readiness import (
+    build_flash_readiness,
+    build_flash_readiness_dict,
+    build_install_readiness_dict,
+)
 from dcent_toolbox.core.support_matrix import build_support_matrix, build_support_matrix_dict
 
 
@@ -35,6 +39,15 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--flash-readiness",
         action="store_true",
         help="Show operator-facing DCENT_OS flash readiness across Toolbox, SD-card, OTA, and USB paths",
+    )
+    p.add_argument(
+        "--install-readiness",
+        action="store_true",
+        help=(
+            "Show install-path readiness (SD boot vs Toolbox flash) with public-beta "
+            "classification fields; aggregate public install GO stays false until "
+            "HTTPS + dual clean-unit capstone"
+        ),
     )
     p.add_argument(
         "--antminer-roadmap",
@@ -290,15 +303,49 @@ def _print_antminer_roadmap_table(console: Console) -> None:
     console.print(table)
 
 
+def _print_install_readiness_table(console: Console) -> None:
+    """Human table for install-path classification (SD vs Toolbox)."""
+    rows = build_flash_readiness()
+    table = Table(title=f"DCENT_OS Install-Path Readiness ({len(rows)}) — public GO=false")
+    table.add_column("Miner", style="cyan", no_wrap=True)
+    table.add_column("Target")
+    table.add_column("SD boot class")
+    table.add_column("Toolbox install class")
+    table.add_column("Install-path class")
+    table.add_column("SD state")
+    table.add_column("Toolbox state")
+
+    for row in rows:
+        target = row.board_target if row.board_target != "unknown" else row.board_family
+        table.add_row(
+            row.model,
+            target,
+            row.sd_boot_class or row.sdcard_state,
+            row.toolbox_install_class or row.toolbox_state,
+            row.install_path_class or (row.public_install_state or row.verdict),
+            row.sdcard_state,
+            row.toolbox_state,
+        )
+
+    console.print(table)
+    console.print(
+        "[dim]Source: flash_readiness + install-path campaign. "
+        "Aggregate public install GO is false until HTTPS + dual clean-unit capstone.[/dim]"
+    )
+
+
 def run(args: argparse.Namespace) -> None:
     console = Console()
     fmt = getattr(args, "output_format", "table")
     flash_readiness = getattr(args, "flash_readiness", False)
+    install_readiness = getattr(args, "install_readiness", False)
     antminer_roadmap = getattr(args, "antminer_roadmap", False)
 
     if fmt == "json":
         if antminer_roadmap:
             data = build_antminer_roadmap_dict()
+        elif install_readiness:
+            data = build_install_readiness_dict()
         elif flash_readiness:
             data = build_flash_readiness_dict()
         else:
@@ -307,12 +354,15 @@ def run(args: argparse.Namespace) -> None:
     elif fmt == "csv":
         if antminer_roadmap:
             sys.stdout.write(_format_antminer_roadmap_csv())
-        elif flash_readiness:
+        elif install_readiness or flash_readiness:
+            # Same columns as flash readiness CSV (includes install-path fields via to_dict path for JSON)
             sys.stdout.write(_format_flash_readiness_csv())
         else:
             sys.stdout.write(_format_support_csv())
     elif antminer_roadmap:
         _print_antminer_roadmap_table(console)
+    elif install_readiness:
+        _print_install_readiness_table(console)
     elif flash_readiness:
         _print_flash_readiness_table(console)
     else:

@@ -134,3 +134,59 @@ def test_backup_skipped_when_no_ssh_port():
 
     miner = Miner(ip="127.0.0.1", firmware=FirmwareType.STOCK_BITMAIN)  # no port 22
     assert _run(cb.backup_config(miner)) is None
+
+
+def test_restore_config_preserves_single_quotes_verbatim(monkeypatch):
+    """A config value containing a single quote must round-trip byte-for-byte
+    through restore. Regression: a prior shell escape mangled every ``'`` into
+    the literal 4-char sequence ``'\\''`` inside the QUOTED heredoc (which does
+    no quote removal), silently corrupting the restored rollback config."""
+    from dcent_toolbox.exploits import config_backup as cb
+
+    cfg = "# Bob's rig\nuser = 'worker'\n"
+    fake = SimSSHCommand(_PROFILE, files={"/config/cgminer.conf": cfg})
+    monkeypatch.setattr(cb, "ssh_command", fake)
+
+    backup = _run(cb.backup_config(_ssh_miner()))
+    ok = _run(cb.restore_config(_ssh_miner(), backup))
+    assert ok is True
+
+    write = next(
+        c for c in fake.commands
+        if c.strip().startswith("cat >") and "/config/cgminer.conf" in c
+    )
+    # verbatim content is present, and the mangled quote-escape is NOT
+    assert "# Bob's rig" in write
+    assert "user = 'worker'" in write
+    assert "'\\''" not in write
+
+
+def test_restore_config_fails_closed_when_write_silently_fails(monkeypatch):
+    """A failed ``cat >`` write emits to stderr and yields EMPTY stdout
+    (ssh_command surfaces stdout only, not the remote exit status), so restore
+    must fail closed via the success sentinel — never report a false success at
+    rollback time."""
+    from dcent_toolbox.exploits import config_backup as cb
+
+    class _WriteFailsSSH:
+        def __init__(self) -> None:
+            self.commands: list = []
+
+        async def __call__(self, ip, user, password, cmd, timeout=30.0):
+            self.commands.append(cmd)
+            if cmd.strip() == "echo OK":
+                return "OK"  # credential probe succeeds
+            return ""  # a failed write: stderr carries the error, stdout empty
+
+    fake = _WriteFailsSSH()
+    monkeypatch.setattr(cb, "ssh_command", fake)
+
+    backup = cb.ConfigBackup(
+        ip="127.0.0.1",
+        firmware=FirmwareType.STOCK_BITMAIN.value,
+        timestamp="t",
+        files={"/config/cgminer.conf": "data"},
+        system_info={},
+    )
+    ok = _run(cb.restore_config(_ssh_miner(), backup))
+    assert ok is False

@@ -537,14 +537,17 @@ TOPIC_REGISTRY: Dict[str, HelpTopic] = {
         title="SD card — build and validate bootable images",
         summary=(
             "Generate bootable SD images for exact supported variants: "
-            "S9 Zynq public examples, AM2/AM3 lab rails, and AM335x "
-            "BeagleBone control boards. Plain S19 has no generic safe "
-            "SD route; use `sdcard matrix` / flash-readiness and exact "
-            "variants only. SD-first cold-boot is the canonical "
-            "non-destructive proof-of-life path for the miner. Raw-writing "
-            "the SD media is still a local block-device "
-            "write: dry-run first, OS disks are refused, and oversized "
-            "devices require an explicit --yes."
+            "S9 Zynq is the public SD-boot try path (keep the card; not NAND "
+            "install). AM2/AM3 and AM335x BeagleBone rails are lab or "
+            "incomplete until board-specific matrices say otherwise — AM2 "
+            "production SD signing stays blocked without complete boot "
+            "artifacts (CE-410). Plain S19 has no generic safe SD route; use "
+            "`sdcard matrix` / flash-readiness and exact variants only. "
+            "SD-first cold-boot is the non-destructive proof-of-life path "
+            "only where that board's SD product is complete (today: S9). "
+            "Raw-writing the SD media is still a local block-device write: "
+            "dry-run first, OS disks are refused, and oversized devices "
+            "require an explicit --yes."
         ),
         commands_in_topic=[
             "sdcard build",

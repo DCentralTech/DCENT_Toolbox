@@ -390,3 +390,71 @@ def test_assess_fans_all_spinning_is_clean():
     dead, msg = assess_fans([1500, 1600, 1550], fan_pwm_pct=50)
     assert dead == 0
     assert msg is None
+
+
+def test_assess_fans_unknown_pwm_is_none_safe():
+    # PWM unread (None, e.g. a non-Zynq board / failed devmem) must not crash
+    # and is NOT a commanded-on signal: all-zero with unknown PWM is
+    # indeterminate (0, None) — but spinning peers still prove a 0-RPM channel
+    # is dead regardless of PWM.
+    assert assess_fans([0, 0], fan_pwm_pct=None) == (0, None)
+    dead, msg = assess_fans([1500, 0, 1500], fan_pwm_pct=None)
+    assert dead == 1
+    assert msg is not None and "0 RPM" in msg
+
+
+def _diag_ssh(overrides):
+    """Async ssh_command double for run_deep_diagnostics — 'echo OK' auths, then
+    first matching override substring wins, else '' (an unreadable probe)."""
+    async def fake(ip, user, pwd, cmd, timeout=10.0):
+        if "echo OK" in cmd:
+            return "OK"
+        for needle, val in overrides.items():
+            if needle in cmd:
+                return val
+        return ""
+    return fake
+
+
+def test_deep_diag_unread_soc_temp_not_scored_healthy(monkeypatch):
+    """A non-Zynq board whose SoC die temp cannot be read must report
+    soc_temp_c as None (not a fabricated 0C), raise no false over-temp pass,
+    surface a 'thermal health could not be verified' warning, and not score a
+    clean 100 (regression: 0.0 default silently passed the 85C gate)."""
+    import asyncio
+    from dcent_toolbox.diagnostics import deep_diag as dd
+    from dcent_toolbox.core.miner import FirmwareType, Miner
+
+    monkeypatch.setattr(dd, "ssh_command", _diag_ssh({
+        "soc_id": "amlogic,g12b",   # non-Zynq → Zynq XADC block skipped
+        "fan*_input": "3000\n3100",  # fans readable + spinning (isolate temp)
+    }))
+    miner = Miner(ip="10.0.0.9", firmware=FirmwareType.STOCK_BITMAIN)
+    miner.ports_open = [22]
+
+    result = asyncio.run(dd.run_deep_diagnostics(miner))
+    assert result.soc_temp_c is None
+    assert not any("over-temperature" in f for f in result.failures)
+    assert any("thermal health could not be verified" in w for w in result.warnings)
+    assert result.health_score < 100
+
+
+def test_deep_diag_seized_fan_bank_unknown_pwm_flagged(monkeypatch):
+    """A non-Zynq board with every fan at 0 RPM and an unread PWM must NOT
+    score a clean 0-dead; the seized-vs-idle ambiguity is surfaced as a
+    warning (regression: unread PWM defaulted to 0 → all-idle → dead=0)."""
+    import asyncio
+    from dcent_toolbox.diagnostics import deep_diag as dd
+    from dcent_toolbox.core.miner import FirmwareType, Miner
+
+    monkeypatch.setattr(dd, "ssh_command", _diag_ssh({
+        "soc_id": "amlogic,g12b",
+        "fan*_input": "0\n0\n0\n0",
+    }))
+    miner = Miner(ip="10.0.0.9", firmware=FirmwareType.STOCK_BITMAIN)
+    miner.ports_open = [22]
+
+    result = asyncio.run(dd.run_deep_diagnostics(miner))
+    assert result.fan_pwm_pct is None
+    assert result.dead_fans == 0  # not falsely counted as dead...
+    assert any("fan health unconfirmed" in w for w in result.warnings)  # ...but flagged
