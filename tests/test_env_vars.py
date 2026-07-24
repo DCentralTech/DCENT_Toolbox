@@ -94,7 +94,6 @@ def test_specific_load_bearing_gates_are_present():
         "DCENT_RELEASE_PUBKEY_HEX",
         "DCENT_RELEASE_PUBKEY_FILE",
         "DCENT_FIRMWARE_DIR",
-        "DCENT_CV1835_EMMC_PROVEN",
         "DCENT_BCB100_ACCEPT_UNVERIFIED",
         "DCENT_NO_AUDIO",
         "NO_AUDIO",
@@ -278,7 +277,6 @@ def test_env_vars_table_lists_at_least_22_gates():
     for name in (
         "DCENT_AM2_SKIP_FAST_UART",
         "DCENT_AM3_BB_DSPIC_EARLY_ENABLE",
-        "DCENT_CV1835_EMMC_PROVEN",
         "DCENT_ALLOW_UNSIGNED_INSTALL",
     ):
         assert name in combined, f"{name} not present in table output"

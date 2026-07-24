@@ -131,7 +131,9 @@ Yes, but only through route-backed lanes. `dcent install` drives DCENT_OS
 planning and install where a supported route exists; `dcent install
 --auto-unlock` can run the board-appropriate unlock step before planning the
 install. S9 has a route-backed install rail but remains public-artifact/live-capstone
-gated, AM2 S19 Pro/S19j Pro persistent writes are lab-gated, and
+gated. AM2 S19 Pro/S19j Pro DCENT_OS-source self-updates are lab-gated, while
+vendor-source first install is an explicit evidence gap until its authenticated
+runtime/migration capsule exists. Other
 S17/plain S19/BB/Amlogic/CVitek lanes remain evidence-gated, physical-rail
 gated, or blocked according to `dcent support --flash-readiness`.
 Every write path is dry-run by default, requires explicit confirmation, and

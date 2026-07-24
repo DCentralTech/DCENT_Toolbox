@@ -10,6 +10,7 @@ from dcent_toolbox.core.batch import BatchResult
 from dcent_toolbox.core.install_package import InstallPackage, PackageManifest
 from dcent_toolbox.core import installer
 from dcent_toolbox.core.miner import FirmwareType, Miner
+from tests.authority_package_fixtures import make_unsigned_lab_package
 
 
 def test_revert_to_stock_dry_run_for_dcentos(monkeypatch):
@@ -259,17 +260,13 @@ class _FakeClosedAfterUploadSession(_FakeStockAmlogicSession):
 
 
 def _am3_s19k_package() -> InstallPackage:
-    return InstallPackage(
+    return make_unsigned_lab_package(
         rootfs=b"\x27\x05\x19\x56" + (b"\x00" * 1024),
-        manifest=PackageManifest(
-            package_type="sysupgrade",
-            board_family="am3",
-            board_target="am3-s19k",
-            target_side_sysupgrade=False,
-            toolbox_install_mode="host_driven_rootfs_window_lab",
-            toolbox_target_side_sysupgrade=False,
-        ),
-        manifest_bytes=b"{}",
+        board_family="am3",
+        board_target="am3-s19k",
+        target_side_sysupgrade=False,
+        toolbox_install_mode="host_driven_rootfs_window_lab",
+        toolbox_target_side_sysupgrade=False,
     )
 
 
@@ -859,27 +856,27 @@ def _generic_supported_plan(ip: str = "192.168.1.97") -> installer.InstallPlan:
 
 
 def _target_sysupgrade_supported_plan(ip: str = "10.0.0.109") -> installer.InstallPlan:
-    """The am2-zynq persistent beta route (`TARGET_SYSUPGRADE`).
+    """The executable DCENT_OS-source AM2 self-update route.
 
-    This is the actual beta-supported am2-s19jpro-zynq tier. It writes +
+    It writes +
     V1-V14-verifies the INACTIVE NAND slot and flips the U-Boot `firmware=`
     env, but issues NO reboot / re-probe — the live unit is still on its
-    PREVIOUS firmware until the operator power-cycles. So the honest ladder
+    previous DCENT_OS slot until the operator power-cycles. So the honest ladder
     term is `upload_accepted`, never `device_online_after_upload`.
     """
     miner = Miner(ip=ip)
-    miner.firmware = FirmwareType.BRAIINSOS
+    miner.firmware = FirmwareType.DCENTOS
     miner.model = "Antminer S19j Pro"
     return installer.InstallPlan(
         miner=miner,
         method=installer.InstallMethod.TARGET_SYSUPGRADE,
-        source_firmware="braiinsos",
+        source_firmware="dcentos",
         board_family="am2",
         board_target="am2-s19jpro-zynq",
         available_capabilities=["detect", "auth-ssh", "root-ssh", "persistent-install"],
         artifact_state="restore_verified",
         planner_outcome="supported",
-        route_id="braiinsos-am2-s19jpro-zynq-persistent-lab",
+        route_id="dcentos-am2-s19jpro-zynq-persistent-lab",
     )
 
 

@@ -23,6 +23,7 @@ from rich.table import Table
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
 
+from dcent_toolbox.core.firmware_validator import validate_dcentaxe_esp_flash
 from dcent_toolbox.transport.http import http_get_json, http_post
 from dcent_toolbox.utils.logging import log
 from dcent_toolbox.utils.network import parse_network, check_port
@@ -745,6 +746,22 @@ def _emit_fleet_update_top_level_error(console: Console, *, fmt: str, detail: st
     console.print(f"[red]{detail}[/red]")
 
 
+def _emit_fleet_update_confirmation_required(
+    console: Console, *, fmt: str, network: str, detail: str
+) -> None:
+    row = _fleet_update_row(
+        ip=network,
+        hostname="",
+        success=False,
+        fleet_update_state=FLEET_UPDATE_STATE_CONFIRMATION_REQUIRED,
+        proof_scope=FLEET_UPDATE_PROOF_NOT_TARGET_CONTACTED,
+        confirmation_state=FLEET_UPDATE_CONFIRMATION_REQUIRED,
+        old_version="",
+        detail=detail,
+    )
+    _print_fleet_update_rows(console, [row], fmt=fmt)
+
+
 def run_update(args: argparse.Namespace) -> None:
     console = Console()
     network = getattr(args, "range", "192.168.1.0/24")
@@ -766,8 +783,68 @@ def run_update(args: argparse.Namespace) -> None:
         )
         return
 
-    if not firmware_path.suffix == ".bin" and not structured:
-        console.print("[yellow]Warning: firmware file does not have .bin extension[/yellow]")
+    if not firmware_path.is_file() or firmware_path.is_symlink():
+        _emit_fleet_update_top_level_error(
+            console,
+            fmt=fmt,
+            detail=f"Firmware input must be a regular non-symlink file: {firmware_path}",
+        )
+        return
+
+    artifact_gate = validate_dcentaxe_esp_flash(
+        firmware_path,
+        required_payload_name="update",
+        accept_unsigned_esp_lab_only=False,
+    )
+    if not artifact_gate.ok:
+        _emit_fleet_update_top_level_error(
+            console,
+            fmt=fmt,
+            detail=f"Fleet update artifact refused before discovery: {artifact_gate.detail}",
+        )
+        return
+
+    if dry_run:
+        row = _fleet_update_row(
+            ip=network,
+            hostname="",
+            success=True,
+            fleet_update_state=FLEET_UPDATE_STATE_DRY_RUN_READY,
+            proof_scope=FLEET_UPDATE_PROOF_NOT_TARGET_CONTACTED,
+            confirmation_state=FLEET_UPDATE_CONFIRMATION_NOT_REQUIRED_DRY_RUN,
+            old_version="",
+            detail=(
+                f"Local plan only; signed update artifact {firmware_path.name} "
+                f"({firmware_path.stat().st_size:,} bytes) is eligible for fleet "
+                f"discovery in {network}. No miner was discovered or contacted; "
+                f"no upload or reboot occurred. Proof pending after execute: "
+                f"{FLEET_UPDATE_UNPROVEN}."
+            ),
+        )
+        _print_fleet_update_rows(console, [row], fmt=fmt)
+        return
+
+    if not yes:
+        detail = (
+            f"Fleet update requires --yes before discovering devices in {network}. "
+            "Review the signed artifact and run --dry-run/--plan first."
+        )
+        if structured:
+            _emit_fleet_update_confirmation_required(
+                console,
+                fmt=fmt,
+                network=network,
+                detail=detail,
+            )
+            return
+        console.print(f"[bold]Firmware:[/bold] {firmware_path.name} ({firmware_path.stat().st_size:,} bytes)")
+        console.print(f"[bold]Discovery range:[/bold] {network}")
+        console.print("[yellow]Discovery contacts miners; accepted OTA uploads reboot devices.[/yellow]")
+        confirm = input("Discover the fleet and proceed to update matching devices? [y/N] ")
+        if confirm.strip().lower() not in ("y", "yes"):
+            console.print("[yellow]Cancelled[/yellow]")
+            return
+        yes = True
 
     # Discover fleet
     if not structured:
@@ -802,60 +879,6 @@ def run_update(args: argparse.Namespace) -> None:
                 _empty_envelope_fleet_update(fmt)
                 return
             console.print(f"[yellow]No devices matched filter '{filter_pattern}'[/yellow]")
-            return
-
-    if dry_run:
-        rows = [
-            _fleet_update_row(
-                ip=device.ip,
-                hostname=device.hostname,
-                success=True,
-                fleet_update_state=FLEET_UPDATE_STATE_DRY_RUN_READY,
-                proof_scope=FLEET_UPDATE_PROOF_NOT_TARGET_CONTACTED,
-                confirmation_state=FLEET_UPDATE_CONFIRMATION_NOT_REQUIRED_DRY_RUN,
-                old_version=device.fw_version,
-                detail=(
-                    f"Plan only; would OTA {firmware_path.name} "
-                    f"({firmware_path.stat().st_size:,} bytes) to {device.ip}. "
-                    f"No miner contact, no upload, no reboot. "
-                    f"Proof pending after execute: {FLEET_UPDATE_UNPROVEN}."
-                ),
-            )
-            for device in devices
-        ]
-        _print_fleet_update_rows(console, rows, fmt=fmt)
-        return
-
-    if not yes:
-        if structured:
-            rows = [
-                _fleet_update_row(
-                    ip=device.ip,
-                    hostname=device.hostname,
-                    success=False,
-                    fleet_update_state=FLEET_UPDATE_STATE_CONFIRMATION_REQUIRED,
-                    proof_scope=FLEET_UPDATE_PROOF_NOT_TARGET_CONTACTED,
-                    confirmation_state=FLEET_UPDATE_CONFIRMATION_REQUIRED,
-                    old_version=device.fw_version,
-                    detail=(
-                        "Fleet update requires --yes after reviewing the plan. "
-                        "Each device will reboot after OTA; rerun with --dry-run/--plan first."
-                    ),
-                )
-                for device in devices
-            ]
-            _print_fleet_update_rows(console, rows, fmt=fmt)
-            return
-        # Show what will be updated (table mode only)
-        table = build_fleet_table(devices, title=f"Devices to update ({len(devices)})")
-        console.print(table)
-        console.print(f"\n[bold]Firmware:[/bold] {firmware_path.name} ({firmware_path.stat().st_size:,} bytes)")
-        console.print(f"[bold]Parallel flashes:[/bold] {max_concurrent}")
-        console.print(f"\n[bold yellow]Flash {firmware_path.name} to {len(devices)} device(s)?[/bold yellow]")
-        console.print("[yellow]Devices will reboot after flashing![/yellow]\n")
-        confirm = input("Continue? [y/N] ")
-        if confirm.lower() not in ("y", "yes"):
-            console.print("[yellow]Cancelled[/yellow]")
             return
 
     # Perform parallel OTA

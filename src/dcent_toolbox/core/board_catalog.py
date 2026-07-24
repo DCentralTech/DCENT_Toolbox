@@ -61,6 +61,9 @@ __all__ = [
     "resolve_asic_for_target",
     "families_for_board_type",
     "board_catalog_dict",
+    "AMLOGIC_AXG_CONTROL_BOARD",
+    "AMLOGIC_AXG_BOARD_TARGETS",
+    "is_amlogic_axg_board_target",
     "BOARD_FAMILY_ALIASES",
     "BOARD_TYPE_TO_FAMILIES",
     "DCENT_OS_DEVICE_FAMILY_VALUES",
@@ -120,6 +123,40 @@ _FAMILY_BY_PREFIX: tuple[tuple[str, str], ...] = (
     ("future-", "future"),
 )
 
+# ── Amlogic-AXG (am3-aml) BHB56xx control-board identity ────────────────────
+# The Amlogic Meson AXG (A113-series, likely A113D; ``axg_s400`` derivative,
+# ``Platform:0x0811``, ``axg_s400_antminer.dtb``, ``/dev/nand_env`` boot-slot)
+# control board is Bitmain's "BHB56xx", shared across the S19 XP / S19K(Pro) /
+# S21 Antminer lines. These are the am3-aml boards the toolbox's vendor-SD-
+# recovery install route targets (see ``core.am3aml_install``). This is an
+# ADDITIVE, read-only view over the existing ``amlogic-*`` catalog rows (already
+# ingested from ``antminer_roadmap``) — it declares NO new board rows and changes
+# NO classification. It is the conservative allow-list the fail-closed am3-aml
+# board-ID gate consults: a board_target absent from this set is refused.
+AMLOGIC_AXG_CONTROL_BOARD: str = "BHB56xx"
+
+AMLOGIC_AXG_BOARD_TARGETS: frozenset[str] = frozenset(
+    {
+        "amlogic-s19k",
+        "amlogic-s19xp",
+        "amlogic-s21",
+        "amlogic-s21pro",
+        "amlogic-s21xp",
+    }
+)
+
+
+def is_amlogic_axg_board_target(board_target: str) -> bool:
+    """True when ``board_target`` is a supported Amlogic-AXG (BHB56xx) am3-aml board.
+
+    Conservative allow-list: only the S19 XP / S19K(Pro) / S21-family
+    ``amlogic-*`` targets that share the BHB56xx AXG control board. A non-amlogic
+    target, an amlogic target outside this set, or an empty/unknown string all
+    return ``False`` so the fail-closed am3-aml gate refuses to proceed.
+    """
+    return (board_target or "").strip().lower() in AMLOGIC_AXG_BOARD_TARGETS
+
+
 # Reconciliation aliases: a family label some table uses that is really an
 # existing canonical family. ``verifier.DEFAULT_PARTIAL_YIELD_FLOORS`` keys the
 # Amlogic (S21/S19j-Pro "am3" generation) floor as "am3-aml"; the install
@@ -144,6 +181,28 @@ _CLASSIFIER_FALLBACK_BOARDS: tuple[tuple[str, str], ...] = (
     ("am3-bb", "am3-bb"),
     ("bcb100", "bcb100"),
     ("bcb100-s19", "bcb100"),
+)
+
+# Exact board targets emitted by the classifier and referenced by offline
+# evidence, but deliberately absent from the install-fact registry.  Keeping
+# them in a separate seed makes two properties explicit and independently
+# testable:
+#
+# * hardware identity remains resolvable for diagnostics and analysis; and
+# * catalog presence never implies that a persistent install route exists.
+#
+# Do not move these into ``_CLASSIFIER_FALLBACK_BOARDS`` (they are exact SKU
+# identities, not coarse family fallbacks) or into install facts.  Promotion
+# requires the typed hardware-enablement policy and an install producer to be
+# advanced together.
+_NONINSTALLABLE_EVIDENCE_BOARDS: tuple[tuple[str, str], ...] = (
+    ("cv1835-s19i", "cv1835"),
+    ("cv1835-s19jpro", "cv1835"),
+    ("cv1835-s19kpro", "cv1835"),
+    ("cv1835-s19xp", "cv1835"),
+    ("cv1835-s21", "cv1835"),
+    ("cv1835-t19", "cv1835"),
+    ("cv1835-t21", "cv1835"),
 )
 
 # Planning/research rows that do not yet have a production install source.
@@ -496,7 +555,17 @@ def build_board_catalog() -> tuple[BoardDescriptor, ...]:
         if "classifier-fallback" not in a.sources:
             a.sources.append("classifier-fallback")
 
-    # Pass 5 - research/experimental family rows that are known enough for
+    # Pass 5 - exact non-installable evidence identities. These must remain
+    # catalog-visible for classification/diagnostics without becoming install
+    # facts merely to satisfy referential integrity.
+    for target, family in _NONINSTALLABLE_EVIDENCE_BOARDS:
+        a = get(target)
+        if not a.board_family:
+            a.board_family = family
+        if "noninstallable-evidence" not in a.sources:
+            a.sources.append("noninstallable-evidence")
+
+    # Pass 6 - research/experimental family rows that are known enough for
     # host-only simulation and support-matrix binding, but not production
     # install/release claims.
     for (

@@ -641,6 +641,24 @@ _PROFILE_SEEDS: tuple = (
         make="bitmain", soc="amlogic", uio_count=0, mtd_count=0,
         hashrate_ghs=234000.0, board_count=3, temps=(50.0, 53.0, 52.0),
         fan_rpm=(5800, 5900), power_w=3531.0, kernel_ver="5.4.0-amlogic")),
+    # Amlogic-AXG (A113D, axg_s400, Platform:0x0811) BHB56xx control board — the
+    # am3-aml install class (S19 XP / S19K(Pro) / S21 share this board). Modeled
+    # after the lab unit-class LOCKED stock S19K Pro reference unit: it answers the
+    # stock CGMiner API but has NO usable root SSH (speaks_ssh=False), which is
+    # exactly why the vendor-SD-recovery route exists. The AXG hardware markers
+    # (dtb / platform / control board / boot-slot) are carried as gather_extra so
+    # `core.am3aml_install` can exercise the marker-corroborated ID path offline.
+    ("amlogic-s19k", "stock", "Antminer S19K Pro", "BM1366", dict(
+        make="bitmain", soc="amlogic", arch="aarch64", uio_count=0, mtd_count=7,
+        speaks_ssh=False, hashrate_ghs=120000.0, board_count=3,
+        temps=(56.0, 59.0, 58.0), fan_rpm=(5600, 5700), power_w=2900.0,
+        kernel_ver="5.4.0-amlogic",
+        gather_extra=(
+            "DTB=axg_s400_antminer.dtb",
+            "PLATFORM=0x0811",
+            "CONTROL_BOARD=BHB56xx",
+            "BOOT_SLOT_DEV=/dev/nand_env",
+        ))),
     ("amlogic-s21xp", "stock", "Antminer S21 XP", "BM1370", dict(
         make="bitmain", soc="amlogic", uio_count=0, mtd_count=0,
         hashrate_ghs=270000.0, board_count=3, temps=(48.0, 51.0, 50.0),

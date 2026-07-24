@@ -444,20 +444,13 @@ rules:
         - path: "fingerprint.board_family"
           op: in
           value: ["cv1835", "cv1835-s19jpro", "cvitek"]
-        - any_of:
-          - path: "env.DCENT_CV1835_EMMC_PROVEN"
-            op: falsy
-          - path: "doctor.cv1835_ab_fallback_enabled"
-            op: falsy
     finding: >-
-      CV1835 has NO A/B slot fallback — a bad write to eMMC bricks the
-      unit until a recovery SD is built. U-Boot bootcount > 3 falls
-      back to /config/factory_kernel.bin only.
+      CV1835 has no evidenced A/B fallback and DCENT_OS has no admitted
+      artifact, runtime, install, update, or recovery lane for this family.
     remediation: >-
-      Stay on `runtime-only` install routing until 3 successful
-      round-trips on a bench unit. Only set DCENT_CV1835_EMMC_PROVEN=1
-      AFTER a bench-validated 3-round-trip soak. NEVER on a live fleet
-      unit without bench proof.
+      Keep activity read-only and offline. Reverse engineer and independently
+      verify the exact boot-selector and recovery transaction before proposing
+      any deployment surface; no environment override unlocks this target.
 
   - id: amlogic-sdc-burn-impossible
     title: "Amlogic SDC-burn is structurally impossible (per-SoC OTP AES)"

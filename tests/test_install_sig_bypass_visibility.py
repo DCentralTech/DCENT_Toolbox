@@ -225,7 +225,6 @@ def _make_install_args(**overrides):
         accept_partial_yield_lab_only=False,
         accept_ac_cycle_per_attempt_lab_only=False,
         accept_am2_persistent_beta=False,
-        accept_cv1835_emmc_lab=False,
         accept_bcb100_passthrough_lab=False,
         accept_vnish_aml_rootfs_window=False,
         accept_unsigned_package_lab_only=False,

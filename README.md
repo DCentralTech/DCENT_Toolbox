@@ -62,8 +62,10 @@ switching applications:
   Amlogic USB-OTG downgrade for March-2024..August-2025 locked boards. The
   install outcome is still model-specific: S9 has a route-backed install rail
   and still needs public artifact plus witnessed live-capstone evidence before
-  production-release promotion; AM2 S19 Pro/S19j Pro persistent writes are
-  lab routes, and S17/plain S19/BB/Amlogic/CVitek lanes remain no-customer-write,
+  production-release promotion; AM2 S19 Pro/S19j Pro supports guarded lab
+  self-update only from an already-running DCENT_OS source, while vendor-source
+  persistent first install remains a non-executable evidence gap; S17/plain
+  S19/BB/Amlogic/CVitek lanes remain no-customer-write,
   manual, or hardware-limited routes (see the per-board reality matrix below).
 - **Fleet service** — `dcent serve` headless daemon + Prometheus `/metrics`,
   alerting sinks, rack heatmap, grid curtailment, and Smart-PDU /
@@ -196,7 +198,7 @@ media/console) · **Hardware-limited** (hardware-fused, board swap/external flas
 |---|---|---|---|
 | **Zynq / XIL — S9/S9i AM1** | YES — remote web-CGI and signed-stock unlock rails, wired into `install --auto-unlock` | Route-backed S9 install rail exists, with public artifact + witnessed live capstone still required | **Public-gated route** |
 | **Zynq / XIL — S17/T17 AM2** | Board-specific foothold possible; exact S17 stock route requires promotion evidence | Runtime-only on BraiinsOS; stock S17 has no customer write route | **No customer write route** |
-| **Zynq / XIL — S19 Pro / S19j Pro AM2** | SSH foothold depends on source firmware; stock single-slot is not silently flashed | Runtime routes plus gated lab routes requiring signed package, restore-verified backup, and recovery staging | **Lab route** |
+| **Zynq / XIL — S19 Pro / S19j Pro AM2** | SSH foothold depends on source firmware; stock single-slot is not silently flashed | Runtime routes plus guarded DCENT_OS-source self-update; vendor-source first install has no executable method pending an authenticated capsule and state migration | **Self-update lab / first-install evidence gap** |
 | **Plain S19** | Not inferred from S19 Pro/S19j Pro | Named platform entry; customer write route waits for exact board-target promotion | **No customer write route** |
 | **BeagleBone / AM335x** (S19j / S19j Pro) | SSH is often present as non-root `miner`; 22322 escalation is fail-closed | Physical SD-first route; NAND install waits for SD recovery, NAND backup, and restore-to-stock promotion | **Hardware/manual route required** |
 | **Amlogic / A113D** (S19j Pro / S19k Pro / S21) | A Mar-2024..Aug-2025 assisted USB-OTG downgrade exists; Sept-2025+ has no software path | Runtime/rootfs-window lab only with exact root SSH, backup, readback, and recovery proof | **Lab route / hardware-limited** |
@@ -206,7 +208,8 @@ media/console) · **Hardware-limited** (hardware-fused, board swap/external flas
 true** — Amlogic Sept-2025+ and CVitek CV1835 are hardware-fused with no
 software path (external eMMC or a control-board swap only). DCENT_Toolbox now
 keeps the unlock, route, artifact, and proof state separate: S9 is a public-gated
-route; S17/plain S19 have no customer write route; AM2 S19 Pro/S19j Pro are lab routes; BB,
+route; S17/plain S19 have no customer write route; AM2 S19 Pro/S19j Pro has a
+DCENT_OS-source self-update lab route while vendor first install remains an evidence gap; BB,
 Amlogic, and CVitek lanes remain manual, lab, or hardware-limited routes. Running any live
 write is operator-gated on hardware you own. See [Supported platforms](docs/PLATFORMS.md)
 and `dcent support --flash-readiness` for the route-backed breakdown.
@@ -386,7 +389,7 @@ command-construction only until you authorize it on real hardware.
 | Capability | Subcommand | What it does |
 |---|---|---|
 | SSH Enabler | `dcent unlock` | 5-method web-CGI cascade (pre-Jul2019 RSA + Jul2019 runme.sh + hostname-inject CVE-2018-11220 + signed-FIP AES unlock + api_enabler). Authenticated-CGI injection (web-admin password, port 80), NOT an auth bypass. Both Zynq generations web-unlockable; BeagleBone gets the 22322 root-privesc; Amlogic Sept-2025+/CVitek have no software path. **Code-complete, tested, reviewed** (see per-board matrix) |
-| Locked-stock onboarding | `dcent install --auto-unlock` | Route-specific unlock and install planning; dry-run default, `--yes` gated; live execution operator-gated. S9 has a route-backed install rail but remains public-artifact/live-capstone gated; AM2 S19 Pro/S19j Pro persistent writes stay lab routes; S17/plain S19/BB/Amlogic/CVitek lanes are no-customer-write or manual routes as shown by `dcent support --flash-readiness`. |
+| Locked-stock onboarding | `dcent install --auto-unlock` | Route-specific unlock and install planning; dry-run default, `--yes` gated; live execution operator-gated. S9 has a route-backed install rail but remains public-artifact/live-capstone gated. AM2 S19 Pro/S19j Pro has a guarded DCENT_OS-source self-update lab route; stock/BraiinsOS/LuxOS/VNish first install is a non-executable evidence gap pending an authenticated capsule and state migration. S17/plain S19/BB/Amlogic/CVitek lanes are no-customer-write or manual routes as shown by `dcent support --flash-readiness`. |
 | Amlogic USB-OTG unlock | `dcent amlogic-unlock` | Assisted USB-OTG downgrade driver for Mar-2024..Aug-2025 locked Amlogic A113D (flash pre-lock signed Bitmain image over micro-USB → chain rootfs-window). **Brick-safe**: `validate_pre_burn` fails CLOSED on unknown/cross model (`MODEL_UNKNOWN`/`MODEL_MISMATCH`). Sept-2025+ port-fused → hardware-limited, board swap only. Live burn operator-gated |
 | Per-vendor revert-to-stock | `dcent install --revert-to-stock` | All 4 firmwares — BraiinsOS recovery-mode NAND rewrite, VNish dashd `firmware/remove`, DCENT_OS/LuxOS `uninstall.sh`; BraiinsOS/VNish proof pending |
 | BMU dual-scheme verifier | `dcent verify-bmu` | RSA-2048 stock + RSA-4096 OTA + S21 AES-CBC |

@@ -133,7 +133,7 @@ class InstallCapability(_VocabEnum):
     PHYSICAL_SD_CARD = "physical-sd-card"
     LUXOS_UNINSTALL = "luxos-uninstall"
     VNISH_CGMINER_DETECTED = "vnish-cgminer-detected"
-    CV1835_EMMC_PROVEN = "cv1835-emmc-proven"
+    TARGET_SYSUPGRADE_FIRST_INSTALL_CAPSULE = "target-sysupgrade-first-install-capsule"
     BCB100_ACCEPT_UNVERIFIED = "bcb100-accept-unverified"
     HTTP_OTA_OR_USB_SERIAL = "http-ota-or-usb-serial"
     MANIFEST_BOARD_MATCH = "manifest-board-match"

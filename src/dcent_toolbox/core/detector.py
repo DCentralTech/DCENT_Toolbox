@@ -336,6 +336,38 @@ def _apply_bitmain_bb_ssh_hints(miner: Miner, output: str) -> None:
     _add_unique(miner.platform.capabilities, "bb-exec-transfer")
 
 
+def _apply_amlogic_axg_ssh_hints(miner: Miner, output: str) -> None:
+    """Tag Amlogic-AXG (A113D / ``axg_s400``) BHB56xx control-board units.
+
+    The BHB56xx AXG control board is shared across the S19 XP / S19K(Pro) / S21
+    Antminer lines — the ``am3-aml`` install class the vendor-SD-recovery route
+    targets. This is ADDITIVE and read-only: it appends an ``amlogic-axg:bhb56xx``
+    evidence tag and an ``am3aml-route-detect`` capability ONLY when the unit is
+    already classified ``amlogic`` and the model / SSH output corroborates a
+    BHB56xx AXG SKU. It never changes firmware / make / board_family /
+    board_target classification. ``core.am3aml_install`` reads these hints (or the
+    declared identity directly) for its fail-closed board-ID gate.
+    """
+    if miner.platform.board_family != "amlogic":
+        return
+    haystack = f"{output} {miner.model}".lower()
+    axg_tokens = (
+        "s19k",
+        "s19 xp",
+        "s19xp",
+        "s19j xp",
+        "s19jxp",
+        "s21",
+        "axg_s400",
+        "bhb56",
+        "a113",
+    )
+    if not any(token in haystack for token in axg_tokens):
+        return
+    _add_unique(miner.platform.evidence, "amlogic-axg:bhb56xx")
+    _add_unique(miner.platform.capabilities, "am3aml-route-detect")
+
+
 async def detect_firmware(miner: Miner, password: str | None = None) -> Miner:
     """Detect what firmware a miner is running.
 
@@ -783,6 +815,7 @@ async def _detect_via_ssh(miner: Miner, password: str | None = None) -> None:
                     miner.firmware_version = line.strip()
                     miner.platform.firmware_variant = miner.firmware_version
             _apply_bitmain_bb_ssh_hints(miner, output)
+            _apply_amlogic_axg_ssh_hints(miner, output)
             break
 
 

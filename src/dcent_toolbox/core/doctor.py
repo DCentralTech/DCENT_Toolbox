@@ -687,26 +687,18 @@ def _check_artifact_state(
                 },
             )
         if "cv1835" in board_family or "cvitek" in board_family:
-            try:
-                from dcent_toolbox.core.cv1835_artifact_state import (
-                    inspect_cv1835_artifact_state,
-                )
-            except ImportError:
-                return DoctorCheckResult(
-                    name="artifact_state",
-                    status=CheckStatus.SKIPPED,
-                    summary="cv1835_artifact_state module unavailable",
-                )
-            state, guidance = inspect_cv1835_artifact_state(miner, artifact_dir)
             return DoctorCheckResult(
                 name="artifact_state",
-                status=CheckStatus.INFO,
-                summary=f"cv1835 artifact state: {state}",
+                status=CheckStatus.SKIPPED,
+                summary="CV1835 artifact lane NOT IMPLEMENTED",
                 evidence={
                     "kind": "cv1835",
                     "artifact_dir": str(artifact_dir),
-                    "state": state,
-                    "guidance": guidance,
+                    "state": "not_implemented",
+                    "guidance": (
+                        "Hardware detection is retained for diagnostics, but no "
+                        "artifact, runtime, install, update, or recovery authority exists."
+                    ),
                 },
             )
         return DoctorCheckResult(

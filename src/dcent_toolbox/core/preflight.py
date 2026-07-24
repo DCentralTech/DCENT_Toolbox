@@ -1090,7 +1090,7 @@ def deployment_state_for_target(state: MinerState) -> tuple[DeploymentState, str
     if board_family == "cv1835":
         return (
             DeploymentState.BLOCKED,
-            "CV1835/CVITEK target detected. Persistent and runtime deployment are blocked until live eMMC/SD recovery proof exists for the exact unit.",
+            "CV1835/CVITEK target detected. Runtime and persistent deployment are NOT IMPLEMENTED: no admitted artifact, runtime constructor, install route, updater, or recovery transaction exists, and no override unlocks one.",
         )
     if board_family == "zynq-unknown":
         return (

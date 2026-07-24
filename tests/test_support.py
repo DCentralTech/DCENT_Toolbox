@@ -86,12 +86,11 @@ def test_build_support_matrix_emits_only_test_backed_install_rows():
         "stock-am1-s15-evidence-gap",
         "stock-am2-s19-evidence-gap",
         "stock-am2-s17-evidence-gap",
-        # Customer-onboarding gap (2026-06-29): the #2 beta model out-of-box —
+        # Customer-onboarding gap (2026-06-29): the priority model out-of-box —
         # a STOCK S19 Pro / S19j Pro Zynq — previously matched no fact and hit
-        # the generic dead-end. These pure-signpost evidence-gap facts name the
-        # real next step (convert to BraiinsOS first, then the proven
-        # braiinsos-am2-s19[j]pro-zynq-persistent-lab route applies). Single-
-        # slot stock Zynq cannot host DCENT_OS in place; no write path reachable.
+        # the generic dead-end. These pure-signpost facts retain the
+        # authenticated first-install capsule evidence gap. Single-slot stock
+        # Zynq cannot host DCENT_OS in place; no write path is reachable.
         "stock-am2-s19pro-evidence-gap",
         "stock-am2-s19jpro-zynq-evidence-gap",
         "stock-whatsminer-m60s-evidence-gap",
@@ -131,8 +130,6 @@ def test_build_support_matrix_emits_only_test_backed_install_rows():
         # already-DCENT_OS am2 S19j Pro Zynq unit before any
         # operator-authorized persistent reflash.
         "dcentos-am2-s19jpro-zynq-runtime",
-        # Phase 1C (2026-05-15): CV1835 eMMC lab route scaffold.
-        "cv1835-s19jpro-emmc-lab",
         # Phase 1F (2026-05-15): BCB100 STM32MP15 passthrough lab route.
         "bcb100-s19jpro-passthrough-lab",
         # Phase 2B (v2 sweep, 2026-05-15): S21 Pro / S21 XP BM1370
@@ -156,24 +153,6 @@ def test_build_support_matrix_emits_only_test_backed_install_rows():
         # preserves Bitmain's canonical 7-partition NAND layout).
         "amlogic-vnish-rootfs_window_lab",
         "vnish-amlogic-stock-evidence-gap",
-        # Phase v2-2C (2026-05-15): CV1835 sub-SKU classifier closure —
-        # the classifier emits 5 board_targets (s19jpro / s19kpro / s19xp
-        # / t21 / s21) but previously only s19jpro had an install fact.
-        # The 4 new facts stay gated on DCENT_CV1835_EMMC_PROVEN + the
-        # existing --accept-cv1835-emmc-lab flag (evidence-gap until a
-        # bench CV1835 carrier lands — Tier-1 procurement).
-        "cv1835-s19kpro-emmc-lab",
-        "cv1835-s19xp-emmc-lab",
-        "cv1835-t21-emmc-lab",
-        "cv1835-s21-emmc-lab",
-        # Phase 2K (Completeness-C03 + QA-F003, 2026-05-15): two more
-        # CV1835 sub-SKU evidence-gap facts so the classifier output
-        # set is fully covered — `cv1835-t19` (W12.6 PIC1704
-        # sealed-trait CV-only variant) and `cv1835-s19i` (CV S19i
-        # sub-SKU that previously resolved to `unknown` and fell
-        # through silently with no named route).
-        "cv1835-t19-emmc-lab",
-        "cv1835-s19i-emmc-lab",
         # Phase 4 (XIL S19j Pro OTA breadth, 2026-06-07): am2 Zynq LuxOS /
         # VNish persistent-lab EVIDENCE-GAP routes. am2 LuxOS and VNish sit
         # on the SAME BraiinsOS-class dual-slot UBI layout, so they reuse the
@@ -360,7 +339,8 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     assert "dcentos-am2-s19pro-zynq-persistent-lab" in s19pro["toolbox_routes"]
 
     s19jpro = next(row for row in rows if row["board_target"] == "am2-s19jpro-zynq")
-    assert s19jpro["toolbox_state"] == "persistent-lab-gated"
+    assert s19jpro["toolbox_state"] == "self-update-lab-gated"
+    assert "vendor-first-install-evidence-gap" in s19jpro["public_install_state"]
     assert s19jpro["verdict"] == "lab-gated"
     assert s19jpro["sdcard_state"] == "complete-signed-boot-unproven"
     assert (
@@ -403,13 +383,16 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     assert "stock-amlogic-stock-rootfs_window_lab" not in aml["toolbox_routes"]
 
     cv = next(row for row in rows if row["board_target"] == "cv1835-s19jpro")
-    assert cv["toolbox_state"] == "emmc-lab-evidence-gap"
-    assert "cv1835-s19jpro-emmc-lab" in cv["toolbox_routes"]
+    assert cv["toolbox_state"] == "offline-analysis-only"
+    assert cv["toolbox_routes"] == []
+    assert cv["artifacts"] == ["dcentos-offline-analysis-cv1835-s19jpro.tar"]
+    assert "typed non-installable offline-analysis bundle" in ";".join(cv["blockers"])
+    assert "NOT_IMPLEMENTED" in ";".join(cv["blockers"])
     assert cv["verdict"] == "blocked"
 
     cv_s19k = next(row for row in rows if row["board_target"] == "cv1835-s19kpro")
-    assert cv_s19k["toolbox_state"] == "emmc-lab-evidence-gap"
-    assert "cv1835-s19kpro-emmc-lab" in cv_s19k["toolbox_routes"]
+    assert cv_s19k["toolbox_state"] == "not-implemented"
+    assert cv_s19k["toolbox_routes"] == []
 
     s19k_aml = next(row for row in rows if row["board_target"] == "amlogic-s19k")
     assert s19k_aml["toolbox_state"] == "runtime-or-rootfs-window-lab"
@@ -420,8 +403,8 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     assert "Live-validated on lab unit" not in s19k_route["notes"]
 
     cv_s21 = next(row for row in rows if row["board_target"] == "cv1835-s21")
-    assert cv_s21["toolbox_state"] == "emmc-lab-evidence-gap"
-    assert "cv1835-s21-emmc-lab" in cv_s21["toolbox_routes"]
+    assert cv_s21["toolbox_state"] == "not-implemented"
+    assert cv_s21["toolbox_routes"] == []
 
 
 def test_public_dcentos_docs_mirror_flash_readiness_boundaries():

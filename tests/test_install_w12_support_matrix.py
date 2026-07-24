@@ -619,8 +619,7 @@ def test_w12_total_install_support_fact_count():
     DevOps Q1.4E (2026-05-15) adds 1:
     - braiinsos-am2-s19jpro-zynq-persistent-lab
 
-    Phase 1C + 1F (2026-05-15) adds 2:
-    - cv1835-s19jpro-emmc-lab
+    Phase 1F (2026-05-15) adds 1:
     - bcb100-s19jpro-passthrough-lab
 
     Phase 2B (v2 sweep, 2026-05-15) adds 6 (S21 Pro / S21 XP BM1370
@@ -637,21 +636,6 @@ def test_w12_total_install_support_fact_count():
     finally wired into the toolbox installer, plus its evidence-gap sibling):
     - amlogic-vnish-rootfs_window_lab
     - vnish-amlogic-stock-evidence-gap
-
-    Phase v2-2C (2026-05-15) adds 4 (CV1835 sub-SKU classifier
-    fall-through closure — the classifier emits 5 board_targets but
-    previously only cv1835-s19jpro had an install fact):
-    - cv1835-s19kpro-emmc-lab
-    - cv1835-s19xp-emmc-lab
-    - cv1835-t21-emmc-lab
-    - cv1835-s21-emmc-lab
-
-    Phase 2K (Completeness-C03 + QA-F003, 2026-05-15) adds 2 more
-    CV1835 sub-SKU facts so the classifier output set is fully covered
-    (T19 = W12.6 PIC1704 sealed-trait variant; S19i = CV S19i sub-SKU
-    that previously resolved to `unknown` and fell through silently):
-    - cv1835-t19-emmc-lab
-    - cv1835-s19i-emmc-lab
 
     Phase 2K (Completeness-C06, 2026-05-15) adds 1 (am2 S19 Pro Zynq
     persistent-lab route mirroring the S19j Pro one — lab unit BM1398;
@@ -717,7 +701,7 @@ def test_w12_total_install_support_fact_count():
     bitaxe-hex-ultra, bitaxe-hex-supra.
 
     Customer-onboarding gap (2026-06-29) adds 2 (stock-source S19 Pro and
-    S19j Pro Zynq — the #2 beta model out-of-box previously matched NO
+    S19j Pro Zynq — a priority onboarding model out-of-box previously matched NO
     InstallSupportFact for the stock source and hit the generic "more
     evidence required" dead-end. A stock XIL S19[j] Pro is single-slot
     3-partition and cannot host DCENT_OS in place; these pure-signpost
@@ -740,10 +724,14 @@ def test_w12_total_install_support_fact_count():
     - stock-avalon-q-k230-evidence-gap
     - stock-avalon-nano3-evidence-gap
 
-    Total expected: 59.
+    The seven former CV1835 eMMC facts are intentionally excluded: typed
+    enablement policy classifies CV1835 artifacts as offline-analysis-only
+    and exposes no install route.
+
+    Total expected: 52.
     """
     routes = _facts_by_route()
-    assert len(routes) == 59, (
-        f"Expected 59 install support facts after Phase 2B BM1370 + 2A amlogic-vnish + 2C/2K CV1835 sub-SKU + 2K am2-s19pro + XIL lab unit dcentos am2 persistent-lab + XIL lab unit dcentos am2 runtime + S9 inactive-slot + Phase 4 luxos/vnish am2 evidence-gap + Universal-Deployment under-covered-platform additions + six DCENT_OS for ESP Bitaxe rows + stock-am2-s19pro/s19jpro-zynq onboarding signposts + TD-003 stock-amlogic-s19xp signpost + Wave 9b Avalon disabled signposts, got {len(routes)}: "
+    assert len(routes) == 52, (
+        f"Expected 52 install support facts after excluding the seven typed offline-analysis-only CV1835 entries, got {len(routes)}: "
         f"{sorted(routes)}"
     )

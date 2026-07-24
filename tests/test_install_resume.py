@@ -48,7 +48,7 @@ from dcent_toolbox.core.installer import (
     detect_install_resume_state,
     resume_install,
 )
-from dcent_toolbox.core.miner import Miner
+from dcent_toolbox.core.miner import FirmwareType, Miner, PlatformProfile
 from dcent_toolbox.core.stage1_builder import InstallMethod
 from dcent_toolbox.exploits import firmware_backup as fb
 
@@ -121,7 +121,33 @@ def _factory(session: FakeSession):
 
 
 def _plan(method: InstallMethod, *, active_slot: str = "", outcome: str = "supported") -> InstallPlan:
-    plan = InstallPlan(miner=Miner(ip="10.0.0.109"), method=method, source_firmware="dcentos")
+    miner = Miner(ip="10.0.0.109")
+    board_family = ""
+    board_target = ""
+    if method == InstallMethod.TARGET_SYSUPGRADE:
+        # The production resume entrypoint applies the same live-route guard as
+        # fresh execution before opening any session. Model the admitted AM2
+        # DCENT_OS self-update identity explicitly; an UNKNOWN synthetic miner
+        # is correctly refused before the FakeSession seam is reached.
+        miner = Miner(
+            ip="10.0.0.109",
+            model="Antminer S19j Pro",
+            firmware=FirmwareType.DCENTOS,
+            platform=PlatformProfile(
+                firmware_family="dcentos",
+                board_family="am2",
+                board_target="am2-s19jpro-zynq",
+            ),
+        )
+        board_family = "am2"
+        board_target = "am2-s19jpro-zynq"
+    plan = InstallPlan(
+        miner=miner,
+        method=method,
+        source_firmware="dcentos",
+        board_family=board_family,
+        board_target=board_target,
+    )
     plan.planner_outcome = outcome
     plan.active_slot = active_slot
     return plan
@@ -573,6 +599,34 @@ def test_resume_non_executable_outcome_fails_closed():
 
     assert result.success is False
     assert "not executable" in result.error
+    assert executor.calls == []
+
+
+def test_resume_vendor_target_sysupgrade_refuses_before_target_probe():
+    """Resume cannot turn a synthetic vendor plan into a verified success."""
+    plan = _plan(InstallMethod.TARGET_SYSUPGRADE)
+    plan.source_firmware = "braiinsos"
+    executor = RecordingExecutor(success=True)
+    called = {"session": False}
+
+    async def _factory_should_not_run(ip, password=""):
+        called["session"] = True
+        return FakeSession(_ts_responses(fw="2", log=_completed_log("2")))
+
+    result = asyncio.run(
+        resume_install(
+            plan.miner,
+            plan,
+            package=None,
+            session_factory=_factory_should_not_run,
+            execute_install_fn=executor,
+        )
+    )
+
+    assert result.success is False
+    assert "only as a DCENT_OS self-update" in result.error
+    assert "No target session" in result.error
+    assert called["session"] is False
     assert executor.calls == []
 
 

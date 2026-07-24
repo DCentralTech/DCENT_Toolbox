@@ -107,6 +107,16 @@ def test_am2_s19jpro_sd_complete_signed_but_boot_unproven():
     assert any("stage_am2_sd_artifacts" in c or "package_am2_sd_release" in c for c in am2.sdcard_commands)
     assert any("lab unit" in b or "CLEAN" in b or "clean unit" in b.lower() for b in am2.blockers)
     assert any("am2-s19jpro-sd-recovery" in a for a in am2.artifacts)
+    assert am2.toolbox_state == "self-update-lab-gated"
+    assert "vendor-first-install-evidence-gap" in am2.public_install_state
+    assert any("first-install capsule" in b for b in am2.blockers)
+
+
+def test_am2_s19pro_does_not_inherit_historical_vendor_writer_proof():
+    row = _rows_by_board_target()["am2-s19pro"]
+    assert row.toolbox_state == "runtime-lab-only"
+    assert any("first-install capsule" in b for b in row.blockers)
+    assert any("earlier writer" in b for b in row.blockers)
 
 
 def test_install_readiness_dict_aggregate_go_false():

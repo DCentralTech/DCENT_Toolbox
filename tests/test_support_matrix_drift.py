@@ -74,6 +74,7 @@ GA_PROMOTION_TOKENS = (
 GATE_MARKERS = (
     "gated",
     "evidence gap",
+    "evidence-gap",
     "pending",
     "required",
     "blocked",

@@ -52,6 +52,7 @@ from dcent_toolbox.cli.commands import install as install_command
 from dcent_toolbox.core import installer
 from dcent_toolbox.core.install_package import InstallPackage, PackageManifest
 from dcent_toolbox.core.miner import Miner
+from tests.authority_package_fixtures import make_unsigned_lab_package
 
 
 # ---------------------------------------------------------------------------
@@ -125,17 +126,13 @@ class _FakeNonRootVnishAmlogicSession(_FakeRootVnishAmlogicSession):
 
 def _am3_s19j_vnish_package() -> InstallPackage:
     """Sysupgrade package declared as S19j Pro Amlogic (BHB42xxx)."""
-    return InstallPackage(
+    return make_unsigned_lab_package(
         rootfs=b"\x27\x05\x19\x56" + (b"\x00" * 1024),
-        manifest=PackageManifest(
-            package_type="sysupgrade",
-            board_family="am3",
-            board_target="am3-s19j",
-            target_side_sysupgrade=False,
-            toolbox_install_mode="host_driven_rootfs_window_lab",
-            toolbox_target_side_sysupgrade=False,
-        ),
-        manifest_bytes=b"{}",
+        board_family="am3",
+        board_target="am3-s19j",
+        target_side_sysupgrade=False,
+        toolbox_install_mode="host_driven_rootfs_window_lab",
+        toolbox_target_side_sysupgrade=False,
     )
 
 

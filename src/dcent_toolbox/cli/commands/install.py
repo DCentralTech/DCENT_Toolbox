@@ -39,9 +39,14 @@ from rich.panel import Panel
 from rich.table import Table
 
 from dcent_toolbox.cli.common import get_targets
+from dcent_toolbox.core.artifact_contract import (
+    ArtifactInspectionError,
+    NonInstallableArtifactError,
+)
 from dcent_toolbox.core.batch import BatchResult, run_batch
 from dcent_toolbox.core.detector import detect_firmware
 from dcent_toolbox.core.evidence_gap import EVIDENCE_GAP_TARGETS
+from dcent_toolbox.core.firmware_validator import validate_dcentaxe_esp_flash
 from dcent_toolbox.core.install_package import InstallPackage
 from dcent_toolbox.core.installer import (
     InstallPlan,
@@ -3377,13 +3382,11 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         dest="accept_am2_persistent_beta",
         help=(
-            "Unlock the guided AM2 S19j Pro/S19 Pro Zynq persistent lab "
-            "route after the toolbox has restore-verified "
-            "backup evidence for this exact miner, root SSH, a signed "
-            "sysupgrade package, matching XIL PSU gates, and explicit "
-            "operator recovery acknowledgement. The route writes only the "
-            "inactive dual-slot target_sysupgrade slot and reports rollback "
-            "as pending proof."
+            "Acknowledge the guarded AM2 S19j Pro/S19 Pro persistent-lab "
+            "contract. This flag never supplies missing implementation "
+            "capabilities: target_sysupgrade is executable only for a "
+            "DCENT_OS-source self-update. Vendor-source first install remains "
+            "evidence-gap until an authenticated first-install capsule exists."
         ),
     )
     p.add_argument(
@@ -3400,13 +3403,12 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         dest="guided_am2_persistent_beta",
         help=(
             "Guided S19j Pro/S19 Pro AM2 persistent lab flow. In --dry-run "
-            "mode this remains plan-only. With --yes, "
-            "--accept-am2-persistent-lab, and --i-have-recovery it first "
-            "captures baseline + full-NAND backup evidence, produces the "
-            "guarded restore-action proof for the selected signed sysupgrade "
-            "payload, then falls through to the normal restore_verified "
-            "target_sysupgrade planner/executor. It never satisfies the "
-            "recovery acknowledgement automatically."
+            "mode this remains plan-only. It can prepare evidence for either "
+            "source, but only an already-running DCENT_OS source may reach the "
+            "target_sysupgrade self-update executor. Vendor-source first "
+            "install refuses before upload/write until its capsule contract is "
+            "implemented. It never satisfies recovery acknowledgement "
+            "automatically."
         ),
     )
     p.add_argument(
@@ -3422,19 +3424,6 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "Required acknowledgement for AM2 persistent lab installs: "
             "serial/SD recovery is physically staged for this miner. This "
             "does not claim automatic rollback."
-        ),
-    )
-    # Phase 1C (2026-05-15) — CV1835 eMMC lab route gate.
-    p.add_argument(
-        "--accept-cv1835-emmc-lab",
-        action="store_true",
-        help=(
-            "Phase 1C: unlock the `cv1835-s19jpro-emmc-lab` install "
-            "route. Requires DCENT_CV1835_EMMC_PROVEN=1 env var AND "
-            "root SSH AND restore-verified artifact evidence. CV1835 "
-            "is single-slot eMMC (no A/B fallback). NEVER set unless "
-            "you have a bench unit AND ≥3 sysupgrade round-trips have "
-            "been validated."
         ),
     )
     # Phase 1F (2026-05-15) — BCB100 passthrough lab route gate.
@@ -4135,7 +4124,7 @@ def _emit_evidence_gap_block(
     ``proof_scope=evidence_gap_target_blocked`` with NO target contact.
 
     Note: this gate is ADDITIVE to all existing
-    ``--accept-degraded-hardware`` / ``--accept-am2-persistent-beta --i-have-recovery`` /
+    ``--accept-degraded-hardware`` / ``--accept-am2-persistent-lab --i-have-recovery`` /
     ``--accept-vnish-aml-rootfs-window`` / etc. flags — it does NOT
     replace them.
     """
@@ -4355,7 +4344,7 @@ def _guided_am2_input_error(
 
     if not bool(getattr(args, "accept_am2_persistent_beta", False)):
         return {
-            "code": "guided_am2_beta_accept_required",
+            "code": "guided_am2_lab_accept_required",
             "state": INSTALL_STATE_BLOCKED,
             "phase": "input",
             "message": (
@@ -4425,7 +4414,7 @@ def _emit_guided_am2_persistent_block(
                 "execution_state": execution_state,
                 "proof_ladder_state": state,
                 "confirmation_state": confirmation_state,
-                "attempted": "guided AM2 persistent beta input/preproof gate",
+                "attempted": "guided AM2 persistent lab input/preproof gate",
                 "observed": message,
                 "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
                 "next_action": next_action,
@@ -4463,7 +4452,7 @@ async def _run_guided_am2_persistent_preproof(
     This is intentionally a producer, not an alternate installer. It refuses
     hardware/identity preflight blockers, captures read-only baseline and
     full-NAND evidence, produces the existing guarded restore-action proof
-    against the exact package payload bytes, and returns. The caller then
+    against the exact immutable package archive, and returns. The caller then
     falls through to normal create_install_plan/execute_install.
     """
 
@@ -4491,7 +4480,7 @@ async def _run_guided_am2_persistent_preproof(
             "state": INSTALL_STATE_BLOCKED,
             "phase": "preflight",
             "message": (
-                "Guided AM2 persistent beta preproof refused before evidence "
+                "Guided AM2 persistent lab preproof refused before evidence "
                 "capture because hardware/identity preflight has blockers."
             ),
             "next_action": "Resolve hardware/identity blockers before rerunning.",
@@ -4506,7 +4495,7 @@ async def _run_guided_am2_persistent_preproof(
             "state": INSTALL_STATE_BLOCKED,
             "phase": "preflight",
             "message": (
-                "Guided AM2 persistent beta preproof refused: detected target "
+                "Guided AM2 persistent lab preproof refused: detected target "
                 f"{pre_plan.board_family}/{pre_plan.board_target}, expected "
                 "am2 S19j Pro/S19 Pro Xilinx."
             ),
@@ -4520,13 +4509,30 @@ async def _run_guided_am2_persistent_preproof(
             "code": "guided_am2_root_ssh_required",
             "state": INSTALL_STATE_BLOCKED,
             "phase": "preflight",
-            "message": "Guided AM2 persistent beta preproof requires root SSH.",
+            "message": "Guided AM2 persistent lab preproof requires root SSH.",
             "next_action": "Enable root SSH or run the documented unlock/recovery path first.",
             "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
         }
 
+    try:
+        package_archive = package.verified_source_archive_bytes()
+    except (AttributeError, TypeError, ValueError) as exc:
+        return {
+            "success": False,
+            "code": "guided_am2_package_identity_invalid",
+            "state": INSTALL_STATE_BLOCKED,
+            "phase": "preflight",
+            "message": (
+                "Guided AM2 persistent lab preproof requires the immutable "
+                f"source sysupgrade archive: {exc}."
+            ),
+            "next_action": "Reload the original typed sysupgrade tar package.",
+            "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
+        }
+    package_sha256 = package.source_archive_sha256
+
     if fmt == "table":
-        console.print("[bold yellow]Guided AM2 persistent beta preproof[/bold yellow]")
+        console.print("[bold yellow]Guided AM2 persistent lab preproof[/bold yellow]")
         console.print("  Capturing baseline evidence and full-NAND backup/readback.")
         console.print("  Producing restore-action proof for the selected package payload.")
         console.print("  No reboot is sent by the preproof step.")
@@ -4576,7 +4582,7 @@ async def _run_guided_am2_persistent_preproof(
             suffix=".tar",
             delete=False,
         ) as tmp:
-            tmp.write(package.rootfs)
+            tmp.write(package_archive)
             tmp_path = Path(tmp.name)
 
         restore_action = await capture_am2_restore_action_proof(
@@ -4597,7 +4603,7 @@ async def _run_guided_am2_persistent_preproof(
     artifact_state, artifact_guidance = inspect_am2_artifact_state(
         miner,
         artifact_dir,
-        expected_package_sha256=package.rootfs_sha256,
+        expected_package_sha256=package_sha256,
     )
     if proof.get("verified") is not True or artifact_state != "restore_verified":
         return {
@@ -4624,14 +4630,14 @@ async def _run_guided_am2_persistent_preproof(
     if fmt == "table":
         console.print(f"[green]{miner.ip}: guided AM2 preproof produced restore_verified evidence[/green]")
         console.print(f"  Artifacts: {artifact_dir}")
-        console.print(f"  Package SHA256: {package.rootfs_sha256}")
+        console.print(f"  Package SHA256: {package_sha256}")
 
     return {
         "success": True,
         "artifact_state": artifact_state,
         "artifact_guidance": artifact_guidance,
         "artifact_dir": str(artifact_dir),
-        "package_sha256": package.rootfs_sha256,
+        "package_sha256": package_sha256,
     }
 
 
@@ -5000,6 +5006,84 @@ def _handle_simple_plan(args: argparse.Namespace, console: Console, fmt: str) ->
         console.print(line)
 
 
+def _load_validated_install_package(
+    path: str, console: Console, fmt: str
+) -> tuple[InstallPackage | None, bool]:
+    """Load and validate an install artifact before target-side activity.
+
+    Returns ``(package, failed)`` so callers cannot confuse a blocked load with
+    an intentionally absent package. Typed noninstallable artifacts receive a
+    distinct error code instead of falling into a rootfs parser or traceback.
+    """
+
+    if fmt == "table":
+        console.print(f"\n[bold]Loading firmware package:[/bold] {path}")
+    try:
+        package = InstallPackage.load(path)
+    except (
+        ArtifactInspectionError,
+        NonInstallableArtifactError,
+        FileNotFoundError,
+        ValueError,
+        tarfile.TarError,
+        OSError,
+    ) as exc:
+        noninstallable = isinstance(exc, NonInstallableArtifactError)
+        code = "artifact_not_installable" if noninstallable else "package_load_failed"
+        message = (
+            f"Artifact is not installable: {exc}"
+            if noninstallable
+            else f"Failed to load package: {exc}"
+        )
+        if fmt == "json":
+            print(_install_json_envelope(
+                success=False,
+                mode="plan",
+                state=INSTALL_STATE_BLOCKED,
+                errors=[_json_error(code, message, "input")],
+            ))
+        elif fmt == "csv":
+            _print_install_error_csv(
+                mode="plan",
+                state=INSTALL_STATE_BLOCKED,
+                code=code,
+                message=message,
+                phase="input",
+            )
+        else:
+            console.print(f"[red]{message}[/red]")
+        return None, True
+
+    errors = package.validate()
+    if errors:
+        if fmt == "json":
+            print(_install_json_envelope(
+                success=False,
+                mode="plan",
+                state=INSTALL_STATE_BLOCKED,
+                errors=[_json_error(
+                    "package_validation_failed",
+                    "Package validation failed",
+                    "input",
+                    details=errors,
+                )],
+            ))
+        elif fmt == "csv":
+            _print_install_error_csv(
+                mode="plan",
+                state=INSTALL_STATE_BLOCKED,
+                code="package_validation_failed",
+                message="Package validation failed",
+                phase="input",
+            )
+        else:
+            console.print("[red]Package validation failed:[/red]")
+            for error in errors:
+                console.print(f"  [red]- {error}[/red]")
+        return None, True
+    return package, False
+
+
 def run(args: argparse.Namespace) -> None:
     console = Console()
     fmt = getattr(args, "output_format", "table")
@@ -5055,6 +5139,71 @@ def run(args: argparse.Namespace) -> None:
             suggestions = suggest_similar_route_ids(pinned_route, limit=3)
             _emit_unknown_route_error(console, fmt, pinned_route, suggestions)
             sys.exit(2)
+
+    # Persistent-install artifacts are local authority inputs. Parse and
+    # validate them before target resolution, Bitmain probes, auto-unlock, or
+    # any other target-side action. A signed ESP update is also authenticated
+    # locally before the Bitaxe target probe selects its transport.
+    package: InstallPackage | None = None
+    firmware_arg = (getattr(args, "firmware", None) or "").strip()
+    firmware_path = Path(firmware_arg) if firmware_arg else None
+    firmware_is_tar = bool(
+        firmware_path
+        and firmware_path.is_file()
+        and tarfile.is_tarfile(firmware_path)
+    )
+    esp_magic = False
+    if firmware_path and firmware_path.is_file() and not firmware_is_tar:
+        try:
+            with firmware_path.open("rb") as stream:
+                esp_magic = stream.read(1) == b"\xe9"
+        except OSError:
+            esp_magic = False
+
+    deferred_esp_input = False
+    if esp_magic:
+        expected_board_target = ""
+        expected_device_model = ""
+        pinned_info = find_route_by_id(pinned_route) if pinned_route else None
+        if _route_info_is_esp_ota(pinned_info):
+            expected_board_target, expected_device_model = _esp_route_expected_metadata(
+                pinned_info
+            )
+        gate = validate_dcentaxe_esp_flash(
+            firmware_path,
+            required_payload_name="update",
+            accept_unsigned_esp_lab_only=False,
+            expected_board_target=expected_board_target or None,
+            expected_device_model=expected_device_model or None,
+        )
+        if not gate.ok:
+            _emit_esp_route_input_error(
+                console,
+                fmt,
+                code="esp_artifact_refused",
+                message=f"ESP update artifact refused before target probe: {gate.detail}",
+                details={"firmware": firmware_arg, "route_id": pinned_route},
+            )
+            return
+        deferred_esp_input = True
+    elif firmware_path and firmware_path.suffix.lower() == ".elf":
+        _emit_esp_route_input_error(
+            console,
+            fmt,
+            code="esp_elf_not_ota_installable",
+            message=(
+                "ESP ELF developer binaries are not OTA install artifacts; "
+                "use the USB serial flash workflow with an explicit lab gate."
+            ),
+            details={"firmware": firmware_arg, "route_id": pinned_route},
+        )
+        return
+    if firmware_arg and not deferred_esp_input and not getattr(args, "revert_to_stock", False):
+        package, package_failed = _load_validated_install_package(
+            firmware_arg, console, fmt
+        )
+        if package_failed:
+            return
 
     miners = get_targets(args)
     if not miners:
@@ -5181,6 +5330,13 @@ def run(args: argparse.Namespace) -> None:
     # install flow. Probe is best-effort; ambiguous results fall through.
     if _maybe_dispatch_bitaxe_to_ota(args, console):
         return
+
+    if firmware_arg and package is None and not getattr(args, "revert_to_stock", False):
+        package, package_failed = _load_validated_install_package(
+            firmware_arg, console, fmt
+        )
+        if package_failed:
+            return
 
     # ------------------------------------------------------------------
     # Retired-unit preflight (W1.6, 2026-05-07) — earliest possible gate.
@@ -5362,56 +5518,6 @@ def run(args: argparse.Namespace) -> None:
                 console.print(f"[red]{blocked_msg}[/red]")
             return
         # proceed_install — fall through to the normal install flow below.
-
-    package = None
-    if args.firmware:
-        # Load and validate package
-        if fmt == "table":
-            console.print(f"\n[bold]Loading firmware package:[/bold] {args.firmware}")
-        try:
-            package = InstallPackage.load(args.firmware)
-        except (FileNotFoundError, ValueError, tarfile.TarError, OSError) as e:
-            if fmt == "json":
-                print(_install_json_envelope(
-                    success=False,
-                    mode="plan",
-                    state=INSTALL_STATE_BLOCKED,
-                    errors=[_json_error("package_load_failed", f"Failed to load package: {e}", "input")],
-                ))
-            elif fmt == "csv":
-                _print_install_error_csv(
-                    mode="plan",
-                    state=INSTALL_STATE_BLOCKED,
-                    code="package_load_failed",
-                    message=f"Failed to load package: {e}",
-                    phase="input",
-                )
-            else:
-                console.print(f"[red]Failed to load package: {e}[/red]")
-            return
-
-        errors = package.validate()
-        if errors:
-            if fmt == "json":
-                print(_install_json_envelope(
-                    success=False,
-                    mode="plan",
-                    state=INSTALL_STATE_BLOCKED,
-                    errors=[_json_error("package_validation_failed", "Package validation failed", "input", details=errors)],
-                ))
-            elif fmt == "csv":
-                _print_install_error_csv(
-                    mode="plan",
-                    state=INSTALL_STATE_BLOCKED,
-                    code="package_validation_failed",
-                    message="Package validation failed",
-                    phase="input",
-                )
-            else:
-                console.print("[red]Package validation failed:[/red]")
-                for err in errors:
-                    console.print(f"  [red]- {err}[/red]")
-            return
 
     if package is not None:
         # Package info
@@ -5617,7 +5723,6 @@ def run(args: argparse.Namespace) -> None:
                 args, "accept_am2_persistent_beta", False
             ),
             am2_recovery_staged=getattr(args, "i_have_recovery", False),
-            accept_cv1835_emmc_lab=getattr(args, "accept_cv1835_emmc_lab", False),
             accept_bcb100_passthrough_lab=getattr(
                 args, "accept_bcb100_passthrough_lab", False
             ),

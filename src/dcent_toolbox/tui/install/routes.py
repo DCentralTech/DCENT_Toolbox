@@ -27,8 +27,7 @@ Reference the project docs routes (mirrored verbatim — do not paraphrase):
                           + supported planner outcome + uImage ≤40 MiB
 * am3-bb-s19jpro        → physical SD-first boot; NAND install disabled
                           until SD recovery + backup + restore proof
-* cv1835-s19jpro        → runtime-only routing only, gated on
-                          DCENT_CV1835_EMMC_PROVEN=1 env override
+* cv1835 family         → no install route; offline-analysis artifacts only
 
 The lab unit (192.168.1.78) evidence-gap warning is surfaced by the
 wizard's Step 4 (confirmation), not by the classifier — the
@@ -37,7 +36,6 @@ classifier is target-agnostic except for the per-route prerequisites.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from typing import Iterable, Literal, Optional, Sequence
 
@@ -329,25 +327,44 @@ def _am2_persistent_lab_route_id(family: str, source: str) -> str:
     return f"{source}-{lab_target}-persistent-lab"
 
 
+def _executor_route_outcome(route_id: str) -> str:
+    """Resolve wizard availability from the authoritative route registry."""
+    from dcent_toolbox.core.route_registry import find_route_by_id
+
+    route = find_route_by_id(route_id)
+    return route.planner_outcome if route is not None else "missing"
+
+
 def _am2_persistent_lab_plan(ctx: RouteContext, family: str, source: str) -> RoutePlan | None:
     rid = _am2_persistent_lab_route_id(family, source)
     if not rid:
         return None
-    ready = ctx.has_root_ssh and ctx.artifact_state == "restore_verified"
+    planner_outcome = _executor_route_outcome(rid)
+    historical_gates_ready = (
+        ctx.has_root_ssh and ctx.artifact_state == "restore_verified"
+    )
+    ready = historical_gates_ready and planner_outcome == "supported"
+    closure_gap = planner_outcome != "supported"
     return RoutePlan(
         route_key="am2-persistent-lab",
         family=family,
-        label=f"{source} -> DCENT_OS persistent A/B flash (LAB, signed package + rollback gated)",
+        label=(
+            f"{source} -> DCENT_OS persistent A/B candidate "
+            f"(planner={planner_outcome})"
+        ),
         risk="lab",
         prerequisites=(
             f"root SSH access ({'present' if ctx.has_root_ssh else 'MISSING'})",
             f"artifact_state=restore_verified ({'OK' if ctx.artifact_state == 'restore_verified' else 'PENDING'})",
+            f"planner_outcome=supported ({'OK' if not closure_gap else planner_outcome})",
             "Operator-signed package and board-specific recovery media prepared",
             "Persistent-lab opt-in flags accepted at execution time",
         ),
         contraindications=(
             "LAB ONLY - not a public fleet install route until signed artifact, rollback, and first-boot manageability gates close",
-        ),
+        ) + ((
+            "No executable first-install capsule/runtime closure exists for this source; the backend refuses before upload or write",
+        ) if closure_gap else ()),
         recommended=ready,
         install_args={"source": source, "artifact_dir": ""},
         executor_route_id=rid,
@@ -601,38 +618,6 @@ def _routes_am3_bb(ctx: RouteContext) -> list[RoutePlan]:
     return out
 
 
-def _routes_cv1835(ctx: RouteContext, family: str) -> list[RoutePlan]:
-    has_gate = False
-    if os.environ.get("DCENT_CV1835_EMMC_PROVEN", "").strip() == "1":
-        has_gate = True
-    return [RoutePlan(
-        route_key="cv1835-runtime-only-lab",
-        family=family,
-        label=(
-            f"Cvitek {family} -> DCENT_OS eMMC/runtime lab "
-            "(LAB, eMMC sysupgrade gated)"
-        ),
-        risk="lab",
-        prerequisites=(
-            f"DCENT_CV1835_EMMC_PROVEN=1 env override "
-            f"({'set' if has_gate else 'NOT set'})",
-            "3 successful round-trips on a bench unit recorded",
-        ),
-        contraindications=(
-            "Single-slot eMMC — no A/B fallback",
-        ),
-        recommended=has_gate,
-        install_args={"runtime_only": True},
-        # The executor's CV1835 lane for the selected carrier. NOTE the
-        # planner keeps this evidence-gap even with the env gate set (it
-        # also requires --accept-cv1835-emmc-lab + a bench unit), so the
-        # eventual plan-step may still refuse — but the route_id itself
-        # is authoritative, so the wizard is never offering a route the
-        # executor has never heard of.
-        executor_route_id=f"{family}-emmc-lab",
-    )]
-
-
 # ---------------------------------------------------------------------------
 # Public entrypoint
 # ---------------------------------------------------------------------------
@@ -696,8 +681,8 @@ def classify_routes(ctx: RouteContext) -> list[RoutePlan]:
         plans = _routes_am3_aml(ctx, family)
     elif family == "am3-bb-s19jpro":
         plans = _routes_am3_bb(ctx)
-    elif family in {"cv1835-s19jpro", "cv1835-s19kpro", "cv1835-s21"}:
-        plans = _routes_cv1835(ctx, family)
+    elif family.startswith("cv1835-"):
+        return []
     else:
         return []
 

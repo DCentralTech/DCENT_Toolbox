@@ -2,18 +2,18 @@
 
 `InstallPackage._verify_signature()` already returns
 `signed`/`unsigned`/`invalid`/`unverifiable`. Phase 1E wires the
-planner to refuse a plan when the package is unsigned or invalid,
-unless the operator passes `--accept-unsigned-package-lab-only`.
+planner to refuse a plan unless the package is signed or the operator combines
+`--accept-unsigned-package-lab-only` with the exact verified unsigned-lab/v1
+contract.
 
 These tests verify:
   1. Signed package → plan proceeds normally.
   2. Unsigned package → plan blocked (blocker added).
   3. Invalid signature → plan blocked.
-  4. Unsigned + accept flag → plan proceeds (lab override).
-  5. Invalid + accept flag → plan proceeds (lab override; operator
-     has explicitly opted in to a potentially tampered artifact).
+  4. Exact unsigned-lab/v1 + accept flag → plan proceeds.
+  5. Legacy unsigned and invalid packages remain blocked with the flag.
   6. `unverifiable` → plan blocked by default for destructive plans.
-  7. `unverifiable` + accept flag → plan proceeds (lab override).
+  7. `unverifiable` remains blocked with the flag.
 """
 
 from __future__ import annotations
@@ -81,16 +81,35 @@ def _gather_output() -> str:
     return "\n".join(lines) + "\n"
 
 
-def _make_package(signature_status: str) -> InstallPackage:
+def _make_package(
+    signature_status: str,
+    *,
+    exact_unsigned_lab: bool = False,
+) -> InstallPackage:
     """Build an InstallPackage whose `signature_status` is the given value
     by monkey-patching the property (cleaner than wiring real Ed25519
     payloads through the manifest)."""
     # Use a valid squashfs magic so InstallPackage.validate() doesn't
     # complain about rootfs shape on the dispatcher side.
     SQUASHFS_MAGIC = b"hsqs"
+    manifest = PackageManifest(version="dev")
+    if exact_unsigned_lab:
+        manifest = PackageManifest(
+            schema=1,
+            manifest_profile="dcentos.sysupgrade-unsigned-lab/v1",
+            product="DCENT_OS",
+            version="dev-lab",
+            status="lab_unsigned",
+            package_type="sysupgrade",
+            maturity="experimental",
+            installable=True,
+            board="am1-s9",
+            board_target="am1-s9",
+        )
     pkg = InstallPackage(
         rootfs=SQUASHFS_MAGIC + b"\x00" * 16,
-        manifest=PackageManifest(version="dev"),
+        manifest=manifest,
+        unsigned_lab_contract_validated=exact_unsigned_lab,
     )
 
     # signature_status is a property — install a property override on the
@@ -162,18 +181,27 @@ def test_invalid_package_blocks_plan(monkeypatch, patched_signature_status):
 
 
 def test_unsigned_package_accepted_with_lab_flag(monkeypatch, patched_signature_status):
-    package = _make_package("unsigned")
+    package = _make_package("unsigned", exact_unsigned_lab=True)
     plan = _plan_with_package(monkeypatch, package, accept_unsigned=True)
     # No signature-related blocker.
     assert not any("unsigned" in b.lower() for b in plan.blockers)
     assert not any("INVALID" in b for b in plan.blockers)
 
 
-def test_invalid_package_accepted_with_lab_flag(monkeypatch, patched_signature_status):
+def test_legacy_unsigned_package_remains_blocked_with_lab_flag(
+    monkeypatch,
+    patched_signature_status,
+):
+    package = _make_package("unsigned")
+    plan = _plan_with_package(monkeypatch, package, accept_unsigned=True)
+    assert any("cannot use the lab override" in b for b in plan.blockers)
+
+
+def test_invalid_package_remains_blocked_with_lab_flag(monkeypatch, patched_signature_status):
     package = _make_package("invalid")
     plan = _plan_with_package(monkeypatch, package, accept_unsigned=True)
-    assert not any("INVALID" in b for b in plan.blockers)
-    assert not any("unsigned" in b.lower() for b in plan.blockers)
+    assert any("INVALID" in b for b in plan.blockers)
+    assert any("never authorizes" in b for b in plan.blockers)
 
 
 def test_unverifiable_package_blocks_plan(monkeypatch, patched_signature_status):
@@ -184,10 +212,14 @@ def test_unverifiable_package_blocks_plan(monkeypatch, patched_signature_status)
     assert any("package_signature:unverifiable" in e for e in plan.planner_evidence)
 
 
-def test_unverifiable_package_accepted_with_lab_flag(monkeypatch, patched_signature_status):
+def test_unverifiable_package_remains_blocked_with_lab_flag(
+    monkeypatch,
+    patched_signature_status,
+):
     package = _make_package("unverifiable")
     plan = _plan_with_package(monkeypatch, package, accept_unsigned=True)
-    assert not any("unverifiable" in b.lower() for b in plan.blockers)
+    assert any("unverifiable" in b.lower() for b in plan.blockers)
+    assert any("never authorizes" in b for b in plan.blockers)
 
 
 # ---------------------------------------------------------------------------

@@ -42,7 +42,7 @@ NEW_SIGNPOSTS = (
     ("stock-am1-s15-evidence-gap", "am1", "am1-s15"),
     ("stock-am2-s19-evidence-gap", "am2", "am2-s19"),
     ("stock-am2-s17-evidence-gap", "am2", "am2-s17"),
-    # Customer-onboarding gap (2026-06-29): the #2 beta model out-of-box
+    # Customer-onboarding gap (2026-06-29): the priority model out-of-box
     # (stock-firmware S19 Pro / S19j Pro Zynq) previously matched NO
     # InstallSupportFact for the stock source and hit the generic dead-end.
     ("stock-am2-s19pro-evidence-gap", "am2", "am2-s19pro"),
@@ -94,8 +94,8 @@ def test_undercovered_am2_s17_stock_evidence_gap():
 
 
 def test_undercovered_am2_s19pro_stock_evidence_gap():
-    # Stock S19 Pro (#2 beta family, out-of-box) resolves to a NAMED route
-    # whose notes carry the real next step: convert to BraiinsOS first.
+    # Stock S19 Pro (priority onboarding family, out-of-box) resolves to a NAMED route
+    # whose notes preserve the authenticated first-install capsule evidence gap.
     fact = _facts_by_route()["stock-am2-s19pro-evidence-gap"]
     assert fact.source_firmware == "stock"
     assert fact.board_family == "am2"
@@ -103,13 +103,14 @@ def test_undercovered_am2_s19pro_stock_evidence_gap():
     assert fact.planner_outcome == "evidence-gap"
     notes = fact.notes.lower()
     assert "braiinsos" in notes
-    assert "braiinsos-am2-s19pro-zynq-persistent-lab" in notes
-    # The proven persistent-lab sibling it points at must really exist.
-    assert "braiinsos-am2-s19pro-zynq-persistent-lab" in _facts_by_route()
+    assert "first-install capsule" in notes
+    sibling = _facts_by_route()["braiinsos-am2-s19pro-zynq-persistent-lab"]
+    assert sibling.planner_outcome == "evidence-gap"
+    assert sibling.install_method == ""
 
 
 def test_undercovered_am2_s19jpro_zynq_stock_evidence_gap():
-    # Stock S19j Pro Zynq is THE #2 beta model — it must never dead-end.
+    # Stock S19j Pro Zynq is a priority onboarding model — it must never dead-end.
     fact = _facts_by_route()["stock-am2-s19jpro-zynq-evidence-gap"]
     assert fact.source_firmware == "stock"
     assert fact.board_family == "am2"
@@ -117,9 +118,10 @@ def test_undercovered_am2_s19jpro_zynq_stock_evidence_gap():
     assert fact.planner_outcome == "evidence-gap"
     notes = fact.notes.lower()
     assert "braiinsos" in notes
-    assert "braiinsos-am2-s19jpro-zynq-persistent-lab" in notes
-    # The proven persistent-lab sibling it points at must really exist.
-    assert "braiinsos-am2-s19jpro-zynq-persistent-lab" in _facts_by_route()
+    assert "first-install capsule" in notes
+    sibling = _facts_by_route()["braiinsos-am2-s19jpro-zynq-persistent-lab"]
+    assert sibling.planner_outcome == "evidence-gap"
+    assert sibling.install_method == ""
 
 
 # ── 2. No destructive write path is reachable (the safety contract) ─────────
@@ -203,7 +205,7 @@ def test_every_undercovered_target_has_a_registered_fact():
 
 
 # ── 6. Planner integration: stock S19[j] Pro Zynq no longer dead-ends ───────
-# The #2 beta model out-of-box (stock S19 Pro / S19j Pro Zynq) used to match
+# The priority onboarding model out-of-box (stock S19 Pro / S19j Pro Zynq) used to match
 # NO fact and the planner emitted the generic "More repository-backed evidence
 # is required" message. These tests prove the matched fact is the named
 # evidence-gap route and the planner reason is its actionable notes instead.

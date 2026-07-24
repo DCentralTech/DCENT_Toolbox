@@ -5,8 +5,17 @@ import io
 import json
 import tarfile
 
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 from dcent_toolbox.cli.commands import package as package_command
+from dcent_toolbox.core.artifact_contract import NonInstallableArtifactError
 from dcent_toolbox.core.install_package import InstallPackage, MAX_ROOTFS_SIZE, UIMAGE_MAGIC
+from dcent_toolbox.core.installer import (
+    _materialize_target_sysupgrade_archive,
+    _target_sysupgrade_package_sha256,
+)
 
 
 def _add_tar_bytes(tar: tarfile.TarFile, name: str, data: bytes) -> None:
@@ -15,19 +24,23 @@ def _add_tar_bytes(tar: tarfile.TarFile, name: str, data: bytes) -> None:
     tar.addfile(info, io.BytesIO(data))
 
 
-def _am3_sysupgrade_tar(path) -> None:
+def _am3_sysupgrade_tar(path, *, authority_profile: bool = True) -> None:
     kernel = b"\x27\x05\x19\x56kernel"
     root = b"\x27\x05\x19\x56root"
+    metadata = b"metadata"
     manifest = {
         "schema": 1,
+        "manifest_profile": "dcentos.sysupgrade-unsigned-lab/v1",
         "product": "DCENT_OS",
         "family": "antminer",
         "package_type": "sysupgrade",
+        "installable": True,
+        "artifact_maturity": "experimental",
         "board_family": "am3",
         "board": "am3-s21",
         "board_target": "am3-s21",
         "version": "test",
-        "status": "host_driven_only",
+        "status": "lab_unsigned",
         "target_side_sysupgrade": False,
         "payloads": {
             "kernel": {
@@ -40,17 +53,116 @@ def _am3_sysupgrade_tar(path) -> None:
                 "size": len(root),
                 "sha256": hashlib.sha256(root).hexdigest(),
             },
+            "metadata": {
+                "path": "sysupgrade-am3-s21/METADATA",
+                "size": len(metadata),
+                "sha256": hashlib.sha256(metadata).hexdigest(),
+            },
         },
         "toolbox": {
             "install_mode": "host_driven_rootfs_window_lab",
             "target_side_sysupgrade": False,
         },
     }
+    if not authority_profile:
+        manifest.pop("manifest_profile")
+        manifest.pop("installable")
+        manifest.pop("artifact_maturity")
 
     with tarfile.open(path, "w") as tar:
         _add_tar_bytes(tar, "sysupgrade-am3-s21/MANIFEST.json", json.dumps(manifest).encode("utf-8"))
         _add_tar_bytes(tar, "sysupgrade-am3-s21/kernel", kernel)
         _add_tar_bytes(tar, "sysupgrade-am3-s21/root", root)
+        _add_tar_bytes(tar, "sysupgrade-am3-s21/METADATA", metadata)
+
+
+def _raw_public_key(private_key: Ed25519PrivateKey) -> bytes:
+    return private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+
+
+def _signed_sysupgrade_tar(
+    path,
+    private_key: Ed25519PrivateKey,
+    *,
+    tamper_metadata: bool = False,
+    foreign_signature: bool = False,
+    foreign_key: bool = False,
+    bitstream: bytes | None = None,
+    undeclared_bitstream_name: str | None = None,
+    artifact_maturity: str = "experimental",
+    family: str = "antminer",
+) -> None:
+    prefix = "sysupgrade-am1-s9"
+    kernel = b"\x27\x05\x19\x56kernel"
+    root = b"hsqsroot"
+    metadata = b"metadata"
+    public_key = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    manifest = {
+        "schema": 1,
+        "manifest_profile": "dcentos.sysupgrade-authority/v1",
+        "product": "DCENT_OS",
+        "family": family,
+        "package_type": "sysupgrade",
+        "installable": True,
+        "artifact_maturity": artifact_maturity,
+        "board": "am1-s9",
+        "board_target": "am1-s9",
+        "version": "0.20.1",
+        "status": "release",
+        "payloads": {
+            "kernel": {
+                "path": f"{prefix}/kernel",
+                "size": len(kernel),
+                "sha256": hashlib.sha256(kernel).hexdigest(),
+            },
+            "rootfs": {
+                "path": f"{prefix}/root",
+                "size": len(root),
+                "sha256": hashlib.sha256(root).hexdigest(),
+            },
+            "metadata": {
+                "path": f"{prefix}/METADATA",
+                "size": len(metadata),
+                "sha256": hashlib.sha256(metadata).hexdigest(),
+            },
+            "verification_key": {
+                "path": f"{prefix}/release_ed25519.pub",
+                "size": len(public_key),
+                "sha256": hashlib.sha256(public_key).hexdigest(),
+            },
+        },
+    }
+    if bitstream is not None:
+        manifest["payloads"]["bitstream"] = {
+            "path": f"{prefix}/fpga_bitstream.bit",
+            "size": len(bitstream),
+            "sha256": hashlib.sha256(bitstream).hexdigest(),
+        }
+    manifest_bytes = json.dumps(manifest, sort_keys=True).encode()
+    signature = private_key.sign(manifest_bytes)
+    with tarfile.open(path, "w") as tar:
+        _add_tar_bytes(tar, f"{prefix}/MANIFEST.json", manifest_bytes)
+        signature_prefix = "foreign" if foreign_signature else prefix
+        key_prefix = "foreign" if foreign_key else prefix
+        _add_tar_bytes(tar, f"{signature_prefix}/MANIFEST.sig", signature)
+        _add_tar_bytes(tar, f"{key_prefix}/release_ed25519.pub", public_key)
+        _add_tar_bytes(tar, f"{prefix}/kernel", kernel)
+        _add_tar_bytes(tar, f"{prefix}/root", root)
+        if bitstream is not None:
+            _add_tar_bytes(tar, f"{prefix}/fpga_bitstream.bit", bitstream)
+        if undeclared_bitstream_name is not None:
+            _add_tar_bytes(tar, f"{prefix}/{undeclared_bitstream_name}", b"undeclared")
+        _add_tar_bytes(
+            tar,
+            f"{prefix}/METADATA",
+            b"tampered" if tamper_metadata else metadata,
+        )
 
 
 def _am3_bb_sdcard_tar(path) -> None:
@@ -148,14 +260,226 @@ def test_package_inspect_reports_host_driven_am3_contract(tmp_path):
 
     result = package_command.inspect_package(package_path)
 
-    assert result["valid"] is True
+    assert result["valid"] is False
     assert result["target_side_sysupgrade"] is False
     assert result["toolbox_install_mode"] == "host_driven_rootfs_window_lab"
     assert result["toolbox_target_side_sysupgrade"] is False
+    assert result["next_step_state"] == "blocked_local_invalid"
+    assert "does not carry persistent-install authority" in result["detail"]
 
     csv_text = package_command._format_csv(result)
     assert "target_side_sysupgrade" in csv_text
     assert "host_driven_rootfs_window_lab" in csv_text
+
+
+def test_package_inspect_blocks_legacy_sysupgrade_from_target_preflight(tmp_path):
+    package_path = tmp_path / "dcentos-sysupgrade-am3-s21.tar"
+    _am3_sysupgrade_tar(package_path, authority_profile=False)
+
+    result = package_command.inspect_package(package_path)
+
+    assert result["valid"] is False
+    assert result["installable"] is None
+    assert result["manifest_profile"] == ""
+    assert result["next_step_state"] == "blocked_local_invalid"
+    assert "Mutation authority rejected" in result["detail"]
+
+
+def test_package_inspect_trusts_signature_only_when_key_matches_configured_pin(
+    tmp_path,
+    monkeypatch,
+):
+    private_key = Ed25519PrivateKey.generate()
+    package_path = tmp_path / "trusted-sysupgrade.tar"
+    _signed_sysupgrade_tar(package_path, private_key)
+    monkeypatch.setenv("DCENT_RELEASE_PUBKEY_HEX", _raw_public_key(private_key).hex())
+    monkeypatch.delenv("DCENT_RELEASE_PUBKEY_FILE", raising=False)
+
+    result = package_command.inspect_package(package_path)
+    loaded = InstallPackage.load(package_path)
+
+    assert result["valid"] is True
+    assert result["signature_status"] == "signed"
+    assert result["next_step_state"] == "local_ok_target_preflight_required"
+    assert "configured D-Central release authority" in result["detail"]
+    assert loaded.signature_status == "signed"
+    assert loaded.validate() == []
+
+
+def test_target_sysupgrade_retains_hashes_and_materializes_exact_tar_bytes(
+    tmp_path,
+    monkeypatch,
+):
+    private_key = Ed25519PrivateKey.generate()
+    package_path = tmp_path / "exact-source-sysupgrade.tar"
+    _signed_sysupgrade_tar(package_path, private_key)
+    original_archive = package_path.read_bytes()
+    original_sha256 = hashlib.sha256(original_archive).hexdigest()
+    monkeypatch.setenv("DCENT_RELEASE_PUBKEY_HEX", _raw_public_key(private_key).hex())
+    monkeypatch.delenv("DCENT_RELEASE_PUBKEY_FILE", raising=False)
+
+    loaded = InstallPackage.load(package_path)
+    # A later filesystem mutation cannot change the bounded snapshot accepted
+    # by the loader and bound into restore evidence by the planner.
+    package_path.write_bytes(b"replaced-after-load")
+    materialized_path = tmp_path / "materialized.tar"
+
+    assert loaded.verified_source_archive_bytes() == original_archive
+    assert loaded.source_archive_sha256 == original_sha256
+    assert _target_sysupgrade_package_sha256(loaded) == original_sha256
+    assert _materialize_target_sysupgrade_archive(loaded, materialized_path) == original_sha256
+    assert materialized_path.read_bytes() == original_archive
+    assert materialized_path.read_bytes() != loaded.rootfs
+
+
+@pytest.mark.parametrize("member_name", ["fpga.bin", "fpga_bitstream.bit"])
+def test_strict_sysupgrade_rejects_undeclared_bitstream_fallback(
+    tmp_path,
+    monkeypatch,
+    member_name,
+):
+    private_key = Ed25519PrivateKey.generate()
+    package_path = tmp_path / f"undeclared-{member_name}.tar"
+    _signed_sysupgrade_tar(
+        package_path,
+        private_key,
+        undeclared_bitstream_name=member_name,
+    )
+    monkeypatch.setenv("DCENT_RELEASE_PUBKEY_HEX", _raw_public_key(private_key).hex())
+    monkeypatch.delenv("DCENT_RELEASE_PUBKEY_FILE", raising=False)
+
+    with pytest.raises(NonInstallableArtifactError, match="undeclared FPGA/bitstream"):
+        InstallPackage.load(package_path)
+
+
+def test_authority_profile_rejects_production_maturity(tmp_path, monkeypatch):
+    private_key = Ed25519PrivateKey.generate()
+    package_path = tmp_path / "production-maturity-sysupgrade.tar"
+    _signed_sysupgrade_tar(
+        package_path,
+        private_key,
+        artifact_maturity="production",
+    )
+    monkeypatch.setenv("DCENT_RELEASE_PUBKEY_HEX", _raw_public_key(private_key).hex())
+    monkeypatch.delenv("DCENT_RELEASE_PUBKEY_FILE", raising=False)
+
+    result = package_command.inspect_package(package_path)
+    assert result["valid"] is False
+    assert "must be exactly 'experimental'" in result["detail"]
+    with pytest.raises(NonInstallableArtifactError, match="exactly 'experimental'"):
+        InstallPackage.load(package_path)
+
+
+def test_authority_profile_without_usable_trusted_pin_is_not_valid(
+    tmp_path,
+    monkeypatch,
+):
+    private_key = Ed25519PrivateKey.generate()
+    package_path = tmp_path / "unverifiable-authority.tar"
+    _signed_sysupgrade_tar(package_path, private_key)
+    monkeypatch.setenv("DCENT_RELEASE_PUBKEY_HEX", "00")
+    monkeypatch.delenv("DCENT_RELEASE_PUBKEY_FILE", raising=False)
+
+    result = package_command.inspect_package(package_path)
+
+    assert result["valid"] is False
+    assert result["signature_status"] == "unverifiable"
+    assert result["next_step_state"] == "blocked_local_invalid"
+    assert "not verified by the configured release key" in result["detail"]
+
+
+def test_authority_profile_does_not_hardcode_antminer_family(tmp_path, monkeypatch):
+    private_key = Ed25519PrivateKey.generate()
+    package_path = tmp_path / "future-family-sysupgrade.tar"
+    _signed_sysupgrade_tar(package_path, private_key, family="future-open-miner")
+    monkeypatch.setenv("DCENT_RELEASE_PUBKEY_HEX", _raw_public_key(private_key).hex())
+    monkeypatch.delenv("DCENT_RELEASE_PUBKEY_FILE", raising=False)
+
+    result = package_command.inspect_package(package_path)
+
+    assert result["valid"] is True
+    assert result["family"] == "future-open-miner"
+
+
+def test_install_package_preserves_typed_bitstream_payload(tmp_path, monkeypatch):
+    private_key = Ed25519PrivateKey.generate()
+    bitstream = b"typed-fpga-bitstream"
+    package_path = tmp_path / "trusted-sysupgrade-bitstream.tar"
+    _signed_sysupgrade_tar(package_path, private_key, bitstream=bitstream)
+    monkeypatch.setenv("DCENT_RELEASE_PUBKEY_HEX", _raw_public_key(private_key).hex())
+    monkeypatch.delenv("DCENT_RELEASE_PUBKEY_FILE", raising=False)
+
+    loaded = InstallPackage.load(package_path)
+
+    assert loaded.manifest.payload_paths["fpga"] == "sysupgrade-am1-s9/fpga_bitstream.bit"
+    assert loaded.fpga == bitstream
+    assert loaded.validate() == []
+
+
+@pytest.mark.parametrize(
+    ("foreign_signature", "foreign_key", "expected"),
+    [
+        (True, False, "MANIFEST.sig must be the canonical archive member"),
+        (False, True, "release public key must be the canonical archive member"),
+    ],
+)
+def test_install_package_rejects_authority_material_from_foreign_directory(
+    tmp_path,
+    monkeypatch,
+    foreign_signature,
+    foreign_key,
+    expected,
+):
+    private_key = Ed25519PrivateKey.generate()
+    package_path = tmp_path / "foreign-authority-material.tar"
+    _signed_sysupgrade_tar(
+        package_path,
+        private_key,
+        foreign_signature=foreign_signature,
+        foreign_key=foreign_key,
+    )
+    monkeypatch.setenv("DCENT_RELEASE_PUBKEY_HEX", _raw_public_key(private_key).hex())
+    monkeypatch.delenv("DCENT_RELEASE_PUBKEY_FILE", raising=False)
+
+    with pytest.raises(NonInstallableArtifactError, match=expected):
+        InstallPackage.load(package_path)
+
+
+def test_package_inspect_rejects_attacker_self_signed_embedded_key(
+    tmp_path,
+    monkeypatch,
+):
+    authority_key = Ed25519PrivateKey.generate()
+    attacker_key = Ed25519PrivateKey.generate()
+    package_path = tmp_path / "attacker-self-signed.tar"
+    _signed_sysupgrade_tar(package_path, attacker_key)
+    monkeypatch.setenv("DCENT_RELEASE_PUBKEY_HEX", _raw_public_key(authority_key).hex())
+    monkeypatch.delenv("DCENT_RELEASE_PUBKEY_FILE", raising=False)
+
+    result = package_command.inspect_package(package_path)
+
+    assert result["valid"] is False
+    assert result["signature_status"] == "invalid"
+    assert result["next_step_state"] == "blocked_local_invalid"
+    assert "self-certifying package rejected" in result["detail"]
+
+
+def test_package_inspect_rejects_signed_metadata_payload_tamper(
+    tmp_path,
+    monkeypatch,
+):
+    private_key = Ed25519PrivateKey.generate()
+    package_path = tmp_path / "metadata-tampered.tar"
+    _signed_sysupgrade_tar(package_path, private_key, tamper_metadata=True)
+    monkeypatch.setenv("DCENT_RELEASE_PUBKEY_HEX", _raw_public_key(private_key).hex())
+    monkeypatch.delenv("DCENT_RELEASE_PUBKEY_FILE", raising=False)
+
+    result = package_command.inspect_package(package_path)
+
+    assert result["valid"] is False
+    assert result["signature_status"] == "signed"
+    assert result["next_step_state"] == "blocked_local_invalid"
+    assert "Payload metadata sha256 status is mismatch" in result["detail"]
 
 
 def test_install_package_rootfs_limit_matches_am3_rootfs_window():

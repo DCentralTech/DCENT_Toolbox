@@ -35,6 +35,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, List, Literal, Optional, Tuple
 
+from dcent_toolbox.core.artifact_contract import (
+    ArtifactInspectionError,
+    inspect_archive_contract,
+    install_rejection,
+)
+
 
 _LOG = logging.getLogger(__name__)
 
@@ -199,16 +205,24 @@ def _inspect_dcentos_sysupgrade(path: Path) -> Optional[FirmwareArtifact]:
             ├── root            (rootfs)
             └── SHA256SUMS
 
-    Optional ``MANIFEST.sig`` next to ``MANIFEST.json`` indicates an
-    Ed25519 signature; we don't verify it cryptographically here
-    (the package-inspect path does that) — we just mark ``signed=True``
-    so the wizard can show a Signed/Unsigned badge.
+    Signature-file presence is not signature proof. This read-only catalog
+    marks DCENT_OS artifacts signed only after cryptographic verification;
+    that verification belongs to package inspection and install preflight.
+    Legacy manifests remain visible but advertise no install route.
     """
     try:
         # Filename hint — also used as a sanity check.
         stem = path.name
         if not stem.startswith("dcentos-sysupgrade-") or not stem.endswith(".tar"):
             return None
+        contract = inspect_archive_contract(path)
+        if (
+            contract is None
+            or contract.product != "DCENT_OS"
+            or contract.package_type != "sysupgrade"
+        ):
+            return None
+        authority_rejection = install_rejection(contract)
         family_hint = stem[len("dcentos-sysupgrade-"): -len(".tar")]
         with tarfile.open(path, mode="r") as tf:
             # Find the manifest. Default convention is sysupgrade-<family>/MANIFEST.json.
@@ -256,7 +270,16 @@ def _inspect_dcentos_sysupgrade(path: Path) -> Optional[FirmwareArtifact]:
             version = (manifest.get("version") or "").strip() or ""
         sha = _hash_file(path)
         size = path.stat().st_size
-        notes = f"board_target={board_target}, payloads=kernel+rootfs"
+        authority_note = (
+            f"non-authorizing: {authority_rejection}"
+            if authority_rejection
+            else "authority profile present; signature not verified by catalog"
+        )
+        signature_note = "signature sidecar present but unverified" if has_sig else "unsigned"
+        notes = (
+            f"board_target={board_target}, payloads=kernel+rootfs, "
+            f"{authority_note}, {signature_note}"
+        )
         return FirmwareArtifact(
             path=path,
             family=family,
@@ -264,11 +287,13 @@ def _inspect_dcentos_sysupgrade(path: Path) -> Optional[FirmwareArtifact]:
             version=version,
             sha256=sha,
             size_bytes=size,
-            signed=has_sig,
-            supported_routes=_routes_for_dcentos_family(family),
+            signed=False,
+            supported_routes=(
+                _routes_for_dcentos_family(family) if authority_rejection is None else ()
+            ),
             notes=notes,
         )
-    except (OSError, tarfile.TarError) as exc:
+    except (ArtifactInspectionError, OSError, tarfile.TarError) as exc:
         _LOG.debug("could not open %s as tar: %s", path, exc)
         return None
 
@@ -430,9 +455,6 @@ _FAMILY_ROUTES: dict[str, tuple[str, ...]] = {
         "stock-am3-bb-sd_first_boot",
         "luxos-am3-bb-uninstall-then-stock-sd_first_boot",
     ),
-    "cv1835-s19jpro":   ("cv1835-runtime-only-lab",),
-    "cv1835-s19kpro":   ("cv1835-runtime-only-lab",),
-    "cv1835-s21":       ("cv1835-runtime-only-lab",),
 }
 
 

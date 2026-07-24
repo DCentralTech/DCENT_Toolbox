@@ -4,7 +4,7 @@
 """env-vars command — list DCENT_* environment-variable gates.
 
 Operators repeatedly have to memorize gates like ``DCENT_AM2_SKIP_FAST_UART``,
-``DCENT_AM3_BB_DSPIC_EARLY_ENABLE``, ``DCENT_CV1835_EMMC_PROVEN`` etc.
+``DCENT_AM3_BB_DSPIC_EARLY_ENABLE`` and other registered gates.
 This command surfaces the central :mod:`dcent_toolbox.core.env_registry`
 catalogue so they stop reading the project docs to find the right gate.
 

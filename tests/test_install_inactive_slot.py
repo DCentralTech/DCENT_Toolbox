@@ -41,6 +41,7 @@ from dcent_toolbox.core.stage1_builder import (
     build_stage1,
     validate_stage1_safety,
 )
+from tests.authority_package_fixtures import make_unsigned_lab_package
 
 # Live `.135` numbers (Codex 2026-06-05): BraiinsOS rootfs volume 16.23 MiB,
 # DCENT_OS rootfs 19.57 MiB.
@@ -133,6 +134,8 @@ def test_inactive_stage1_kernel_and_rootfs_readback_verified():
     s = _build_inactive(target_mtd=8, ubi_dev=1)
     assert "kernel readback mismatch on ubi1_0" in s
     assert "rootfs readback mismatch on ubi1_1" in s
+    assert "DCENT_UBI_CREATE_INACTIVE_READBACK_OK label=kernel" in s
+    assert "DCENT_UBI_CREATE_INACTIVE_READBACK_OK label=rootfs" in s
 
 
 def test_inactive_stage1_passes_safety_validator():
@@ -445,16 +448,11 @@ def _plan_braiinsos_s9(monkeypatch, active_slot="1", ubi_mtd_num=""):
     monkeypatch.setattr(installer, "_try_ssh_connect", _connect)
     monkeypatch.setattr(installer, "parse_miner_state", lambda output: state)
 
-    manifest = PackageManifest(
-        version="1.0.0",
-        package_type="sysupgrade",
+    package = make_unsigned_lab_package(
+        rootfs=b"hsqs" + b"\x00" * 16,  # squashfs magic
+        version="1.0.0-lab",
         board_family="am1",
         board_target="am1-s9",
-    )
-    package = InstallPackage(
-        rootfs=b"hsqs" + b"\x00" * 16,  # squashfs magic
-        manifest=manifest,
-        manifest_bytes=b'{"board_target": "am1-s9"}',
     )
 
     return asyncio.run(

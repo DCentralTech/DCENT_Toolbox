@@ -21,11 +21,27 @@ import argparse
 import csv
 import io
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from dcent_toolbox.cli.commands import fleet
+
+
+@pytest.fixture(autouse=True)
+def _verified_esp_artifact(monkeypatch):
+    """Keep command-state tests focused; signature failures have own test."""
+
+    monkeypatch.setattr(
+        fleet,
+        "validate_dcentaxe_esp_flash",
+        lambda *args, **kwargs: SimpleNamespace(
+            ok=True,
+            detail="verified signed update artifact",
+            manifest_verified=True,
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +145,7 @@ def test_run_update_no_devices_found_emits_empty_envelope(capsys, tmp_path, monk
 
     monkeypatch.setattr(fleet, "discover_fleet", fake_discover)
 
-    args = _update_args(firmware=str(firmware))
+    args = _update_args(firmware=str(firmware), yes=True)
     fleet.run_update(args)
 
     out = capsys.readouterr().out
@@ -146,7 +162,7 @@ def test_run_update_dry_run_emits_dry_run_ready_rows_without_otas(capsys, tmp_pa
     ]
 
     async def fake_discover(*args, **kwargs):
-        return devices
+        raise AssertionError("dry-run must not discover or contact miners")
 
     async def fail_ota(*args, **kwargs):
         raise AssertionError("ota_update must not run during --dry-run")
@@ -162,13 +178,14 @@ def test_run_update_dry_run_emits_dry_run_ready_rows_without_otas(capsys, tmp_pa
 
     out = capsys.readouterr().out
     payload = json.loads(out)
-    assert {row["ip"] for row in payload["results"]} == {"192.168.1.10", "192.168.1.11"}
+    assert len(payload["results"]) == 1
     for row in payload["results"]:
+        assert row["ip"] == "192.168.1.0/24"
         assert row["fleet_update_state"] == "dry_run_ready"
         assert row["proof_scope"] == "not_target_contacted"
         assert row["confirmation_state"] == "not_required_dry_run"
         assert row["verification_state"] == "not_attempted"
-        assert row["old_version"] == "2.0.0"
+        assert row["old_version"] == ""
         assert row["success"] is True
 
 
@@ -180,7 +197,7 @@ def test_run_update_missing_yes_in_json_mode_does_not_block_on_input(capsys, tmp
     devices = [_FakeFleetDevice("192.168.1.10")]
 
     async def fake_discover(*args, **kwargs):
-        return devices
+        raise AssertionError("confirmation refusal must happen before discovery")
 
     def fail_input(*args, **kwargs):
         raise AssertionError("input() must not block in structured output modes")
@@ -199,11 +216,42 @@ def test_run_update_missing_yes_in_json_mode_does_not_block_on_input(capsys, tmp
     payload = json.loads(out)
     assert len(payload["results"]) == 1
     row = payload["results"][0]
+    assert row["ip"] == "192.168.1.0/24"
     assert row["fleet_update_state"] == "confirmation_required"
     assert row["proof_scope"] == "not_target_contacted"
     assert row["confirmation_state"] == "required"
     assert row["success"] is False
     assert "--yes" in row["detail"]
+
+
+def test_run_update_refuses_unverified_artifact_before_discovery(
+    capsys, tmp_path, monkeypatch
+):
+    firmware = tmp_path / "offline-analysis-renamed.bin"
+    firmware.write_bytes(b"not a signed ESP update")
+
+    monkeypatch.setattr(
+        fleet,
+        "validate_dcentaxe_esp_flash",
+        lambda *args, **kwargs: SimpleNamespace(
+            ok=False,
+            detail="companion signed manifest missing",
+            manifest_verified=False,
+        ),
+    )
+
+    async def forbidden_discover(*args, **kwargs):
+        raise AssertionError("invalid artifact must be refused before discovery")
+
+    monkeypatch.setattr(fleet, "discover_fleet", forbidden_discover)
+
+    fleet.run_update(_update_args(firmware=str(firmware), yes=True))
+
+    payload = json.loads(capsys.readouterr().out)
+    row = payload["results"][0]
+    assert row["success"] is False
+    assert row["proof_scope"] == "not_target_contacted"
+    assert "refused before discovery" in row["detail"]
 
 
 def test_run_update_success_path_emits_ota_upload_accepted_rows(capsys, tmp_path, monkeypatch):

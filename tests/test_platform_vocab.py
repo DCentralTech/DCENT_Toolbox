@@ -53,7 +53,7 @@ def test_enums_have_no_duplicate_values():
 
 
 def test_platform_vocab_matches_generated_capability_schema_mirror():
-    assert pv.CAPABILITY_SCHEMA_VERSION == gc.CAPABILITY_SCHEMA_VERSION == 2
+    assert pv.CAPABILITY_SCHEMA_VERSION == gc.CAPABILITY_SCHEMA_VERSION == 3
     assert tuple(m.value for m in pv.Capability) == gc.RUNTIME_CAPABILITY_VALUES
     assert tuple(m.value for m in pv.InstallCapability) == gc.INSTALL_CAPABILITY_VALUES
     assert tuple(m.value for m in pv.PlannerOutcome) == gc.PLANNER_OUTCOME_VALUES

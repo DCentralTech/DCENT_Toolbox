@@ -16,16 +16,25 @@ import tarfile
 from pathlib import Path
 from typing import Any
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from rich.console import Console
 from rich.table import Table
 
+from dcent_toolbox.core.artifact_contract import (
+    ArtifactContract,
+    ArtifactInspectionError,
+    SYSUPGRADE_AUTHORITY_PROFILE,
+    UnreadableArtifactArchiveError,
+    inspect_archive_contract,
+    inspect_directory_contract,
+    install_rejection,
+    parse_manifest_json,
+)
 from dcent_toolbox.core.firmware_validator import (
     SHA256_HEX_RE,
     candidate_dcentaxe_manifest_path,
     validate_dcentaxe_package_proof,
 )
+from dcent_toolbox.core.install_package import verify_detached_release_signature
 
 DEVICE_CONTACT = "none"
 INSPECTION_SCOPE = "local_artifact_only"
@@ -41,18 +50,19 @@ def register(subparsers: argparse._SubParsersAction) -> None:
 
     inspect_p = sub.add_parser(
         "inspect",
-        help="Inspect local DCENT_axe package or DCENT_OS sysupgrade bytes; no device contact",
+        help="Inspect local DCENT_axe package or typed DCENT_OS artifact; no device contact",
         description=(
             "Inspect a local firmware package without contacting a miner. "
             "DCENT_axe inspection checks companion manifest/payload files, factory flash map, and OTA slot metadata. "
             "DCENT_OS inspection checks sysupgrade tar metadata, payload hashes, and signature state. "
+            "Typed offline-analysis artifacts are reported as explicitly non-installable; their payload digests and signature trust are not inferred. "
             "This does not prove live miner health, inactive-slot capacity, boot success, or rollback. "
             "It reports only the first proof-ladder rung: local_artifact_only."
         ),
     )
     inspect_p.add_argument(
         "path",
-        help="Local path to DCENT_axe manifest/payload/directory or DCENT_OS sysupgrade tar/MANIFEST.json",
+        help="Local path to a DCENT_axe manifest/payload/directory or typed DCENT_OS artifact",
     )
     inspect_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS, help="Output as JSON")
     inspect_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
@@ -85,6 +95,9 @@ def inspect_package(input_path: Path) -> dict[str, Any]:
     sdcard_result = _maybe_inspect_am3_bb_sdcard_tar(input_path)
     if sdcard_result is not None:
         return sdcard_result
+    typed_artifact_result = _maybe_inspect_offline_analysis_artifact(input_path)
+    if typed_artifact_result is not None:
+        return typed_artifact_result
 
     manifest_path, selected_payload_path, required_payload_name, manifest_error = _resolve_manifest_path(input_path)
 
@@ -218,11 +231,12 @@ def _load_manifest(manifest_path: Path) -> tuple[dict[str, Any], str | None]:
     if not manifest_path.is_file():
         return {}, f"Manifest path is not a file: {manifest_path}"
     try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        data = parse_manifest_json(
+            manifest_path.read_bytes(),
+            manifest_name=manifest_path.name,
+        )
     except Exception as exc:
         return {}, f"Invalid manifest JSON: {exc}"
-    if not isinstance(data, dict):
-        return {}, "Manifest JSON must be an object"
     return data, None
 
 
@@ -386,9 +400,116 @@ def _dcentaxe_signature_status(data: dict[str, Any], proof: Any) -> str:
     return "unsigned"
 
 
+def _maybe_inspect_offline_analysis_artifact(
+    input_path: Path,
+) -> dict[str, Any] | None:
+    """Report a typed offline-analysis artifact without treating it as firmware.
+
+    The shared contract reader is deliberately bounded and content-based.  A
+    valid sysupgrade contract still falls through to the existing package
+    verifier, which performs payload and signature verification.  This branch
+    handles only the distinct ``ANALYSIS_MANIFEST.json`` contract.
+    """
+
+    if not input_path.exists():
+        return None
+
+    try:
+        if input_path.is_dir():
+            contract = inspect_directory_contract(input_path)
+        elif input_path.is_file():
+            if input_path.name.casefold() == "analysis_manifest.json":
+                contract = inspect_directory_contract(input_path.parent)
+            else:
+                contract = inspect_archive_contract(input_path)
+        else:
+            return None
+    except UnreadableArtifactArchiveError:
+        # Raw DCENT_axe payloads and standalone JSON manifests are not tar
+        # archives; their established companion-manifest flow handles them.
+        return None
+    except ArtifactInspectionError as exc:
+        return _empty_result(
+            input_path,
+            None,
+            False,
+            f"Invalid typed artifact contract: {exc}",
+        )
+
+    if contract is None or not contract.is_analysis_manifest:
+        return None
+    return _offline_analysis_result(input_path, contract)
+
+
+def _offline_analysis_result(
+    input_path: Path,
+    contract: ArtifactContract,
+) -> dict[str, Any]:
+    rejection = install_rejection(contract)
+    detail = (
+        "Valid typed DCENT_OS offline-analysis artifact contract. "
+        f"{rejection or 'Persistent installation is not authorized.'} "
+        "This bounded manifest inspection did not verify payload digests or "
+        "establish signature trust."
+    )
+    manifest_path = (
+        input_path / "ANALYSIS_MANIFEST.json"
+        if input_path.is_dir()
+        else Path("ANALYSIS_MANIFEST.json")
+    )
+    return {
+        "input_path": str(input_path),
+        "manifest_path": str(manifest_path),
+        "valid": True,
+        "validity": "valid_noninstallable",
+        "detail": detail,
+        "inspection_scope": INSPECTION_SCOPE,
+        "proof_ladder_state": PROOF_LADDER_STATE,
+        "package_family": contract.product,
+        "product": contract.product,
+        "family": "",
+        "package_type": contract.package_type,
+        "artifact_kind": contract.package_type,
+        "maturity": contract.maturity,
+        "installable": contract.installable,
+        "board_target": contract.board_target,
+        "device_model": contract.board_target,
+        "version": "",
+        "slot_size": None,
+        "update_fits_slot": None,
+        "slot_fit": "not_applicable",
+        "sha_status": "not_verified",
+        "signature_status": "not_verified",
+        "payloads": [],
+        "recommended_command": (
+            "Keep this artifact offline for analysis only; no install, OTA, "
+            "flash, or device-contacting action is authorized"
+        ),
+        "next_step_state": "blocked_noninstallable_artifact",
+        "device_contact": DEVICE_CONTACT,
+    }
+
+
 def _maybe_inspect_dcentos_sysupgrade_tar(input_path: Path) -> dict[str, Any] | None:
     if not input_path.is_file() or input_path.suffix.lower() not in {".tar", ".tgz", ".gz"}:
         return None
+
+    try:
+        artifact_contract = inspect_archive_contract(input_path)
+    except ArtifactInspectionError as exc:
+        return _empty_result(
+            input_path,
+            None,
+            False,
+            f"Invalid typed artifact contract: {exc}",
+        )
+    authority_rejection = (
+        install_rejection(artifact_contract)
+        if artifact_contract is not None
+        and artifact_contract.product == "DCENT_OS"
+        and artifact_contract.package_type == "sysupgrade"
+        else None
+    )
 
     try:
         with tarfile.open(input_path, "r:*") as tar:
@@ -424,11 +545,12 @@ def _maybe_inspect_dcentos_sysupgrade_tar(input_path: Path) -> dict[str, Any] | 
                 return _empty_result(input_path, Path(manifest_name), False, "Cannot read MANIFEST.json")
             manifest_bytes = manifest_file.read()
             try:
-                data = json.loads(manifest_bytes.decode("utf-8"))
-            except Exception as exc:
+                data = parse_manifest_json(
+                    manifest_bytes,
+                    manifest_name="MANIFEST.json",
+                )
+            except ArtifactInspectionError as exc:
                 return _empty_result(input_path, Path(manifest_name), False, f"Invalid MANIFEST.json: {exc}")
-            if not isinstance(data, dict):
-                return _empty_result(input_path, Path(manifest_name), False, "MANIFEST.json must be an object")
 
             if not _is_dcentos_sysupgrade_manifest(data):
                 return None
@@ -449,6 +571,7 @@ def _maybe_inspect_dcentos_sysupgrade_tar(input_path: Path) -> dict[str, Any] | 
                 payloads=payloads,
                 signature_status=sig_status,
                 signature_detail=sig_detail,
+                authority_rejection=authority_rejection,
             )
     except tarfile.TarError as exc:
         return _empty_result(input_path, None, False, f"Invalid tar archive: {exc}")
@@ -595,7 +718,6 @@ def _is_dcentos_sysupgrade_manifest(data: dict[str, Any]) -> bool:
     package_type = _first_present(data, "package_type", "packageType")
     return (
         data.get("product") == "DCENT_OS"
-        and data.get("family") == "antminer"
         and package_type == "sysupgrade"
     )
 
@@ -752,14 +874,19 @@ def _verify_dcentos_manifest_signature(
     if actual_key_sha != declared_key_sha:
         return "invalid", "release_ed25519.pub sha256 does not match MANIFEST.json."
 
-    try:
-        pubkey = serialization.load_pem_public_key(pubkey_bytes)
-        if not isinstance(pubkey, Ed25519PublicKey):
-            return "invalid", f"{pubkey_path} is not an Ed25519 public key."
-        pubkey.verify(signature, manifest_bytes)
-    except Exception as exc:
-        return "invalid", f"MANIFEST.sig verification failed: {exc}"
-    return "signed", "MANIFEST.sig verifies against release_ed25519.pub."
+    trust_error = verify_detached_release_signature(
+        manifest_bytes=manifest_bytes,
+        signature=signature,
+        embedded_pubkey=pubkey_bytes,
+    )
+    if trust_error:
+        if trust_error.startswith("Package signature UNVERIFIABLE"):
+            return "unverifiable", trust_error
+        return "invalid", trust_error
+    return (
+        "signed",
+        f"MANIFEST.sig verifies against the configured D-Central release authority and {pubkey_path} matches that pin.",
+    )
 
 
 def _dcentos_result(
@@ -771,16 +898,27 @@ def _dcentos_result(
     payloads: list[dict[str, Any]],
     signature_status: str,
     signature_detail: str,
+    authority_rejection: str | None,
 ) -> dict[str, Any]:
     board = str(_first_present(data, "board", "board_target", "boardTarget") or "")
+    board_target = str(_first_present(data, "board_target", "boardTarget") or "")
     package_type = str(_first_present(data, "package_type", "packageType") or "")
     toolbox = data.get("toolbox") if isinstance(data.get("toolbox"), dict) else {}
     target_side_sysupgrade = _first_present(data, "target_side_sysupgrade", "targetSideSysupgrade")
     toolbox_target_side_sysupgrade = _first_present(toolbox, "target_side_sysupgrade", "targetSideSysupgrade")
     toolbox_install_mode = str(_first_present(toolbox, "install_mode", "installMode") or "")
     structural_errors = _dcentos_structural_errors(data, prefix, payloads, signature_status)
+    if authority_rejection:
+        structural_errors.append(f"Mutation authority rejected: {authority_rejection}.")
+    if (
+        data.get("manifest_profile") == SYSUPGRADE_AUTHORITY_PROFILE
+        and signature_status != "signed"
+    ):
+        structural_errors.append(
+            "Authority-v1 package is not verified by the configured release key."
+        )
     sha_status = _dcentos_overall_sha_status(payloads)
-    valid = not structural_errors and sha_status == "ok" and signature_status != "invalid"
+    valid = not structural_errors and sha_status == "ok"
     detail_parts = []
     if structural_errors:
         detail_parts.extend(structural_errors)
@@ -800,9 +938,12 @@ def _dcentos_result(
         "product": data.get("product", ""),
         "family": data.get("family", ""),
         "package_type": package_type,
+        "manifest_profile": data.get("manifest_profile", ""),
+        "artifact_maturity": data.get("artifact_maturity", ""),
+        "installable": data.get("installable"),
         "board_family": data.get("board_family", ""),
         "board": board,
-        "board_target": board,
+        "board_target": board_target,
         "target_side_sysupgrade": target_side_sysupgrade,
         "toolbox_install_mode": toolbox_install_mode,
         "toolbox_target_side_sysupgrade": toolbox_target_side_sysupgrade,
@@ -829,8 +970,6 @@ def _dcentos_structural_errors(
     errors = []
     if data.get("product") != "DCENT_OS":
         errors.append("Manifest product must be DCENT_OS.")
-    if data.get("family") != "antminer":
-        errors.append("Manifest family must be antminer.")
     if _first_present(data, "package_type", "packageType") != "sysupgrade":
         errors.append("Manifest package type must be sysupgrade.")
     board = _first_present(data, "board", "board_target", "boardTarget")
@@ -839,14 +978,19 @@ def _dcentos_structural_errors(
     elif prefix and prefix != f"sysupgrade-{board}":
         errors.append(f"Sysupgrade directory {prefix} does not match board {board}.")
     payload_names = {payload.get("name") for payload in payloads}
-    for required in ("kernel", "rootfs"):
+    required_payloads = (
+        ("kernel", "rootfs", "metadata", "verification_key")
+        if data.get("manifest_profile") == "dcentos.sysupgrade-authority/v1"
+        else ("kernel", "rootfs")
+    )
+    for required in required_payloads:
         if required not in payload_names:
             errors.append(f"Manifest is missing required {required} payload.")
-    for required in ("kernel", "rootfs"):
+    for required in required_payloads:
         payload = _payload_by_name(payloads, required)
         if payload and payload.get("sha_status") != "ok":
             errors.append(f"Payload {required} sha256 status is {payload.get('sha_status')}.")
-        if payload and payload.get("size_status") not in {"ok", "not_declared"}:
+        if payload and payload.get("size_status") != "ok":
             errors.append(f"Payload {required} size status is {payload.get('size_status')}.")
     if signature_status == "invalid":
         errors.append("Package signature is invalid.")
@@ -960,6 +1104,9 @@ def _format_csv(result: dict[str, Any]) -> str:
         "product",
         "family",
         "package_type",
+        "artifact_kind",
+        "maturity",
+        "installable",
         "board_target",
         "device_model",
         "version",
@@ -990,6 +1137,9 @@ def _format_csv(result: dict[str, Any]) -> str:
         "product": result.get("product", ""),
         "family": result.get("family", ""),
         "package_type": result.get("package_type", ""),
+        "artifact_kind": result.get("artifact_kind", result.get("package_type", "")),
+        "maturity": result.get("maturity", ""),
+        "installable": result.get("installable", ""),
         "board_target": result.get("board_target", ""),
         "device_model": result.get("device_model", ""),
         "version": result.get("version", ""),
@@ -1021,8 +1171,28 @@ def _print_table(console: Console, result: dict[str, Any]) -> None:
     table.add_row("Inspection scope", str(result.get("inspection_scope", INSPECTION_SCOPE)))
     table.add_row("Proof ladder state", str(result.get("proof_ladder_state", PROOF_LADDER_STATE)))
     table.add_row("Package family", str(result.get("package_family") or result.get("product") or "unknown"))
-    table.add_row("Local validity", "[green]valid[/green]" if result.get("valid") else "[red]invalid[/red]")
+    table.add_row("Product", str(result.get("product") or "unknown"))
+    if result.get("valid"):
+        validity = (
+            "[green]valid (non-installable)[/green]"
+            if result.get("installable") is False
+            else "[green]valid[/green]"
+        )
+    else:
+        validity = "[red]invalid[/red]"
+    table.add_row("Local validity", validity)
     table.add_row("Package type", str(result.get("package_type") or "unknown"))
+    if result.get("artifact_kind"):
+        table.add_row("Artifact kind", str(result["artifact_kind"]))
+    if result.get("maturity"):
+        table.add_row("Maturity", str(result["maturity"]))
+    if "installable" in result:
+        installable = result["installable"]
+        if isinstance(installable, bool):
+            installable_text = str(installable).lower()
+        else:
+            installable_text = str(installable or "unknown")
+        table.add_row("Installable", installable_text)
     table.add_row("Board target", str(result.get("board_target") or "unknown"))
     table.add_row("Device model", str(result.get("device_model") or "unknown"))
     table.add_row("Version", str(result.get("version") or "unknown"))

@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import struct
@@ -92,6 +93,32 @@ NVS_OBSERVATION_CAVEAT = (
 )
 
 
+# --- nvs backup (device -> local file; read-only on the device) ---
+NVS_BACKUP_STATE_DRY_RUN_READY = "dry_run_ready"
+NVS_BACKUP_STATE_SAVED = "backup_saved"
+NVS_BACKUP_STATE_PARTITION_UNREADABLE = "partition_unreadable"
+NVS_BACKUP_STATE_WRITE_FAILED = "backup_write_failed"
+
+# --- nvs restore (local file -> device; DESTRUCTIVE write, --yes gated) ---
+NVS_RESTORE_STATE_DRY_RUN_READY = "dry_run_ready"
+NVS_RESTORE_STATE_CONFIRMATION_REQUIRED = "confirmation_required"
+NVS_RESTORE_STATE_SOURCE_INVALID = "source_invalid"
+NVS_RESTORE_STATE_WRITTEN = "restore_written"
+NVS_RESTORE_STATE_WRITE_FAILED = "restore_failed"
+NVS_RESTORE_STATE_VERIFY_MISMATCH = "verify_mismatch"
+
+# Restore speaks the shared flash proof-ladder vocabulary (it is a real
+# destructive write), unlike the read-only dump/read/backup subcommands.
+NVS_LADDER_LOCAL_ARTIFACT_ONLY = "local_artifact_only"
+NVS_LADDER_UPLOAD_ACCEPTED = "upload_accepted"
+NVS_PROOF_LOCAL_ARTIFACT_ONLY = "local_artifact_only"
+NVS_PROOF_IMAGE_WRITTEN_ONLY = "image_written_only"
+
+NVS_CONFIRM_NOT_REQUIRED_DRY_RUN = "not_required_dry_run"
+NVS_CONFIRM_REQUIRED = "required"
+NVS_CONFIRM_ACKNOWLEDGED_YES = "acknowledged_yes"
+
+
 _DUMP_FIELDNAMES = (
     "port",
     "success",
@@ -113,6 +140,34 @@ _READ_FIELDNAMES = (
     "proof_scope",
     "key",
     "matches_count",
+    "detail",
+)
+
+_BACKUP_FIELDNAMES = (
+    "port",
+    "success",
+    "nvs_backup_state",
+    "proof_ladder_state",
+    "proof_scope",
+    "output_path",
+    "bytes_saved",
+    "partition_offset",
+    "partition_size",
+    "detail",
+)
+
+_RESTORE_FIELDNAMES = (
+    "port",
+    "success",
+    "nvs_restore_state",
+    "proof_ladder_state",
+    "proof_scope",
+    "source_path",
+    "bytes_written",
+    "verify_state",
+    "partition_offset",
+    "partition_size",
+    "confirmation_state",
     "detail",
 )
 
@@ -169,6 +224,60 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     read_p.set_defaults(func=run_read)
 
+    backup_p = sub.add_parser(
+        "backup",
+        help="Dump the NVS partition to a local file (read-only on the device)",
+    )
+    backup_p.add_argument("port", help="Serial port (e.g., COM3, /dev/ttyUSB0)")
+    backup_p.add_argument(
+        "--output", "-o", required=True,
+        help="File to write the raw NVS partition image to",
+    )
+    backup_p.add_argument(
+        "--offset", type=lambda x: int(x, 0), default=NVS_DEFAULT_OFFSET,
+        help=f"NVS partition offset (default: 0x{NVS_DEFAULT_OFFSET:X})",
+    )
+    backup_p.add_argument(
+        "--size", type=lambda x: int(x, 0), default=NVS_DEFAULT_SIZE,
+        help=f"NVS partition size (default: 0x{NVS_DEFAULT_SIZE:X})",
+    )
+    backup_p.add_argument("--baud", "-b", type=int, default=460800, help="Baud rate (default: 460800)")
+    backup_p.add_argument(
+        "--dry-run", "--plan",
+        action="store_true",
+        help="Show plan only; do not contact USB serial port",
+    )
+    backup_p.set_defaults(func=run_backup)
+
+    restore_p = sub.add_parser(
+        "restore",
+        help="Write a saved NVS partition image back to the device (destructive; --yes gated)",
+    )
+    restore_p.add_argument("port", help="Serial port (e.g., COM3, /dev/ttyUSB0)")
+    restore_p.add_argument(
+        "--from", "-i", dest="source", required=True,
+        help="NVS partition image file to restore (e.g., from `nvs backup`)",
+    )
+    restore_p.add_argument(
+        "--offset", type=lambda x: int(x, 0), default=NVS_DEFAULT_OFFSET,
+        help=f"NVS partition offset (default: 0x{NVS_DEFAULT_OFFSET:X})",
+    )
+    restore_p.add_argument(
+        "--size", type=lambda x: int(x, 0), default=NVS_DEFAULT_SIZE,
+        help=f"NVS partition size (default: 0x{NVS_DEFAULT_SIZE:X})",
+    )
+    restore_p.add_argument("--baud", "-b", type=int, default=460800, help="Baud rate (default: 460800)")
+    restore_p.add_argument(
+        "--no-verify", action="store_true",
+        help="Skip the post-write read-back verification (not recommended)",
+    )
+    restore_p.add_argument(
+        "--dry-run", "--plan",
+        action="store_true",
+        help="Show plan only; do not contact USB serial port",
+    )
+    restore_p.set_defaults(func=run_restore)
+
 
 def _read_nvs_partition(port: str, offset: int, size: int, baud: int, console: Console) -> bytes | None:
     try:
@@ -203,6 +312,66 @@ def _read_nvs_partition(port: str, offset: int, size: int, baud: int, console: C
     except Exception as e:
         console.print(f"[red]Failed to read NVS partition: {e}[/red]")
         return None
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
+def _write_nvs_partition(
+    port: str, offset: int, size: int, baud: int, data: bytes, console: Console
+) -> bool:
+    """Write exactly one NVS partition image back to flash over USB serial.
+
+    Symmetric sibling of :func:`_read_nvs_partition`. The ``len(data) == size``
+    guard is load-bearing: it guarantees the write only ever reprograms the NVS
+    window ``[offset, offset + size)`` and can never spill past it into otadata
+    or the app image. Refuses (fail-closed) on any size mismatch. ``esptool
+    write_flash`` erases the sectors it writes, so the NVS window is reprogrammed
+    cleanly at exactly ``offset``.
+    """
+    if len(data) != size:
+        console.print(
+            f"[red]NVS blob is {len(data)} bytes, expected 0x{size:X} "
+            f"({size}); refusing write so it cannot spill past the NVS window.[/red]"
+        )
+        return False
+
+    try:
+        import esptool
+    except ImportError:
+        console.print(
+            "[red]esptool is required for NVS operations.[/red]\n"
+            "Install it from the source checkout with: [bold]pip install -e \".[esp]\"[/bold]"
+        )
+        return False
+
+    import tempfile
+    import os
+
+    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tmp:
+        tmp.write(data)
+        tmp_path = tmp.name
+
+    try:
+        console.print(
+            f"[dim]Writing NVS partition to {port} "
+            f"(offset=0x{offset:X}, size=0x{size:X})...[/dim]"
+        )
+        esptool_args = [
+            "--port", port,
+            "--baud", str(baud),
+            "write_flash",
+            str(offset),
+            tmp_path,
+        ]
+        esptool.main(esptool_args)
+        console.print(f"[green]Wrote {len(data)} bytes to the NVS window[/green]\n")
+        return True
+    except Exception as e:
+        console.print(f"[red]NVS write-back failed: {e}[/red]")
+        return False
     finally:
         try:
             os.unlink(tmp_path)
@@ -634,3 +803,399 @@ def run_read(args: argparse.Namespace) -> None:
         ),
     )
     _print_read_envelope(console, fmt=fmt, row=row, matches=matches)
+
+
+# ---------------------------------------------------------------------------
+# nvs backup — dump the NVS partition to a local file (read-only on device)
+# ---------------------------------------------------------------------------
+
+
+def _backup_row(
+    *,
+    port: str,
+    success: bool,
+    nvs_backup_state: str,
+    proof_scope: str,
+    output_path: str,
+    bytes_saved: int,
+    partition_offset: int,
+    partition_size: int,
+    detail: str,
+) -> dict[str, object]:
+    return {
+        "port": port,
+        "success": success,
+        "nvs_backup_state": nvs_backup_state,
+        "proof_ladder_state": nvs_backup_state,
+        "proof_scope": proof_scope,
+        "output_path": output_path,
+        "bytes_saved": bytes_saved,
+        "partition_offset": f"0x{partition_offset:X}",
+        "partition_size": f"0x{partition_size:X}",
+        "detail": detail,
+    }
+
+
+def _print_backup_envelope(console: Console, *, fmt: str, row: dict[str, object]) -> None:
+    if fmt == "json":
+        print(json.dumps({"result": dict(row)}, indent=2))
+        return
+    if fmt == "csv":
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=_BACKUP_FIELDNAMES)
+        writer.writeheader()
+        writer.writerow(row)
+        print(out.getvalue().rstrip())
+        return
+    state = row["nvs_backup_state"]
+    if state == NVS_BACKUP_STATE_SAVED:
+        console.print(
+            f"[green]Saved {row['bytes_saved']} bytes of NVS from "
+            f"{row['port']} to {row['output_path']}[/green]"
+        )
+        return
+    if state == NVS_BACKUP_STATE_DRY_RUN_READY:
+        console.print(f"  {row['port']}: [yellow]{state}[/yellow] - {row['detail']}")
+        return
+    console.print(f"[red]{row['detail']}[/red]")
+
+
+def run_backup(args: argparse.Namespace) -> None:
+    console = Console()
+    fmt = getattr(args, "output_format", "table")
+    dry_run = getattr(args, "dry_run", False)
+    out_path = Path(args.output)
+
+    if dry_run:
+        row = _backup_row(
+            port=args.port,
+            success=True,
+            nvs_backup_state=NVS_BACKUP_STATE_DRY_RUN_READY,
+            proof_scope=NVS_PROOF_NOT_TARGET_CONTACTED,
+            output_path=str(out_path),
+            bytes_saved=0,
+            partition_offset=args.offset,
+            partition_size=args.size,
+            detail=(
+                f"Plan only; would read the NVS partition from {args.port} "
+                f"(offset=0x{args.offset:X}, size=0x{args.size:X}) and save it "
+                f"to {out_path}. No USB serial contact."
+            ),
+        )
+        _print_backup_envelope(console, fmt=fmt, row=row)
+        return
+
+    data = _read_nvs_partition(args.port, args.offset, args.size, args.baud, console)
+    if data is None:
+        row = _backup_row(
+            port=args.port,
+            success=False,
+            nvs_backup_state=NVS_BACKUP_STATE_PARTITION_UNREADABLE,
+            proof_scope=NVS_PROOF_TARGET_UNREACHABLE,
+            output_path=str(out_path),
+            bytes_saved=0,
+            partition_offset=args.offset,
+            partition_size=args.size,
+            detail=f"Failed to read NVS partition from {args.port}",
+        )
+        _print_backup_envelope(console, fmt=fmt, row=row)
+        sys.exit(1)
+
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(data)
+    except OSError as e:
+        row = _backup_row(
+            port=args.port,
+            success=False,
+            nvs_backup_state=NVS_BACKUP_STATE_WRITE_FAILED,
+            proof_scope=NVS_PROOF_TARGET_OBSERVED,
+            output_path=str(out_path),
+            bytes_saved=0,
+            partition_offset=args.offset,
+            partition_size=args.size,
+            detail=(
+                f"Read {len(data)} bytes from {args.port} but could not write "
+                f"{out_path}: {e}"
+            ),
+        )
+        _print_backup_envelope(console, fmt=fmt, row=row)
+        sys.exit(1)
+
+    row = _backup_row(
+        port=args.port,
+        success=True,
+        nvs_backup_state=NVS_BACKUP_STATE_SAVED,
+        proof_scope=NVS_PROOF_TARGET_OBSERVED,
+        output_path=str(out_path),
+        bytes_saved=len(data),
+        partition_offset=args.offset,
+        partition_size=args.size,
+        detail=(
+            f"Saved {len(data)} bytes of NVS to {out_path}. "
+            f"Caveat: {NVS_OBSERVATION_CAVEAT}."
+        ),
+    )
+    _print_backup_envelope(console, fmt=fmt, row=row)
+
+
+# ---------------------------------------------------------------------------
+# nvs restore — write a saved NVS image back to the device (destructive)
+# ---------------------------------------------------------------------------
+
+
+def _restore_row(
+    *,
+    port: str,
+    success: bool,
+    nvs_restore_state: str,
+    proof_ladder_state: str,
+    proof_scope: str,
+    source_path: str,
+    bytes_written: int,
+    verify_state: str,
+    partition_offset: int,
+    partition_size: int,
+    confirmation_state: str,
+    detail: str,
+) -> dict[str, object]:
+    return {
+        "port": port,
+        "success": success,
+        "nvs_restore_state": nvs_restore_state,
+        "proof_ladder_state": proof_ladder_state,
+        "proof_scope": proof_scope,
+        "source_path": source_path,
+        "bytes_written": bytes_written,
+        "verify_state": verify_state,
+        "partition_offset": f"0x{partition_offset:X}",
+        "partition_size": f"0x{partition_size:X}",
+        "confirmation_state": confirmation_state,
+        "detail": detail,
+    }
+
+
+def _print_restore_envelope(console: Console, *, fmt: str, row: dict[str, object]) -> None:
+    if fmt == "json":
+        print(json.dumps({"result": dict(row)}, indent=2))
+        return
+    if fmt == "csv":
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=_RESTORE_FIELDNAMES)
+        writer.writeheader()
+        writer.writerow(row)
+        print(out.getvalue().rstrip())
+        return
+    state = row["nvs_restore_state"]
+    if state == NVS_RESTORE_STATE_WRITTEN:
+        console.print(
+            f"[green]Restored {row['bytes_written']} bytes of NVS to "
+            f"{row['port']} (verify={row['verify_state']})[/green]"
+        )
+        return
+    if state in (NVS_RESTORE_STATE_DRY_RUN_READY, NVS_RESTORE_STATE_CONFIRMATION_REQUIRED):
+        console.print(f"  {row['port']}: [yellow]{state}[/yellow] - {row['detail']}")
+        return
+    console.print(f"[red]{row['detail']}[/red]")
+
+
+def run_restore(args: argparse.Namespace) -> None:
+    console = Console()
+    fmt = getattr(args, "output_format", "table")
+    dry_run = getattr(args, "dry_run", False)
+    source = Path(args.source)
+    offset = args.offset
+    size = args.size
+    baud = args.baud
+    verify = not getattr(args, "no_verify", False)
+    yes = getattr(args, "yes", False)
+
+    # 1. Load + validate the source image locally (no device contact yet).
+    if not source.exists():
+        row = _restore_row(
+            port=args.port,
+            success=False,
+            nvs_restore_state=NVS_RESTORE_STATE_SOURCE_INVALID,
+            proof_ladder_state=NVS_LADDER_LOCAL_ARTIFACT_ONLY,
+            proof_scope=NVS_PROOF_LOCAL_ARTIFACT_ONLY,
+            source_path=str(source),
+            bytes_written=0,
+            verify_state="not_attempted",
+            partition_offset=offset,
+            partition_size=size,
+            confirmation_state=(
+                NVS_CONFIRM_NOT_REQUIRED_DRY_RUN if dry_run else NVS_CONFIRM_REQUIRED
+            ),
+            detail=f"NVS source file not found: {source}",
+        )
+        _print_restore_envelope(console, fmt=fmt, row=row)
+        sys.exit(1)
+
+    blob = source.read_bytes()
+    if len(blob) > size:
+        row = _restore_row(
+            port=args.port,
+            success=False,
+            nvs_restore_state=NVS_RESTORE_STATE_SOURCE_INVALID,
+            proof_ladder_state=NVS_LADDER_LOCAL_ARTIFACT_ONLY,
+            proof_scope=NVS_PROOF_LOCAL_ARTIFACT_ONLY,
+            source_path=str(source),
+            bytes_written=0,
+            verify_state="not_attempted",
+            partition_offset=offset,
+            partition_size=size,
+            confirmation_state=(
+                NVS_CONFIRM_NOT_REQUIRED_DRY_RUN if dry_run else NVS_CONFIRM_REQUIRED
+            ),
+            detail=(
+                f"NVS source image is {len(blob)} bytes, larger than the "
+                f"partition window (0x{size:X} = {size}); refusing so the write "
+                "cannot spill past the NVS window. Check --size / --offset."
+            ),
+        )
+        _print_restore_envelope(console, fmt=fmt, row=row)
+        sys.exit(1)
+
+    padded = len(blob) < size
+    if padded:
+        # Pad up to the window with 0xFF (the NVS erased state) so the write
+        # covers exactly the partition without touching neighbouring regions.
+        blob = blob + b"\xff" * (size - len(blob))
+
+    # 2. Dry-run: explain the full plan; no device contact.
+    if dry_run:
+        detail = (
+            f"Plan only; would write {len(blob)} bytes to the NVS window on "
+            f"{args.port} (offset=0x{offset:X}, size=0x{size:X}) from {source}"
+        )
+        if padded:
+            detail += " (source padded with 0xFF to the partition size)"
+        detail += "; then read-back verify." if verify else "; verification disabled."
+        detail += " No USB serial contact."
+        row = _restore_row(
+            port=args.port,
+            success=True,
+            nvs_restore_state=NVS_RESTORE_STATE_DRY_RUN_READY,
+            proof_ladder_state=NVS_RESTORE_STATE_DRY_RUN_READY,
+            proof_scope=NVS_PROOF_NOT_TARGET_CONTACTED,
+            source_path=str(source),
+            bytes_written=0,
+            verify_state="not_attempted",
+            partition_offset=offset,
+            partition_size=size,
+            confirmation_state=NVS_CONFIRM_NOT_REQUIRED_DRY_RUN,
+            detail=detail,
+        )
+        _print_restore_envelope(console, fmt=fmt, row=row)
+        return
+
+    # 3. Destructive-write confirmation gate (mirrors flash/install).
+    if not yes:
+        if fmt in ("json", "csv"):
+            row = _restore_row(
+                port=args.port,
+                success=False,
+                nvs_restore_state=NVS_RESTORE_STATE_CONFIRMATION_REQUIRED,
+                proof_ladder_state=NVS_RESTORE_STATE_CONFIRMATION_REQUIRED,
+                proof_scope=NVS_PROOF_NOT_TARGET_CONTACTED,
+                source_path=str(source),
+                bytes_written=0,
+                verify_state="not_attempted",
+                partition_offset=offset,
+                partition_size=size,
+                confirmation_state=NVS_CONFIRM_REQUIRED,
+                detail=(
+                    "NVS restore is a destructive write; re-run with --yes after "
+                    "reviewing the dry-run plan."
+                ),
+            )
+            _print_restore_envelope(console, fmt=fmt, row=row)
+            return
+        console.print(
+            f"\n[bold yellow]Restore NVS to {args.port} "
+            f"(overwrites 0x{offset:X}..0x{offset + size:X})[/bold yellow]"
+        )
+        console.print(
+            "[yellow]This overwrites the device's current NVS/config partition.[/yellow]"
+        )
+        try:
+            confirm = input("Continue? [y/N] ")
+        except EOFError:
+            confirm = ""
+        if confirm.strip().lower() not in ("y", "yes"):
+            console.print("[yellow]Cancelled[/yellow]")
+            return
+
+    # 4. Write the NVS image back.
+    ok = _write_nvs_partition(args.port, offset, size, baud, blob, console)
+    if not ok:
+        row = _restore_row(
+            port=args.port,
+            success=False,
+            nvs_restore_state=NVS_RESTORE_STATE_WRITE_FAILED,
+            proof_ladder_state=NVS_RESTORE_STATE_WRITE_FAILED,
+            proof_scope=NVS_PROOF_TARGET_UNREACHABLE,
+            source_path=str(source),
+            bytes_written=0,
+            verify_state="not_attempted",
+            partition_offset=offset,
+            partition_size=size,
+            confirmation_state=NVS_CONFIRM_ACKNOWLEDGED_YES,
+            detail=f"Failed to write NVS partition to {args.port}",
+        )
+        _print_restore_envelope(console, fmt=fmt, row=row)
+        sys.exit(1)
+
+    # 5. Optional read-back verification.
+    verify_state = "skipped"
+    if verify:
+        readback = _read_nvs_partition(args.port, offset, size, baud, console)
+        if readback is None:
+            verify_state = "readback_unreadable"
+        else:
+            rb = (
+                readback[:size]
+                if len(readback) >= size
+                else readback + b"\xff" * (size - len(readback))
+            )
+            if hashlib.sha256(rb).digest() == hashlib.sha256(blob).digest():
+                verify_state = "hash_match"
+            else:
+                row = _restore_row(
+                    port=args.port,
+                    success=False,
+                    nvs_restore_state=NVS_RESTORE_STATE_VERIFY_MISMATCH,
+                    proof_ladder_state=NVS_LADDER_UPLOAD_ACCEPTED,
+                    proof_scope=NVS_PROOF_IMAGE_WRITTEN_ONLY,
+                    source_path=str(source),
+                    bytes_written=len(blob),
+                    verify_state="hash_mismatch",
+                    partition_offset=offset,
+                    partition_size=size,
+                    confirmation_state=NVS_CONFIRM_ACKNOWLEDGED_YES,
+                    detail=(
+                        "NVS written but the read-back does NOT match the source "
+                        "image (restore unverified)."
+                    ),
+                )
+                _print_restore_envelope(console, fmt=fmt, row=row)
+                sys.exit(1)
+
+    row = _restore_row(
+        port=args.port,
+        success=True,
+        nvs_restore_state=NVS_RESTORE_STATE_WRITTEN,
+        proof_ladder_state=NVS_LADDER_UPLOAD_ACCEPTED,
+        proof_scope=NVS_PROOF_IMAGE_WRITTEN_ONLY,
+        source_path=str(source),
+        bytes_written=len(blob),
+        verify_state=verify_state,
+        partition_offset=offset,
+        partition_size=size,
+        confirmation_state=NVS_CONFIRM_ACKNOWLEDGED_YES,
+        detail=(
+            f"Wrote {len(blob)} bytes of NVS from {source} to {args.port} "
+            f"(verify={verify_state})."
+        ),
+    )
+    _print_restore_envelope(console, fmt=fmt, row=row)

@@ -17,6 +17,11 @@ from pathlib import Path
 from rich.console import Console
 
 from dcent_toolbox.cli.common import get_targets
+from dcent_toolbox.core.artifact_contract import (
+    ArtifactInspectionError,
+    inspect_archive_contract,
+    web_upload_rejection,
+)
 from dcent_toolbox.core.batch import run_batch, BatchResult
 from dcent_toolbox.transport.web_upload import (
     WEB_UPLOAD_ACCEPTED,
@@ -70,6 +75,13 @@ ESP_FLASH_SIZES = {
     32 * 1024 * 1024,
 }
 WEB_UPLOAD_SUFFIXES = (".tar.gz", ".tgz", ".tar")
+
+# Canonical ESP32 NVS window (mirrors dcent_toolbox.cli.commands.nvs +
+# core.nvs_preserve). Used only for the dry-run plan text so the dry-run path
+# stays import-free; the execution path imports the real values from
+# core.nvs_preserve.
+NVS_PRESERVE_OFFSET = 0x9000
+NVS_PRESERVE_SIZE = 0x6000
 
 
 @dataclass(frozen=True)
@@ -348,6 +360,13 @@ def _inspect_firmware_local(path: Path) -> FirmwareInspection:
     )
 
 
+def _argument_target_labels(args: argparse.Namespace) -> list[str]:
+    """Return literal target labels without parsing files, CIDRs, or devices."""
+
+    targets = [str(target) for target in getattr(args, "targets", ()) if str(target)]
+    return targets or ["<target-not-resolved>"]
+
+
 def _validate_usb_serial_dcentaxe_manifest(
     firmware_path: Path,
     inspection: FirmwareInspection,
@@ -478,6 +497,20 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "loud unverified-developer-image warning."
         ),
     )
+    p.add_argument(
+        "--preserve-nvs",
+        dest="preserve_nvs",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Preserve the ESP32 NVS/config partition (Wi-Fi creds, pool, tuning) "
+            "across a USB serial flash: dump NVS -> flash firmware -> write NVS "
+            "back -> read-back verify. Default ON for factory .bin images (whose "
+            "merged 0x0 layout would otherwise clobber the NVS at 0x9000), OFF "
+            "for app/update/ELF images. Use --no-preserve-nvs to flash without "
+            "preserving config (a full config reset)."
+        ),
+    )
     p.set_defaults(func=run)
 
 
@@ -514,15 +547,9 @@ def run(args: argparse.Namespace) -> None:
     firmware_name = firmware_path.name
     inspection = _inspect_firmware_local(firmware_path)
 
-    miners = get_targets(args)
-
-    if not miners:
-        console.print("[red]No targets specified[/red]")
-        return
-
     if not inspection.is_web_upload_archive:
         _validation_failure_rows(
-            targets=[miner.ip for miner in miners],
+            targets=_argument_target_labels(args),
             operation="web_upload",
             firmware_name=firmware_name,
             image_type=inspection.image_type,
@@ -535,6 +562,31 @@ def run(args: argparse.Namespace) -> None:
             yes=yes,
             console=console,
         )
+        return
+
+    try:
+        artifact_contract = inspect_archive_contract(firmware_path)
+        artifact_rejection = web_upload_rejection(artifact_contract)
+    except ArtifactInspectionError as exc:
+        artifact_rejection = f"Refusing web upload: local archive inspection failed: {exc}"
+    if artifact_rejection:
+        _validation_failure_rows(
+            targets=_argument_target_labels(args),
+            operation="web_upload",
+            firmware_name=firmware_name,
+            image_type=inspection.image_type,
+            detail=artifact_rejection,
+            fmt=fmt,
+            dry_run=dry_run,
+            yes=yes,
+            console=console,
+        )
+        return
+
+    miners = get_targets(args)
+
+    if not miners:
+        console.print("[red]No targets specified[/red]")
         return
 
     password = getattr(args, "password", None) or "root"
@@ -708,6 +760,81 @@ def _list_ports(console: Console) -> None:
         console.print(f"    VID={dev['vid']} PID={dev['pid']} Serial={dev['serial'] or 'N/A'}")
 
 
+def _preserve_nvs_default(inspection: FirmwareInspection) -> bool:
+    """Default NVS-preserve decision when the operator gave no explicit flag.
+
+    NVS-preserve only matters for a full/merged factory image written at 0x0
+    (the NVS partition at 0x9000 sits inside the 0x0..app_end span, so writing
+    the merged image clobbers it). App-only images write at 0x20000 and never
+    touch NVS; ELF and OTA-update images stay OFF. So the default is ON for
+    factory ``esp32_bin`` images only — matching the customer's mental model
+    and TNA's default ``keepConfig=true``.
+    """
+    return inspection.kind == "esp32_bin" and inspection.image_type == "factory"
+
+
+def _resolve_preserve_nvs(preference: bool | None, inspection: FirmwareInspection) -> bool:
+    """Resolve the effective NVS-preserve flag.
+
+    NVS-preserve is an esptool ``.bin`` write path, so it never applies to ELF
+    images regardless of an explicit ``--preserve-nvs``. Otherwise an explicit
+    flag wins; absent a flag, fall back to :func:`_preserve_nvs_default`.
+    """
+    if inspection.kind != "esp32_bin":
+        return False
+    if preference is None:
+        return _preserve_nvs_default(inspection)
+    return bool(preference)
+
+
+def _run_preserving_flash(
+    port: str,
+    firmware_path: Path,
+    *,
+    baud: int,
+    erase: bool,
+    partition_table: str | None,
+    on_progress,
+    console: Console,
+) -> tuple[bool, str, str]:
+    """Run the read->flash->restore->verify NVS-preserving flash.
+
+    Returns ``(success, message, nvs_note)`` where ``nvs_note`` is a short
+    ``nvs_preserved=<bool> verify=<state>`` string appended to the completion
+    row detail. A verify mismatch (``NvsPreserveError``) is caught and reported
+    as a fail-closed row, never swallowed.
+    """
+    from dcent_toolbox.core.nvs_preserve import (
+        NVS_DEFAULT_OFFSET,
+        NVS_DEFAULT_SIZE,
+        NvsPreserveError,
+        flash_preserving_nvs,
+    )
+
+    try:
+        success, msg, proof = asyncio.run(
+            flash_preserving_nvs(
+                port,
+                str(firmware_path),
+                offset=NVS_DEFAULT_OFFSET,
+                size=NVS_DEFAULT_SIZE,
+                baud=baud,
+                erase_first=erase,
+                partition_table=partition_table,
+                on_progress=on_progress,
+                console=console,
+            )
+        )
+    except NvsPreserveError as e:
+        return False, str(e), "nvs_preserved=false verify=hash_mismatch"
+
+    note = (
+        f"nvs_preserved={str(bool(proof.get('nvs_preserved', False))).lower()} "
+        f"verify={proof.get('nvs_verify', 'not_attempted')}"
+    )
+    return success, msg, note
+
+
 def _usb_flash(console: Console, args: argparse.Namespace, port: str, *, fmt: str, dry_run: bool) -> None:
     """Flash firmware via USB serial using esptool."""
     firmware_path = Path(args.firmware)
@@ -724,6 +851,7 @@ def _usb_flash(console: Console, args: argparse.Namespace, port: str, *, fmt: st
     accept_unsigned = getattr(args, "accept_unsigned_esp_lab_only", False)
     accept_elf_dev = getattr(args, "accept_elf_dev", False)
     structured = fmt in ("json", "csv")
+    preserve_nvs = _resolve_preserve_nvs(getattr(args, "preserve_nvs", None), inspection)
 
     if not inspection.is_esp32_serial_image:
         _validation_failure_rows(
@@ -815,6 +943,15 @@ def _usb_flash(console: Console, args: argparse.Namespace, port: str, *, fmt: st
             detail += " Erase was requested but not executed."
         if partition_table:
             detail += f" Partition table planned: {partition_table}."
+        if preserve_nvs:
+            detail += (
+                " NVS-preserve is ON: on execute it would dump the NVS partition "
+                f"(offset=0x{NVS_PRESERVE_OFFSET:X}, size=0x{NVS_PRESERVE_SIZE:X}), "
+                "flash the firmware, write the NVS back, then read-back verify it. "
+                "Use --no-preserve-nvs to flash without preserving config."
+            )
+        else:
+            detail += " NVS-preserve is OFF (config partition is not preserved)."
         _print_flash_rows(
             console,
             [
@@ -927,11 +1064,18 @@ def _usb_flash(console: Console, args: argparse.Namespace, port: str, *, fmt: st
             console.print("[dim]For ELF support, also install: cargo install espflash[/dim]")
         return
 
+    nvs_note = ""
     if structured:
-        success, result_msg = asyncio.run(usb_flash(
-            port, str(firmware_path), baud=baud, erase_first=erase,
-            partition_table=partition_table,
-        ))
+        if preserve_nvs:
+            success, result_msg, nvs_note = _run_preserving_flash(
+                port, firmware_path, baud=baud, erase=erase,
+                partition_table=partition_table, on_progress=None, console=console,
+            )
+        else:
+            success, result_msg = asyncio.run(usb_flash(
+                port, str(firmware_path), baud=baud, erase_first=erase,
+                partition_table=partition_table,
+            ))
     else:
         from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
 
@@ -947,16 +1091,25 @@ def _usb_flash(console: Console, args: argparse.Namespace, port: str, *, fmt: st
             def on_progress(pct: int, msg: str):
                 progress.update(task, completed=pct, description=msg)
 
-            success, result_msg = asyncio.run(usb_flash(
-                port, str(firmware_path), baud=baud, erase_first=erase,
-                partition_table=partition_table, on_progress=on_progress,
-            ))
+            if preserve_nvs:
+                success, result_msg, nvs_note = _run_preserving_flash(
+                    port, firmware_path, baud=baud, erase=erase,
+                    partition_table=partition_table, on_progress=on_progress,
+                    console=console,
+                )
+            else:
+                success, result_msg = asyncio.run(usb_flash(
+                    port, str(firmware_path), baud=baud, erase_first=erase,
+                    partition_table=partition_table, on_progress=on_progress,
+                ))
 
     detail_parts: list[str] = []
     if validation_msg:
         detail_parts.append(validation_msg)
     if result_msg:
         detail_parts.append(result_msg)
+    if nvs_note:
+        detail_parts.append(nvs_note)
     detail = "; ".join(detail_parts) if detail_parts else ""
 
     if structured:
@@ -983,6 +1136,8 @@ def _usb_flash(console: Console, args: argparse.Namespace, port: str, *, fmt: st
             "boot / app-valid / mining require follow-up verification "
             "(upload_accepted).[/dim]"
         )
+        if nvs_note:
+            console.print(f"[dim]NVS-preserve: {nvs_note}[/dim]")
         # Hard-reset device if requested
         reset = getattr(args, "reset", False)
         if reset:

@@ -152,7 +152,7 @@ def test_register_adds_am2_persistent_beta_flag():
     assert ns_alias.i_have_recovery is True
 
 
-def test_register_accepts_am2_persistent_lab_flag():
+def test_register_accepts_am2_persistent_lab_flag(capsys):
     # The beta->lab rename makes `--accept-am2-persistent-lab` the PRIMARY
     # visible install flag (alias `--accept-am2-persistent-route`); it sets
     # the same `accept_am2_persistent_beta` runtime gate. The old
@@ -172,6 +172,15 @@ def test_register_accepts_am2_persistent_lab_flag():
     ])
     assert ns.accept_am2_persistent_beta is True
     assert ns.i_have_recovery is True
+
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["install", "--help"])
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--accept-am2-persistent-lab" in help_text
+    assert "--guided-am2-persistent-lab" in help_text
+    assert "--accept-am2-persistent-beta" not in help_text
+    assert "--guided-am2-persistent-beta" not in help_text
 
 
 # ---------------------------------------------------------------------------

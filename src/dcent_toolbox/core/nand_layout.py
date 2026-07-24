@@ -50,6 +50,10 @@ AM2_UBOOT_ENV_MTD = "/dev/mtd4"
 AM2_FIRMWARE1_MTD = "/dev/mtd7"
 AM2_FIRMWARE2_MTD = "/dev/mtd8"
 AM2_REQUIRED_FULL_NAND_DEVS = (AM2_UBOOT_ENV_MTD, AM2_FIRMWARE1_MTD, AM2_FIRMWARE2_MTD)
+# Live S19j Pro Xilinx evidence confirms the physical NAND inventory spans
+# mtd0 through mtd9. A truncated /proc/mtd response containing only the three
+# write-path partitions is not a full-NAND recovery artifact.
+AM2_EXPECTED_FULL_NAND_DEVS = tuple(f"/dev/mtd{index}" for index in range(10))
 
 # ── S9 BraiinsOS 10-partition role map (documentation-grade) ────────────────
 # The roles the install path touches (see stage1_builder.py). mtd5 (miner_cfg)

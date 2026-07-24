@@ -1,7 +1,7 @@
-"""Order/fail-closed pins for the guided AM2 persistent-beta preproof.
+"""Order/fail-closed pins for the guided AM2 persistent-lab preproof.
 
 `install._run_guided_am2_persistent_preproof` is the producer that the
-`--guided-am2-persistent-beta` flow runs BEFORE normal install planning. Its
+`--guided-am2-persistent-lab` flow runs BEFORE normal install planning. Its
 safety contract is an ordering contract:
 
     read-only preflight  ->  (refuse on any BLOCKER)
@@ -34,6 +34,7 @@ from dcent_toolbox.cli.commands import install as install_command
 from dcent_toolbox.core.install_package import InstallPackage
 from dcent_toolbox.core.miner import Miner
 from dcent_toolbox.core.preflight import Severity
+from tests.authority_package_fixtures import make_signed_authority_package
 
 
 def _fake_plan(*, checks, board_target="am2-s19jpro-zynq", caps=("auth-ssh", "root-ssh")):
@@ -90,7 +91,11 @@ def _patch_producers(
 def _run(tmp_path, package=None):
     args = SimpleNamespace(accept_degraded_hardware=False, route=None)
     miner = Miner(ip="10.0.0.109", model="Antminer S19j Pro")
-    pkg = package if package is not None else InstallPackage(rootfs=b"guided-tar-bytes")
+    pkg = package if package is not None else make_signed_authority_package(
+        rootfs=b"hsqs-guided-test-rootfs",
+        board_family="am2",
+        board_target="am2-s19j",
+    )
     return asyncio.run(
         install_command._run_guided_am2_persistent_preproof(
             args,
@@ -142,6 +147,30 @@ def test_guided_preproof_runs_producers_in_order_baseline_nand_restore(monkeypat
     # The exact safety ordering: preflight passed, then baseline -> full-NAND ->
     # restore-action -> inspect. No producer may run before the one above it.
     assert calls == ["baseline", "full_nand", "restore_action", "inspect"]
+
+
+def test_guided_preproof_requires_immutable_archive_before_producers(
+    monkeypatch,
+    tmp_path,
+):
+    _patch_planner(monkeypatch, _fake_plan(checks=[]))
+
+    async def _must_not_run(*args, **kwargs):
+        raise AssertionError("producer ran without an immutable package archive")
+
+    monkeypatch.setattr(install_command, "capture_am2_lab_evidence", _must_not_run)
+    monkeypatch.setattr(install_command, "capture_am2_full_nand_backup", _must_not_run)
+    monkeypatch.setattr(
+        install_command,
+        "capture_am2_restore_action_proof",
+        _must_not_run,
+    )
+
+    result = _run(tmp_path, package=InstallPackage(rootfs=b"hsqs-root-only"))
+
+    assert result["success"] is False
+    assert result["code"] == "guided_am2_package_identity_invalid"
+    assert result["phase"] == "preflight"
 
 
 def test_guided_preproof_unverified_full_nand_blocks_restore_action(monkeypatch, tmp_path):

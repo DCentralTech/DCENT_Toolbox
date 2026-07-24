@@ -211,7 +211,19 @@ _UBI_REPLACE_BODY = r'''
 stage "flash_rootfs"
 progress 30 "Writing rootfs to UBI volume 1 (rootfs)"
 ubiupdatevol /dev/ubi0_1 "$STAGING/rootfs.squashfs" || error "ubiupdatevol failed"
-progress 70 "Rootfs written"
+# A successful ubiupdatevol exit proves only that UBI accepted the update.
+# Read back exactly the uploaded payload length and bind the persisted bytes to
+# the already-verified staging image before clearing overlay or reporting
+# completion. This keeps an in-place update from rebooting into a silent
+# bad-PEB/truncated rootfs.
+RF_SIZE=$(wc -c < "$STAGING/rootfs.squashfs" | tr -d '[:space:]')
+RF_SRC=$(sha256sum "$STAGING/rootfs.squashfs" | cut -d' ' -f1)
+RF_RB=$(dd if=/dev/ubi0_1 2>/dev/null | head -c "$RF_SIZE" | sha256sum | cut -d' ' -f1)
+if [ "$RF_RB" != "$RF_SRC" ]; then
+    error "UBI replace rootfs readback mismatch on ubi0_1 (got $RF_RB, expected $RF_SRC)"
+fi
+echo "DCENT_UBI_REPLACE_READBACK_OK label=rootfs bytes=$RF_SIZE sha256=$RF_RB device=/dev/ubi0_1"
+progress 70 "Rootfs written + readback-verified"
 
 # Clear overlay for clean boot
 stage "clear_overlay"
@@ -272,6 +284,7 @@ RF_RB=$(dd if=/dev/ubi0_1 2>/dev/null | head -c "$RF_SIZE" | sha256sum | cut -d'
 if [ "$RF_RB" != "$RF_SRC" ]; then
     error "rootfs readback mismatch on ubi0_1 (got $RF_RB, expected $RF_SRC) — aborting before the env flip"
 fi
+echo "DCENT_UBI_CREATE_READBACK_OK label=rootfs bytes=$RF_SIZE sha256=$RF_RB device=/dev/ubi0_1"
 progress 75 "Rootfs written + readback-verified"
 '''
 
@@ -288,6 +301,7 @@ K_RB=$(dd if=/dev/ubi0_0 2>/dev/null | head -c "$K_SIZE" | sha256sum | cut -d' '
 if [ "$K_RB" != "$K_SRC" ]; then
     error "kernel readback mismatch on ubi0_0 (got $K_RB, expected $K_SRC) — aborting before the env flip"
 fi
+echo "DCENT_UBI_CREATE_READBACK_OK label=kernel bytes=$K_SIZE sha256=$K_RB device=/dev/ubi0_0"
 progress 59 "Kernel written + readback-verified"
 '''
 
@@ -383,6 +397,7 @@ RF_RB=$(dd if=/dev/ubi{ubi_dev}_1 2>/dev/null | head -c "$RF_SIZE" | sha256sum |
 if [ "$RF_RB" != "$RF_SRC" ]; then
     error "rootfs readback mismatch on ubi{ubi_dev}_1 (got $RF_RB, expected $RF_SRC) — aborting before the slot flip"
 fi
+echo "DCENT_UBI_CREATE_INACTIVE_READBACK_OK label=rootfs bytes=$RF_SIZE sha256=$RF_RB device=/dev/ubi{ubi_dev}_1"
 progress 75 "Rootfs written + readback-verified on inactive slot"
 '''
 
@@ -399,6 +414,7 @@ K_RB=$(dd if=/dev/ubi{ubi_dev}_0 2>/dev/null | head -c "$K_SIZE" | sha256sum | c
 if [ "$K_RB" != "$K_SRC" ]; then
     error "kernel readback mismatch on ubi{ubi_dev}_0 (got $K_RB, expected $K_SRC) — aborting before the slot flip"
 fi
+echo "DCENT_UBI_CREATE_INACTIVE_READBACK_OK label=kernel bytes=$K_SIZE sha256=$K_RB device=/dev/ubi{ubi_dev}_0"
 progress 59 "Kernel written + readback-verified"
 '''
 
@@ -835,6 +851,8 @@ def build_stage1(
         flash_block = (
             f"# Writing to firmware slot {target_slot} (mtd{target_mtd_num})\n"
             f"# Detach current UBI if on target MTD, attach target, write\n"
+            f"SYSUP_ROOTFS_DEV=\n"
+            f"SYSUP_DETACH_UBI1=0\n"
             f"if [ -d /sys/class/ubi/ubi0 ]; then\n"
             f"    CURRENT_MTD=$(cat /sys/class/ubi/ubi0/mtd_num 2>/dev/null)\n"
             f"    if [ \"$CURRENT_MTD\" = \"{target_mtd_num}\" ]; then\n"
@@ -842,6 +860,7 @@ def build_stage1(
             f"        SYSUP_VOL=$(cat /sys/class/ubi/ubi0_1/name 2>/dev/null || echo UNKNOWN)\n"
             f"        [ \"$SYSUP_VOL\" = \"rootfs\" ] || error \"ubi0_1 is '$SYSUP_VOL', expected 'rootfs'\"\n"
             f"        ubiupdatevol /dev/ubi0_1 \"$STAGING/rootfs.squashfs\" || error \"ubiupdatevol failed\"\n"
+            f"        SYSUP_ROOTFS_DEV=/dev/ubi0_1\n"
             f"    else\n"
             f"        # Need to attach the other MTD\n"
             f"        ubiattach -m {target_mtd_num} -d 1 || error \"ubiattach mtd{target_mtd_num} failed — partition may not have valid UBI\"\n"
@@ -849,7 +868,8 @@ def build_stage1(
             f"        SYSUP_VOL=$(cat /sys/class/ubi/ubi1_1/name 2>/dev/null || echo UNKNOWN)\n"
             f"        [ \"$SYSUP_VOL\" = \"rootfs\" ] || error \"ubi1_1 is '$SYSUP_VOL', expected 'rootfs'\"\n"
             f"        ubiupdatevol /dev/ubi1_1 \"$STAGING/rootfs.squashfs\" || error \"ubiupdatevol ubi1_1 failed\"\n"
-            f"        ubidetach -d 1 2>/dev/null || true\n"
+            f"        SYSUP_ROOTFS_DEV=/dev/ubi1_1\n"
+            f"        SYSUP_DETACH_UBI1=1\n"
             f"    fi\n"
             f"else\n"
             f"    # No UBI attached — attach target and write\n"
@@ -857,6 +877,18 @@ def build_stage1(
             f"    SYSUP_VOL=$(cat /sys/class/ubi/ubi0_1/name 2>/dev/null || echo UNKNOWN)\n"
             f"    [ \"$SYSUP_VOL\" = \"rootfs\" ] || error \"ubi0_1 is '$SYSUP_VOL', expected 'rootfs'\"\n"
             f"    ubiupdatevol /dev/ubi0_1 \"$STAGING/rootfs.squashfs\" || error \"ubiupdatevol failed\"\n"
+            f"    SYSUP_ROOTFS_DEV=/dev/ubi0_1\n"
+            f"fi\n"
+            f"[ -n \"$SYSUP_ROOTFS_DEV\" ] || error \"sysupgrade rootfs device was not resolved\"\n"
+            f"RF_SIZE=$(wc -c < \"$STAGING/rootfs.squashfs\" | tr -d '[:space:]')\n"
+            f"RF_SRC=$(sha256sum \"$STAGING/rootfs.squashfs\" | cut -d' ' -f1)\n"
+            f"RF_RB=$(dd if=\"$SYSUP_ROOTFS_DEV\" 2>/dev/null | head -c \"$RF_SIZE\" | sha256sum | cut -d' ' -f1)\n"
+            f"if [ \"$RF_RB\" != \"$RF_SRC\" ]; then\n"
+            f"    error \"sysupgrade rootfs readback mismatch on $SYSUP_ROOTFS_DEV (got $RF_RB, expected $RF_SRC) — aborting before the env flip\"\n"
+            f"fi\n"
+            f"echo \"DCENT_SYSUPGRADE_READBACK_OK label=rootfs bytes=$RF_SIZE sha256=$RF_RB device=$SYSUP_ROOTFS_DEV\"\n"
+            f"if [ \"$SYSUP_DETACH_UBI1\" = \"1\" ]; then\n"
+            f"    ubidetach -d 1 2>/dev/null || true\n"
             f"fi"
         )
         body = _SYSUPGRADE_BODY.replace("{active_slot}", active_slot)

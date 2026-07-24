@@ -480,25 +480,24 @@ def test_phase2k_c06_am2_s19pro_zynq_persistent_lab_route_registered():
     new_fact = by_route["braiinsos-am2-s19pro-zynq-persistent-lab"]
     sibling = by_route["braiinsos-am2-s19jpro-zynq-persistent-lab"]
 
-    # Mirror the proven S19j Pro persistent-lab fact verbatim on the
-    # gate-bearing fields.
+    # Mirror the S19j Pro vendor first-install evidence boundary.
     assert new_fact.source_firmware == sibling.source_firmware == "braiinsos"
     assert new_fact.board_family == sibling.board_family == "am2"
     assert new_fact.board_target == "am2-s19pro"
-    assert new_fact.planner_outcome == sibling.planner_outcome == "supported"
-    assert new_fact.install_method == sibling.install_method == "target_sysupgrade"
+    assert new_fact.planner_outcome == sibling.planner_outcome == "evidence-gap"
+    assert new_fact.install_method == sibling.install_method == ""
     assert new_fact.required_capabilities == sibling.required_capabilities
     assert new_fact.transports == sibling.transports
     assert new_fact.local_inputs == sibling.local_inputs
     assert new_fact.proof_scope == sibling.proof_scope == "exact_target_lab_only"
-    # Registration-only posture must be explicit in the notes.
-    assert "Registration only" in new_fact.notes
-    assert "operator-gated" in new_fact.notes
+    # Non-executable posture and exact-target distinction must be explicit.
+    assert "No install method is bound" in new_fact.notes
+    assert "first-install capsule" in new_fact.notes
     assert "BM1398" in new_fact.notes
 
 
 def test_phase2k_c06_am2_s19pro_persistent_lab_opt_in_gated(monkeypatch):
-    """The new route must NOT win without --accept-am2-persistent-beta --i-have-recovery —
+    """The new route must NOT win without --accept-am2-persistent-lab --i-have-recovery —
     a S19 Pro plan without the flag stays on the runtime-only fact."""
 
     s19pro_gather = "\n".join(
@@ -536,7 +535,7 @@ def test_phase2k_c06_am2_s19pro_persistent_lab_opt_in_gated(monkeypatch):
             package=None,
         )
     )
-    # No --accept-am2-persistent-beta --i-have-recovery → persistent-lab route must NOT be
+    # No --accept-am2-persistent-lab --i-have-recovery → persistent-lab route must NOT be
     # the matched fact (the opt-in gate keeps it out).
     matched = installer._matched_install_support_fact(plan)
     if matched is not None:

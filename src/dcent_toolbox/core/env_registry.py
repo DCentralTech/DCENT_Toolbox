@@ -5,7 +5,7 @@
 
 Operators have to memorize a growing list of ``DCENT_*`` env gates
 (``DCENT_AM2_SKIP_FAST_UART``, ``DCENT_AM3_BB_DSPIC_EARLY_ENABLE``,
-``DCENT_CV1835_EMMC_PROVEN`` etc.) when bringing up the various
+hardware bring-up gates when enabling the various
 control-board families. This module catalogues every gate referenced
 either from this toolbox or from the broader DCENT_OS source so the
 ``dcent env-vars`` CLI can list them with scope, default, effect, and
@@ -152,15 +152,6 @@ ENV_GATES: list[EnvGate] = [
         safety="lab",
         referenced_in_file="src/dcent_toolbox/cli/commands/package.py",
         since="W9",
-    ),
-    EnvGate(
-        name="DCENT_CV1835_EMMC_PROVEN",
-        scope="install",
-        default="0",
-        effect="Unblock the cv1835-s19jpro-emmc-lab install route — requires 3 successful sysupgrade round-trips on a bench unit",
-        safety="lab",
-        referenced_in_file="src/dcent_toolbox/tui/install/routes.py",
-        since="W10",
     ),
     EnvGate(
         name="DCENT_BCB100_ACCEPT_UNVERIFIED",

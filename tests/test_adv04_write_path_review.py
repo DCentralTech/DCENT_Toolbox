@@ -66,7 +66,7 @@ def test_toolbox_target_sysupgrade_keeps_restore_signature_recovery_gates() -> N
     branch = _index_after(src, "if plan.method == InstallMethod.TARGET_SYSUPGRADE:")
     artifact_dir = _index_after(src, "Target sysupgrade install requires --artifact-dir", branch)
     root_ssh = _index_after(src, "Target sysupgrade install requires root SSH", artifact_dir)
-    opt_in = _index_after(src, "--accept-am2-persistent-beta operator opt-in", root_ssh)
+    opt_in = _index_after(src, "--accept-am2-persistent-lab operator opt-in", root_ssh)
     recovery = _index_after(src, "Target sysupgrade install requires --i-have-recovery", opt_in)
     signature = _index_after(
         src,

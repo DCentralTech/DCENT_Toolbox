@@ -89,8 +89,6 @@ _REVERT_SCRIPTS: dict[str, str] = {
     "am3-aml-s19jpro": "scripts/revert_to_stock_am3_aml_s19jpro.sh",
     "am3-aml-t21": "scripts/revert_to_stock_am3_aml_t21.sh",
     "am3-aml": "scripts/revert_to_stock_am3_aml_s19jpro.sh",
-    "cv1835-s19jpro": "scripts/revert_to_stock_cv1835.sh",
-    "cv1835": "scripts/revert_to_stock_cv1835.sh",
     "bcb100": "scripts/revert_to_stock_bcb100.sh",
 }
 

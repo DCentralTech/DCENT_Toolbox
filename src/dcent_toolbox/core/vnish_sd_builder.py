@@ -691,15 +691,13 @@ def build_from_vnish(
                 "installer. There is no `boot.bin` first-stage to reuse."
             ),
             alternate_route=(
-                "Use the eMMC-lab route instead: "
-                "`dcent install <ip> --route cv1835-s19jpro-stock-"
-                "rootfs_window_lab` (gated on `DCENT_CV1835_EMMC_PROVEN=1` "
-                "until 3 successful bench round-trips)."
+                "No alternate CV1835 deployment route is admitted. Retain "
+                "the bundle for offline inspection only."
             ),
             detail=(
                 "No image built, no device contacted, no block device "
-                "written. CV1835 SD-boot is unverified/structurally "
-                "outside the from-vnish reuse model."
+                "written. The vendor overlay behavior is evidence, not a "
+                "DCENT_OS artifact or runtime authority."
             ),
         )
 

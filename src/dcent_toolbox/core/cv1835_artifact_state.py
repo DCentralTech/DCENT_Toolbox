@@ -1,6 +1,3 @@
-# SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
-# SPDX-License-Identifier: GPL-3.0-only
-
 """CV1835 artifact-state classifier (read-only).
 
 Phase 1C of the 2026-05-15 Preparedness Sweep.
@@ -48,20 +45,20 @@ def _cv1835_identity(miner: Miner) -> dict:
     ``firmware_backup.py`` — used to verify a manifest belongs to the
     same miner before trusting its classification.
     """
-    model_lc = (miner.model or "").lower()
-    if "s19j" in model_lc:
+    model = (miner.model or "").lower()
+    if "s19j" in model:
         board_target = "cv1835-s19jpro"
-    elif "s19i" in model_lc:
+    elif "s19i" in model:
         board_target = "cv1835-s19i"
-    elif "s19 xp" in model_lc or "s19xp" in model_lc:
+    elif "s19 xp" in model or "s19xp" in model:
         board_target = "cv1835-s19xp"
-    elif "s21" in model_lc:
+    elif "s21" in model:
         board_target = "cv1835-s21"
-    elif "t21" in model_lc:
+    elif "t21" in model:
         board_target = "cv1835-t21"
-    elif "t19" in model_lc:
+    elif "t19" in model:
         board_target = "cv1835-t19"
-    elif "s19" in model_lc:
+    elif "s19" in model:
         board_target = "cv1835-s19"
     else:
         board_target = "cv1835"
@@ -75,9 +72,7 @@ def _cv1835_identity(miner: Miner) -> dict:
     }
 
 
-def inspect_cv1835_artifact_state(
-    miner: Miner, artifact_dir: Path
-) -> tuple[str, str]:
+def inspect_cv1835_artifact_state(miner: Miner, artifact_dir: Path) -> tuple[str, str]:
     """Classify CV1835 evidence state for this miner and artifact directory.
 
     Returns ``(state, guidance)``. ``state`` is one of:
@@ -93,107 +88,90 @@ def inspect_cv1835_artifact_state(
     recovery_manifest = artifact_dir / "cv1835_recovery_manifest.json"
     restore_manifest = artifact_dir / "cv1835_restore_manifest.json"
 
-    have_baseline = baseline_manifest.is_file()
-    have_recovery = recovery_manifest.is_file()
-    have_restore = restore_manifest.is_file()
-
-    if not any((have_baseline, have_recovery, have_restore)):
+    if not any(
+        p.is_file() for p in (baseline_manifest, recovery_manifest, restore_manifest)
+    ):
         return (
             "none",
-            "No CV1835 baseline, recovery, or restore evidence is present for "
-            "this exact miner. Capture `cv1835_baseline_manifest.json` "
-            "(eMMC sector dump + SHA) first.",
+            "No CV1835 baseline, recovery, or restore evidence is present for this "
+            "exact miner. Capture `cv1835_baseline_manifest.json` (eMMC sector dump "
+            "+ SHA) first.",
         )
 
     expected = _cv1835_identity(miner)
+    manifests = [
+        p
+        for p in (baseline_manifest, recovery_manifest, restore_manifest)
+        if p.is_file()
+    ]
 
-    # Validate identity on every present manifest. Any mismatch fails
-    # closed for safety.
-    for manifest_path in (baseline_manifest, recovery_manifest, restore_manifest):
-        if not manifest_path.is_file():
-            continue
+    # Identity gate: every present manifest must belong to THIS exact
+    # miner. An unreadable manifest is a hard ``mismatch`` (fail-closed —
+    # never silently ignored), so the planner does not trust a corrupt or
+    # foreign artifact directory.
+    for manifest_path in manifests:
         try:
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
         except Exception:
             return (
                 "mismatch",
-                f"CV1835 artifact manifest {manifest_path.name} is unreadable; "
-                "ignoring it for safety.",
+                "CV1835 artifact manifest "
+                + manifest_path.name
+                + " is unreadable; ignoring it for safety.",
             )
         miner_data = data.get("miner", data)
-        if (
-            miner_data.get("miner_ip")
-            and miner_data.get("miner_ip") != expected["miner_ip"]
-        ):
-            return (
-                "mismatch",
-                "CV1835 artifact directory belongs to a different miner IP.",
-            )
+        if miner_data.get("miner_ip") and miner_data.get("miner_ip") != expected["miner_ip"]:
+            return "mismatch", "CV1835 artifact directory belongs to a different miner IP."
         if (
             miner_data.get("mac")
             and expected["mac"]
             and miner_data.get("mac") != expected["mac"]
         ):
-            return (
-                "mismatch",
-                "CV1835 artifact directory belongs to a different MAC address.",
-            )
+            return "mismatch", "CV1835 artifact directory belongs to a different MAC address."
         if (
             miner_data.get("board_target")
             and miner_data.get("board_target") != expected["board_target"]
         ):
+            return "mismatch", "CV1835 artifact directory targets a different board type."
+
+    # Tier ladder, strongest first. All identity-matched above.
+    if restore_manifest.is_file():
+        try:
+            data = json.loads(restore_manifest.read_text(encoding="utf-8"))
+        except Exception:
+            return "mismatch", "CV1835 restore manifest is unreadable; ignoring it for safety."
+        restore_proof = data.get("restore_proof") or {}
+        if restore_proof.get("verified") is True and data.get("round_trips", 0) >= 3:
             return (
-                "mismatch",
-                "CV1835 artifact directory targets a different board type.",
+                "restore_verified",
+                "CV1835 restore proof verified for this exact miner (≥3 successful "
+                "sysupgrade round-trips + bootcount > 3 factory_kernel.bin recovery "
+                "exercised). Persistent install is unlocked for this exact target.",
             )
 
-    # Identity passed everywhere; classify by what's present.
-    if have_restore:
+    if recovery_manifest.is_file():
         try:
-            restore_data = json.loads(restore_manifest.read_text(encoding="utf-8"))
-            if (
-                restore_data.get("restore_proof", {}).get("verified") is True
-                and restore_data.get("round_trips", 0) >= 3
-            ):
-                return (
-                    "restore_verified",
-                    "CV1835 restore proof verified for this exact miner "
-                    "(≥3 successful sysupgrade round-trips + bootcount > 3 "
-                    "factory_kernel.bin recovery exercised). Persistent "
-                    "install is unlocked for this exact target.",
-                )
+            data = json.loads(recovery_manifest.read_text(encoding="utf-8"))
         except Exception:
+            return "mismatch", "CV1835 recovery manifest is unreadable; ignoring it for safety."
+        recovery_proof = data.get("recovery_proof") or {}
+        if recovery_proof.get("verified") is True:
             return (
-                "mismatch",
-                "CV1835 restore manifest is unreadable; ignoring it for safety.",
+                "recovery_verified",
+                "CV1835 bootcount-driven factory_kernel.bin recovery proof is verified "
+                "for this exact miner. Capture a third successful sysupgrade round-trip "
+                "to unlock restore_verified.",
             )
-
-    if have_recovery:
-        try:
-            recovery_data = json.loads(recovery_manifest.read_text(encoding="utf-8"))
-            if recovery_data.get("recovery_proof", {}).get("verified") is True:
-                return (
-                    "recovery_verified",
-                    "CV1835 bootcount-driven factory_kernel.bin recovery proof "
-                    "is verified for this exact miner. Capture a third "
-                    "successful sysupgrade round-trip to unlock restore_verified.",
-                )
-            return (
-                "recovery_captured",
-                "CV1835 recovery manifest exists (factory_kernel.bin SHA "
-                "captured) but auto-recovery via bootcount > 3 has not been "
-                "exercised on this exact miner. Persistent install remains "
-                "blocked.",
-            )
-        except Exception:
-            return (
-                "mismatch",
-                "CV1835 recovery manifest is unreadable; ignoring it for safety.",
-            )
+        return (
+            "recovery_captured",
+            "CV1835 recovery manifest exists (factory_kernel.bin SHA captured) but "
+            "auto-recovery via bootcount > 3 has not been exercised on this exact "
+            "miner. Persistent install remains blocked.",
+        )
 
     return (
         "baseline_only",
-        "CV1835 baseline eMMC dump exists for this exact miner. Recovery "
-        "proof (bootcount > 3 → factory_kernel.bin auto-dd) has not been "
-        "captured. Persistent install remains blocked.",
+        "CV1835 baseline eMMC dump exists for this exact miner. Recovery proof "
+        "(bootcount > 3 → factory_kernel.bin auto-dd) has not been captured. "
+        "Persistent install remains blocked.",
     )

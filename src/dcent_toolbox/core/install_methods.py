@@ -251,9 +251,9 @@ _ROWS: tuple[MethodClassification, ...] = (
        "Amlogic uses USB-OTG recovery, not a U-Boot UART console."),
 
     # ── S19j Pro × CV1835 (Cvitek) ───────────────────────────────────────────
-    _c("cv1835-s19jpro", N, MethodClass.BLOCKED_MISSING_ARTIFACT,
-       "Detect only. There is no retained signed CV1835 eMMC package, so "
-       "install is blocked on a missing signed artifact."),
+    _c("cv1835-s19jpro", N, MethodClass.DETECT_ONLY,
+       "Detection only. CV1835 has no admitted artifact, runtime, install, "
+       "update, or recovery lane."),
     _c("cv1835-s19jpro", S, MethodClass.NOT_APPLICABLE,
        "CV1835 BootROM is eMMC-first — SD install is structurally impossible."),
     _c("cv1835-s19jpro", U, MethodClass.NOT_YET_MAPPED,

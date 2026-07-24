@@ -135,7 +135,7 @@ def test_am2_runtime_routes_are_not_labeled_persistent(firmware_type):
     assert any("does NOT persistently install" in c for c in plan.contraindications)
 
 
-def test_am2_persistent_lab_routes_are_visible_when_backend_supports_them():
+def test_am2_vendor_first_install_is_visible_but_not_recommended_without_capsule():
     ctx = RouteContext(
         firmware_type="braiinsos",
         family="am2-s19jpro",
@@ -147,7 +147,9 @@ def test_am2_persistent_lab_routes_are_visible_when_backend_supports_them():
 
     assert lab.executor_route_id == "braiinsos-am2-s19jpro-zynq-persistent-lab"
     assert lab.risk == "lab"
-    assert lab.recommended is True
+    assert lab.recommended is False
+    assert "planner=evidence-gap" in lab.label
+    assert any("first-install capsule" in item for item in lab.contraindications)
 
 
 def test_plain_s19_am2_is_visible_as_no_write_evidence_gap():
@@ -256,31 +258,22 @@ def test_am3_bb_luxos_recommends_uninstall_then_sd_first_when_ssh_ready():
 
 
 # ---------------------------------------------------------------------------
-# cv1835 — env-gated
+# cv1835 — typed offline-analysis-only refusal
 # ---------------------------------------------------------------------------
 
 
-def test_cv1835_not_recommended_without_env_gate(monkeypatch):
-    monkeypatch.delenv("DCENT_CV1835_EMMC_PROVEN", raising=False)
-    plans = classify_routes(RouteContext(family="cv1835-s19jpro"))
-    assert plans
-    assert plans[0].recommended is False
-    assert plans[0].risk == "lab"
+@pytest.mark.parametrize(
+    "family",
+    ["cv1835-s19jpro", "cv1835-s19kpro", "cv1835-s19xp", "cv1835-s21"],
+)
+@pytest.mark.parametrize("legacy_gate", [None, "1"])
+def test_cv1835_never_offers_an_install_route(monkeypatch, family, legacy_gate):
+    if legacy_gate is None:
+        monkeypatch.delenv("DCENT_CV1835_EMMC_PROVEN", raising=False)
+    else:
+        monkeypatch.setenv("DCENT_CV1835_EMMC_PROVEN", legacy_gate)
 
-
-def test_cv1835_recommended_when_env_gate_set(monkeypatch):
-    monkeypatch.setenv("DCENT_CV1835_EMMC_PROVEN", "1")
-    plans = classify_routes(RouteContext(family="cv1835-s19jpro"))
-    assert plans[0].recommended is True
-
-
-@pytest.mark.parametrize("family", ["cv1835-s19jpro", "cv1835-s19kpro", "cv1835-s21"])
-def test_cv1835_required_lab_families_have_named_executor_lanes(monkeypatch, family):
-    monkeypatch.delenv("DCENT_CV1835_EMMC_PROVEN", raising=False)
-    plans = classify_routes(RouteContext(family=family))
-    assert plans
-    assert plans[0].executor_route_id == f"{family}-emmc-lab"
-    assert plans[0].risk == "lab"
+    assert classify_routes(RouteContext(family=family)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -507,7 +500,5 @@ def test_known_route_id_mappings_are_exact():
     )
     assert lab.executor_route_id == "amlogic-s19jpro-stock-rootfs_window_lab"
 
-    # CV1835 lab -> the s19jpro emmc lab lane.
-    p = classify_routes(RouteContext(family="cv1835-s19jpro"))[0]
-    assert p.route_key == "cv1835-runtime-only-lab"
-    assert p.executor_route_id == "cv1835-s19jpro-emmc-lab"
+    # CV1835 is intentionally absent: its only artifact is offline analysis.
+    assert classify_routes(RouteContext(family="cv1835-s19jpro")) == []

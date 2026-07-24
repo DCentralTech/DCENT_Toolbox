@@ -37,6 +37,7 @@ def _make_sysupgrade_tar(
     *,
     board_target: str | None = None,
     add_sig: bool = False,
+    authority_profile: bool = True,
     kernel_size: int = 16,
     rootfs_size: int = 24,
 ) -> Path:
@@ -48,15 +49,20 @@ def _make_sysupgrade_tar(
     kernel_bytes = b"K" * kernel_size
     rootfs_bytes = b"R" * rootfs_size
     metadata_bytes = b"DCENT_OS\nBuild: test\n"
+    release_key_bytes = b"K" * 32
     manifest = {
         "schema": 1,
+        "manifest_profile": "dcentos.sysupgrade-authority/v1",
         "product": "DCENT_OS",
         "family": "antminer",
         "package_type": "sysupgrade",
+        "installable": True,
+        "artifact_maturity": "experimental",
         "board_family": "am1" if family.startswith("am1") else "am3",
         "board": target,
         "board_target": target,
         "version": "0.5.0",
+        "status": "release",
         "payloads": {
             "kernel": {
                 "path": f"{dir_name}/kernel",
@@ -70,16 +76,27 @@ def _make_sysupgrade_tar(
             },
             "metadata": {
                 "path": f"{dir_name}/METADATA",
+                "size": len(metadata_bytes),
                 "sha256": hashlib.sha256(metadata_bytes).hexdigest(),
+            },
+            "verification_key": {
+                "path": f"{dir_name}/release_ed25519.pub",
+                "size": len(release_key_bytes),
+                "sha256": hashlib.sha256(release_key_bytes).hexdigest(),
             },
         },
     }
+    if not authority_profile:
+        manifest.pop("manifest_profile")
+        manifest.pop("installable")
+        manifest.pop("artifact_maturity")
     manifest_bytes = json.dumps(manifest).encode("utf-8")
     with tarfile.open(path, mode="w") as tf:
         for member_name, data in [
             (f"{dir_name}/METADATA", metadata_bytes),
             (f"{dir_name}/kernel", kernel_bytes),
             (f"{dir_name}/root", rootfs_bytes),
+            (f"{dir_name}/release_ed25519.pub", release_key_bytes),
             (f"{dir_name}/SHA256SUMS",
              b"ok  metadata\nok  kernel\nok  root\n"),
             (f"{dir_name}/MANIFEST.json", manifest_bytes),
@@ -150,7 +167,22 @@ def test_inspect_dcentos_signed_flag(tmp_path: Path):
     p = _make_sysupgrade_tar(tmp_path, "am2-s19jpro", add_sig=True)
     art = inspect_artifact(p)
     assert art is not None
-    assert art.signed is True
+    assert art.signed is False
+    assert "signature sidecar present but unverified" in art.notes
+
+
+def test_inspect_legacy_sysupgrade_has_no_authorized_routes(tmp_path: Path):
+    p = _make_sysupgrade_tar(
+        tmp_path,
+        "am2-s19jpro",
+        add_sig=True,
+        authority_profile=False,
+    )
+    art = inspect_artifact(p)
+    assert art is not None
+    assert art.signed is False
+    assert art.supported_routes == ()
+    assert "non-authorizing" in art.notes
 
 
 def test_inspect_dcentos_sysupgrade_am2_s17p_aliases_to_s17_family(tmp_path: Path):

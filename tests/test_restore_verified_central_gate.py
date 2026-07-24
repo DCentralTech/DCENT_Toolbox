@@ -47,7 +47,7 @@ from dcent_toolbox.core.installer import (
     _RESTORE_VERIFIED_STATE,
 )
 from dcent_toolbox.core.install_package import InstallPackage
-from dcent_toolbox.core.miner import Miner
+from dcent_toolbox.core.miner import FirmwareType, Miner
 from dcent_toolbox.core.stage1_builder import InstallMethod
 
 # Reuse the canonical, source-of-truth AM2 restore-verified artifact builder +
@@ -75,10 +75,21 @@ def _make_target_sysupgrade_plan(
     root_ssh: bool = True,
     mac: str = _GATHER_FIXTURE_MAC,
 ) -> InstallPlan:
+    miner = Miner(
+        ip="10.0.0.109",
+        model="Antminer S19j Pro",
+        mac=mac,
+        firmware=FirmwareType.DCENTOS,
+    )
+    miner.platform.board_family = "am2"
+    miner.platform.board_target = "am2-s19jpro-zynq"
     plan = InstallPlan(
-        miner=Miner(ip="10.0.0.109", model="Antminer S19j Pro", mac=mac),
+        miner=miner,
         method=InstallMethod.TARGET_SYSUPGRADE,
-        source_firmware="braiinsos",
+        # TARGET_SYSUPGRADE is executable only as a DCENT_OS-source self-update.
+        # Vendor-source AM2 first install remains an evidence-gap before this
+        # central execution gate.
+        source_firmware="dcentos",
         board_family=board_family,
         board_target="am2-s19jpro-zynq",
     )

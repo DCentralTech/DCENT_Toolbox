@@ -167,15 +167,22 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     uf.add_argument(
+        "--accept-am2-persistent-lab",
+        action="store_true",
+        dest="accept_am2_persistent_beta",
+        help="Acknowledge the guarded AM2 Zynq persistent-lab A/B sysupgrade route",
+    )
+    uf.add_argument(
         "--accept-am2-persistent-beta",
         action="store_true",
-        help="Beta XIL gate for the am2 Zynq persistent A/B sysupgrade route",
+        dest="accept_am2_persistent_beta",
+        help=argparse.SUPPRESS,
     )
     uf.add_argument(
         "--i-have-recovery",
         dest="am2_recovery_staged",
         action="store_true",
-        help="Required AM2 beta acknowledgement: serial/SD recovery is staged",
+        help="Required AM2 lab acknowledgement: serial/SD recovery is staged",
     )
     uf.add_argument(
         "--accept-unsigned-package-lab-only",

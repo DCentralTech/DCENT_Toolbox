@@ -43,7 +43,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import os
 import tarfile
 from dataclasses import dataclass, field
@@ -51,6 +50,18 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives import serialization
+
+from dcent_toolbox.core.artifact_contract import (
+    ArtifactInspectionError,
+    MAX_MANIFEST_BYTES,
+    NonInstallableArtifactError,
+    SYSUPGRADE_AUTHORITY_PROFILE,
+    SYSUPGRADE_UNSIGNED_LAB_PROFILE,
+    inspect_archive_contract_bytes,
+    inspect_directory_contract,
+    install_rejection,
+    parse_manifest_json,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -112,6 +123,13 @@ UIMAGE_MAGIC = b"\x27\x05\x19\x56"
 MAX_ROOTFS_SIZE = 40 * 1024 * 1024   # 40 MB; matches AM3 rootfs-window policy (0x02800000)
 MAX_KERNEL_SIZE = 24 * 1024 * 1024   # 24 MB (was 8 MB; Amlogic kernel is up to ~18 MB)
 MAX_FPGA_SIZE = 4 * 1024 * 1024      # 4 MB (S9/am2 only — Amlogic has no FPGA)
+MAX_SIGNATURE_SIZE = 4 * 1024
+MAX_EMBEDDED_PUBKEY_SIZE = 8 * 1024
+# The source archive is retained as an immutable install identity so planning,
+# restore-proof binding, and the target writer all operate on identical bytes.
+# This envelope covers every bounded payload plus tar metadata and compression
+# overhead without permitting an unbounded local read.
+MAX_INSTALL_ARCHIVE_SIZE = 96 * 1024 * 1024
 
 
 def _decode_pubkey_bytes(data: bytes) -> bytes | None:
@@ -197,15 +215,78 @@ def _load_release_pubkey_bytes() -> bytes | None:
     return None
 
 
+def _embedded_release_key_mismatch(
+    embedded_pubkey: bytes | None,
+    trusted_pubkey: bytes,
+) -> str | None:
+    """Reject a package-supplied key that differs from the authority pin."""
+
+    if not embedded_pubkey:
+        return None
+    normalized = (
+        embedded_pubkey
+        if len(embedded_pubkey) == 32
+        else _decode_pubkey_bytes(embedded_pubkey)
+    )
+    if normalized is None:
+        return (
+            "Package signature INVALID: embedded release key is malformed "
+            "(not a 32-byte Ed25519 key)"
+        )
+    if normalized != trusted_pubkey:
+        return (
+            "Package signature INVALID: embedded release key does not "
+            "match the pinned D-Central release key (self-certifying "
+            "package rejected)"
+        )
+    return None
+
+
+def verify_detached_release_signature(
+    *,
+    manifest_bytes: bytes,
+    signature: bytes,
+    embedded_pubkey: bytes | None,
+) -> str | None:
+    """Verify a detached signature against the configured D-Central pin.
+
+    This is shared by install-package loading and local package inspection. A
+    signature made by a key supplied only inside the package is not provenance.
+    """
+
+    trusted_pubkey = _load_release_pubkey_bytes()
+    if not trusted_pubkey:
+        return "Package signature UNVERIFIABLE: no release public key configured"
+
+    mismatch = _embedded_release_key_mismatch(embedded_pubkey, trusted_pubkey)
+    if mismatch:
+        return mismatch
+
+    try:
+        Ed25519PublicKey.from_public_bytes(trusted_pubkey).verify(
+            signature,
+            manifest_bytes,
+        )
+    except Exception as exc:
+        return f"Package signature INVALID: {exc}"
+    return None
+
+
 @dataclass
 class PackageManifest:
     """Metadata from manifest.json."""
     schema: int = 0
+    manifest_profile: str = ""
+    product: str = ""
     version: str = ""
+    status: str = ""
     model: str = ""
     build_date: str = ""
     package_type: str = ""
+    maturity: str = ""
+    installable: bool | None = None
     board_family: str = ""
+    board: str = ""
     board_target: str = ""
     target_side_sysupgrade: bool | None = None
     toolbox_install_mode: str = ""
@@ -235,6 +316,42 @@ class InstallPackage:
     # match the trusted pinned/override key or the package is rejected.
     embedded_pubkey: bytes | None = None
     source_path: str = ""
+    source_archive_bytes: bytes | None = field(default=None, repr=False)
+    source_archive_sha256: str = ""
+    # Set only by the archive loader after the exact unsigned-lab/v1 contract
+    # has passed structural and payload verification. Callers cannot infer this
+    # authority-sensitive state from a profile string alone.
+    unsigned_lab_contract_validated: bool = False
+
+    def verified_source_archive_bytes(self) -> bytes:
+        """Return the immutable tar snapshot after revalidating its identity."""
+
+        payload = self.source_archive_bytes
+        if payload is None or not isinstance(payload, bytes) or not payload:
+            raise ValueError("install package does not retain source archive bytes")
+        if len(payload) > MAX_INSTALL_ARCHIVE_SIZE:
+            raise ValueError("retained install package archive exceeds the size limit")
+        actual = hashlib.sha256(payload).hexdigest()
+        if not self.source_archive_sha256 or actual != self.source_archive_sha256:
+            raise ValueError("retained install package archive identity mismatch")
+        return payload
+
+    @property
+    def is_unsigned_lab_planning_package(self) -> bool:
+        """Whether the exact verified lab contract may use the explicit override."""
+
+        return (
+            self.unsigned_lab_contract_validated
+            and self.manifest.manifest_profile == SYSUPGRADE_UNSIGNED_LAB_PROFILE
+            and self.manifest.product == "DCENT_OS"
+            and self.manifest.package_type == "sysupgrade"
+            and self.manifest.installable is True
+            and self.manifest.maturity == "experimental"
+            and self.manifest.status == "lab_unsigned"
+            and self.signature_status == "unsigned"
+            and self.manifest_sig is None
+            and self.embedded_pubkey is None
+        )
 
     @property
     def rootfs_sha256(self) -> str:
@@ -263,22 +380,97 @@ class InstallPackage:
         """
         path = Path(path)
 
+        if path.is_symlink():
+            raise ValueError(f"Package input must not be a symlink: {path}")
         if path.is_dir():
             return _load_from_directory(path)
-        elif path.suffix in (".dcent", ".gz", ".tgz"):
+        # Content wins over a misleading raw suffix. A tar named .squashfs or
+        # .img must retain its manifest contract and can never enter raw mode.
+        elif path.is_file() and tarfile.is_tarfile(path):
             return _load_from_tar(path)
-        elif path.suffix in (".squashfs", ".img"):
+        elif path.suffix.lower() in (".dcent", ".gz", ".tgz", ".tar"):
+            return _load_from_tar(path)
+        elif path.suffix.lower() in (".squashfs", ".img"):
             return _load_single_rootfs(path)
         else:
-            # Try as tar first, fall back to raw rootfs
-            try:
-                return _load_from_tar(path)
-            except (tarfile.TarError, ValueError, OSError):
-                return _load_single_rootfs(path)
+            return _load_single_rootfs(path)
 
     def validate(self) -> list[str]:
         """Validate package contents. Returns list of error strings (empty = OK)."""
         errors = []
+
+        if self.manifest.package_type and self.manifest.package_type != "sysupgrade":
+            errors.append(
+                "Install package type must be sysupgrade; "
+                f"found {self.manifest.package_type}"
+            )
+        if self.manifest.installable is False:
+            errors.append("Install package manifest explicitly declares installable false")
+        if self.has_manifest and self.manifest.product != "DCENT_OS":
+            errors.append(
+                "Install package manifest product must be DCENT_OS; "
+                f"found {self.manifest.product or '<missing>'}"
+            )
+        if (
+            self.has_manifest
+            and self.manifest.product == "DCENT_OS"
+            and not self.manifest.package_type
+        ):
+            errors.append("DCENT_OS install manifest is missing package_type")
+        if (
+            self.has_manifest
+            and self.manifest.product == "DCENT_OS"
+            and self.manifest.package_type == "sysupgrade"
+        ):
+            is_unsigned_lab = (
+                self.manifest.manifest_profile == SYSUPGRADE_UNSIGNED_LAB_PROFILE
+            )
+            if self.manifest.schema != 1:
+                errors.append("DCENT_OS sysupgrade manifest must use schema 1")
+            if self.manifest.manifest_profile not in {
+                SYSUPGRADE_AUTHORITY_PROFILE,
+                SYSUPGRADE_UNSIGNED_LAB_PROFILE,
+            }:
+                errors.append(
+                    "DCENT_OS sysupgrade manifest lacks the supported authority profile"
+                )
+            if self.manifest.installable is not True:
+                errors.append(
+                    "DCENT_OS sysupgrade manifest must explicitly declare installable true"
+                )
+            if is_unsigned_lab and self.manifest.maturity != "experimental":
+                errors.append(
+                    "DCENT_OS unsigned-lab sysupgrade maturity must be experimental"
+                )
+            elif not is_unsigned_lab and self.manifest.maturity != "experimental":
+                errors.append(
+                    "DCENT_OS authority-v1 sysupgrade maturity must be experimental"
+                )
+            if not self.manifest.board_target:
+                errors.append("DCENT_OS sysupgrade manifest is missing board_target")
+            if not self.manifest.board:
+                errors.append("DCENT_OS sysupgrade manifest is missing board")
+            elif self.manifest.board != self.manifest.board_target:
+                errors.append(
+                    "DCENT_OS sysupgrade manifest board and board_target must match exactly"
+                )
+            if not self.manifest.version:
+                errors.append("DCENT_OS sysupgrade manifest is missing version")
+            if is_unsigned_lab:
+                if self.manifest.status != "lab_unsigned":
+                    errors.append(
+                        "DCENT_OS unsigned-lab sysupgrade requires status=lab_unsigned"
+                    )
+                if self.is_signed or self.embedded_pubkey is not None:
+                    errors.append(
+                        "DCENT_OS unsigned-lab sysupgrade forbids signature/key material"
+                    )
+            elif self.manifest.manifest_profile == SYSUPGRADE_AUTHORITY_PROFILE:
+                if self.manifest_sig is None or self.embedded_pubkey is None:
+                    errors.append(
+                        "DCENT_OS authority-v1 sysupgrade requires detached "
+                        "MANIFEST.sig and embedded release key material"
+                    )
 
         # Check rootfs magic. Two valid formats:
         #   SQUASHFS_MAGIC (b"hsqs") — S9 / am2 builds (squashfs rootfs).
@@ -343,28 +535,19 @@ class InstallPackage:
         self-certifying — accepting it would defeat the whole point of a
         pinned trust anchor. Returns an error string on mismatch, else None.
         """
-        embedded = self.embedded_pubkey
-        if not embedded:
-            return None
-        # Normalize: tolerate a PEM/hex-text embedded key as well as raw 32B.
-        normalized = embedded if len(embedded) == 32 else _decode_pubkey_bytes(embedded)
-        if normalized is None:
-            return (
-                "Package signature INVALID: embedded release key is malformed "
-                "(not a 32-byte Ed25519 key)"
-            )
-        if normalized != trusted_pubkey:
-            return (
-                "Package signature INVALID: embedded release key does not "
-                "match the pinned D-Central release key (self-certifying "
-                "package rejected)"
-            )
-        return None
+        return _embedded_release_key_mismatch(self.embedded_pubkey, trusted_pubkey)
 
     def _verify_signature(self) -> str | None:
         """Verify Ed25519 signature. Returns error string or None if OK/unsigned."""
         if not self.is_signed:
             return None  # Unsigned — allowed (community builds)
+
+        if self.manifest_sig is not None:
+            return verify_detached_release_signature(
+                manifest_bytes=self.manifest_bytes,
+                signature=self.manifest_sig,
+                embedded_pubkey=self.embedded_pubkey,
+            )
 
         pubkey_bytes = _load_release_pubkey_bytes()
         if not pubkey_bytes:
@@ -377,14 +560,8 @@ class InstallPackage:
             return mismatch
 
         try:
-            sig_bytes = self.manifest_sig or bytes.fromhex(self.manifest.signature)
+            sig_bytes = bytes.fromhex(self.manifest.signature)
             pubkey = Ed25519PublicKey.from_public_bytes(pubkey_bytes)
-
-            if self.manifest_sig is not None:
-                # Detached MANIFEST.sig signs the full manifest bytes, which
-                # include board_target/board_family — board identity is bound.
-                pubkey.verify(sig_bytes, self.manifest_bytes)
-                return None  # Valid
 
             # Inline `signature`: accept EITHER the board-bound canonical message
             # (preferred — binds board_target/board_family so a cross-board
@@ -502,7 +679,10 @@ def _manifest_from_json(mdata: dict, manifest_bytes: bytes = b"") -> PackageMani
     if isinstance(payloads, dict):
         root_node = payloads.get("rootfs") or payloads.get("root") or {}
         kernel_node = payloads.get("kernel") or {}
-        fpga_node = payloads.get("fpga") or {}
+        # The authority profile names the role "bitstream" and binds it to
+        # fpga_bitstream.bit.  Keep "fpga" as a legacy inspection alias, but
+        # normalize both spellings to the InstallPackage.fpga capability.
+        fpga_node = payloads.get("bitstream") or payloads.get("fpga") or {}
         if isinstance(root_node, dict) and root_node.get("sha256") and "rootfs" not in checksums:
             checksums["rootfs"] = str(root_node["sha256"])
         if isinstance(kernel_node, dict) and kernel_node.get("sha256") and "kernel" not in checksums:
@@ -526,7 +706,9 @@ def _manifest_from_json(mdata: dict, manifest_bytes: bytes = b"") -> PackageMani
                 key = "rootfs"
             elif name == "kernel" or path.endswith(("kernel.bin", "/kernel")):
                 key = "kernel"
-            elif name == "fpga" or path.endswith("fpga.bin"):
+            elif name in {"bitstream", "fpga"} or path.endswith(
+                ("fpga_bitstream.bit", "fpga.bin")
+            ):
                 key = "fpga"
             if not key:
                 continue
@@ -537,12 +719,18 @@ def _manifest_from_json(mdata: dict, manifest_bytes: bytes = b"") -> PackageMani
 
     return PackageManifest(
         schema=int(first_present("schema", "schemaVersion", "schema_version") or 0),
+        manifest_profile=str(first_present("manifest_profile", "manifestProfile") or ""),
+        product=str(first_present("product") or ""),
         version=str(first_present("version") or ""),
+        status=str(first_present("status") or ""),
         model=str(first_present("model", "deviceModel") or ""),
         build_date=str(first_present("build_date", "created_at_utc", "createdAtUtc") or ""),
         package_type=str(first_present("package_type", "packageType") or ""),
+        maturity=str(first_present("artifact_maturity", "artifactMaturity", "maturity") or ""),
+        installable=bool_or_none(first_present("installable")),
         board_family=str(first_present("board_family", "family") or ""),
-        board_target=str(first_present("board_target", "boardTarget", "board") or ""),
+        board=str(first_present("board") or ""),
+        board_target=str(first_present("board_target", "boardTarget") or ""),
         target_side_sysupgrade=bool_or_none(first_present("target_side_sysupgrade", "targetSideSysupgrade")),
         psu_config_mode=str(first_present("psu_config_mode", "psuConfigMode") or ""),
         toolbox_install_mode=str(toolbox.get("install_mode") or toolbox.get("installMode") or ""),
@@ -555,149 +743,466 @@ def _manifest_from_json(mdata: dict, manifest_bytes: bytes = b"") -> PackageMani
     )
 
 
+def _read_tar_member_bounded(
+    archive: tarfile.TarFile,
+    member: tarfile.TarInfo,
+    *,
+    maximum: int,
+    label: str,
+) -> bytes:
+    if member.size < 0 or member.size > maximum:
+        raise ValueError(
+            f"{label} has invalid size {member.size} bytes (max {maximum})"
+        )
+    stream = archive.extractfile(member)
+    if stream is None:
+        raise ValueError(f"Cannot read {label} from package")
+    payload = stream.read(maximum + 1)
+    if len(payload) != member.size or len(payload) > maximum:
+        raise ValueError(f"{label} length does not match its tar header")
+    return payload
+
+
+def _verify_sysupgrade_tar_payloads(
+    archive_bytes: bytes,
+    manifest_data: dict[str, object],
+) -> None:
+    """Bind every typed sysupgrade declaration to one regular tar member."""
+
+    payloads = manifest_data.get("payloads")
+    if not isinstance(payloads, dict):
+        raise NonInstallableArtifactError("sysupgrade payloads must be an object")
+    limits = {
+        "kernel": MAX_KERNEL_SIZE,
+        "rootfs": MAX_ROOTFS_SIZE,
+        "metadata": MAX_MANIFEST_BYTES,
+        "bitstream": MAX_FPGA_SIZE,
+        "verification_key": MAX_EMBEDDED_PUBKEY_SIZE,
+    }
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:*") as archive:
+        members_by_name: dict[str, list[tarfile.TarInfo]] = {}
+        for member in archive:
+            members_by_name.setdefault(member.name.rstrip("/"), []).append(member)
+        declared_paths = {
+            str(declaration.get("path"))
+            for declaration in payloads.values()
+            if isinstance(declaration, dict)
+        }
+        for member_name, members in members_by_name.items():
+            if (
+                Path(member_name).name.lower() in {"fpga.bin", "fpga_bitstream.bit"}
+                and member_name not in declared_paths
+                and any(member.isfile() for member in members)
+            ):
+                raise NonInstallableArtifactError(
+                    "strict sysupgrade profile contains an undeclared FPGA/bitstream payload"
+                )
+        for kind, declaration in payloads.items():
+            if not isinstance(declaration, dict) or kind not in limits:
+                raise NonInstallableArtifactError(
+                    f"sysupgrade payload {kind!r} is not supported"
+                )
+            declared_path = declaration.get("path")
+            matches = members_by_name.get(str(declared_path), [])
+            if len(matches) != 1 or not matches[0].isfile():
+                raise NonInstallableArtifactError(
+                    f"sysupgrade payload {kind!r} must resolve to one regular archive member"
+                )
+            payload = _read_tar_member_bounded(
+                archive,
+                matches[0],
+                maximum=limits[kind],
+                label=f"sysupgrade {kind}",
+            )
+            if len(payload) != declaration.get("size"):
+                raise NonInstallableArtifactError(
+                    f"sysupgrade payload {kind!r} size does not match MANIFEST.json"
+                )
+            if hashlib.sha256(payload).hexdigest() != str(declaration.get("sha256", "")).lower():
+                raise NonInstallableArtifactError(
+                    f"sysupgrade payload {kind!r} sha256 does not match MANIFEST.json"
+                )
+
+
 def _load_from_tar(path: Path) -> InstallPackage:
-    """Load from .dcent or .tar.gz archive."""
-    rootfs = None
-    kernel = None
-    fpga = None
+    """Load a bounded install package from a tar archive."""
+
+    archive_bytes = _read_file_bounded(
+        path,
+        maximum=MAX_INSTALL_ARCHIVE_SIZE,
+        label="install package archive",
+    )
+    # Artifact intent is checked independently of payload layout. This rejects
+    # offline-analysis and SD-card artifacts before a rootfs filename can make
+    # them resemble an install package.
+    contract = inspect_archive_contract_bytes(archive_bytes)
+    if contract is None:
+        raise NonInstallableArtifactError(
+            "tar install packages require an authoritative MANIFEST.json; "
+            "manifestless vendor archives belong to raw flash, not dcent install"
+        )
+    rejection = install_rejection(contract)
+    if rejection and not contract.is_unsigned_lab_planning_contract:
+        raise NonInstallableArtifactError(rejection)
+
     manifest = PackageManifest()
+    manifest_data: dict[str, object] = {}
     manifest_bytes = b""
     manifest_sig = None
     embedded_pubkey = None
+    canonical_prefix = f"sysupgrade-{contract.board_target}"
+    strict_sysupgrade_profile = contract.manifest_profile in {
+        SYSUPGRADE_AUTHORITY_PROFILE,
+        SYSUPGRADE_UNSIGNED_LAB_PROFILE,
+    }
+    canonical_manifest_path = f"{canonical_prefix}/MANIFEST.json"
+    canonical_signature_path = f"{canonical_prefix}/MANIFEST.sig"
+    canonical_key_path = f"{canonical_prefix}/release_ed25519.pub"
 
-    # Two-pass read: tar utilities don't guarantee member ordering, so a
-    # manifest-declared payload path (e.g. "images/rootfs.squashfs") may appear
-    # BEFORE manifest.json. Buffer every file member first, parse the manifest,
-    # THEN resolve payloads against the parsed manifest.payload_paths — only
-    # falling back to name-based matching for "standard" archives.
-    members: list[tuple[str, bytes]] = []  # (full member.name, file data)
-    with tarfile.open(str(path), "r:*") as tar:
-        for member in tar.getmembers():
+    # Pass one reads only small authority metadata. Payload members are not
+    # buffered while their role and size limit are still unknown.
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:*") as archive:
+        for member in archive:
             if not member.isfile():
                 continue
-            f = tar.extractfile(member)
-            if f is None:
-                continue
-            data = f.read()
+            member_path = member.name.rstrip("/")
             name = Path(member.name).name.lower()
-
             if name == "manifest.json":
+                if strict_sysupgrade_profile and member_path != canonical_manifest_path:
+                    raise NonInstallableArtifactError(
+                        "sysupgrade MANIFEST.json must be the canonical archive member "
+                        f"{canonical_manifest_path!r}"
+                    )
+                if manifest_bytes:
+                    raise ValueError("Duplicate manifest.json in package")
+                data = _read_tar_member_bounded(
+                    archive,
+                    member,
+                    maximum=MAX_MANIFEST_BYTES,
+                    label=member.name,
+                )
                 try:
-                    mdata = json.loads(data)
-                    manifest = _manifest_from_json(mdata, data)
-                    manifest_bytes = data
-                except json.JSONDecodeError:
-                    pass
-                continue
-            if name in ("manifest.sig",):
-                manifest_sig = data
-                continue
-            if name in ("release_ed25519.pub", "release.pub"):
-                embedded_pubkey = data
-                continue
-            members.append((member.name, data))
+                    mdata = parse_manifest_json(data, manifest_name="manifest.json")
+                except ArtifactInspectionError as exc:
+                    raise ValueError(f"Invalid manifest.json: {exc}") from exc
+                manifest = _manifest_from_json(mdata, data)
+                manifest_data = mdata
+                manifest_bytes = data
+            elif name == "manifest.sig":
+                if strict_sysupgrade_profile and member_path != canonical_signature_path:
+                    raise NonInstallableArtifactError(
+                        "sysupgrade MANIFEST.sig must be the canonical archive member "
+                        f"{canonical_signature_path!r}"
+                    )
+                if manifest_sig is not None:
+                    raise ValueError("Duplicate MANIFEST.sig in package")
+                manifest_sig = _read_tar_member_bounded(
+                    archive,
+                    member,
+                    maximum=MAX_SIGNATURE_SIZE,
+                    label=member.name,
+                )
+            elif name in ("release_ed25519.pub", "release.pub"):
+                if strict_sysupgrade_profile and member_path != canonical_key_path:
+                    raise NonInstallableArtifactError(
+                        "sysupgrade release public key must be the canonical archive "
+                        f"member {canonical_key_path!r}"
+                    )
+                if embedded_pubkey is not None:
+                    raise ValueError("Duplicate embedded release public key in package")
+                embedded_pubkey = _read_tar_member_bounded(
+                    archive,
+                    member,
+                    maximum=MAX_EMBEDDED_PUBKEY_SIZE,
+                    label=member.name,
+                )
 
-    for member_name, data in members:
-        name = Path(member_name).name.lower()
-        if manifest.payload_paths.get("rootfs") and member_name == manifest.payload_paths["rootfs"]:
-            if rootfs is not None:
-                raise ValueError(f"Duplicate rootfs in package: {member_name}")
-            rootfs = data
-        elif manifest.payload_paths.get("kernel") and member_name == manifest.payload_paths["kernel"]:
-            if kernel is not None:
-                raise ValueError(f"Duplicate kernel in package: {member_name}")
-            kernel = data
-        elif manifest.payload_paths.get("fpga") and member_name == manifest.payload_paths["fpga"]:
-            fpga = data
-        elif name in ("rootfs.squashfs", "rootfs.img", "root"):
-            if rootfs is not None:
-                raise ValueError(f"Duplicate rootfs in package: {member_name}")
-            rootfs = data
-        elif name in ("kernel.bin", "kernel"):
-            if kernel is not None:
-                raise ValueError(f"Duplicate kernel in package: {member_name}")
-            kernel = data
-        elif name == "fpga.bin":
-            fpga = data
+    if contract.is_unsigned_lab_planning_contract and (
+        manifest_sig is not None or embedded_pubkey is not None
+    ):
+        raise NonInstallableArtifactError(
+            "unsigned-lab profile forbids MANIFEST.sig and release public key material"
+        )
+    if contract.manifest_profile == SYSUPGRADE_AUTHORITY_PROFILE and (
+        manifest_sig is None or embedded_pubkey is None
+    ):
+        raise NonInstallableArtifactError(
+            "authority-v1 requires MANIFEST.sig and an embedded release public key"
+        )
+    if contract.manifest_profile in {
+        SYSUPGRADE_AUTHORITY_PROFILE,
+        SYSUPGRADE_UNSIGNED_LAB_PROFILE,
+    }:
+        _verify_sysupgrade_tar_payloads(archive_bytes, manifest_data)
 
+    selected: dict[str, bytes] = {}
+    declared = manifest.payload_paths
+    standard_names = {
+        "rootfs.squashfs": "rootfs",
+        "rootfs.img": "rootfs",
+        "root": "rootfs",
+        "kernel.bin": "kernel",
+        "kernel": "kernel",
+        "fpga.bin": "fpga",
+        "fpga_bitstream.bit": "fpga",
+    }
+    limits = {
+        "rootfs": MAX_ROOTFS_SIZE,
+        "kernel": MAX_KERNEL_SIZE,
+        "fpga": MAX_FPGA_SIZE,
+    }
+
+    # Pass two reads only the three recognized install payload roles, with the
+    # role-specific bound checked against the tar header before allocation.
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:*") as archive:
+        for member in archive:
+            if not member.isfile():
+                continue
+            role = next(
+                (
+                    candidate
+                    for candidate, declared_path in declared.items()
+                    if candidate in limits and member.name == declared_path
+                ),
+                None,
+            )
+            basename = Path(member.name).name.lower()
+            fallback_role = standard_names.get(basename)
+            if (
+                role is None
+                and not strict_sysupgrade_profile
+                and fallback_role not in declared
+            ):
+                role = fallback_role
+            if role is None:
+                continue
+            if role in selected:
+                raise ValueError(f"Duplicate {role} in package: {member.name}")
+            selected[role] = _read_tar_member_bounded(
+                archive,
+                member,
+                maximum=limits[role],
+                label=member.name,
+            )
+
+    for role, declared_path in declared.items():
+        if role in limits and role not in selected:
+            raise ValueError(
+                f"Manifest-declared {role} is missing from package: {declared_path}"
+            )
+
+    rootfs = selected.get("rootfs")
     if rootfs is None:
         raise ValueError(f"No rootfs.squashfs found in {path}")
 
     return InstallPackage(
-        rootfs=rootfs, kernel=kernel, fpga=fpga,
-        manifest=manifest, manifest_bytes=manifest_bytes, manifest_sig=manifest_sig,
+        rootfs=rootfs,
+        kernel=selected.get("kernel"),
+        fpga=selected.get("fpga"),
+        manifest=manifest,
+        manifest_bytes=manifest_bytes,
+        manifest_sig=manifest_sig,
         embedded_pubkey=embedded_pubkey,
         source_path=str(path),
+        source_archive_bytes=archive_bytes,
+        source_archive_sha256=hashlib.sha256(archive_bytes).hexdigest(),
+        unsigned_lab_contract_validated=contract.is_unsigned_lab_planning_contract,
     )
 
 
+def _resolve_directory_member(
+    directory: Path,
+    relative_name: str,
+    *,
+    label: str,
+    required: bool,
+) -> Path | None:
+    relative = Path(relative_name)
+    if (
+        not relative_name
+        or relative.is_absolute()
+        or any(part in ("", ".", "..") for part in relative.parts)
+    ):
+        raise ValueError(f"Unsafe {label} path in manifest: {relative_name!r}")
+
+    candidate = directory / relative
+    current = directory
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"{label} path must not contain symlinks: {relative_name}")
+
+    if not candidate.exists():
+        if required:
+            raise ValueError(f"Manifest-declared {label} is missing: {relative_name}")
+        return None
+    if not candidate.is_file():
+        raise ValueError(f"{label} must be a regular file: {relative_name}")
+
+    root = directory.resolve(strict=True)
+    resolved = candidate.resolve(strict=True)
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f"{label} escapes package directory: {relative_name}") from exc
+    return candidate
+
+
+def _select_directory_member(
+    directory: Path,
+    *,
+    declared: str,
+    defaults: tuple[str, ...],
+    label: str,
+    required: bool = False,
+) -> Path | None:
+    if declared:
+        return _resolve_directory_member(
+            directory,
+            declared,
+            label=label,
+            required=True,
+        )
+
+    candidates: list[Path] = []
+    # Default spellings can name the same entry on case-insensitive hosts.
+    # Deduplicate by filesystem identity while preserving a hard failure for
+    # genuinely distinct case-sensitive files.
+    seen: set[tuple[int, int]] = set()
+    for name in defaults:
+        candidate = _resolve_directory_member(
+            directory,
+            name,
+            label=label,
+            required=False,
+        )
+        if candidate is None:
+            continue
+        stat = candidate.stat()
+        file_identity = (stat.st_dev, stat.st_ino)
+        if file_identity in seen:
+            continue
+        seen.add(file_identity)
+        candidates.append(candidate)
+    if len(candidates) > 1:
+        names = ", ".join(candidate.name for candidate in candidates)
+        raise ValueError(f"Duplicate {label} files in package directory: {names}")
+    if not candidates:
+        if required:
+            raise ValueError(f"No {label} found in {directory}")
+        return None
+    return candidates[0]
+
+
+def _read_file_bounded(path: Path, *, maximum: int, label: str) -> bytes:
+    size = path.stat().st_size
+    if size < 0 or size > maximum:
+        raise ValueError(f"{label} has invalid size {size} bytes (max {maximum})")
+    with path.open("rb") as stream:
+        payload = stream.read(maximum + 1)
+    if len(payload) != size or len(payload) > maximum:
+        raise ValueError(f"{label} length changed while reading")
+    return payload
+
+
 def _load_from_directory(path: Path) -> InstallPackage:
-    """Load from a directory containing firmware files."""
+    """Load a root-confined, bounded loose install package."""
+
+    contract = inspect_directory_contract(path)
+    rejection = install_rejection(contract)
+    if rejection:
+        raise NonInstallableArtifactError(rejection)
+
     manifest = PackageManifest()
     manifest_bytes = b""
     manifest_sig = None
-    manifest_path = path / "manifest.json"
-    if not manifest_path.exists():
-        manifest_path = path / "MANIFEST.json"
-    if manifest_path.exists():
+    manifest_path = _select_directory_member(
+        path,
+        declared="",
+        defaults=("manifest.json", "MANIFEST.json"),
+        label="manifest",
+    )
+    if manifest_path is not None:
+        manifest_bytes = _read_file_bounded(
+            manifest_path,
+            maximum=MAX_MANIFEST_BYTES,
+            label="manifest",
+        )
         try:
-            manifest_bytes = manifest_path.read_bytes()
-            mdata = json.loads(manifest_bytes)
-            manifest = _manifest_from_json(mdata, manifest_bytes)
-        except (json.JSONDecodeError, OSError):
-            pass
+            mdata = parse_manifest_json(manifest_bytes, manifest_name="manifest")
+        except ArtifactInspectionError as exc:
+            raise ValueError(f"Invalid manifest JSON: {exc}") from exc
+        manifest = _manifest_from_json(mdata, manifest_bytes)
 
-    rootfs_path = None
-    rootfs_candidates = []
-    if manifest.payload_paths.get("rootfs"):
-        rootfs_candidates.append(path / manifest.payload_paths["rootfs"])
-    rootfs_candidates.extend([
-        path / "rootfs.squashfs",
-        path / "rootfs.img",
-        path / "root",
-    ])
-    for candidate in rootfs_candidates:
-        if candidate.is_file():
-            rootfs_path = candidate
-            break
+    rootfs_path = _select_directory_member(
+        path,
+        declared=manifest.payload_paths.get("rootfs", ""),
+        defaults=("rootfs.squashfs", "rootfs.img", "root"),
+        label="rootfs",
+        required=True,
+    )
+    assert rootfs_path is not None
+    rootfs = _read_file_bounded(rootfs_path, maximum=MAX_ROOTFS_SIZE, label="rootfs")
 
-    if rootfs_path is None:
-        raise ValueError(f"No rootfs.squashfs found in {path}")
+    kernel_path = _select_directory_member(
+        path,
+        declared=manifest.payload_paths.get("kernel", ""),
+        defaults=("kernel.bin", "kernel"),
+        label="kernel",
+    )
+    kernel = (
+        _read_file_bounded(kernel_path, maximum=MAX_KERNEL_SIZE, label="kernel")
+        if kernel_path is not None
+        else None
+    )
+    fpga_path = _select_directory_member(
+        path,
+        declared=manifest.payload_paths.get("fpga", ""),
+        defaults=("fpga.bin",),
+        label="fpga",
+    )
+    fpga = (
+        _read_file_bounded(fpga_path, maximum=MAX_FPGA_SIZE, label="fpga")
+        if fpga_path is not None
+        else None
+    )
 
-    rootfs = rootfs_path.read_bytes()
-    kernel = None
-    kernel_candidates = []
-    if manifest.payload_paths.get("kernel"):
-        kernel_candidates.append(path / manifest.payload_paths["kernel"])
-    kernel_candidates.extend([path / "kernel.bin", path / "kernel"])
-    for candidate in kernel_candidates:
-        if candidate.is_file():
-            kernel = candidate.read_bytes()
-            break
-    fpga = None
-    fpga_candidates = []
-    if manifest.payload_paths.get("fpga"):
-        fpga_candidates.append(path / manifest.payload_paths["fpga"])
-    fpga_candidates.append(path / "fpga.bin")
-    for candidate in fpga_candidates:
-        if candidate.is_file():
-            fpga = candidate.read_bytes()
-            break
+    sig_path = _select_directory_member(
+        path,
+        declared="",
+        defaults=("MANIFEST.sig",),
+        label="manifest signature",
+    )
+    if sig_path is not None:
+        manifest_sig = _read_file_bounded(
+            sig_path,
+            maximum=MAX_SIGNATURE_SIZE,
+            label="manifest signature",
+        )
 
-    sig_path = path / "MANIFEST.sig"
-    if sig_path.exists():
-        manifest_sig = sig_path.read_bytes()
-
-    embedded_pubkey = None
-    for pub_name in ("release_ed25519.pub", "release.pub"):
-        pub_path = path / pub_name
-        if pub_path.is_file():
-            embedded_pubkey = pub_path.read_bytes()
-            break
+    pubkey_path = _select_directory_member(
+        path,
+        declared="",
+        defaults=("release_ed25519.pub", "release.pub"),
+        label="embedded release public key",
+    )
+    embedded_pubkey = (
+        _read_file_bounded(
+            pubkey_path,
+            maximum=MAX_EMBEDDED_PUBKEY_SIZE,
+            label="embedded release public key",
+        )
+        if pubkey_path is not None
+        else None
+    )
 
     return InstallPackage(
-        rootfs=rootfs, kernel=kernel, fpga=fpga,
-        manifest=manifest, manifest_bytes=manifest_bytes, manifest_sig=manifest_sig,
+        rootfs=rootfs,
+        kernel=kernel,
+        fpga=fpga,
+        manifest=manifest,
+        manifest_bytes=manifest_bytes,
+        manifest_sig=manifest_sig,
         embedded_pubkey=embedded_pubkey,
         source_path=str(path),
     )
@@ -707,7 +1212,9 @@ def _load_single_rootfs(path: Path) -> InstallPackage:
     """Load a single rootfs file."""
     if not path.exists():
         raise FileNotFoundError(f"File not found: {path}")
-    rootfs = path.read_bytes()
+    if not path.is_file():
+        raise ValueError(f"Rootfs input must be a regular file: {path}")
+    rootfs = _read_file_bounded(path, maximum=MAX_ROOTFS_SIZE, label="rootfs")
     return InstallPackage(rootfs=rootfs, source_path=str(path))
 
 

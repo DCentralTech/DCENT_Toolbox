@@ -156,8 +156,53 @@ def test_ubi_create_stage1_readback_verifies_rootfs_and_kernel_before_env():
     )
     assert "rootfs readback mismatch on ubi0_1" in s
     assert "kernel readback mismatch on ubi0_0" in s
+    assert "DCENT_UBI_CREATE_READBACK_OK label=rootfs" in s
+    assert "DCENT_UBI_CREATE_READBACK_OK label=kernel" in s
     # readback must precede the raw mtd4 env commit (abort-before-flip).
     assert s.index("rootfs readback mismatch on ubi0_1") < s.index("flash_erase /dev/mtd4")
+
+
+def test_ubi_replace_readback_verifies_rootfs_before_overlay_cleanup_and_completion():
+    """An in-place UBI update must prove persisted bytes, not only trust the
+    ubiupdatevol exit code, before it clears overlay or reports completion."""
+    s = build_stage1(
+        method=InstallMethod.UBI_REPLACE,
+        rootfs_sha256=_SHA,
+        has_uboot_env=False,
+        board_family="am1",
+    )
+
+    write = s.index('ubiupdatevol /dev/ubi0_1 "$STAGING/rootfs.squashfs"')
+    readback = s.index("DCENT_UBI_REPLACE_READBACK_OK label=rootfs")
+    mismatch = s.index("UBI replace rootfs readback mismatch on ubi0_1")
+    clear_overlay = s.index('stage "clear_overlay"')
+    complete = s.index('stage "complete"')
+
+    assert 'RF_SIZE=$(wc -c < "$STAGING/rootfs.squashfs"' in s
+    assert 'dd if=/dev/ubi0_1 2>/dev/null | head -c "$RF_SIZE"' in s
+    assert write < mismatch < readback < clear_overlay < complete
+
+
+@pytest.mark.parametrize("active_slot", ["1", "2"])
+def test_sysupgrade_readback_verifies_dynamic_inactive_volume_before_env(active_slot):
+    """Generic S9 A/B sysupgrade must keep an attached inactive volume long
+    enough to read it back, then prove its digest before the raw env commit."""
+    s = build_stage1(
+        method=InstallMethod.SYSUPGRADE,
+        rootfs_sha256=_SHA,
+        env_sha256=_SHA,
+        active_slot=active_slot,
+        has_uboot_env=True,
+        board_family="am1",
+    )
+
+    write = s.index('ubiupdatevol /dev/ubi1_1 "$STAGING/rootfs.squashfs"')
+    readback = s.index("DCENT_SYSUPGRADE_READBACK_OK label=rootfs")
+    detach = s.index("ubidetach -d 1", readback)
+    env_commit = s.index("flash_erase /dev/mtd4")
+
+    assert "sysupgrade rootfs readback mismatch on $SYSUP_ROOTFS_DEV" in s
+    assert write < readback < detach < env_commit
 
 
 def test_stage1_flash_fan_policy_is_bounded_by_default_with_explicit_emergency_override():

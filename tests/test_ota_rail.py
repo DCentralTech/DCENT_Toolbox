@@ -34,6 +34,39 @@ from dcent_toolbox.core.batch import BatchResult
 from dcent_toolbox.core.miner import Miner
 
 
+def test_update_fleet_registers_canonical_am2_lab_flag_with_compat_alias(capsys):
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="cmd")
+    ota.register(sub)
+
+    canonical = parser.parse_args([
+        "ota",
+        "update-fleet",
+        "10.0.0.109",
+        "--package",
+        "signed-am2-sysupgrade.tar",
+        "--accept-am2-persistent-lab",
+    ])
+    assert canonical.accept_am2_persistent_beta is True
+
+    compatibility = parser.parse_args([
+        "ota",
+        "update-fleet",
+        "10.0.0.109",
+        "--package",
+        "signed-am2-sysupgrade.tar",
+        "--accept-am2-persistent-beta",
+    ])
+    assert compatibility.accept_am2_persistent_beta is True
+
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["ota", "update-fleet", "--help"])
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--accept-am2-persistent-lab" in help_text
+    assert "--accept-am2-persistent-beta" not in help_text
+
+
 # ----------------------------------------------------------------------
 # Fakes — never contact a live miner
 # ----------------------------------------------------------------------

@@ -343,19 +343,24 @@ def test_revert_acknowledgment_phrase_is_case_sensitive():
 
 
 def test_revert_scripts_map_covers_known_board_families():
-    """Every active board family from the project docs must have a script."""
+    """Every family with an admitted restore lane must have a script."""
     required_families = (
         "am1-s9",
         "am2-xil",
         "am3-bb",
         "am3-aml",
-        "cv1835",
         "bcb100",
     )
     for family in required_families:
         assert family in _REVERT_SCRIPTS, (
             f"missing revert script for {family!r}"
         )
+
+
+def test_revert_scripts_map_denies_cv1835_without_a_restore_contract():
+    """Detection support must not imply a destructive CV1835 restore route."""
+    assert "cv1835" not in _REVERT_SCRIPTS
+    assert all(not family.startswith("cv1835-") for family in _REVERT_SCRIPTS)
 
 
 def test_revert_wizard_initial_acknowledgment_state_is_unset():

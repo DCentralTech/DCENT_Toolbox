@@ -447,21 +447,17 @@ def test_vnish_bootbin_missing_fires():
 def test_cv1835_emmc_single_slot_fires():
     state = {
         "fingerprint": {"board_family": "cv1835"},
-        "env": {},  # DCENT_CV1835_EMMC_PROVEN absent ⇒ falsy
     }
     _firing(state, "cv1835-emmc-single-slot")
 
 
-def test_cv1835_emmc_single_slot_silent_when_proven():
+def test_cv1835_legacy_override_cannot_silence_refusal():
     state = {
         "fingerprint": {"board_family": "cv1835"},
         "env": {"DCENT_CV1835_EMMC_PROVEN": "1"},
         "doctor": {"cv1835_ab_fallback_enabled": True},
     }
-    report = evaluate(state)
-    assert "cv1835-emmc-single-slot" not in {
-        f.rule_id for f in report.findings
-    }
+    _firing(state, "cv1835-emmc-single-slot")
 
 
 def test_amlogic_sdc_burn_impossible_fires():

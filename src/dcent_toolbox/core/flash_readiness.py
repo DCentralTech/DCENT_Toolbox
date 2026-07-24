@@ -255,26 +255,21 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             sdcard_commands=("dcent sdcard am2-build",),
             artifacts=("dcentos/output/dcentos-s19pro-sd.img",),
             blockers=(
-                # 2026-05-19 reconciliation: the am2 persistent executor +
-                # restore-verified rollback ARE live-proven on the am2
-                # platform (lab unit round-trip 2026-05-16, memory rule
-                # reference_am2_persistent_lab_executor_shipped). What is
-                # genuinely pending here is the S19 Pro-SPECIFIC persistent
-                # flash (only native cold-boot MINING is proven on lab unit,
-                # 2026-04-10) plus the shared operator-signing gate.
                 "S19 Pro-specific persistent NAND flash not yet performed "
-                "(native cold-boot mining IS proven on lab unit, 2026-04-10; "
-                "the am2 persistent executor + restore-verified rollback "
-                "are proven on the sibling lab unit XIL lane).",
+                "(native cold-boot mining is proven on lab unit, 2026-04-10).",
+                "Vendor-to-DCENT_OS first install has no authenticated, "
+                "versioned first-install capsule for writer/tool/key closure "
+                "or persistent-state migration. Historical lab unit proof covered "
+                "an earlier "
+                "writer and does not authorize the current bytes.",
                 "Operator-Ed25519-signed package gate (shared with "
                 "am2-s19jpro-zynq) — unsigned persistent flash refused.",
                 "The S19 Pro SD image is a lab boot artifact, not a NAND installer.",
             ),
             next_steps=(
                 "Use runtime-only DCENT_Toolbox deploys for live mining validation.",
-                "Persistent path is the am2 persistent-lab route (proven on "
-                "lab unit); a S19 Pro-unit run + operator-signed package "
-                "promotes this lane (Phase 2).",
+                "Implement and offline-prove the vendor first-install capsule "
+                "before any S19 Pro persistent install attempt.",
                 "Use AM2 SD drill only as a removable-media lab exercise with rollback evidence.",
             ),
             verdict="runtime-lab-only",
@@ -284,13 +279,7 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             control_board="Xilinx Zynq AM2",
             board_family="am2",
             board_target="am2-s19jpro-zynq",
-            # 2026-05-19 truth-reconciliation (Phase 0): the prior
-            # "runtime-only / blocked / no accepted shares" state was
-            # STALE and factually false. Corrected to the proven
-            # ground truth with cited evidence; the genuine remaining
-            # gates (operator key custody + general-operator
-            # manageability) are stated honestly.
-            toolbox_state="persistent-lab-gated",
+            toolbox_state="self-update-lab-gated",
             toolbox_routes=_routes(
                 "braiinsos-am2-s19jpro-zynq-runtime",
                 "braiinsos-am2-s19jpro-zynq-persistent-lab",
@@ -313,10 +302,14 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             blockers=(
                 "Signed sysupgrade tar exists locally (XIL3 beta20260617); "
                 "unsigned packages are still refused for persistent write.",
-                "Live Toolbox install requires a CLEAN unit: full-NAND "
+                "DCENT_OS-source self-update requires a CLEAN unit: full-NAND "
                 "readback_verified + restore_action_proof.verified=true before "
                 "TARGET_SYSUPGRADE. Home unit lab unit (EEPROM 0x51 / dsPIC 0x22) is "
                 "NOT public install GO evidence.",
+                "BraiinsOS/VNish/LuxOS first install is EVIDENCE-GAP: the "
+                "authenticated first-install capsule, exact source-mode "
+                "preflight, and /overlay-to-/data migration do not exist. No "
+                "vendor-source upload or write is authorized.",
                 "AM2 SD: host complete+signed image packaged (CE-410 complete "
                 "manifest true), but witnessed cold-boot on clean hardware is "
                 "still open — class is Experimental (boot/recovery), not "
@@ -333,10 +326,10 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
                 "HTTPS publish + dual capstone.",
             ),
             verdict="lab-gated",
-            public_install_state="artifact-supported-live-gated-sd-experimental",
-            install_path_class="Artifact Supported; live Blocked (clean unit); SD Public Beta Experimental (complete+signed, boot unproven)",
+            public_install_state="self-update-lab-gated-vendor-first-install-evidence-gap-sd-experimental",
+            install_path_class="DCENT_OS self-update lab-gated; vendor first install evidence-gap; SD Public Beta Experimental (complete+signed, boot unproven)",
             sd_boot_class="Public Beta Experimental (complete signed host image; cold-boot unproven)",
-            toolbox_install_class="Guarded lab / live Blocked until clean unit + restore_action + capstone",
+            toolbox_install_class="DCENT_OS self-update guarded; vendor first install unavailable until capsule closure",
         ),
         FlashReadinessRow(
             model="Antminer S19j Pro",
@@ -406,19 +399,19 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             control_board="Cvitek CV1835",
             board_family="cv1835",
             board_target="cv1835-s19jpro",
-            toolbox_state="emmc-lab-evidence-gap",
-            toolbox_routes=_routes("cv1835-s19jpro-emmc-lab"),
+            toolbox_state="offline-analysis-only",
+            toolbox_routes=(),
             sdcard_state=SDCARD_STATE_STRUCTURAL_NA,
             sdcard_commands=(),
-            artifacts=("dcentos/output/dcentos-sysupgrade-cv1835-s19jpro.tar",),
+            artifacts=("dcentos-offline-analysis-cv1835-s19jpro.tar",),
             blockers=(
                 "STRUCTURAL: Cvitek CV1835 BootROM is eMMC-first by design — no SD-card install rail exists or can exist. eMMC/runtime recovery is the only path; this is distinct from the (separate) bench-unit gap below.",
-                "DCENT has a cv1835-s19jpro build target and route fact, but no live bench unit has proven eMMC recovery.",
-                "CV1835 routes remain behind DCENT_CV1835_EMMC_PROVEN=1 until SD/eMMC rollback is proven.",
+                "The CV1835 producer emits a typed non-installable offline-analysis bundle; no Toolbox install route exists.",
+                "Persistent eMMC update and stock recovery are NOT_IMPLEMENTED in the generated enablement policy.",
             ),
             next_steps=(
                 "Acquire a CV1835 S19j Pro unit, capture eMMC map and boot logs, and prove readback plus restore.",
-                "Keep SD-card and persistent flash automation disabled until recovery proof exists.",
+                "Use the analysis bundle only for offline engineering; keep every target-device write path absent until the architecture is reconstructed and authorized.",
             ),
             verdict="blocked",
         ),
@@ -451,15 +444,15 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             control_board="Cvitek CV1835",
             board_family="cv1835",
             board_target="cv1835-s19kpro",
-            toolbox_state="emmc-lab-evidence-gap",
-            toolbox_routes=_routes("cv1835-s19kpro-emmc-lab"),
+            toolbox_state="not-implemented",
+            toolbox_routes=(),
             sdcard_state=SDCARD_STATE_STRUCTURAL_NA,
             sdcard_commands=(),
             artifacts=(),
             blockers=(
                 "STRUCTURAL: Cvitek CV1835 BootROM is eMMC-first by design - no SD-card install rail exists or can exist.",
-                "A named CV1835 S19k Pro eMMC lab route exists, but there is no cloned Buildroot variant or live CV1835 bench recovery proof for this SKU.",
-                "Route remains behind DCENT_CV1835_EMMC_PROVEN=1 and --accept-cv1835-emmc-lab.",
+                "No CV1835 S19k Pro Buildroot variant, installable artifact, or Toolbox install route exists.",
+                "Persistent eMMC update and recovery remain NOT_IMPLEMENTED rather than operator-gated.",
             ),
             next_steps=(
                 "Bench-validate cv1835-s19jpro first, then clone the SKU overlay and prove eMMC readback/restore on a S19k Pro CV unit.",
@@ -500,19 +493,19 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             control_board="Cvitek CV1835",
             board_family="cv1835",
             board_target="cv1835-s21",
-            toolbox_state="emmc-lab-evidence-gap",
-            toolbox_routes=_routes("cv1835-s21-emmc-lab"),
+            toolbox_state="not-implemented",
+            toolbox_routes=(),
             sdcard_state=SDCARD_STATE_STRUCTURAL_NA,
             sdcard_commands=(),
             artifacts=(),
             blockers=(
                 "STRUCTURAL: Cvitek CV1835 BootROM is eMMC-first by design — no SD-card install rail exists or can exist. The no-bench-unit gap below is separate.",
-                "Public matrices name CVITEK S21 air variants and a named eMMC lab route exists, but DCENT has no live S21 CV unit or cloned Buildroot variant.",
+                "Public matrices name CVITEK S21 air variants, but DCENT has no live S21 CV unit, cloned Buildroot variant, installable artifact, or Toolbox route.",
                 "CV1835 eMMC recovery must be proven before any write path is exposed.",
             ),
             next_steps=(
                 "Capture a live S21 CV probe and eMMC/boot recovery evidence.",
-                "Clone the SKU overlay only after cv1835-s19jpro is bench-validated; keep cv1835-s21-emmc-lab blocked until recovery proof exists.",
+                "Clone the SKU overlay only after cv1835-s19jpro evidence is sufficient to define a maintainable, typed update and recovery architecture.",
             ),
             verdict="blocked",
         ),

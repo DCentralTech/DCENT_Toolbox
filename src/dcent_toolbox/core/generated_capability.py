@@ -16,10 +16,10 @@ class _VocabEnum(str, Enum):
         return str.__format__(self, spec)
 
 
-CAPABILITY_SCHEMA_VERSION = 2
+CAPABILITY_SCHEMA_VERSION = 3
 
 RUNTIME_CAPABILITY_VALUES = ('detect', 'inventory', 'monitoring', 'pools-read', 'pools-rw', 'config-read', 'config-rw', 'reboot', 'logs-read', 'backup', 'restore', 'flash-ota', 'flash-otawww', 'nvs-gen', 'settings-patch', 'asic-options', 'statistics', 'identify', 'wifi-scan', 'power-control')
-INSTALL_CAPABILITY_VALUES = ('auth-ssh', 'root-ssh', 'persistent-install', 'runtime-install', 'restore-verified', 'recovery-staged', 'backup', 'physical-sd-card', 'luxos-uninstall', 'vnish-cgminer-detected', 'cv1835-emmc-proven', 'bcb100-accept-unverified', 'http-ota-or-usb-serial', 'manifest-board-match', 'stock-bmu-root-flasher')
+INSTALL_CAPABILITY_VALUES = ('auth-ssh', 'root-ssh', 'persistent-install', 'runtime-install', 'restore-verified', 'recovery-staged', 'backup', 'physical-sd-card', 'luxos-uninstall', 'vnish-cgminer-detected', 'target-sysupgrade-first-install-capsule', 'bcb100-accept-unverified', 'http-ota-or-usb-serial', 'manifest-board-match', 'stock-bmu-root-flasher')
 PLANNER_OUTCOME_VALUES = ('supported', 'ota-supported', 'runtime-only', 'evidence-gap')
 PROOF_SCOPE_VALUES = ('exact_target', 'exact_target_lab_only', 'passthrough_only', 'physical_media_required', 'upload_only_boot_pending')
 
@@ -56,7 +56,7 @@ class InstallCapability(_VocabEnum):
     PHYSICAL_SD_CARD = 'physical-sd-card'
     LUXOS_UNINSTALL = 'luxos-uninstall'
     VNISH_CGMINER_DETECTED = 'vnish-cgminer-detected'
-    CV1835_EMMC_PROVEN = 'cv1835-emmc-proven'
+    TARGET_SYSUPGRADE_FIRST_INSTALL_CAPSULE = 'target-sysupgrade-first-install-capsule'
     BCB100_ACCEPT_UNVERIFIED = 'bcb100-accept-unverified'
     HTTP_OTA_OR_USB_SERIAL = 'http-ota-or-usb-serial'
     MANIFEST_BOARD_MATCH = 'manifest-board-match'

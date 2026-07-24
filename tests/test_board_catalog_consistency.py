@@ -54,6 +54,17 @@ def test_every_installable_target_has_a_known_family():
             assert bc.is_known_board_family(descriptor.board_family)
 
 
+def test_noninstallable_evidence_targets_resolve_without_install_facts():
+    fact_targets = _fact_values("board_target")
+    for target, family in bc._NONINSTALLABLE_EVIDENCE_BOARDS:
+        descriptor = bc.lookup_board(target)
+        assert descriptor is not None
+        assert descriptor.board_family == family
+        assert descriptor.installable is False
+        assert "noninstallable-evidence" in descriptor.sources
+        assert target not in fact_targets
+
+
 def test_no_duplicate_targets():
     targets = [d.board_target for d in bc.iter_boards()]
     assert len(targets) == len(set(targets))

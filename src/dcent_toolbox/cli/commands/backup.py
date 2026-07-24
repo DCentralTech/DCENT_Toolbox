@@ -193,14 +193,23 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p_am2_restore_action.add_argument("--accept-unsigned-package-lab-only", action="store_true", help="Explicit lab-only override for unsigned package proof drills")
     p_am2_restore_action.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")
 
-    p_am2_beta = sub.add_parser(
+    p_am2_lab = sub.add_parser(
         "prepare-am2-persistent-lab",
-        aliases=["prepare-am2-persistent-beta"],
         help="Guided read-only AM2 persistent-lab preparation: baseline "
         "evidence plus full-NAND backup/readback manifest. Does not flash.",
     )
-    p_am2_beta.add_argument("targets", nargs="+", help="Target IPs (single target only)")
-    p_am2_beta.add_argument("--artifact-dir", help="Artifact directory")
+    p_am2_lab.add_argument("targets", nargs="+", help="Target IPs (single target only)")
+    p_am2_lab.add_argument("--artifact-dir", help="Artifact directory")
+
+    # argparse has no public way to hide a subparser alias: aliases= would
+    # advertise the deprecated beta spelling in `backup --help`. Map the
+    # compatibility token to the canonical parser, then render only canonical
+    # choices in the help metavar.
+    compatibility_alias = "prepare-am2-persistent-beta"
+    sub.choices[compatibility_alias] = p_am2_lab
+    sub.metavar = "{" + ",".join(
+        name for name in sub.choices if name != compatibility_alias
+    ) + "}"
 
     p.set_defaults(func=run)
 
@@ -797,7 +806,7 @@ def _run_am2_full_nand(args: argparse.Namespace, console: Console) -> None:
     console.print(f"  Required mtd4/mtd7/mtd8 present: {result.get('required_partitions_present')}")
     console.print(f"  Partitions captured: {len(result.get('partitions') or [])}")
     if not ok:
-        console.print("[red]Persistent beta install remains locked until the full-NAND manifest is verified.[/red]")
+        console.print("[red]Persistent lab install remains locked until the full-NAND manifest is verified.[/red]")
 
 
 def _run_am2_restore_action(args: argparse.Namespace, console: Console) -> None:
@@ -862,7 +871,7 @@ def _run_am2_restore_action(args: argparse.Namespace, console: Console) -> None:
         console.print(f"[red]{miner.ip}: AM2 restore-action proof did not verify[/red]")
         console.print(f"  Reason: {proof.get('reason') or 'unknown'}")
         console.print(f"  Manifest: {result['manifest_path']}")
-        console.print("[red]Persistent beta install remains locked.[/red]")
+        console.print("[red]Persistent lab install remains locked.[/red]")
 
 
 def _run_prepare_am2_persistent_beta(args: argparse.Namespace, console: Console) -> None:
@@ -870,7 +879,7 @@ def _run_prepare_am2_persistent_beta(args: argparse.Namespace, console: Console)
     if miner is None:
         return
 
-    artifact_dir = _am2_artifact_dir(args, miner, "am2-persistent-beta")
+    artifact_dir = _am2_artifact_dir(args, miner, "am2-persistent-lab")
     password = getattr(args, "password", None)
 
     async def op() -> tuple[dict | None, dict | None]:
@@ -894,14 +903,14 @@ def _run_prepare_am2_persistent_beta(args: argparse.Namespace, console: Console)
         return
 
     ok = bool(full_nand.get("readback_verified"))
-    console.print(f"[green]{miner.ip}: AM2 persistent-beta preparation captured[/green]")
+    console.print(f"[green]{miner.ip}: AM2 persistent-lab preparation captured[/green]")
     console.print("  This command did not flash NAND.")
     console.print(f"  Artifacts: {baseline['artifact_dir']}")
     console.print(f"  Baseline:  {baseline['manifest_path']}")
     console.print(f"  Full NAND: {full_nand['manifest_path']}")
     console.print(f"  Full-NAND verified: {ok}")
     if not ok:
-        console.print("[red]Persistent beta install remains locked: full-NAND backup/readback proof is pending.[/red]")
+        console.print("[red]Persistent lab install remains locked: full-NAND backup/readback proof is pending.[/red]")
         return
     console.print("  Next evidence steps:")
     console.print(f"    1. dcent backup rollback {miner.ip} --artifact-dir {baseline['artifact_dir']}")

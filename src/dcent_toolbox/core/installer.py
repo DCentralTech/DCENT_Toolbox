@@ -26,12 +26,13 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
-from dcent_toolbox.core.cv1835_artifact_state import inspect_cv1835_artifact_state
+from dcent_toolbox.core.dcentos_install_matrix import EnablementMatrixError, policy_for
 from dcent_toolbox.core.install_intent import build_install_intent
 from dcent_toolbox.core.install_package import InstallPackage, UIMAGE_MAGIC
 from dcent_toolbox.core.miner import FirmwareType, Miner, platform_family_for_firmware
 from dcent_toolbox.exploits.firmware_backup import (
     AMLOGIC_ROOTFS_WINDOW_BYTES,
+    am2_target_sysupgrade_miner_error,
     capture_runtime_deploy_evidence,
     inspect_am2_artifact_state,
     inspect_amlogic_artifact_state,
@@ -201,6 +202,14 @@ class InstallPlan:
     identity: MinerIdentity = field(default_factory=MinerIdentity)
     needs_kernel: bool = False
     needs_uboot_env: bool = True
+    # Immutable package identity captured from the exact validated input at
+    # plan time. These fields are public evidence: the executor re-checks them
+    # against the package object it is actually given before opening a target
+    # session, and result.to_dict() retains them through the embedded plan.
+    package_archive_sha256: str = ""
+    package_version: str = ""
+    package_rootfs_sha256: str = ""
+    package_kernel_sha256: str = ""
     checks: list[PreflightCheck] = field(default_factory=list)
     blockers: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -213,28 +222,20 @@ class InstallPlan:
     topol_conf_text: str = ""
     # Q1.4E (2026-05-15) — explicit operator unlock for the am2 S19j Pro
     # Zynq persistent-lab install route. Plumbed in from
-    # `--accept-am2-persistent-beta --i-have-recovery` on the CLI. The matched-fact selector
-    # only considers `braiinsos-am2-s19jpro-zynq-persistent-lab` (and the
-    # Phase 2K Completeness-C06 sibling
-    # `braiinsos-am2-s19pro-zynq-persistent-lab`) when this is True AND
-    # the artifact set is restore-verified AND root SSH is present AND
-    # the package is signed (pre_flash_validate.sh Gate 8a).
-    # Public-beta AM2 persistent route operator unlock. Plumbed in from
-    # `--accept-am2-persistent-beta`; legacy lab spelling does not arm
-    # the beta release route.
+    # `--accept-am2-persistent-lab --i-have-recovery` on the CLI. The matched-fact
+    # selector exposes vendor-source candidates only as evidence gaps; executable
+    # target_sysupgrade remains a DCENT_OS-source self-update. Both require the
+    # artifact set to be restore-verified, root SSH, and a signed package
+    # (pre_flash_validate.sh Gate 8a).
+    # AM2 persistent-lab route operator unlock. The field retains its legacy
+    # name for Python API compatibility; operator surfaces use the canonical
+    # `--accept-am2-persistent-lab` spelling.
     am2_persistent_beta_accepted: bool = False
-    # Public-beta AM2 persistent route recovery acknowledgement. This is
+    # AM2 persistent-lab route recovery acknowledgement. This is
     # distinct from the route opt-in: the operator must affirm that
     # serial/SD recovery is physically staged before any target_sysupgrade
     # persistent NAND write can be planned as supported.
     am2_recovery_staged: bool = False
-    # Phase 1C (2026-05-15) — explicit operator unlock for the CV1835
-    # eMMC lab route. Plumbed in from `--accept-cv1835-emmc-lab` on
-    # the CLI; the matched-fact selector only considers the route when
-    # this AND `DCENT_CV1835_EMMC_PROVEN=1` env var are both true.
-    # Reflects the README promotion criteria for CV1835 (≥3 sysupgrade
-    # round-trips on a bench unit).
-    cv1835_emmc_lab_accepted: bool = False
     # Phase 1F (2026-05-15) — explicit operator unlock for the BCB100
     # STM32MP15 passthrough lab route. Plumbed in from
     # `--accept-bcb100-passthrough-lab` on the CLI; requires the env
@@ -271,6 +272,9 @@ class InstallPlan:
     # Signature-status string from InstallPackage, captured at plan time
     # so downstream gates can check it without re-opening the package.
     _package_signature_status: str = ""
+    # Loader-derived structural eligibility for the exact unsigned-lab/v1
+    # contract. The operator flag alone never creates this property.
+    _package_unsigned_lab_eligible: bool = False
     # Explicit route pin from ``dcent install --route <key>``.
     # None when no override was given.
     _route_id_override: str | None = None
@@ -332,8 +336,8 @@ class InstallPlan:
                 "-f", "<firmware>",
                 "--artifact-dir", self.artifact_dir or "<dir>",
             ]
-            if "--accept-am2-persistent-beta" in self.guarded_action_command:
-                argv.append("--accept-am2-persistent-beta")
+            if "--accept-am2-persistent-lab" in self.guarded_action_command:
+                argv.append("--accept-am2-persistent-lab")
             if "--i-have-recovery" in self.guarded_action_command:
                 argv.append("--i-have-recovery")
             argv.append("--yes")
@@ -384,6 +388,12 @@ class InstallPlan:
                 "hwid": self.identity.hwid,
                 "model": self.identity.model,
                 "hostname": self.identity.hostname,
+            },
+            "package": {
+                "archive_sha256": self.package_archive_sha256,
+                "version": self.package_version,
+                "rootfs_sha256": self.package_rootfs_sha256,
+                "kernel_sha256": self.package_kernel_sha256,
             },
             "checks": [
                 {"severity": c.severity.value, "label": c.label, "detail": c.detail}
@@ -482,10 +492,29 @@ class RuntimeServiceRecoveryPlan:
 
 
 XIL_AM2_S19JPRO_TARGET = "am2-s19jpro-zynq"
+XIL_AM2_S19JPRO_POLICY_TARGET = "am2-s19j"
 XIL_QUIET_SCRIPT_NAMES = (
     "xil_fan_guard.sh",
     "xil_prepare_dcentos_quiet.sh",
     "xil_quiet_stop.sh",
+)
+
+# Vendor firmware does not provide the runtime contract of the canonical
+# DCENT_OS Zynq self-update writer. Promotion of a vendor-source first-install
+# route requires one authenticated, versioned capsule that owns the writer,
+# every helper/tool/key dependency, and the vendor persistent-state migration.
+# A collection of individually uploaded scripts is not this capability.
+AM2_VENDOR_FIRST_INSTALL_CAPSULE_CAPABILITY = (
+    "target-sysupgrade-first-install-capsule"
+)
+AM2_VENDOR_FIRST_INSTALL_REQUIRED_CAPABILITIES = (
+    "auth-ssh",
+    "root-ssh",
+    "backup",
+    "restore-verified",
+    "recovery-staged",
+    AM2_VENDOR_FIRST_INSTALL_CAPSULE_CAPABILITY,
+    "persistent-install",
 )
 
 BITAXE_DCENTOS_ESP_TARGETS: tuple[tuple[str, str, str, str], ...] = (
@@ -552,9 +581,50 @@ def _xil_quiet_script_sources() -> dict[str, Path]:
     return {name: script_dir / name for name in XIL_QUIET_SCRIPT_NAMES}
 
 
+def _install_fact_allowed_by_enablement(fact: InstallSupportFact) -> bool:
+    """Apply the generated DCENT_OS artifact/maturity contract.
+
+    Non-DCENT targets that are absent from the matrix keep their existing
+    vendor facts. A known denied/non-installable target, or any unknown CV1835
+    target, can never enter the install-fact namespace. Public-tier update
+    authorization does not promote a non-DCENT_OS source fact to a supported
+    first-install route unless the narrower matrix facet explicitly permits it.
+    """
+
+    policy_target = (
+        XIL_AM2_S19JPRO_POLICY_TARGET
+        if fact.board_target == XIL_AM2_S19JPRO_TARGET
+        else fact.board_target
+    )
+    try:
+        policy = policy_for(policy_target)
+    except EnablementMatrixError as exc:
+        # The generated matrix is an authorization input. Corruption or
+        # packaging drift invalidates every install fact; board-family guesses
+        # must never reconstruct authority that the typed policy failed to load.
+        log.critical("invalid bundled DCENT_OS enablement matrix: %s", exc)
+        return False
+    if policy is None:
+        return fact.board_family != "cv1835"
+    vendor_first_install_claim = (
+        fact.source_firmware != "dcentos"
+        and fact.planner_outcome == "supported"
+        and fact.install_method not in {"", "runtime"}
+        and policy.install_authorization in {"public_beta", "production"}
+    )
+    if vendor_first_install_claim and not policy.public_beta_install:
+        log.error(
+            "install fact %s exceeds %s public_beta_install policy",
+            fact.route_id,
+            policy_target,
+        )
+        return False
+    return policy.install_authorized and policy.installable_artifact
+
+
 def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
-    """Return only install lanes that are currently backed by shipped tests."""
-    return (
+    """Return install lanes admitted by tests and the typed artifact policy."""
+    facts = (
         InstallSupportFact(
             source_firmware="braiinsos",
             board_family="am1",
@@ -637,7 +707,7 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
                 "share-acceptance path and Wave 19 added the "
                 "zynq-am2-bm1398 PROFILE_TABLE entry for restore-to-stock. "
                 "Persistent install is a separate guarded lab route behind "
-                "restore-verified evidence and --accept-am2-persistent-beta "
+                "restore-verified evidence and --accept-am2-persistent-lab "
                 "--i-have-recovery; runtime-only via --runtime-binary remains "
                 "the non-destructive validation outcome."
             ),
@@ -680,7 +750,7 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
                 "xil_fan_guard.sh, xil_prepare_dcentos_quiet.sh, and "
                 "xil_quiet_stop.sh; raw bosminer TERM/KILL handoff is unsafe. "
                 "Persistent install is a separate guarded lab route behind "
-                "restore-verified evidence and --accept-am2-persistent-beta "
+                "restore-verified evidence and --accept-am2-persistent-lab "
                 "--i-have-recovery; runtime-only via --runtime-binary remains "
                 "the non-destructive validation outcome."
             ),
@@ -703,7 +773,7 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
         # on board_target == am2-s19jpro-zynq, so `--s19j-hybrid` + the
         # xil_*.sh handoff scripts apply identically). Registration is
         # ADDITIVE: the braiinsos runtime fact stays byte-identical and the
-        # persistent gates (`--accept-am2-persistent-beta --i-have-recovery` + restore-verified
+        # persistent gates (`--accept-am2-persistent-lab --i-have-recovery` + restore-verified
         # + root SSH + Gate-8a signed package) are untouched — runtime-only
         # stays non-destructive. The dcentos source firmware is the ONLY
         # difference vs the braiinsos route.
@@ -730,7 +800,7 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
                 "board_target, firmware-agnostic); raw process TERM/KILL "
                 "handoff is unsafe. Persistent install is a separate guarded "
                 "lab route behind the full restore-verified + "
-                "--accept-am2-persistent-beta --i-have-recovery gate; runtime-only via "
+                "--accept-am2-persistent-lab --i-have-recovery gate; runtime-only via "
                 "--runtime-binary is the only test-backed planner outcome "
                 "for this dcentos-source route."
             ),
@@ -739,7 +809,7 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
         # ─── Q1.4E (2026-05-15) — am2 S19j Pro Zynq persistent lab route ───
         # DevOps Q1 finding 4E: a `braiinsos-am2-s19jpro-zynq-persistent-lab`
         # route modeled after the AM3-BB rootfs-window pattern. Gated on:
-        #   * `--accept-am2-persistent-beta --i-have-recovery` operator flag (no environment
+        #   * `--accept-am2-persistent-lab --i-have-recovery` operator flag (no environment
         #     override — operator intent must be explicit).
         #   * `restore-verified` artifact for this exact unit (proven AM2
         #     baseline + rollback; matches the `baseline_and_rollback_verified`
@@ -748,49 +818,43 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
         #   * Verified release signature on the sysupgrade package (the AM2
         #     pre_flash_validate.sh Gate 8a contract added in finding 4I).
         #
-        # The 2026-05-15 first-accepted-shares milestone on lab unit proves
-        # the runtime path; this route is the first persistent step but it
-        # does NOT activate without all four gates above. The 2026-05-15
-        # XIL milestone metadata stays load-bearing: this route is for
-        # BraiinsOS-class units (dual-slot mtd7/mtd8); stock-XIL single-
-        # slot units fail closed (no stock-am2-Zynq InstallSupportFact exists,
-        # so the planner returns evidence-gap, AND stage1_builder refuses
-        # RAW_NAND_STOCK) so they must convert to BraiinsOS first.
+        # The 2026-05-15 first-accepted-shares milestone on lab unit proves only
+        # the runtime path. The current canonical writer is a DCENT_OS
+        # self-update transaction: it requires Python, the complete helper/key
+        # closure, and DCENT_OS persistent-state semantics under /data. The
+        # known BraiinsOS source provides none of that closure and mounts its
+        # persistent state at /overlay. Keep this route observable, but never
+        # bind it to an executable method until an authenticated, versioned
+        # first-install capsule owns that migration end-to-end.
         InstallSupportFact(
             source_firmware="braiinsos",
             board_family="am2",
             board_target="am2-s19jpro-zynq",
             route_id="braiinsos-am2-s19jpro-zynq-persistent-lab",
-            planner_outcome="supported",
-            install_method="target_sysupgrade",
-            required_capabilities=(
-                "auth-ssh",
-                "root-ssh",
-                "backup",
-                "restore-verified",
-                "recovery-staged",
-                "persistent-install",
-            ),
+            planner_outcome="evidence-gap",
+            install_method="",
+            required_capabilities=AM2_VENDOR_FIRST_INSTALL_REQUIRED_CAPABILITIES,
             transports=("ssh",),
             local_inputs=(
                 "--firmware",
                 "--artifact-dir",
-                "--accept-am2-persistent-beta",
+                "--accept-am2-persistent-lab",
                 "--i-have-recovery",
             ),
             proof_scope="exact_target_lab_only",
             notes=(
-                "Guarded am2 S19j Pro Zynq persistent lab adapter (DevOps Q1 4E). "
-                "Mirrors AM3-BB rootfs-window pattern: restore-verified backup, "
-                "root SSH, ed25519-signed sysupgrade package (pre_flash_validate.sh "
-                "Gate 8a), AND explicit --accept-am2-persistent-beta --i-have-recovery flag. Uses the "
-                "BraiinsOS dual-slot target_sysupgrade method (writes inactive "
-                "mtd7/mtd8, flips firmware= U-Boot env). Stock-XIL single-slot "
-                "units are blocked (no stock-am2-Zynq fact exists -> planner "
-                "fails closed to evidence-gap; stage1_builder refuses "
-                "RAW_NAND_STOCK) and must convert to BraiinsOS first."
+                "EXPERIMENTAL / EVIDENCE-GAP am2 S19j Pro Zynq "
+                "BraiinsOS-to-DCENT_OS first-install candidate. The historical "
+                "restore, root-SSH, signature, operator-intent, and recovery "
+                "gates remain necessary but are not sufficient. The known "
+                "BraiinsOS source lacks the canonical writer's Python/helper/key "
+                "closure and uses /overlay instead of the DCENT_OS /data state "
+                "contract. No install method is bound and no persistent write "
+                "is reachable. Promotion requires an authenticated, versioned "
+                "first-install capsule with exact source-mode preflight and an "
+                "offline-tested /overlay-to-/data migration."
             ),
-            proof=("tests:test_create_install_plan_am2_s19jpro_zynq_persistent_lab_requires_all_gates",),
+            proof=("tests:test_braiinsos_am2_first_install_remains_evidence_gap_with_all_historical_gates",),
         ),
         # ─── Phase 2K (Completeness-C06, 2026-05-15) — am2 S19 Pro Zynq
         # persistent lab route. The v2 sweep flagged that Phase 2D
@@ -798,55 +862,37 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
         # build_in_docker.sh arm but NO install route, so lab unit`
         # (BM1398 S19 Pro) still had no native persistent-flash route
         # (`audits/axis-firmware.md` §7.1 #1 + Completeness-C06). This
-        # mirrors the proven `braiinsos-am2-s19jpro-zynq-persistent-lab`
-        # fact VERBATIM (same gate set, same dual-slot
-        # target_sysupgrade method, same `--accept-am2-persistent-beta --i-have-recovery`
-        # operator flag + restore-verified + root-ssh + signed package).
-        # Registration ONLY — live flash stays operator-gated; no live
-        # S19 Pro persistent flash has been performed. The BM1398 chip
-        # path is distinct from the BM1362 S19j Pro path; the route is
-        # observable to the planner but its proof scope stays
-        # `exact_target_lab_only`.
+        # mirrors the S19j Pro first-install evidence gap. A shared dual-slot
+        # layout does not make the DCENT_OS self-update writer a vendor
+        # first-install transaction. The distinct BM1398 target remains
+        # observable and non-executable.
         InstallSupportFact(
             source_firmware="braiinsos",
             board_family="am2",
             board_target="am2-s19pro",
             route_id="braiinsos-am2-s19pro-zynq-persistent-lab",
-            planner_outcome="supported",
-            install_method="target_sysupgrade",
-            required_capabilities=(
-                "auth-ssh",
-                "root-ssh",
-                "backup",
-                "restore-verified",
-                "recovery-staged",
-                "persistent-install",
-            ),
+            planner_outcome="evidence-gap",
+            install_method="",
+            required_capabilities=AM2_VENDOR_FIRST_INSTALL_REQUIRED_CAPABILITIES,
             transports=("ssh",),
             local_inputs=(
                 "--firmware",
                 "--artifact-dir",
-                "--accept-am2-persistent-beta",
+                "--accept-am2-persistent-lab",
                 "--i-have-recovery",
             ),
             proof_scope="exact_target_lab_only",
             notes=(
-                "Guarded am2 S19 Pro Zynq persistent lab adapter "
-                "(Completeness-C06). Sibling of "
-                "braiinsos-am2-s19jpro-zynq-persistent-lab — same gate "
-                "set: restore-verified backup, root SSH, ed25519-signed "
-                "sysupgrade package (pre_flash_validate.sh Gate 8a), AND "
-                "explicit --accept-am2-persistent-beta --i-have-recovery flag. Uses the "
-                "BraiinsOS dual-slot target_sysupgrade method (writes "
-                "inactive mtd7/mtd8, flips firmware= U-Boot env). S19 Pro "
-                "carries BM1398 (NOT the BM1362 of the S19j Pro) — Phase "
-                "2D shipped the am2-s19pro-zynq Buildroot variant. "
-                "Stock-XIL single-slot units are blocked (no stock-am2-Zynq "
-                "fact exists -> planner fails closed to evidence-gap; "
-                "stage1_builder refuses RAW_NAND_STOCK) and must convert to "
-                "BraiinsOS first. Registration only — no live S19 Pro "
-                "persistent flash has been performed; lab unit live flash "
-                "stays operator-gated."
+                "EXPERIMENTAL / EVIDENCE-GAP am2 S19 Pro Zynq "
+                "BraiinsOS-to-DCENT_OS first-install candidate for BM1398. "
+                "The historical restore, root-SSH, signature, operator-intent, "
+                "and recovery gates remain necessary but are not sufficient. "
+                "The known vendor source lacks the authenticated writer/helper/"
+                "key closure and DCENT_OS /data state contract. No install "
+                "method is bound and no persistent write is reachable. "
+                "Promotion requires the same versioned first-install capsule, "
+                "source-mode preflight, and offline migration proof as the "
+                "S19j Pro sibling, plus exact-target BM1398 validation."
             ),
             proof=("tests:test_phase2k_c06_am2_s19pro_zynq_persistent_lab_route_registered",),
         ),
@@ -855,23 +901,18 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
         # (MAC aa:bb:cc:dd:ee:ff, Zynq 7007S, BM1362) was persistently
         # flashed with DCENT_OS at the original milestone, so its
         # `state.firmware_type` is now "dcentos" (NOT "braiinsos"). The
-        # proven F-1 persistent-lab planner branch + matcher gate are
+        # historical F-1 vendor-source planner branch + matcher gate were
         # `source_firmware="braiinsos"`-only, so a re-flash / dual-slot A/B
         # refresh of an already-DCENT_OS lab unit never matched a fact and
         # demoted to evidence-gap (`persistent_blocked` / BLOCKER 0x3
         # forever) — despite genuine lab unit-own restore_verified evidence
-        # existing. These two facts are the dcentos-source SIBLINGS of the
-        # proven braiinsos persistent-lab facts above: SAME board targets,
-        # SAME `target_sysupgrade` dual-slot A/B method (the on-device
-        # `usr/sbin/sysupgrade` [4/5] `fw_setenv` writer is
-        # firmware-agnostic and self-selects the inactive mtd7/mtd8), SAME
-        # gate set (`--accept-am2-persistent-beta --i-have-recovery` + restore-verified +
-        # root SSH + Gate-8a signed package), SAME `exact_target_lab_only`
-        # proof scope. Registration is ADDITIVE: no existing fact changed;
-        # the braiinsos route stays byte-identical. The matcher's
-        # persistent-lab gate (the `route_id in (...)` block) is extended
-        # to also recognise these route_ids, and a new dcentos planner
-        # branch (mirroring the braiinsos F-1 branch) emits the method.
+        # existing. These facts are the executable DCENT_OS-source
+        # self-update routes: the source already supplies the canonical
+        # writer's runtime, trust, and /data state contract. They retain the
+        # historical operator, recovery, artifact, signature, and exact-target
+        # gates. The similarly named vendor-source facts above are deliberately
+        # evidence gaps with no method; a shared board layout is not enough to
+        # make vendor first install executable.
         InstallSupportFact(
             source_firmware="dcentos",
             board_family="am2",
@@ -891,38 +932,37 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             local_inputs=(
                 "--firmware",
                 "--artifact-dir",
-                "--accept-am2-persistent-beta",
+                "--accept-am2-persistent-lab",
                 "--i-have-recovery",
             ),
             proof_scope="exact_target_lab_only",
             notes=(
                 "Guarded am2 S19j Pro Zynq DCENT_OS->DCENT_OS persistent "
                 "lab A/B refresh (XIL lab unit production-readiness, "
-                "2026-05-17). Dcentos-source sibling of "
-                "braiinsos-am2-s19jpro-zynq-persistent-lab — SAME gate "
-                "set: restore-verified backup for this EXACT miner, root "
+                "2026-05-17). The already-running DCENT_OS source supplies "
+                "the canonical writer/runtime and /data state contract. "
+                "Required gates remain: restore-verified backup for this EXACT miner, root "
                 "SSH, ed25519-signed sysupgrade package "
                 "(pre_flash_validate.sh Gate 8a), AND explicit "
-                "--accept-am2-persistent-beta --i-have-recovery flag. Uses the SAME proven "
-                "no-brick dual-slot target_sysupgrade method (writes the "
+                "--accept-am2-persistent-lab --i-have-recovery flag. Uses the guarded "
+                "dual-slot target_sysupgrade self-update method (writes the "
                 "INACTIVE mtd7/mtd8, flips firmware= U-Boot env via "
                 "fw_setenv, never raw nandwrite). "
                 "Additionally gated on a determinable, consistent active "
                 "slot (slot 1=>mtd7 / slot 2=>mtd8) so an unknown or "
-                "inconsistent live slot is never flashed. NOT a laxer "
-                "path: the dcentos source firmware is the ONLY difference "
-                "vs the proven braiinsos route. Registration + planner "
-                "wire-up only; the live lab unit destructive NAND flash "
+                "inconsistent live slot is never flashed. This source-runtime "
+                "closure is mandatory and is absent from the vendor-source "
+                "first-install candidates. The live lab unit destructive NAND flash "
                 "stays operator-gated."
             ),
             proof=(
                 "tests:test_create_install_plan_dcentos_am2_restore_verified_unlocks_target_sysupgrade",
             ),
         ),
-        # Sibling dcentos-source S19 Pro (BM1398) persistent-lab fact,
-        # mirroring the braiinsos-am2-s19pro-zynq-persistent-lab
-        # registration VERBATIM (same gate set, same dual-slot method).
-        # lab unit-class S19 Pro coverage so a dcentos S19 Pro cannot
+        # DCENT_OS-source S19 Pro (BM1398) self-update fact. This retains
+        # the same safety gates as the S19j Pro self-update route without
+        # claiming that the vendor-source first-install candidate is executable.
+        # lab unit-class S19 Pro coverage means a DCENT_OS S19 Pro cannot
         # silently fall through; registration only — no live S19 Pro
         # persistent flash has been performed.
         InstallSupportFact(
@@ -944,19 +984,19 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             local_inputs=(
                 "--firmware",
                 "--artifact-dir",
-                "--accept-am2-persistent-beta",
+                "--accept-am2-persistent-lab",
                 "--i-have-recovery",
             ),
             proof_scope="exact_target_lab_only",
             notes=(
                 "Guarded am2 S19 Pro Zynq DCENT_OS->DCENT_OS persistent "
-                "lab A/B refresh. Dcentos-source sibling of "
-                "braiinsos-am2-s19pro-zynq-persistent-lab — same gate "
-                "set: restore-verified backup, root SSH, ed25519-signed "
+                "lab A/B refresh. The already-running DCENT_OS source supplies "
+                "the canonical writer/runtime and /data state contract. Required "
+                "gates remain: restore-verified backup, root SSH, ed25519-signed "
                 "sysupgrade package (pre_flash_validate.sh Gate 8a), AND "
-                "explicit --accept-am2-persistent-beta --i-have-recovery flag, plus the "
-                "determinable-consistent-slot guard. Uses the SAME proven "
-                "no-brick dual-slot target_sysupgrade method (writes "
+                "explicit --accept-am2-persistent-lab --i-have-recovery flag, plus the "
+                "determinable-consistent-slot guard. Uses the guarded dual-slot "
+                "target_sysupgrade self-update method (writes "
                 "inactive mtd7/mtd8, flips firmware= U-Boot env via "
                 "fw_setenv). S19 Pro carries BM1398 (NOT the BM1362 of "
                 "the S19j Pro). Registration only — no live S19 Pro "
@@ -970,18 +1010,18 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
         # ─── Phase 4 (XIL S19j Pro OTA breadth, 2026-06-07) — am2 Zynq
         # LuxOS / VNish persistent-lab EVIDENCE-GAP routes ─────────────────
         #
-        # The braiinsos- and dcentos-source persistent-lab routes above are
-        # the proven dual-slot A/B machinery (InstallMethod.TARGET_SYSUPGRADE
+        # The DCENT_OS-source persistent-lab routes above are the executable
+        # dual-slot A/B self-update machinery (InstallMethod.TARGET_SYSUPGRADE
         # → the on-device sysupgrade [4/5] fw_setenv writer self-selects the
         # INACTIVE mtd7/mtd8; restore-verified + root-ssh + signed-package +
-        # --accept-am2-persistent-beta --i-have-recovery gated; never raw mtd4). am2 LuxOS and
-        # am2 VNish sit on the SAME BraiinsOS-class dual-slot UBI layout, so
-        # the identical inactive-slot machinery applies and the existing
-        # revert helpers cover the uninstall half (LuxOS `/uninstall.sh`,
-        # VNish `remove_firmware` / REST `firmware/remove`). BUT those revert
-        # helpers are proven only on AM3-BB — NOT yet on am2 Zynq — so a live
-        # AM2 LuxOS/VNish uninstall→install round-trip has never been
-        # validated. These four facts therefore register the routes as
+        # --accept-am2-persistent-lab --i-have-recovery gated; never raw mtd4). am2 LuxOS and
+        # am2 VNish appear to use a similar BraiinsOS-class dual-slot UBI
+        # layout, but layout similarity does not provide the canonical
+        # writer/runtime/key closure or migrate vendor persistent state into
+        # the DCENT_OS /data contract. Existing revert helpers cover a possible
+        # uninstall half (LuxOS `/uninstall.sh`, VNish `remove_firmware` / REST
+        # `firmware/remove`) only on AM3-BB, not AM2 Zynq. These four facts
+        # therefore register the routes as
         # `planner_outcome="evidence-gap"` (NOT "supported"): they are
         # OBSERVABLE to the planner / `--list-routes` / the support matrix
         # (truthful classifier output, not a silent fall-through), but the
@@ -989,62 +1029,44 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
         # `planner_outcome == "evidence-gap"`) returns the plan WITHOUT
         # committing any flash method — there is NO luxos/vnish am2 planner
         # branch that emits TARGET_SYSUPGRADE, so nothing live can ever run
-        # off these facts. Promotion to "supported" requires a live AM2
-        # LuxOS/VNish uninstall+install round-trip + restore-verified proof
-        # (operator-gated, same bench-unit-required posture as the other
-        # evidence-gap facts).
+        # off these facts. Promotion to "supported" requires an authenticated,
+        # versioned first-install capsule, exact source-mode preflight,
+        # vendor-state migration, offline fault-injection/rollback proof, and
+        # then an exact-target live uninstall+install round trip with
+        # restore-verified evidence.
         #
-        # install_method / required_capabilities / proof_scope are copied
-        # VERBATIM from braiinsos-am2-s19jpro-zynq-persistent-lab so the
-        # support matrix documents the SAME gate set the route will inherit
-        # when (and only when) it is promoted — this does NOT lower any gate
-        # (the route never flashes while evidence-gap). Stock-am2 is NOT
+        # All vendor-source candidates share the same unfulfilled, typed
+        # first-install capsule capability. They deliberately have no install
+        # method while evidence-gap. Stock-am2 is NOT
         # registered here: a stock XIL S19j Pro is single-slot 3-partition
         # and architecturally cannot host DCENT_OS in place (see
         # stage1_builder.py "RAW_NAND_STOCK ... intentionally NOT supported"
         # + the braiinsos-route notes above) — it MUST revert to BraiinsOS
-        # first, which then matches the proven braiinsos persistent-lab route.
+        # first; BraiinsOS runtime validation remains available, but persistent
+        # first install still requires the missing capsule.
         InstallSupportFact(
             source_firmware="luxos",
             board_family="am2",
             board_target="am2-s19jpro-zynq",
             route_id="luxos-am2-s19jpro-zynq-persistent-lab",
             planner_outcome="evidence-gap",
-            install_method="target_sysupgrade",
-            required_capabilities=(
-                "auth-ssh",
-                "root-ssh",
-                "backup",
-                "restore-verified",
-                "recovery-staged",
-                "persistent-install",
-            ),
+            install_method="",
+            required_capabilities=AM2_VENDOR_FIRST_INSTALL_REQUIRED_CAPABILITIES,
             transports=("ssh",),
             local_inputs=(
                 "--firmware",
                 "--artifact-dir",
-                "--accept-am2-persistent-beta",
+                "--accept-am2-persistent-lab",
                 "--i-have-recovery",
             ),
             proof_scope="exact_target_lab_only",
             notes=(
-                "EVIDENCE-GAP am2 S19j Pro Zynq LuxOS->DCENT_OS persistent "
-                "lab route (Phase 4). LuxOS sits on the SAME BraiinsOS-class "
-                "dual-slot UBI layout, so it reuses the PROVEN inactive-slot "
-                "target_sysupgrade machinery (on-device sysupgrade selects "
-                "the inactive mtd7/mtd8 itself, flips firmware= U-Boot env "
-                "via fw_setenv — NEVER raw mtd4) and the existing LuxOS "
-                "`/uninstall.sh` revert helper. Same gate set as "
-                "braiinsos-am2-s19jpro-zynq-persistent-lab: restore-verified "
-                "backup, root SSH, ed25519-signed sysupgrade package "
-                "(pre_flash_validate.sh Gate 8a), retired-MAC + dsPIC "
-                "fw=0x86 BLOCKERs, AND --accept-am2-persistent-beta --i-have-recovery. NOT yet "
-                "promoted to supported: live AM2 LuxOS uninstall+install "
-                "round-trip requires hardware confirmation (the uninstall/revert helpers are "
-                "proven on AM3-BB only, not on am2 Zynq). Registration makes "
-                "the route observable + truthful; the planner never commits "
-                "a flash method for an evidence-gap fact, so live install "
-                "stays operator-gated."
+                "EXPERIMENTAL / EVIDENCE-GAP am2 S19j Pro Zynq "
+                "LuxOS-to-DCENT_OS first-install candidate. A similar dual-slot "
+                "layout is not proof of writer runtime closure or persistent-"
+                "state migration. The LuxOS revert helper is not proven on AM2, "
+                "and the authenticated first-install capsule is absent. No "
+                "install method is bound and no persistent write is reachable."
             ),
             proof=(
                 "tests:test_luxos_am2_s19jpro_zynq_persistent_lab_route_registered",
@@ -1056,34 +1078,22 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             board_target="am2-s19pro",
             route_id="luxos-am2-s19pro-zynq-persistent-lab",
             planner_outcome="evidence-gap",
-            install_method="target_sysupgrade",
-            required_capabilities=(
-                "auth-ssh",
-                "root-ssh",
-                "backup",
-                "restore-verified",
-                "recovery-staged",
-                "persistent-install",
-            ),
+            install_method="",
+            required_capabilities=AM2_VENDOR_FIRST_INSTALL_REQUIRED_CAPABILITIES,
             transports=("ssh",),
             local_inputs=(
                 "--firmware",
                 "--artifact-dir",
-                "--accept-am2-persistent-beta",
+                "--accept-am2-persistent-lab",
                 "--i-have-recovery",
             ),
             proof_scope="exact_target_lab_only",
             notes=(
-                "EVIDENCE-GAP am2 S19 Pro Zynq LuxOS->DCENT_OS persistent "
-                "lab route (Phase 4). Sibling of "
-                "luxos-am2-s19jpro-zynq-persistent-lab for the BM1398 S19 "
-                "Pro (lab unit-class). Same SAME BraiinsOS-class dual-slot "
-                "target_sysupgrade machinery + LuxOS `/uninstall.sh` revert "
-                "+ same gate set (restore-verified, root SSH, Gate-8a signed "
-                "package, --accept-am2-persistent-beta --i-have-recovery). NOT promoted to "
-                "supported: live AM2 LuxOS uninstall+install round-trip "
-                "requires hardware confirmation; the planner never commits a flash method for "
-                "an evidence-gap fact, so live install stays operator-gated."
+                "EXPERIMENTAL / EVIDENCE-GAP am2 S19 Pro Zynq "
+                "LuxOS-to-DCENT_OS first-install candidate for BM1398. The "
+                "vendor-source first-install capsule, AM2 LuxOS state migration, "
+                "and exact-target round-trip proof are absent. No install method "
+                "is bound and no persistent write is reachable."
             ),
             proof=(
                 "tests:test_luxos_am2_s19pro_zynq_persistent_lab_route_registered",
@@ -1095,43 +1105,23 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             board_target="am2-s19jpro-zynq",
             route_id="vnish-am2-s19jpro-zynq-persistent-lab",
             planner_outcome="evidence-gap",
-            install_method="target_sysupgrade",
-            required_capabilities=(
-                "auth-ssh",
-                "root-ssh",
-                "backup",
-                "restore-verified",
-                "recovery-staged",
-                "persistent-install",
-            ),
+            install_method="",
+            required_capabilities=AM2_VENDOR_FIRST_INSTALL_REQUIRED_CAPABILITIES,
             transports=("ssh",),
             local_inputs=(
                 "--firmware",
                 "--artifact-dir",
-                "--accept-am2-persistent-beta",
+                "--accept-am2-persistent-lab",
                 "--i-have-recovery",
             ),
             proof_scope="exact_target_lab_only",
             notes=(
-                "EVIDENCE-GAP am2 S19j Pro Zynq VNish->DCENT_OS persistent "
-                "lab route (Phase 4). VNish-on-Zynq sits on the SAME "
-                "BraiinsOS-class dual-slot UBI layout, so it reuses the "
-                "PROVEN inactive-slot target_sysupgrade machinery (on-device "
-                "sysupgrade selects the inactive mtd7/mtd8 itself, flips "
-                "firmware= U-Boot env via fw_setenv — NEVER raw mtd4) and "
-                "the existing VNish revert helpers (`remove_firmware` SSH / "
-                "REST `firmware/remove`). Same gate set as "
-                "braiinsos-am2-s19jpro-zynq-persistent-lab: restore-verified "
-                "backup, root SSH, ed25519-signed sysupgrade package "
-                "(pre_flash_validate.sh Gate 8a), retired-MAC + dsPIC "
-                "fw=0x86 BLOCKERs, AND --accept-am2-persistent-beta --i-have-recovery. NOT yet "
-                "promoted to supported: live AM2 VNish uninstall+install "
-                "round-trip requires hardware confirmation (the revert helpers are proven on "
-                "AM3-BB only, not on am2 Zynq). Registration makes the route "
-                "observable + truthful; the planner never commits a flash "
-                "method for an evidence-gap fact, so live install stays "
-                "operator-gated. (Distinct from the VNish-on-Amlogic SD "
-                "recovery route — this is the Zynq dual-slot path.)"
+                "EXPERIMENTAL / EVIDENCE-GAP am2 S19j Pro Zynq "
+                "VNish-to-DCENT_OS first-install candidate. A similar dual-slot "
+                "layout is not proof of writer runtime closure or persistent-"
+                "state migration. The VNish revert helpers are not proven on "
+                "AM2, and the authenticated first-install capsule is absent. "
+                "No install method is bound and no persistent write is reachable."
             ),
             proof=(
                 "tests:test_vnish_am2_s19jpro_zynq_persistent_lab_route_registered",
@@ -1143,35 +1133,22 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             board_target="am2-s19pro",
             route_id="vnish-am2-s19pro-zynq-persistent-lab",
             planner_outcome="evidence-gap",
-            install_method="target_sysupgrade",
-            required_capabilities=(
-                "auth-ssh",
-                "root-ssh",
-                "backup",
-                "restore-verified",
-                "recovery-staged",
-                "persistent-install",
-            ),
+            install_method="",
+            required_capabilities=AM2_VENDOR_FIRST_INSTALL_REQUIRED_CAPABILITIES,
             transports=("ssh",),
             local_inputs=(
                 "--firmware",
                 "--artifact-dir",
-                "--accept-am2-persistent-beta",
+                "--accept-am2-persistent-lab",
                 "--i-have-recovery",
             ),
             proof_scope="exact_target_lab_only",
             notes=(
-                "EVIDENCE-GAP am2 S19 Pro Zynq VNish->DCENT_OS persistent "
-                "lab route (Phase 4). Sibling of "
-                "vnish-am2-s19jpro-zynq-persistent-lab for the BM1398 S19 "
-                "Pro (lab unit-class). Same BraiinsOS-class dual-slot "
-                "target_sysupgrade machinery + VNish `remove_firmware` / "
-                "REST `firmware/remove` revert + same gate set "
-                "(restore-verified, root SSH, Gate-8a signed package, "
-                "--accept-am2-persistent-beta --i-have-recovery). NOT promoted to supported: "
-                "live AM2 VNish uninstall+install round-trip requires hardware confirmation; "
-                "the planner never commits a flash method for an "
-                "evidence-gap fact, so live install stays operator-gated."
+                "EXPERIMENTAL / EVIDENCE-GAP am2 S19 Pro Zynq "
+                "VNish-to-DCENT_OS first-install candidate for BM1398. The "
+                "vendor-source first-install capsule, AM2 VNish state migration, "
+                "and exact-target round-trip proof are absent. No install method "
+                "is bound and no persistent write is reachable."
             ),
             proof=(
                 "tests:test_vnish_am2_s19pro_zynq_persistent_lab_route_registered",
@@ -1622,7 +1599,7 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
         #      report VnishCgminer (HAL detection:
         #      `/usr/bin/cgminer` AND `/etc/init.d/S11board` both present).
         #   2. `--accept-vnish-aml-rootfs-window` — explicit operator
-        #      opt-in (mirrors `--accept-am2-persistent-beta --i-have-recovery`).
+        #      opt-in (mirrors `--accept-am2-persistent-lab --i-have-recovery`).
         #
         # VNish replaced the Bitmain AES-encrypted boot chain themselves
         # (see `docs/security/AMLCTRL_BOUNDARY.md` §2.1 carve-out), so the
@@ -1848,23 +1825,22 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             ),
             proof=("tests:test_undercovered_am2_s17_stock_evidence_gap",),
         ),
-        # ─── Stock S19 Pro / S19j Pro Zynq (the #2 beta model, out-of-box) ─
+        # ─── Stock S19 Pro / S19j Pro Zynq (priority onboarding models) ─────
         # Onboarding gap (2026-06-29): a STOCK-firmware S19 Pro / S19j Pro Zynq
-        # (am2) is the #2 beta model a first-time customer is most likely to
+        # (am2) is a priority model a first-time customer is likely to
         # pull out of the box, yet it matched NO InstallSupportFact for the
         # stock source — only the braiinsos / luxos / vnish / dcentos sources
         # had am2-s19pro / am2-s19jpro-zynq facts — so a detected stock unit
         # fell through to the generic "More repository-backed evidence is
         # required" planner message with no route name and no next step. A
         # stock XIL S19[j] Pro is single-slot 3-partition: DCENT_OS cannot be
-        # hosted in place. The real first move is to convert to BraiinsOS
-        # (dual-slot UBI), after which the proven gated
-        # `braiinsos-am2-s19[j]pro-zynq-persistent-lab` route applies. These
-        # two pure-signpost evidence-gap facts (install_method="", no caps, no
-        # transports — the WhatsMiner / under-covered-platform pattern) make
-        # the stock #2 model resolve to a NAMED route with that real next step
-        # instead of the dead-end message. NO destructive write path is
-        # reachable here.
+        # hosted in place. Converting to a dual-slot vendor layout does not
+        # provide the authenticated writer/runtime/state-migration capsule
+        # required for DCENT_OS first install. These two pure-signpost
+        # evidence-gap facts (install_method="", no caps, no transports — the
+        # WhatsMiner / under-covered-platform pattern) make the stock priority model
+        # resolve to a named, truthful boundary instead of a dead-end message.
+        # No destructive write path is reachable here.
         InstallSupportFact(
             source_firmware="stock",
             board_family="am2",
@@ -1877,11 +1853,10 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             notes=(
                 "Antminer S19 Pro (am2 Zynq, BM1398) on STOCK firmware — a "
                 "single-slot 3-partition stock NAND that CANNOT host DCENT_OS "
-                "in place. NEXT STEP: convert/install BraiinsOS first (the "
-                "dual-slot UBI layout), then the proven gated "
-                "`braiinsos-am2-s19pro-zynq-persistent-lab` route applies "
-                "(restore-verified evidence + root-ssh + opt-in flags still "
-                "required). Use `dcent unlock` / the board's physical rail to "
+                "in place. BraiinsOS can provide a dual-slot research/runtime "
+                "environment, but its DCENT_OS persistent first-install route "
+                "remains an evidence gap until the authenticated first-install "
+                "capsule and state migration exist. Use `dcent unlock` / the board's physical rail to "
                 "bring SSH up, then `dcent install --list-routes --explain "
                 "<ip>`. NO destructive write path is reachable from this stock "
                 "fact. SD-boot is the recommended first non-destructive test."
@@ -1898,13 +1873,13 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             required_capabilities=(),
             transports=(),
             notes=(
-                "Antminer S19j Pro Zynq (am2, BM1362) on STOCK firmware — the "
-                "#2 beta model out-of-box. The stock NAND is single-slot "
-                "3-partition and CANNOT host DCENT_OS in place. NEXT STEP: "
-                "convert/install BraiinsOS first (dual-slot UBI), then the "
-                "proven gated `braiinsos-am2-s19jpro-zynq-persistent-lab` route "
-                "applies (restore-verified evidence + root-ssh + opt-in flags "
-                "still required). Use `dcent unlock` / the board's physical "
+                "Antminer S19j Pro Zynq (am2, BM1362) on STOCK firmware — a "
+                "priority onboarding model. The stock NAND is single-slot "
+                "3-partition and CANNOT host DCENT_OS in place. BraiinsOS can "
+                "provide a dual-slot research/runtime environment, but its "
+                "DCENT_OS persistent first-install route remains an evidence "
+                "gap until the authenticated first-install capsule and state "
+                "migration exist. Use `dcent unlock` / the board's physical "
                 "rail to bring SSH up, then `dcent install --list-routes "
                 "--explain <ip>`. NO destructive write path is reachable from "
                 "this stock fact. SD-boot is the recommended first "
@@ -1999,142 +1974,6 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             ),
             proof=("tests:test_w12_install_support_fact_innosilicon_t2tz_evidence_gap",),
         ),
-        # ─── Phase 1C (2026-05-15): CV1835 eMMC lab route ────────────────
-        # CV1835 (Cvitek/Sophgo) is single-slot eMMC — no A/B fallback
-        #. The
-        # promotion criteria are encoded in the cv1835-s19jpro README:
-        # ≥3 sysupgrade round-trips on a bench unit + bootcount > 3 →
-        # factory_kernel.bin recovery exercised + factory_kernel.bin SHA
-        # captured. Until that is proven on a live unit, this route ships
-        # as `runtime-only` and is gated by BOTH:
-        #   1. env var `DCENT_CV1835_EMMC_PROVEN=1` (build-time proof)
-        #   2. CLI flag `--accept-cv1835-emmc-lab` (operator opt-in)
-        # No live unit exists on D-Central's bench yet so the route is
-        # evidence-gap by default; the gates above plus `restore_verified`
-        # artifact-state lift it to runtime-only / supported once hardware
-        # is on hand.
-        InstallSupportFact(
-            source_firmware="stock",
-            board_family="cv1835",
-            board_target="cv1835-s19jpro",
-            route_id="cv1835-s19jpro-emmc-lab",
-            planner_outcome="evidence-gap",
-            install_method="runtime",
-            required_capabilities=(
-                "auth-ssh",
-                "root-ssh",
-                "cv1835-emmc-proven",
-                "persistent-install",
-            ),
-            transports=("ssh",),
-            local_inputs=("--firmware", "--artifact-dir"),
-            proof_scope="exact_target_lab_only",
-            notes=(
-                "CV1835 (Cvitek/Sophgo) S19j Pro CV eMMC lab route — "
-                "Phase 1C scaffold. Promotion criteria from "
-                "br2_external_dcentos/board/cvitek/cv1835-s19jpro README: "
-                "DCENT_CV1835_EMMC_PROVEN=1 build env, ≥3 sysupgrade "
-                "round-trips, bootcount > 3 → factory_kernel.bin recovery "
-                "exercised, factory_kernel.bin SHA recorded. The route is "
-                "evidence-gap until a live unit is on the bench AND the "
-                "operator passes --accept-cv1835-emmc-lab. Single-slot "
-                "eMMC — no A/B fallback."
-            ),
-            proof=("tests:test_phase1c_cv1835_install_support_fact_registered",),
-        ),
-        # ─── Phase 2C (2026-05-15): CV1835 sibling-SKU eMMC lab routes ────
-        # The CV1835 classifier (`preflight.detect_board_target`) emits 5
-        # carriers — `cv1835-{s19jpro,s19kpro,s19xp,t21,s21}` — but only
-        # `cv1835-s19jpro` had a registered InstallSupportFact (Phase 1C
-        # above). The other 4 fell through the planner silently: the
-        # operator got the generic "more repository-backed evidence is
-        # required" message with no named missing route, so they did not
-        # know what to ask the RE team for. The v2 preparedness sweep
-        # flagged this as the CV1835 "silent classifier→route mismatch"
-        # (`internal development notes
-        #  axis-toolbox.md` §4.4 / §5 + `audits/cv1835.md` §3.4).
-        #
-        # Each sibling fact mirrors the proven `cv1835-s19jpro-emmc-lab`
-        # template VERBATIM: same `evidence-gap` default outcome, same
-        # `runtime` install_method, same double-gate
-        # (`DCENT_CV1835_EMMC_PROVEN=1` env + `--accept-cv1835-emmc-lab`
-        # CLI), same `exact_target_lab_only` proof scope. There is STILL
-        # no CV1835 bench unit on D-Central's bench (0/1 across R3–R10
-        # hardware rounds — see `audits/cv1835.md` §4.1 + memory rule
-        # ), and these SKUs do
-        # not even have a Buildroot variant yet (only `cv1835-s19jpro`
-        # does). They MUST therefore stay strictly evidence-gap /
-        # runtime-only: the fact exists so the classifier resolves and the
-        # planner can emit a clear "evidence-gap, bench unit required"
-        # message instead of a silent fall-through. NO live destructive
-        # write path is reachable for any of these SKUs.
-        #
-        # Promotion criterion is documented per
-        # `docs/.../audits/cv1835.md` §3.4: clone the `cv1835-s19jpro/`
-        # Buildroot overlay per SKU AND bench-validate the S19j Pro path
-        # FIRST (shared 90% code path → S19j Pro live-failure blast radius
-        # hits all SKUs). Do NOT promote ahead of the S19j Pro proof.
-        *(
-            InstallSupportFact(
-                source_firmware="stock",
-                board_family="cv1835",
-                board_target=_cv_board_target,
-                route_id=f"{_cv_board_target}-emmc-lab",
-                planner_outcome="evidence-gap",
-                install_method="runtime",
-                required_capabilities=(
-                    "auth-ssh",
-                    "root-ssh",
-                    "cv1835-emmc-proven",
-                    "persistent-install",
-                ),
-                transports=("ssh",),
-                local_inputs=("--firmware", "--artifact-dir"),
-                proof_scope="exact_target_lab_only",
-                notes=(
-                    f"CV1835 (Cvitek/Sophgo) {_cv_human} CV eMMC lab "
-                    "route — sibling scaffold mirroring "
-                    "cv1835-s19jpro-emmc-lab. EVIDENCE-GAP: no CV1835 "
-                    "bench unit exists on D-Central's bench AND no "
-                    "Buildroot variant "
-                    "exists for this SKU yet (only cv1835-s19jpro has "
-                    "one). A bench CV1835 carrier is the single "
-                    "highest-leverage hardware acquisition (Tier-1 ask "
-                    "#1). Promotion requires: a bench unit, the "
-                    "cv1835-s19jpro path bench-validated FIRST (shared "
-                    "code path), this SKU's Buildroot overlay cloned, "
-                    "DCENT_CV1835_EMMC_PROVEN=1 build env, >=3 sysupgrade "
-                    "round-trips, and the operator passing "
-                    "--accept-cv1835-emmc-lab. Single-slot eMMC — no A/B "
-                    "fallback."
-                ),
-                proof=(
-                    "tests:test_phase2c_cv1835_sibling_install_support_facts_registered",
-                ),
-            )
-            for _cv_board_target, _cv_human in (
-                ("cv1835-s19kpro", "S19K Pro"),
-                ("cv1835-s19xp", "S19 XP"),
-                # The PIC1704 sealed-trait marker is `T19` (CV1835-only),
-                # NOT `T21` — see `audits/cv1835.md` §3.4 +
-                #. The classifier
-                # also emits `cv1835-t21` in the wild, so BOTH facts are
-                # registered (do not remove t21). T19 closes the
-                # sealed-trait-vs-classifier contradiction so a T19
-                # carrier can no longer silently fall through.
-                ("cv1835-t19", "T19"),
-                ("cv1835-t21", "T21"),
-                # Phase 2K (QA-F003, 2026-05-15): the CV1835 classifier
-                # can emit `cv1835-s19i` (S19i CV sub-SKU — distinct
-                # from S19K Pro per `readiness-matrix.md` +
-                # `audits/cv1835.md` §3.4). Before this fact, `s19i`
-                # raw input resolved to `unknown` and silently fell
-                # through with NO named missing route. Registering the
-                # evidence-gap fact stops the silent fall-through.
-                ("cv1835-s19i", "S19i"),
-                ("cv1835-s21", "S21"),
-            )
-        ),
         # ─── Phase 1F (2026-05-15): BCB100 STM32MP15 passthrough lab ─────
         # BCB100 (STM32MP157, Braiins replacement control board for
         # S19-family Antminers) is a NEW board family — see
@@ -2219,6 +2058,7 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             ) in BITAXE_DCENTOS_ESP_TARGETS
         ),
     )
+    return tuple(fact for fact in facts if _install_fact_allowed_by_enablement(fact))
 
 
 def _runtime_service_recovery_plan(plan: InstallPlan) -> RuntimeServiceRecoveryPlan:
@@ -2529,19 +2369,110 @@ def _target_sysupgrade_package_sha256(package: InstallPackage | None) -> str | N
 
     if package is None:
         return None
-    payload = getattr(package, "rootfs", b"") or b""
-    if not isinstance(payload, (bytes, bytearray)) or not payload:
+    try:
+        payload = package.verified_source_archive_bytes()
+    except (AttributeError, TypeError, ValueError):
         return None
-    return hashlib.sha256(bytes(payload)).hexdigest()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _bind_install_package_identity(
+    plan: InstallPlan,
+    package: InstallPackage,
+) -> None:
+    """Bind a plan to the exact validated package it was created with."""
+
+    plan.package_version = str(package.manifest.version or "")
+    plan.package_rootfs_sha256 = package.rootfs_sha256
+    plan.package_kernel_sha256 = package.kernel_sha256 or ""
+    try:
+        archive = package.verified_source_archive_bytes()
+    except (AttributeError, TypeError, ValueError):
+        # Raw/directory inputs have no immutable archive identity. They remain
+        # usable on legacy/local routes, but cannot satisfy release-capstone
+        # evidence that explicitly requires an archive SHA256.
+        plan.package_archive_sha256 = ""
+    else:
+        plan.package_archive_sha256 = hashlib.sha256(archive).hexdigest()
+
+
+def _install_package_identity_error(
+    plan: InstallPlan,
+    package: InstallPackage | None,
+) -> str:
+    """Return a fail-closed reason when execution input differs from the plan."""
+
+    expected = {
+        "archive_sha256": plan.package_archive_sha256,
+        "version": plan.package_version,
+        "rootfs_sha256": plan.package_rootfs_sha256,
+        "kernel_sha256": plan.package_kernel_sha256,
+    }
+    if not any(expected.values()):
+        # Compatibility for hand-constructed plans predating this evidence
+        # contract. Public release evidence separately requires all fields.
+        return ""
+    if package is None:
+        return "Install package identity changed after planning: package is missing."
+
+    actual_archive_sha256 = ""
+    if plan.package_archive_sha256:
+        try:
+            archive = package.verified_source_archive_bytes()
+        except (AttributeError, TypeError, ValueError) as exc:
+            return (
+                "Install package identity changed after planning: immutable "
+                f"source archive is unavailable or invalid ({exc})."
+            )
+        actual_archive_sha256 = hashlib.sha256(archive).hexdigest()
+
+    actual = {
+        "archive_sha256": actual_archive_sha256,
+        "version": str(package.manifest.version or ""),
+        "rootfs_sha256": package.rootfs_sha256,
+        "kernel_sha256": package.kernel_sha256 or "",
+    }
+    for field_name, expected_value in expected.items():
+        if expected_value and actual[field_name] != expected_value:
+            return (
+                "Install package identity changed after planning: "
+                f"{field_name} mismatch."
+            )
+    return ""
+
+
+def _materialize_target_sysupgrade_archive(
+    package: InstallPackage,
+    destination: Path,
+) -> str:
+    """Write and revalidate the exact archive snapshot used by the planner."""
+
+    try:
+        payload = package.verified_source_archive_bytes()
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueError("install package has no valid source archive identity") from exc
+    expected_sha256 = hashlib.sha256(payload).hexdigest()
+    with destination.open("wb") as stream:
+        stream.write(payload)
+        stream.flush()
+    size = destination.stat().st_size
+    if size != len(payload):
+        raise ValueError("materialized sysupgrade archive size mismatch")
+    with destination.open("rb") as stream:
+        materialized = stream.read(len(payload) + 1)
+    if len(materialized) != len(payload):
+        raise ValueError("materialized sysupgrade archive length changed while reading")
+    if hashlib.sha256(materialized).hexdigest() != expected_sha256:
+        raise ValueError("materialized sysupgrade archive identity mismatch")
+    return expected_sha256
 
 
 # ─── CE-018: central fail-closed restore-verified write gate ─────────────────
 #
 # The operative install-write gate — a per-artifact restore_manifest.json that
 # promotes to `artifact_state == "restore_verified"` — was DECENTRALIZED across
-# three platform-specific inspectors (`inspect_amlogic_artifact_state` /
-# `inspect_am2_artifact_state` in exploits/firmware_backup.py, and
-# `inspect_cv1835_artifact_state` in core/cv1835_artifact_state.py), each called
+# two platform-specific inspectors (`inspect_amlogic_artifact_state` and
+# `inspect_am2_artifact_state` in exploits/firmware_backup.py), each called
 # inline by its own method branch in `execute_install`. With no single
 # chokepoint, a persistent-write method that forgets to call its inspector — or
 # a board_family nesting hole like the one the TARGET_SYSUPGRADE branch's inline
@@ -2558,11 +2489,9 @@ def _target_sysupgrade_package_sha256(package: InstallPackage | None) -> str | N
 # check_manifest_integrity), which verifies the held stock-firmware CORPUS — a
 # different trust domain. Do NOT wire that one into install writes.
 #
-# NOTE: There is no dedicated CV1835 eMMC-writer `InstallMethod` today (the
-# `cv1835-*-emmc-lab` routes have no committed persistent-write executor). If a
-# CV1835 eMMC persistent-write method is ever added, it MUST be registered here
-# as `<NewMethod>: "cv1835"` so this central gate covers it too (the function
-# already handles the "cv1835" inspector key).
+# CV1835 has no install route or writer: its generated enablement policy denies
+# install and its only artifact kind is offline_analysis. Any future writer
+# requires a policy change and must also enter this independent restore gate.
 _METHODS_REQUIRING_RESTORE_VERIFIED: dict[InstallMethod, str] = {
     InstallMethod.AMLOGIC_ROOTFS_WINDOW: "amlogic",
     InstallMethod.TARGET_SYSUPGRADE: "am2",
@@ -2616,8 +2545,6 @@ def require_restore_verified_for_write(
             art_path,
             expected_package_sha256=expected_package_sha256,
         )
-    elif inspector_key == "cv1835":
-        state, guidance = inspect_cv1835_artifact_state(plan.miner, art_path)
     else:  # pragma: no cover - defensive; unknown inspector key registered
         return (
             "Central restore-verified gate: unknown inspector key "
@@ -2709,16 +2636,15 @@ def _canonical_board_target(value: str) -> str:
     # Phase 2C (2026-05-15) — CV1835 (Cvitek/Sophgo) carriers MUST be
     # canonicalised BEFORE the generic Amlogic `s19j`/`s19k`/`s19xp`/`s21`
     # collapses below. The classifier in `preflight.detect_board_target`
-    # emits `cv1835-{s19jpro,s19kpro,s19xp,t21,s21}`, but every one of
+    # emits `cv1835-{s19jpro,s19kpro,s19xp,t21,s21}`, and every one of
     # those strings contains an `s19j`/`s19k`/`s19xp`/`s21` substring that
     # the later Amlogic branches would otherwise swallow (e.g.
     # `cv1835-s19jpro` → `amlogic-s19j`, `cv1835-s21` → `amlogic-s21`,
     # `cv1835-t21` → `unknown`). That collapse is exactly the "silent
-    # classifier→route mismatch" the v2 preparedness sweep flagged
-    # (`audits/axis-toolbox.md` §4.4 / §5): the planner never matched ANY
-    # cv1835 fact because the canonical target never stayed `cv1835-*`.
-    # Preserve all 5 carriers verbatim so `_matched_install_support_fact`
-    # can find the per-SKU `cv1835-*-emmc-lab` facts. CV1835 is a distinct
+    # classifier→policy mismatch" the v2 preparedness sweep flagged.
+    # Preserve each carrier so the generated deny/offline-analysis policy is
+    # applied to the correct SoC rather than silently becoming an Amlogic lane.
+    # CV1835 is a distinct
     # SoC family from Amlogic (no FPGA, eMMC-first, PIC1704 voltage) — see
     # /
     #.
@@ -3218,21 +3144,11 @@ def _matched_install_support_fact(plan: InstallPlan) -> InstallSupportFact | Non
             # Match: the gated VNish-AML rootfs-window route wins.
             return fact
 
-        # Q1.4E (2026-05-15) — the am2 S19j Pro Zynq persistent-lab route
-        # is opt-in. Skip it unless the operator passed the explicit flag
-        # AND the artifact + capability gates are all green. Without those
-        # we leave the runtime-only fact as the match so the planner
-        # behavior is unchanged.
-        # Phase 2K (Completeness-C06): the am2 S19 Pro Zynq
-        # persistent-lab route shares the SAME opt-in contract as the
-        # S19j Pro one above (registration mirror — lab unit BM1398).
-        # XIL lab unit production-readiness (2026-05-17): the two
-        # dcentos-source DCENT_OS->DCENT_OS persistent-lab siblings share
-        # the SAME opt-in contract VERBATIM (the only difference is
-        # source_firmware=="dcentos", already enforced by the
-        # `fact.source_firmware != source` filter above). This keeps the
-        # dcentos re-flash gate at exactly the braiinsos gate strength —
-        # NOT a laxer path.
+        # AM2 persistent intent is opt-in. The historical operator/artifact
+        # gates select the exact route fact, but the fact remains authoritative
+        # about executability: vendor-source facts are evidence gaps with no
+        # method, while DCENT_OS-source facts may bind the self-update method.
+        # Without these gates the non-destructive runtime fact stays selected.
         if fact.route_id in (
             "braiinsos-am2-s19jpro-zynq-persistent-lab",
             "braiinsos-am2-s19pro-zynq-persistent-lab",
@@ -3247,7 +3163,8 @@ def _matched_install_support_fact(plan: InstallPlan) -> InstallSupportFact | Non
                 continue
             if "root-ssh" not in plan.available_capabilities:
                 continue
-            # Match: persistent-lab route wins over the runtime-only fact.
+            # Match the persistent-intent fact over the runtime fact. This does
+            # not promote an evidence-gap fact or synthesize an install method.
             return fact
 
         # Prefer a product-family-specific fact when the hint matches.
@@ -3619,6 +3536,16 @@ def _has_supported_persistent_route(plan: InstallPlan) -> bool:
     return bool(matched is not None and matched.planner_outcome == "supported")
 
 
+def _unsigned_lab_override_applies(plan: InstallPlan) -> bool:
+    """Return whether the operator flag accompanies the exact lab contract."""
+
+    return bool(
+        getattr(plan, "_accept_unsigned_package_lab_only", False)
+        and getattr(plan, "_package_unsigned_lab_eligible", False)
+        and getattr(plan, "_package_signature_status", "") == "unsigned"
+    )
+
+
 def _apply_package_signature_gate(plan: InstallPlan) -> None:
     """Require verified package signatures for supported destructive plans."""
     sig_status = getattr(plan, "_package_signature_status", "")
@@ -3642,29 +3569,34 @@ def _apply_package_signature_gate(plan: InstallPlan) -> None:
         return
 
     _add_unique(plan.planner_evidence, f"package_signature:{sig_status}")
-    if getattr(plan, "_accept_unsigned_package_lab_only", False):
+    if _unsigned_lab_override_applies(plan):
         _add_unique(plan.planner_evidence, f"package_signature:{sig_status}:lab-override")
         return
 
     if sig_status == "unsigned":
-        blocker = (
-            "Firmware package is unsigned. Pass "
-            "--accept-unsigned-package-lab-only for lab validation, or "
-            "re-build with a release signing key "
-            "(pre_flash_validate.sh gate_8a_package_signed)."
-        )
+        if getattr(plan, "_package_unsigned_lab_eligible", False):
+            blocker = (
+                "Exact unsigned-lab/v1 firmware package requires "
+                "--accept-unsigned-package-lab-only for lab validation."
+            )
+        else:
+            blocker = (
+                "Unsigned legacy or authority-profile firmware cannot use the "
+                "lab override; use an exact structurally verified "
+                "dcentos.sysupgrade-unsigned-lab/v1 package or re-build with "
+                "a release signing key."
+            )
     elif sig_status == "invalid":
         blocker = (
             "Firmware package signature is INVALID — package may be tampered. "
-            "Refusing to plan install. Pass --accept-unsigned-package-lab-only "
-            "only if you explicitly trust this artifact in a lab context."
+            "The unsigned-lab override never authorizes an invalid signature."
         )
     else:
         blocker = (
             "Firmware package signature is unverifiable. Production destructive "
             "install requires signature_status=signed; re-build with a release "
-            "signing key, include the matching verifier key, or pass "
-            "--accept-unsigned-package-lab-only for an explicit lab override."
+            "signing key and include the matching verifier key. The unsigned-lab "
+            "override never authorizes an unverifiable signature."
         )
     _add_unique(plan.blockers, blocker)
 
@@ -3911,21 +3843,21 @@ def _guarded_action(plan: InstallPlan) -> tuple[str, str, str]:
         artifact_arg = plan.artifact_dir or "<dir>"
         command = (
             f"dcent install {plan.miner.ip} -f <signed-sysupgrade.tar> "
-            f"--artifact-dir {artifact_arg} --accept-am2-persistent-beta "
+            f"--artifact-dir {artifact_arg} --accept-am2-persistent-lab "
             f"--i-have-recovery --yes"
         )
         if plan.artifact_state == "restore_verified":
             if not getattr(plan, "am2_recovery_staged", False):
                 return (
                     "locked",
-                    "AM2 restore plus full-NAND backup evidence is verified. Persistent beta install remains locked until serial/SD recovery is staged and --i-have-recovery is set.",
+                    "AM2 restore plus full-NAND backup evidence is verified. Persistent lab install remains locked until serial/SD recovery is staged and --i-have-recovery is set.",
                     command,
                 )
             sig_status = getattr(plan, "_package_signature_status", "")
             if sig_status != "signed":
                 return (
                     "locked",
-                    "AM2 restore plus full-NAND backup evidence is verified. Persistent beta install remains locked until a signed sysupgrade package is supplied.",
+                    "AM2 restore plus full-NAND backup evidence is verified. Persistent lab install remains locked until a signed sysupgrade package is supplied.",
                     command,
                 )
             if plan.method == InstallMethod.TARGET_SYSUPGRADE and getattr(
@@ -3933,12 +3865,12 @@ def _guarded_action(plan: InstallPlan) -> tuple[str, str, str]:
             ):
                 return (
                     "available",
-                    "AM2 persistent beta install is available because restore has been verified, full-NAND backup/readback evidence is present, root SSH is available, and the operator beta gate is accepted. The writer uses the inactive dual-slot target_sysupgrade route; recovery still requires staged serial/SD access before power-cycle.",
+                    "AM2 persistent lab install is available because restore has been verified, full-NAND backup/readback evidence is present, root SSH is available, and the operator lab gate is accepted. The writer uses the inactive dual-slot target_sysupgrade route; recovery still requires staged serial/SD access before power-cycle.",
                     command,
                 )
             return (
                 "locked",
-                "AM2 restore plus full-NAND backup evidence is verified. Persistent beta install remains locked until a signed sysupgrade package is supplied and --accept-am2-persistent-beta is set.",
+                "AM2 restore plus full-NAND backup evidence is verified. Persistent lab install remains locked until a signed sysupgrade package is supplied and --accept-am2-persistent-lab is set.",
                 command,
             )
         if plan.artifact_state in (
@@ -3948,13 +3880,13 @@ def _guarded_action(plan: InstallPlan) -> tuple[str, str, str]:
         ):
             return (
                 "locked",
-                "AM2 persistent beta install is locked until full-NAND backup/readback plus rollback and restore-verify evidence exist for this exact miner.",
-                f"dcent backup prepare-am2-persistent-beta {plan.miner.ip} --artifact-dir {artifact_arg}",
+                "AM2 persistent lab install is locked until full-NAND backup/readback plus rollback and restore-verify evidence exist for this exact miner.",
+                f"dcent backup prepare-am2-persistent-lab {plan.miner.ip} --artifact-dir {artifact_arg}",
             )
         return (
             "locked",
-            "AM2 persistent beta install is locked until exact-miner baseline and full-NAND backup/readback evidence are captured.",
-            f"dcent backup prepare-am2-persistent-beta {plan.miner.ip} [--artifact-dir <dir>]",
+            "AM2 persistent lab install is locked until exact-miner baseline and full-NAND backup/readback evidence are captured.",
+            f"dcent backup prepare-am2-persistent-lab {plan.miner.ip} [--artifact-dir <dir>]",
         )
 
     return ("n/a", "No separate guarded persistent lab action applies to this target.", "")
@@ -3972,7 +3904,7 @@ def _runtime_action(plan: InstallPlan) -> tuple[str, str, str]:
         guidance = (
             "Runtime validation can be run now. Persistent flash is a "
             "separate guarded lab route that requires restore-verified "
-            "evidence and --accept-am2-persistent-beta --i-have-recovery."
+            "evidence and --accept-am2-persistent-lab --i-have-recovery."
         )
     else:
         guidance = "Runtime validation can be run now. Persistent install remains blocked."
@@ -3986,7 +3918,7 @@ def _runtime_action(plan: InstallPlan) -> tuple[str, str, str]:
             "stage xil_fan_guard.sh, xil_prepare_dcentos_quiet.sh, and xil_quiet_stop.sh, "
             "stop bosminer through the prepare script, then launch dcentrald --s19j-hybrid. "
             "Persistent flash is a separate guarded lab route behind "
-            "restore-verified evidence and --accept-am2-persistent-beta "
+            "restore-verified evidence and --accept-am2-persistent-lab "
             "--i-have-recovery."
         )
 
@@ -4121,7 +4053,6 @@ async def create_install_plan(
     accept_degraded_hardware: bool = False,
     accept_am2_persistent_beta: bool = False,
     am2_recovery_staged: bool = False,
-    accept_cv1835_emmc_lab: bool = False,
     accept_bcb100_passthrough_lab: bool = False,
     accept_vnish_aml_rootfs_window: bool = False,
     accept_unsigned_package_lab_only: bool = False,
@@ -4146,7 +4077,9 @@ async def create_install_plan(
     plan.am2_recovery_staged = bool(am2_recovery_staged)
     if plan.am2_recovery_staged:
         _add_unique(plan.available_capabilities, "recovery-staged")
-    plan.cv1835_emmc_lab_accepted = bool(accept_cv1835_emmc_lab)
+    # Deprecated compatibility parameter: the generated enablement policy is
+    # authoritative and CV1835 is offline-analysis-only. No flag or environment
+    # variable may mint a persistent-install capability.
     plan.bcb100_passthrough_lab_accepted = bool(accept_bcb100_passthrough_lab)
     plan.vnish_aml_rootfs_window_accepted = bool(accept_vnish_aml_rootfs_window)
     # Phase 1E (2026-05-15) — operator opt-in to accept an unsigned
@@ -4155,6 +4088,8 @@ async def create_install_plan(
     plan._accept_unsigned_package_lab_only = bool(accept_unsigned_package_lab_only)
     if package is not None:
         plan._package_signature_status = package.signature_status
+        plan._package_unsigned_lab_eligible = package.is_unsigned_lab_planning_package
+        _bind_install_package_identity(plan, package)
     # Explicit route pin from `dcent install --route <key>`. Validated
     # up-front against the registry; an unknown key short-circuits the
     # plan with a `route_override:unknown` blocker before any SSH contact.
@@ -4330,47 +4265,20 @@ async def create_install_plan(
         _add_unique(plan.available_capabilities, "vnish-cgminer-detected")
         _add_unique(plan.planner_evidence, "vnish-state:cgminer+s11board")
 
-    # Wire the `cv1835_emmc_lab_accepted` plan field into the planner to
-    # enforce the documented double-gate. The `cv1835-*-emmc-lab` facts
-    # require the `cv1835-emmc-proven` capability; inject it ONLY when
-    # BOTH gates are satisfied: env `DCENT_CV1835_EMMC_PROVEN=1` AND the
-    # operator `--accept-cv1835-emmc-lab` flag. This STILL does not
-    # promote any CV1835 route to supported: there is no CV1835 bench
-    # unit, so no restore-verified artifact / no 3-round-trip eMMC proof
-    # exists; the per-SKU facts stay `planner_outcome="evidence-gap"`. The
-    # capability is necessary but not sufficient — exactly the documented
-    # double-gate.
-    _cv1835_double_gate_armed = (
-        plan.cv1835_emmc_lab_accepted
-        and os.environ.get("DCENT_CV1835_EMMC_PROVEN") == "1"
-    )
-    if _cv1835_double_gate_armed:
-        _add_unique(plan.available_capabilities, "cv1835-emmc-proven")
-        _add_unique(
-            plan.planner_evidence,
-            "cv1835:emmc-proven-gate(env+flag)",
-        )
-    # Record the double-gate posture on CV1835 plans here (BEFORE any
-    # `if plan.blockers: return` early-out — a stock CV1835 unit hits a
-    # BLOCKED deployment-state blocker and finalizes well before the
-    # later evidence-gap branches, so the visible-consumer evidence MUST
-    # be emitted at this always-reached point). This is the load-bearing
-    # SE-F3 wiring: even with the double-gate armed, NO CV1835 route can
-    # promote to supported (no bench unit ⇒ no restore-verified proof);
-    # the capability is necessary-but-not-sufficient. NO destructive
-    # write path is reachable. Single-slot eMMC, no A/B fallback
-    #.
+    # CV1835 policy is a typed unconditional refusal, not an operator gate.
+    # The dedicated producer emits only `offline_analysis`; persistent update
+    # and recovery are NOT_IMPLEMENTED. Environment variables, JSON receipts,
+    # and compatibility arguments cannot change this policy.
     if plan.board_family == "cv1835":
-        if _cv1835_double_gate_armed:
-            _add_unique(
-                plan.planner_evidence,
-                "cv1835:double-gate-armed-but-no-bench-unit",
-            )
-        else:
-            _add_unique(
-                plan.planner_evidence,
-                "cv1835:emmc-proven-gate-not-armed",
-            )
+        _add_unique(plan.planner_evidence, "cv1835:offline-analysis-only")
+        _add_unique(plan.planner_evidence, "cv1835:update-maturity:not-implemented")
+        blocker = (
+            "CV1835 persistent install is NOT_IMPLEMENTED: the only DCENT_OS "
+            "artifact is a non-installable offline-analysis bundle, and no "
+            "eMMC update or recovery writer is authorized."
+        )
+        if blocker not in plan.blockers:
+            plan.blockers.append(blocker)
 
     matched_support_fact = _matched_install_support_fact(plan)
 
@@ -4516,50 +4424,14 @@ async def create_install_plan(
     if plan.blockers:
         return _finalize_plan(plan)
 
-    # F-1 (Sweep-v3 PR-078): am2 persistent-lab planner branch.
-    #
-    # Before this, `create_install_plan` never emitted
-    # `plan.method = InstallMethod.TARGET_SYSUPGRADE`: am2 is runtime-only
-    # BY DEFAULT, so it fell into the `if runtime_only_requested:` block
-    # below, hit the "No runtime binary available for am2" early-return
-    # (or the unconditional runtime-only `return` at the end of that
-    # block) and NEVER reached the stock-Amlogic / braiinsos branches.
-    # The registered `braiinsos-am2-s19jpro/s19pro-zynq-persistent-lab`
-    # routes (InstallSupportFact `install_method="target_sysupgrade"`)
-    # therefore demoted to `evidence-gap` and the executor refused them —
-    # the TARGET_SYSUPGRADE executor branch was dead on the production
-    # planner path.
-    #
-    # This carve-out runs BEFORE the runtime-only default so the
-    # persistent-flash route (which flashes a firmware *package* via the
-    # on-device `dcent_sysupgrade`, NOT a runtime binary) is not blocked
-    # by the runtime-binary requirement. It is self-contained: it
-    # computes the am2 artifact state itself (the existing
-    # `inspect_am2_artifact_state` call sites are inside the block we are
-    # bypassing). It mirrors the stock-Amlogic rootfs-window lab branch's
-    # gate+early-return shape. The matcher gate's
-    # `plan.artifact_state == "restore_verified"` is now reachable for am2
-    # via the new strictly-stronger `restore_verified` tier in
-    # `inspect_am2_artifact_state` (firmware_backup.py) — the
-    # restore_manifest is the operator/hardware-gated artifact; this
-    # branch is the code-closable other half. `_finalize_plan` re-runs
-    # `_refresh_planner_metadata`, which (now that artifact_state ==
-    # "restore_verified" + accept-flag + root-ssh) selects the
-    # persistent-lab fact and, because `plan.method.value ==
-    # "target_sysupgrade" == matched.install_method`, resolves the
-    # outcome to "supported". No `plan.target_mtd`: the on-device
-    # `dcent_sysupgrade` writer self-selects the inactive BraiinsOS slot.
-    #
-    # STRICTLY FAIL-CLOSED + ADDITIVE: fires ONLY when firmware is
-    # braiinsos, board is an am2 persistent-lab target, the operator
-    # passed --accept-am2-persistent-beta --i-have-recovery, root SSH is present, an
-    # artifact dir was supplied, AND `inspect_am2_artifact_state` returns
-    # the genuine `restore_verified` terminal state. If ANY condition is
-    # absent, flow falls through unchanged to the existing runtime-only /
-    # evidence-gap behavior — never silently flashes. All `--accept-*`
-    # gates + the 4 corruption-prevention guarantees are untouched (this
-    # only adds a method emission on an already-gated, opt-in,
-    # restore-verified path).
+    # BraiinsOS AM2 first-install evidence boundary. This runs before the
+    # runtime-only default so a fully prepared operator receives the precise
+    # missing capability instead of a misleading runtime-binary error. The
+    # historical restore/signature/recovery gates are still evaluated, but
+    # they cannot turn the DCENT_OS self-update writer into a vendor-source
+    # first-install transaction. No install method or write capability is
+    # emitted until a versioned capsule owns the complete runtime closure and
+    # /overlay-to-/data migration.
     _f1_artifact_dir = artifact_dir.strip()
     _target_sysupgrade_sha = _target_sysupgrade_package_sha256(package)
     if (
@@ -4579,35 +4451,50 @@ async def create_install_plan(
         plan.artifact_dir = _f1_artifact_dir
         plan.artifact_state = _f1_state
         plan.artifact_guidance = _f1_guidance
+        if _target_sysupgrade_sha is None:
+            _add_unique(
+                plan.planner_evidence,
+                "target_sysupgrade:package-archive-identity-missing",
+            )
         if _f1_state == "restore_verified":
             plan.source_firmware = state.firmware_type
-            plan.method = InstallMethod.TARGET_SYSUPGRADE
-            plan.needs_kernel = False
-            plan.needs_uboot_env = False
+            plan.method = None
+            if _target_sysupgrade_sha is None:
+                _add_unique(
+                    plan.blockers,
+                    "BraiinsOS first-install planning requires a firmware "
+                    "package with immutable archive identity; the first-install "
+                    "capsule remains missing as an independent blocker.",
+                )
             plan.deployment_guidance = (
-                "Guarded am2 persistent-lab adapter is available: a "
-                "verified sysupgrade round-trip restore is proven for "
-                "this exact miner, root SSH is present, and "
-                "--accept-am2-persistent-beta plus --i-have-recovery are "
-                "set. Execution writes the "
-                "INACTIVE BraiinsOS dual-slot (the on-device "
-                "dcent_sysupgrade selects the inactive mtd7/mtd8 itself), "
-                "flips the firmware= U-Boot env, and does NOT auto-reboot; "
-                "a V1-V14 cold-boot proof is required post-flash."
+                "BraiinsOS-to-DCENT_OS persistent first install remains an "
+                "evidence gap. Historical restore, SSH, operator, and recovery "
+                "gates cannot supply the missing authenticated first-install "
+                "capsule or vendor persistent-state migration. The canonical "
+                "target_sysupgrade writer is a "
+                "DCENT_OS self-update transaction. No upload or target write "
+                "is authorized from this plan."
             )
-            _add_unique(plan.available_capabilities, "persistent-install")
-            _add_unique(plan.planner_evidence, "method:target_sysupgrade")
+            _add_unique(
+                plan.planner_evidence,
+                "target_sysupgrade:first-install-capsule-missing",
+            )
+            _add_unique(
+                plan.planner_evidence,
+                "target_sysupgrade:writer-role=dcentos-self-update-only",
+            )
             plan.persistent_planner_state, plan.persistent_planner_guidance = _persistent_planner_state(plan)
             plan.guarded_action_state, plan.guarded_action_guidance, plan.guarded_action_command = _guarded_action(plan)
             return _finalize_plan(plan)
 
     # XIL lab unit production-readiness (2026-05-17): DCENT_OS->DCENT_OS am2
-    # persistent-lab A/B refresh planner branch — the dcentos-source
-    # SIBLING of the braiinsos F-1 branch directly above.
+    # persistent-lab A/B refresh planner branch. Unlike the vendor-source
+    # evidence gap above, this source already supplies the canonical writer's
+    # complete DCENT_OS runtime and persistent-state contract.
     #
     # ROOT CAUSE: the lab unit XIL S19j Pro was persistently flashed with
     # DCENT_OS at the original milestone, so `state.firmware_type` is now
-    # "dcentos". The proven F-1 branch above gates on
+    # "dcentos". The vendor-source evidence branch above gates on
     # `state.firmware_type == "braiinsos"`, so it is SKIPPED for lab unit.
     # The flow then skips the (non-runtime-only) `if runtime_only_requested:`
     # block and reaches the plain `if state.firmware_type == "dcentos":`
@@ -4617,12 +4504,8 @@ async def create_install_plan(
     # block returned `persistent_blocked` (BLOCKER 0x3) forever, despite
     # genuine lab unit-own restore_verified evidence existing.
     #
-    # This branch is the code-closable half. It mirrors the braiinsos F-1
-    # branch body EXACTLY (same proven no-brick TARGET_SYSUPGRADE dual-slot
-    # A/B method — the on-device `usr/sbin/sysupgrade` [4/5] fw_setenv
-    # writer is firmware-agnostic and self-selects the inactive mtd7/mtd8),
-    # swapping ONLY the firmware type to "dcentos" and ADDING the plain
-    # dcentos branch's genuine A/B slot-safety pre-conditions as
+    # This branch is the self-update path. It adds the plain dcentos branch's
+    # genuine A/B slot-safety pre-conditions as
     # fail-closed GATE terms (NOT appended blockers): the active slot must
     # be determinable AND consistent with the mounted UBI mtd
     # (slot "1" => mtd7, slot "2" => mtd8 — replicated verbatim, inverted
@@ -4632,16 +4515,14 @@ async def create_install_plan(
     # blocks (it appends the same slot-undeterminable / slot-mismatch
     # blockers). NEVER silently flashes an unknown/inconsistent slot.
     #
-    # STRICTLY FAIL-CLOSED + ADDITIVE: the braiinsos F-1 branch above is
-    # byte-untouched; this fires ONLY when firmware is dcentos, board is an
-    # am2 persistent-lab target, --accept-am2-persistent-beta --i-have-recovery is set, root
+    # STRICTLY FAIL-CLOSED: this fires ONLY when firmware is dcentos, board is an
+    # am2 persistent-lab target, --accept-am2-persistent-lab --i-have-recovery is set, root
     # SSH is present, an artifact dir was supplied, the active slot is
     # determinable AND consistent, AND `inspect_am2_artifact_state` returns
     # the genuine `restore_verified` terminal state. Same exact-target
-    # gate strength as braiinsos — this makes the proven gated path
-    # REACHABLE for a re-flashed DCENT_OS source, NOT a laxer path. All
-    # `--accept-*` gates + the 4 corruption-prevention guarantees + the
-    # no-brick fw_setenv mechanism are untouched.
+    # gate strength as the historical lab contract, plus source-runtime
+    # closure and active-slot consistency. All `--accept-*` gates and the
+    # corruption-prevention guarantees remain in force.
     _dcentos_f1_active_slot = state.active_firmware_slot
     _dcentos_f1_slot_consistent = bool(_dcentos_f1_active_slot) and not (
         state.ubi_mtd_num
@@ -4691,7 +4572,15 @@ async def create_install_plan(
         plan.artifact_dir = _f1_artifact_dir
         plan.artifact_state = _dcentos_f1_state
         plan.artifact_guidance = _dcentos_f1_guidance
-        if _dcentos_f1_state == "restore_verified":
+        if _target_sysupgrade_sha is None:
+            _add_unique(
+                plan.planner_evidence,
+                "target_sysupgrade:package-archive-identity-missing",
+            )
+        if (
+            _target_sysupgrade_sha is not None
+            and _dcentos_f1_state == "restore_verified"
+        ):
             plan.source_firmware = state.firmware_type
             plan.active_slot = _dcentos_f1_active_slot
             plan.ubi_mtd_num = state.ubi_mtd_num
@@ -4704,7 +4593,7 @@ async def create_install_plan(
                 "round-trip restore is proven for this exact miner, the "
                 "active firmware slot is determinable and consistent "
                 "with the mounted UBI mtd, root SSH is present, and "
-                "--accept-am2-persistent-beta plus --i-have-recovery are "
+                "--accept-am2-persistent-lab plus --i-have-recovery are "
                 "set. Execution writes "
                 "the INACTIVE dual-slot (the on-device usr/sbin/"
                 "sysupgrade selects the inactive mtd7/mtd8 itself), "
@@ -4939,20 +4828,6 @@ async def create_install_plan(
         plan.persistent_planner_state, plan.persistent_planner_guidance = _persistent_planner_state(plan)
         plan.guarded_action_state, plan.guarded_action_guidance, plan.guarded_action_command = _guarded_action(plan)
         return _finalize_plan(plan)
-
-    # The `cv1835_emmc_lab_accepted` consumer is wired ABOVE, immediately
-    # after the `cv1835-emmc-proven` capability injection (search
-    # `cv1835:double-gate-armed-but-no-bench-unit`). It is recorded there
-    # — NOT here — because a stock CV1835 unit appends a BLOCKED
-    # deployment-state blocker and finalizes at the earlier
-    # `if plan.blockers: return _finalize_plan(plan)`, long before this
-    # point. The contract is load-bearing: even with both gates green
-    # (`--accept-cv1835-emmc-lab` + `DCENT_CV1835_EMMC_PROVEN=1`), NO
-    # CV1835 route can promote to supported — there is no CV1835 bench
-    # unit, so no restore-verified artifact / no >=3 eMMC round-trip proof
-    # exists. The capability is necessary-but-not-sufficient; NO destructive
-    # write path is reachable. Single-slot eMMC, no A/B fallback
-    #.
 
     if matched_support_fact is not None and matched_support_fact.planner_outcome == "evidence-gap":
         return _finalize_plan(plan)
@@ -5463,6 +5338,49 @@ async def _rediscover_dcentos_by_mac(
     return None
 
 
+def _target_sysupgrade_source_error(plan: InstallPlan) -> str:
+    """Return the shared fail-closed source error for AM2 target sysupgrade.
+
+    Both fresh execution and resume must apply this guard before opening a
+    target session. Keeping the decision here prevents an early resume-state
+    success from bypassing the executor's vendor-source refusal.
+    """
+    if plan.method != InstallMethod.TARGET_SYSUPGRADE:
+        return ""
+    if plan.source_firmware != "dcentos":
+        return (
+            "Target sysupgrade is executable only as a DCENT_OS self-update. "
+            "Vendor-to-DCENT_OS first install remains EXPERIMENTAL / "
+            "EVIDENCE-GAP until an authenticated, versioned first-install "
+            "capsule supplies the complete runtime and persistent-state "
+            "migration contract. No target session was opened. No package "
+            "upload or target write was attempted."
+        )
+
+    live_route_error = am2_target_sysupgrade_miner_error(plan.miner)
+    if live_route_error:
+        return (
+            "Target sysupgrade live route identity does not match the "
+            f"admitted self-update route. {live_route_error} "
+            "No target session was opened. No package upload or target "
+            "write was attempted."
+        )
+
+    plan_target = _canonical_board_target(plan.board_target)
+    plan_target_allowed = (
+        plan_target == "am2-s19pro"
+        or plan_target.startswith("am2-s19j")
+    )
+    if plan.board_family != "am2" or not plan_target_allowed:
+        return (
+            "Target sysupgrade plan is not an admitted AM2 S19 Pro/S19j "
+            f"Pro self-update route: board_family={plan.board_family!r}, "
+            f"board_target={plan.board_target!r}. No target session was "
+            "opened. No package upload or target write was attempted."
+        )
+    return ""
+
+
 async def execute_install(
     miner: Miner,
     plan: InstallPlan,
@@ -5913,6 +5831,17 @@ async def execute_install(
                 pass
 
     # ── CE-018: central fail-closed restore-verified chokepoint ──────────────
+    # Bind the destructive executor to the same immutable package captured by
+    # the plan. This runs before any persistent route opens a target session.
+    package_identity_error = _install_package_identity_error(plan, package)
+    if package_identity_error:
+        return InstallResult(
+            success=False,
+            plan=plan,
+            error=package_identity_error,
+            duration_seconds=time.time() - start_time,
+        )
+
     # Single pre-dispatch gate for every restore-gated persistent/destructive
     # write method, routed by plan.method (NOT board_family) so the
     # TARGET_SYSUPGRADE board_family nesting hole cannot recur. Runs BEFORE any
@@ -6067,12 +5996,20 @@ async def execute_install(
             duration_seconds=stock_result.duration_seconds,
         )
 
-    # Phase 1A (2026-05-15) — am2 persistent-lab target_sysupgrade dispatch.
-    # `braiinsos-am2-s19jpro-zynq-persistent-lab` route ships the dual-slot
-    # atomic flow; the writer uploads the sysupgrade tarball, kicks off the
-    # on-miner `dcent_sysupgrade` under nohup, waits for the reboot, and
-    # polls `/tmp/s99verify.json` for V1-V14 cold-boot proof.
+    # AM2 target_sysupgrade is currently a DCENT_OS self-update transaction.
+    # Vendor-source first install requires a separately authenticated capsule
+    # with complete runtime, trust, and persistent-state migration ownership.
+    # Refuse before package materialization, upload, or any target write even
+    # when a caller constructs a synthetic method-bearing plan.
     if plan.method == InstallMethod.TARGET_SYSUPGRADE:
+        source_error = _target_sysupgrade_source_error(plan)
+        if source_error:
+            return InstallResult(
+                success=False,
+                plan=plan,
+                error=source_error,
+                duration_seconds=time.time() - start_time,
+            )
         if package is None:
             return InstallResult(
                 success=False,
@@ -6103,7 +6040,7 @@ async def execute_install(
                 plan=plan,
                 error=(
                     "Target sysupgrade install requires the explicit "
-                    "--accept-am2-persistent-beta operator opt-in"
+                    "--accept-am2-persistent-lab operator opt-in"
                 ),
                 duration_seconds=time.time() - start_time,
             )
@@ -6127,15 +6064,16 @@ async def execute_install(
         # be flashed to a home miner's inactive NAND slot. Enforce Gate 8a
         # here — the unmissable last line before the destructive write,
         # consistent with this branch's other 4 hard guards. Require a
-        # *verified* signature ("signed"); "unsigned"/"invalid"/
-        # "unverifiable" are all refused for the persistent NAND path
-        # unless the operator passes the established explicit lab override
-        # `--accept-unsigned-package-lab-only` (reused, not invented;
-        # same flag the planner-level gate at ~3047 honours).
+        # *verified* signature ("signed"). The explicit lab override is valid
+        # only for a loader-verified unsigned-lab/v1 package; it can never
+        # authorize invalid, unverifiable, authority-profile, or legacy input.
         _sig_status = package.signature_status
-        if _sig_status != "signed" and not getattr(
-            plan, "_accept_unsigned_package_lab_only", False
-        ):
+        _lab_override = bool(
+            getattr(plan, "_accept_unsigned_package_lab_only", False)
+            and package.is_unsigned_lab_planning_package
+            and _sig_status == "unsigned"
+        )
+        if _sig_status != "signed" and not _lab_override:
             return InstallResult(
                 success=False,
                 plan=plan,
@@ -6143,9 +6081,9 @@ async def execute_install(
                     "Target sysupgrade install requires an ed25519-signed "
                     "package (pre_flash_validate.sh Gate 8a) before the "
                     f"persistent NAND flash — package signature_status="
-                    f"{_sig_status}. Re-build with a release signing key, "
-                    "or pass --accept-unsigned-package-lab-only for an "
-                    "explicit lab override."
+                    f"{_sig_status}. Re-build with a release signing key, or "
+                    "use an exact unsigned-lab/v1 package with the explicit "
+                    "lab override."
                 ),
                 duration_seconds=time.time() - start_time,
             )
@@ -6153,6 +6091,16 @@ async def execute_install(
         tmp_path: Path | None = None
         try:
             _expected_target_sha = _target_sysupgrade_package_sha256(package)
+            if _expected_target_sha is None:
+                return InstallResult(
+                    success=False,
+                    plan=plan,
+                    error=(
+                        "Target sysupgrade package has no valid immutable source "
+                        "archive identity. Reload the original tar package."
+                    ),
+                    duration_seconds=time.time() - start_time,
+                )
             if plan.board_family == "am2" and plan.artifact_dir:
                 artifact_state, artifact_guidance = inspect_am2_artifact_state(
                     plan.miner,
@@ -6177,12 +6125,26 @@ async def execute_install(
                 suffix=".tar",
                 delete=False,
             ) as tmp:
-                # InstallPackage carries the sysupgrade tar bytes as
-                # `package.rootfs` for am2 target_sysupgrade routes (parity
-                # with the Amlogic rootfs-window route which reuses the
-                # same field for the rootfs window payload).
-                tmp.write(package.rootfs)
                 tmp_path = Path(tmp.name)
+            try:
+                materialized_sha = _materialize_target_sysupgrade_archive(
+                    package,
+                    tmp_path,
+                )
+            except ValueError as exc:
+                return InstallResult(
+                    success=False,
+                    plan=plan,
+                    error=f"Target sysupgrade archive materialization failed: {exc}",
+                    duration_seconds=time.time() - start_time,
+                )
+            if materialized_sha != _expected_target_sha:
+                return InstallResult(
+                    success=False,
+                    plan=plan,
+                    error="Target sysupgrade archive changed after planning",
+                    duration_seconds=time.time() - start_time,
+                )
 
             _progress(10, "Uploading target sysupgrade tarball")
             # The PROVEN am2 A/B NAND writer's raw-squashfs lab path
@@ -6202,9 +6164,7 @@ async def execute_install(
             # Current rule: signed release/beta tars run with NO
             # unsigned-lab env. Only the explicit unsigned-package lab
             # override sets allow_unsigned_lab=True.
-            _allow_unsigned_lab = bool(
-                getattr(plan, "_accept_unsigned_package_lab_only", False)
-            )
+            _allow_unsigned_lab = _lab_override
             result = await write_target_sysupgrade(
                 plan.miner,
                 tmp_path,
@@ -7474,6 +7434,14 @@ async def resume_install(
             success=False,
             plan=plan,
             error=f"Planner outcome {plan.planner_outcome} is not executable.",
+            duration_seconds=time.time() - start_time,
+        )
+    source_error = _target_sysupgrade_source_error(plan)
+    if source_error:
+        return InstallResult(
+            success=False,
+            plan=plan,
+            error=source_error,
             duration_seconds=time.time() - start_time,
         )
 

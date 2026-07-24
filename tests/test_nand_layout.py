@@ -29,6 +29,9 @@ def test_canonical_values_are_pinned():
     assert nl.S9_UBOOT_ENV_PRIMARY_OFFSET == 0x700000
     assert nl.S9_UBOOT_ENV_REDUNDANT_OFFSET == 0x720000
     assert nl.AM2_REQUIRED_FULL_NAND_DEVS == ("/dev/mtd4", "/dev/mtd7", "/dev/mtd8")
+    assert nl.AM2_EXPECTED_FULL_NAND_DEVS == tuple(
+        f"/dev/mtd{index}" for index in range(10)
+    )
 
 
 # ── every consumer uses the canonical OBJECT (not a re-hardcoded copy) ──────
@@ -44,6 +47,7 @@ def test_firmware_backup_reexports_are_the_canonical_objects():
     assert fb.AMLOGIC_ROOTFS_ERASE_BLOCKS is nl.AMLOGIC_ROOTFS_ERASE_BLOCKS
     assert fb.AMLOGIC_ROOTFS_MTD is nl.AMLOGIC_ROOTFS_MTD
     assert fb.AM2_REQUIRED_FULL_NAND_DEVS is nl.AM2_REQUIRED_FULL_NAND_DEVS
+    assert fb.AM2_EXPECTED_FULL_NAND_DEVS is nl.AM2_EXPECTED_FULL_NAND_DEVS
 
 
 def test_uboot_env_size_is_canonical():

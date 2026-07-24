@@ -96,6 +96,16 @@ asic-rs = ["asic-rs-py>=0.5"]
 # Mandelbrot vibes shader.
 tui = ["textual>=0.60", "numpy>=1.24"]
 esp = ["esptool>=4.7,<=4.9.0", "pyserial>=3.5"]
+# Canaan K230 KBURN USB flasher (Avalon Nano 3s / Avalon Q — VID:PID 29F1:0230).
+# pyusb is the transport; it ships NO libusb backend, so libusb-package vendors
+# prebuilt libusb-1.0 binaries for Windows/macOS/manylinux — mirroring how the
+# ESP extras bundle their native tool. This makes a plain
+# `pip install 'dcent-toolbox[k230]'` work with no system libusb (notably on
+# Windows, where the WinUSB bind via Zadig is still required per-device — see
+# the K230 flasher docs). The transport (`transport/k230_kburn.py`) imports and
+# is fully testable against its mock device without this extra installed.
+# TODO(P5): document the Windows Zadig/WinUSB bind + the udev rule for Linux.
+k230 = ["pyusb>=1.2", "libusb-package>=1.0"]
 # DCENT_axe wizard: USB-serial first-flash (esptool wrapper) + OTA push.
 # Alias for [esp] kept so the `[axe]` extra matches the wave-4 install-wizard
 # naming. Either extra installs the same deps.
@@ -166,7 +176,7 @@ Issues = "https://github.com/DCentralTech/DCENT_Toolbox/issues"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"dcent_toolbox" = ["py.typed"]
+"dcent_toolbox" = ["py.typed", "data/*.json"]
 "dcent_toolbox.audio" = ["assets/*.it", "MUTE_BINDING.md"]
 # `dcent tui` loads this stylesheet from its install location at startup
 # (cli/app.py). Declare it explicitly so it is never dropped from the wheel.

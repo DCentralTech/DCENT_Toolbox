@@ -232,7 +232,6 @@ def test_evidence_gap_lab_routes_are_not_optimistically_guarded_lab():
     "needs a bench unit" guidance — NOT ``guarded_lab`` (which implies it
     becomes runnable once a lab gate is met)."""
     for route_id in (
-        "cv1835-s19jpro-emmc-lab",
         "vnish-am2-s19pro-zynq-persistent-lab",
         "luxos-am2-s19jpro-zynq-persistent-lab",
         "bcb100-s19jpro-passthrough-lab",
@@ -304,7 +303,6 @@ def _make_install_args(**overrides) -> argparse.Namespace:
         accept_partial_yield_lab_only=False,
         accept_ac_cycle_per_attempt_lab_only=False,
         accept_am2_persistent_beta=False,
-        accept_cv1835_emmc_lab=False,
         accept_bcb100_passthrough_lab=False,
         accept_unsigned_package_lab_only=False,
         confirm_non_fan_install=False,
@@ -573,7 +571,7 @@ def test_create_install_plan_persistent_lab_route_blocked_without_accept_flag(
     monkeypatch,
 ):
     """Pinning the AM2 persistent-lab route_id without
-    `--accept-am2-persistent-beta --i-have-recovery` must still leave the plan blocked.
+    `--accept-am2-persistent-lab --i-have-recovery` must still leave the plan blocked.
 
     This guards the contract: ``route_id_override`` NEVER bypasses
     safety gates. The route is in the registry, but the matched-fact

@@ -154,19 +154,19 @@ def build_antminer_roadmap() -> tuple[AntminerRoadmapRow, ...]:
             ),
             board_targets=("am2-s19jpro-zynq", "am3-bb-s19jpro", "amlogic-s19j", "cv1835-s19jpro"),
             asic_families=("BM1362",),
-            image_targets=("am2-s19jpro", "am3-bb-s19jpro", "cv1835-s19jpro"),
+            image_targets=("am2-s19jpro", "am3-bb-s19jpro"),
             toolbox_state="multi-variant-partial",
-            firmware_image_state="xil-bb-cv-build-adjacent-aml-lab",
+            firmware_image_state="xil-bb-build-adjacent-aml-lab-cv-detect-only",
             flash_policy="variant-gated",
             blockers=(
                 "XIL native accepted-share proof exists; public promotion still needs immutable artifact publication and witnessed clean-unit capstone evidence.",
                 "BB runtime mining is proven but SD presence still causes a reset loop on the live unit.",
                 "Stock AMLCtrl is not a normal in-place flash target.",
-                "CV1835 has no live bench recovery proof.",
+                "CV1835 has no admitted artifact, runtime, install, update, or recovery lane.",
             ),
             next_steps=(
                 "Make control-board classification mandatory before any S19j Pro action.",
-                "Close XIL public artifact/live capstone proof, BB serial SD boot logs, AML restore-verified lab gates, and CV eMMC recovery separately.",
+                "Close XIL public artifact/live capstone proof, BB serial SD boot logs, and AML restore-verified lab gates; keep CV1835 detection-only until a complete recoverable design is admitted.",
             ),
             evidence=(
                 "docs/PLATFORMS.md",

@@ -114,7 +114,7 @@ async def _run_plan(
     if token is None:
         summary = (
             f"{label}: no U-Boot UART console path for this control board "
-            "(Amlogic=USB-OTG, CV1835=eMMC). Use network install or SD card."
+            "(Amlogic=USB-OTG, CV1835=eMMC). CV1835 deployment is not implemented."
         )
         if on_log is not None:
             on_log(summary)

@@ -610,6 +610,15 @@ def _full_run_args(ip: str, **overrides) -> argparse.Namespace:
     return argparse.Namespace(**base)
 
 
+def _admit_install_artifact(monkeypatch) -> None:
+    """Keep these routing tests beyond the local package-authority gate."""
+    monkeypatch.setattr(
+        install_command,
+        "_load_validated_install_package",
+        lambda firmware_arg, console, fmt: (object(), False),
+    )
+
+
 def test_run_auto_unlock_dryrun_locked_stock_zynq_emits_ssh_enable_plan(monkeypatch, capsys):
     """Full run(): stock Zynq + SSH closed in --auto-unlock dry-run emits the
     chained ssh-enable -> install plan (the keystone path) rather than a
@@ -624,8 +633,10 @@ def test_run_auto_unlock_dryrun_locked_stock_zynq_emits_ssh_enable_plan(monkeypa
         return False
 
     # Reuse the same detect for both the revert-phase detect_all and any later
-    # detection. The SSH-enable phase short-circuits in dry-run, so no plan
+    # detection. Local artifact validation succeeds before target resolution;
+    # the SSH-enable phase then short-circuits in dry-run, so no install-plan
     # creation / GATHER_STATE runs.
+    _admit_install_artifact(monkeypatch)
     monkeypatch.setattr(install_command, "detect_firmware", _detect)
     monkeypatch.setattr(install_command, "_ssh_port_open", _closed)
     # get_targets resolves the bare IP to a Miner.
@@ -654,6 +665,7 @@ def test_run_auto_unlock_dryrun_locked_stock_amlogic_honest_next_step(monkeypatc
     async def _closed(ip, timeout=3.0):
         return False
 
+    _admit_install_artifact(monkeypatch)
     monkeypatch.setattr(install_command, "detect_firmware", _detect)
     monkeypatch.setattr(install_command, "_ssh_port_open", _closed)
     monkeypatch.setattr(

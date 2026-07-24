@@ -385,7 +385,7 @@ def test_create_install_plan_runtime_only_for_am2_s19pro_when_runtime_binary_pre
     assert plan.planner_reason == (
         "Runtime validation can be run now. Persistent flash is a "
         "separate guarded lab route that requires restore-verified "
-        "evidence and --accept-am2-persistent-beta --i-have-recovery."
+        "evidence and --accept-am2-persistent-lab --i-have-recovery."
     )
     assert plan.required_capabilities == ["auth-ssh", "runtime-install"]
     assert "auth-ssh" in plan.available_capabilities
@@ -482,7 +482,7 @@ def test_create_install_plan_runtime_only_for_am2_s19jpro_zynq_dcentos_source_wh
     runtime_args (`--s19j-hybrid`), same XIL quiet-handoff planner_reason
     substrings, same required_capabilities. Persistent install stays
     blocked behind the unchanged restore-verified +
-    --accept-am2-persistent-beta --i-have-recovery gate.
+    --accept-am2-persistent-lab --i-have-recovery gate.
     """
 
     async def _ssh_open(ip: str, timeout: float = 3.0) -> bool:
@@ -545,14 +545,14 @@ def test_create_install_plan_runtime_only_for_am2_s19jpro_zynq_dcentos_source_wh
 # fact must NOT win against the existing runtime-only fact unless ALL of
 # these gates are satisfied at planning time:
 #
-#   1. `--accept-am2-persistent-beta --i-have-recovery` flag (→ accept_am2_persistent_beta=True
+#   1. `--accept-am2-persistent-lab --i-have-recovery` flag (→ accept_am2_persistent_beta=True
 #      kwarg on `create_install_plan`).
 #   2. `artifact_state == "restore_verified"` for this exact unit.
 #   3. `root-ssh` in plan.available_capabilities.
 #   4. serial/SD recovery is staged (`am2_recovery_staged=True`).
 #
-# These tests pin those gates so the route stays opt-in and the existing
-# runtime-only contract for am2 S19j Pro Zynq does not regress.
+# These tests pin those historical gates and the stronger runtime-closure
+# boundary: even all historical gates cannot bind a first-install method.
 # ---------------------------------------------------------------------------
 
 
@@ -576,17 +576,49 @@ def _persistent_lab_plan_skeleton(artifact_state="none", root_ssh=False, accepte
 
 
 def test_persistent_lab_route_fact_is_registered():
-    """The new InstallSupportFact must be discoverable in the support matrix."""
+    """The candidate stays discoverable without claiming executability."""
     facts = installer.iter_install_support_facts()
     route_ids = [f.route_id for f in facts]
     assert "braiinsos-am2-s19jpro-zynq-persistent-lab" in route_ids
     fact = next(f for f in facts if f.route_id == "braiinsos-am2-s19jpro-zynq-persistent-lab")
-    assert fact.planner_outcome == "supported"
-    assert fact.install_method == "target_sysupgrade"
+    assert fact.planner_outcome == "evidence-gap"
+    assert fact.install_method == ""
     assert "root-ssh" in fact.required_capabilities
     assert "restore-verified" in fact.required_capabilities
     assert "recovery-staged" in fact.required_capabilities
+    assert (
+        installer.AM2_VENDOR_FIRST_INSTALL_CAPSULE_CAPABILITY
+        in fact.required_capabilities
+    )
     assert fact.proof_scope == "exact_target_lab_only"
+
+
+def test_typed_policy_blocks_am2_vendor_supported_promotion_but_keeps_evidence_gap():
+    common = {
+        "board_family": "am2",
+        "board_target": "am2-s19jpro-zynq",
+        "route_id": "test-am2-route",
+        "install_method": "target_sysupgrade",
+    }
+    vendor_supported = installer.InstallSupportFact(
+        source_firmware="braiinsos",
+        planner_outcome="supported",
+        **common,
+    )
+    vendor_evidence_gap = installer.InstallSupportFact(
+        source_firmware="braiinsos",
+        planner_outcome="evidence-gap",
+        **common,
+    )
+    dcentos_self_update = installer.InstallSupportFact(
+        source_firmware="dcentos",
+        planner_outcome="supported",
+        **common,
+    )
+
+    assert not installer._install_fact_allowed_by_enablement(vendor_supported)
+    assert installer._install_fact_allowed_by_enablement(vendor_evidence_gap)
+    assert installer._install_fact_allowed_by_enablement(dcentos_self_update)
 
 
 def test_create_install_plan_am2_s19jpro_zynq_persistent_lab_requires_all_gates():
@@ -599,8 +631,48 @@ def test_create_install_plan_am2_s19jpro_zynq_persistent_lab_requires_all_gates(
     )
     fact = installer._matched_install_support_fact(plan)
     assert fact is not None
-    # Without --accept-am2-persistent-beta --i-have-recovery, the persistent-lab fact must NOT win.
+    # Without --accept-am2-persistent-lab --i-have-recovery, the persistent-lab fact must NOT win.
     assert fact.route_id == "braiinsos-am2-s19jpro-zynq-runtime"
+
+
+def test_am2_operator_actions_emit_only_canonical_persistent_lab_vocabulary():
+    facts = [
+        fact
+        for fact in installer.iter_install_support_facts()
+        if fact.board_family == "am2"
+    ]
+    assert facts
+    assert all(
+        "--accept-am2-persistent-beta" not in fact.local_inputs
+        for fact in facts
+    )
+    assert any(
+        "--accept-am2-persistent-lab" in fact.local_inputs
+        for fact in facts
+    )
+
+    plan = InstallPlan(
+        miner=Miner(ip="10.0.0.109"),
+        method=None,
+        source_firmware="dcentos",
+        board_family="am2",
+        board_target="am2-s19jpro-zynq",
+        artifact_dir="artifacts/am2",
+        available_capabilities=["auth-ssh"],
+        guarded_action_command=(
+            "dcent install 10.0.0.109 -f <signed-sysupgrade.tar> "
+            "--artifact-dir artifacts/am2 --accept-am2-persistent-lab "
+            "--i-have-recovery --yes"
+        ),
+    )
+    action = plan.persistent_action
+    assert "--accept-am2-persistent-lab" in action.argv
+    assert "--accept-am2-persistent-beta" not in action.argv
+
+    _, guidance, command = installer._guarded_action(plan)
+    assert "persistent lab" in guidance.lower()
+    assert "prepare-am2-persistent-lab" in command
+    assert "persistent-beta" not in command
 
 
 def test_persistent_lab_route_requires_restore_verified_artifact():
@@ -641,8 +713,8 @@ def test_persistent_lab_route_requires_recovery_staged():
     assert fact.route_id == "braiinsos-am2-s19jpro-zynq-runtime"
 
 
-def test_persistent_lab_route_wins_with_all_gates():
-    """All route gates green -> persistent-lab route wins."""
+def test_braiinsos_am2_first_install_remains_evidence_gap_with_all_historical_gates():
+    """Historical gates select the candidate but cannot promote it."""
     plan = _persistent_lab_plan_skeleton(
         artifact_state="restore_verified",
         root_ssh=True,
@@ -651,8 +723,8 @@ def test_persistent_lab_route_wins_with_all_gates():
     fact = installer._matched_install_support_fact(plan)
     assert fact is not None
     assert fact.route_id == "braiinsos-am2-s19jpro-zynq-persistent-lab"
-    assert fact.planner_outcome == "supported"
-    assert fact.install_method == "target_sysupgrade"
+    assert fact.planner_outcome == "evidence-gap"
+    assert fact.install_method == ""
 
 
 def test_create_install_plan_accept_am2_persistent_beta_kwarg_flows_through(
@@ -694,29 +766,24 @@ def test_create_install_plan_accept_am2_persistent_beta_kwarg_flows_through(
 
 # ---------------------------------------------------------------------------
 # Phase 4 (2026-06-07) — am2 Zynq LuxOS / VNish persistent-lab EVIDENCE-GAP
-# routes. The braiinsos- and dcentos-source persistent-lab routes are the
-# proven dual-slot A/B machinery. am2 LuxOS and am2 VNish share the SAME
-# BraiinsOS-class dual-slot UBI layout, so the SAME inactive-slot
-# target_sysupgrade machinery applies — but a live AM2 LuxOS/VNish
-# uninstall+install round-trip has never been validated (the revert helpers
-# are proven on AM3-BB only). These tests pin that the four new facts are:
+# routes. Only DCENT_OS-source self-update is executable. Similar vendor UBI
+# layouts do not prove runtime closure or persistent-state migration. These
+# tests pin that the four vendor facts are:
 #   * registered + observable (truthful classifier output)
 #   * `planner_outcome="evidence-gap"` (NOT "supported")
-#   * carrying the SAME install_method / required_capabilities / proof_scope
-#     as the proven braiinsos-am2-s19jpro-zynq-persistent-lab sibling, so the
-#     route inherits every brick-safety gate when (and only when) it is
-#     promoted — without lowering any gate while it stays evidence-gap.
+#   * carrying no install method and the same missing capsule capability
 # And that a live luxos/vnish am2 install plan is FAIL-CLOSED: evidence-gap
 # with NO flash method committed, never auto-executed.
 # ---------------------------------------------------------------------------
 
 
-_BRAIINSOS_AM2_PERSISTENT_LAB_CAPS = (
+_VENDOR_AM2_FIRST_INSTALL_CAPS = (
     "auth-ssh",
     "root-ssh",
     "backup",
     "restore-verified",
     "recovery-staged",
+    "target-sysupgrade-first-install-capsule",
     "persistent-install",
 )
 
@@ -735,9 +802,8 @@ def test_luxos_am2_s19jpro_zynq_persistent_lab_route_registered():
     # EVIDENCE-GAP — not "supported": the route is observable but the
     # planner never commits a flash method off it.
     assert fact.planner_outcome == "evidence-gap"
-    # Reuses the proven inactive-slot machinery + braiinsos gate set.
-    assert fact.install_method == "target_sysupgrade"
-    assert fact.required_capabilities == _BRAIINSOS_AM2_PERSISTENT_LAB_CAPS
+    assert fact.install_method == ""
+    assert fact.required_capabilities == _VENDOR_AM2_FIRST_INSTALL_CAPS
     assert fact.proof_scope == "exact_target_lab_only"
 
 
@@ -748,8 +814,8 @@ def test_luxos_am2_s19pro_zynq_persistent_lab_route_registered():
     assert fact.board_family == "am2"
     assert fact.board_target == "am2-s19pro"
     assert fact.planner_outcome == "evidence-gap"
-    assert fact.install_method == "target_sysupgrade"
-    assert fact.required_capabilities == _BRAIINSOS_AM2_PERSISTENT_LAB_CAPS
+    assert fact.install_method == ""
+    assert fact.required_capabilities == _VENDOR_AM2_FIRST_INSTALL_CAPS
     assert fact.proof_scope == "exact_target_lab_only"
 
 
@@ -760,8 +826,8 @@ def test_vnish_am2_s19jpro_zynq_persistent_lab_route_registered():
     assert fact.board_family == "am2"
     assert fact.board_target == "am2-s19jpro-zynq"
     assert fact.planner_outcome == "evidence-gap"
-    assert fact.install_method == "target_sysupgrade"
-    assert fact.required_capabilities == _BRAIINSOS_AM2_PERSISTENT_LAB_CAPS
+    assert fact.install_method == ""
+    assert fact.required_capabilities == _VENDOR_AM2_FIRST_INSTALL_CAPS
     assert fact.proof_scope == "exact_target_lab_only"
 
 
@@ -772,19 +838,13 @@ def test_vnish_am2_s19pro_zynq_persistent_lab_route_registered():
     assert fact.board_family == "am2"
     assert fact.board_target == "am2-s19pro"
     assert fact.planner_outcome == "evidence-gap"
-    assert fact.install_method == "target_sysupgrade"
-    assert fact.required_capabilities == _BRAIINSOS_AM2_PERSISTENT_LAB_CAPS
+    assert fact.install_method == ""
+    assert fact.required_capabilities == _VENDOR_AM2_FIRST_INSTALL_CAPS
     assert fact.proof_scope == "exact_target_lab_only"
 
 
-def test_phase4_luxos_vnish_am2_routes_inherit_braiinsos_gates():
-    """Every new Phase-4 route must carry the EXACT install_method,
-    required_capabilities, transports, local_inputs and proof_scope as the
-    proven braiinsos-am2-s19jpro-zynq-persistent-lab sibling — so the route
-    inherits every brick-safety gate (root-ssh, restore-verified,
-    signed-package, fw_setenv-only) when promoted. Only the source_firmware,
-    route_id, planner_outcome and notes differ.
-    """
+def test_phase4_luxos_vnish_am2_routes_share_vendor_capsule_boundary():
+    """All vendor first-install candidates share one non-executable contract."""
     braiinsos = _fact_by_route_id("braiinsos-am2-s19jpro-zynq-persistent-lab")
     assert braiinsos is not None
     for route_id in (
@@ -795,15 +855,14 @@ def test_phase4_luxos_vnish_am2_routes_inherit_braiinsos_gates():
     ):
         fact = _fact_by_route_id(route_id)
         assert fact is not None, route_id
-        # SAME gate-bearing fields as the proven braiinsos sibling.
+        # Same typed missing closure and no inferred writer binding.
         assert fact.install_method == braiinsos.install_method, route_id
         assert fact.required_capabilities == braiinsos.required_capabilities, route_id
         assert fact.transports == braiinsos.transports, route_id
         assert fact.local_inputs == braiinsos.local_inputs, route_id
         assert fact.proof_scope == braiinsos.proof_scope, route_id
-        # But evidence-gap, NOT supported (braiinsos is "supported").
         assert fact.planner_outcome == "evidence-gap", route_id
-        assert braiinsos.planner_outcome == "supported"
+        assert braiinsos.planner_outcome == "evidence-gap"
 
 
 def test_no_stock_am2_persistent_install_route_registered():
