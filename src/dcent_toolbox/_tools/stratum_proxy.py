@@ -133,12 +133,27 @@ class StratumDecoder:
                 lines.append(f"  Coinb1:       {params[2][:40]}...({len(params[2])//2} bytes)")
                 lines.append(f"  Coinb2:       {params[3][:40]}...({len(params[3])//2} bytes)")
                 lines.append(f"  Branches:     {len(params[4])} entries")
-                version_int = int(params[5], 16)
-                nbits_int = int(params[6], 16)
-                ntime_int = int(params[7], 16)
-                lines.append(f"  Version:      0x{params[5]} ({version_int})")
-                lines.append(f"  nBits:        0x{params[6]} (0x{nbits_int:08x})")
-                lines.append(f"  nTime:        0x{params[7]} (epoch: {ntime_int})")
+                # Guard hex parsing of pool-supplied fields: a malformed
+                # version/nbits/ntime from a buggy or hostile pool must
+                # degrade to a raw display, not fail the whole message decode.
+                def _hx(v):
+                    try:
+                        return int(v, 16)
+                    except (TypeError, ValueError):
+                        return None
+                version_int, nbits_int, ntime_int = _hx(params[5]), _hx(params[6]), _hx(params[7])
+                lines.append(
+                    f"  Version:      0x{params[5]}"
+                    + (f" ({version_int})" if version_int is not None else "  (invalid hex)")
+                )
+                lines.append(
+                    f"  nBits:        0x{params[6]}"
+                    + (f" (0x{nbits_int:08x})" if nbits_int is not None else "  (invalid hex)")
+                )
+                lines.append(
+                    f"  nTime:        0x{params[7]}"
+                    + (f" (epoch: {ntime_int})" if ntime_int is not None else "  (invalid hex)")
+                )
                 lines.append(f"  Clean jobs:   {params[8]}")
 
             elif method == 'mining.set_difficulty' and params:

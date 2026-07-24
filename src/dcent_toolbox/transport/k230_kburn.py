@@ -22,8 +22,8 @@ Phase 1 scope: the 60-byte frame codec, ``send_cmd`` with reply validation, the
 EP0 vendor control-transfer helpers, and the **read-only** device operations
 (``detect_mode`` / ``probe`` / ``get_info`` / ``get_capacity``). No erase, no
 write, and no loader upload happen here — those are Phase 2-4 and are left as
-clearly-marked ``NotImplementedError`` stubs, so a Phase-1 build stays
-strictly read-only.
+clearly-marked ``NotImplementedError`` stubs, so a Phase-1 build performs no
+erase, write, or loader-upload operation against a device.
 
 Design rules baked in (from the RE spec §5.1, §8):
 

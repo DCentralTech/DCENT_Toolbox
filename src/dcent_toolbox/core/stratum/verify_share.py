@@ -48,6 +48,13 @@ def flip_80(header: bytes) -> bytes:
     return bytes(result)
 
 
+def flip_32(data: bytes) -> bytes:
+    """Byte-swap each 4-byte word in a 32-byte value (ckpool flip_32)."""
+    if len(data) != 32:
+        raise ValueError(f"flip_32 requires exactly 32 bytes, got {len(data)}")
+    return b"".join(data[i:i + 4][::-1] for i in range(0, 32, 4))
+
+
 def compute_merkle_root(coinbase_hash: bytes, branches: Sequence[bytes]) -> bytes:
     """Compute merkle root from coinbase hash and branch hashes."""
     current = coinbase_hash
@@ -58,10 +65,18 @@ def compute_merkle_root(coinbase_hash: bytes, branches: Sequence[bytes]) -> byte
 
 def difficulty_to_target(difficulty: float) -> bytes:
     """Convert pool difficulty to 256-bit big-endian target."""
-    if int(difficulty) <= 0:
+    # Guard on the VALUE, not int(difficulty): a legal sub-unity difficulty (0 < d < 1,
+    # used by vardiff / low-power miners) truncated to int() == 0 and raised
+    # ZeroDivisionError, and a fractional difficulty >= 1 (e.g. 1.5) truncated to 1 and
+    # produced a target 1.5x too large (accepting shares that should fail).
+    if difficulty <= 0:
         raise ValueError(f"difficulty must be > 0, got {difficulty}")
     pdiff1 = 0x00000000FFFF0000000000000000000000000000000000000000000000000000
-    target = pdiff1 // int(difficulty)
+    if float(difficulty).is_integer():
+        target = pdiff1 // int(difficulty)      # exact for integer pool difficulty
+    else:
+        target = int(pdiff1 / difficulty)       # fractional / sub-unity difficulty
+    target = min(target, (1 << 256) - 1)
     return target.to_bytes(32, "big")
 
 
@@ -165,7 +180,12 @@ def verify_share(
     header = bytearray(80)
     header[0:4] = hex2bin(version_hex)
     header[4:36] = hex2bin(prev_hash_hex)
-    header[36:68] = merkle_root
+    # merkle_root comes out of compute_merkle_root() in final (internal) byte order,
+    # unlike every other field which is inserted pre-flip. flip_32 it so the single
+    # flip_80 below restores it (ckpool inserts flip_32(merkle_root) for the same
+    # reason); without this the merkle bytes are word-swapped and every replayed share
+    # computes the wrong hash -- exactly the shares this tool exists to diagnose.
+    header[36:68] = flip_32(merkle_root)
     header[68:72] = hex2bin(submit_ntime_hex)
     header[72:76] = hex2bin(nbits_hex)
     header[76:80] = hex2bin(submit_nonce_hex)

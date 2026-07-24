@@ -485,7 +485,17 @@ class BitAxeBackend:
         url = pool.url.replace("stratum+tcp://", "").replace("stratum+ssl://", "")
         parts = url.rsplit(":", 1)
         host = parts[0]
-        port = int(parts[1]) if len(parts) > 1 else 3333
+        if len(parts) > 1:
+            try:
+                port = int(parts[1])
+            except ValueError as exc:
+                # Validate the operator-supplied pool URL at the boundary: a raw
+                # int() here would surface a cryptic "invalid literal for int()".
+                raise ValueError(
+                    f"invalid port {parts[1]!r} in BitAxe pool URL {pool.url!r}"
+                ) from exc
+        else:
+            port = 3333
 
         headers = await self._auth_headers(miner)
         resp = await http_post(

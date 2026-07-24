@@ -193,12 +193,16 @@ async def run_deep_diagnostics(
     # --- CPU ---
     cpu_online = await run("cat /sys/devices/system/cpu/online 2>/dev/null")
     if cpu_online:
-        # Parse "0-1" format
-        parts = cpu_online.split("-")
-        if len(parts) == 2:
-            result.cpu_online = int(parts[1]) - int(parts[0]) + 1
-        else:
-            result.cpu_online = 1
+        # Parse "0-1" format. Guard malformed output (this is the twin of the
+        # cpu_possible parse below, which was already guarded — a diagnostic
+        # must fail-soft on unexpected firmware output, not crash the whole run).
+        try:
+            parts = cpu_online.split("-")
+            result.cpu_online = (
+                int(parts[1]) - int(parts[0]) + 1 if len(parts) == 2 else 1
+            )
+        except ValueError:
+            pass
 
     # cpu_possible was declared + emitted in to_dict but never assigned (always
     # reported 0). Read it so the count is real; both fields stay None if unread.
@@ -226,12 +230,17 @@ async def run_deep_diagnostics(
     # --- Memory ---
     mem_output = await run("cat /proc/meminfo 2>/dev/null | head -3")
     for line in mem_output.split("\n"):
-        if "MemTotal" in line:
-            result.ram_total_mb = int(line.split()[1]) // 1024
-        elif "MemFree" in line:
-            result.ram_free_mb = int(line.split()[1]) // 1024
-        elif "MemAvailable" in line:
-            result.ram_available_mb = int(line.split()[1]) // 1024
+        # /proc/meminfo is usually well-formed, but a restricted/odd firmware can
+        # emit a valueless or non-numeric line — fail-soft rather than crash.
+        try:
+            if "MemTotal" in line:
+                result.ram_total_mb = int(line.split()[1]) // 1024
+            elif "MemFree" in line:
+                result.ram_free_mb = int(line.split()[1]) // 1024
+            elif "MemAvailable" in line:
+                result.ram_available_mb = int(line.split()[1]) // 1024
+        except (ValueError, IndexError):
+            pass
 
     # --- NAND / MTD ---
     mtd_output = await run("cat /proc/mtd 2>/dev/null")
@@ -241,9 +250,13 @@ async def run_deep_diagnostics(
             if len(parts) >= 2:
                 rest = parts[1].strip().split()
                 if len(rest) >= 3:
+                    try:
+                        size = int(rest[0], 16)
+                    except ValueError:
+                        continue  # not a valid /proc/mtd line — skip, don't crash
                     result.mtd_partitions.append({
                         "dev": parts[0].strip(),
-                        "size": int(rest[0], 16),
+                        "size": size,
                         "name": " ".join(rest[2:]).strip('"'),
                     })
 

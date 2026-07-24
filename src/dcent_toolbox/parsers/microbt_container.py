@@ -17,7 +17,7 @@ Generations
   ``entry_count == 3`` at outer +0x14. 6,812-byte plaintext outer header
   followed by N x 104-byte entry slots. Each entry points to a sub-image
   starting with the shared 184-byte inner header (magic1 0x9A5BA57C,
-  magic2 0xFE0A798C). Sub-image payloads are AES-ECB encrypted with a
+  magic2 0x8C790AFE). Sub-image payloads are AES-ECB encrypted with a
   fixed key (we do not have the key — leak-fingerprint only). 2022 M2x.
 
 * **Gen-3 single-SoC dual-A/B** — same outer magic ``3f 0a 64 ae`` but
@@ -77,11 +77,12 @@ MAGIC_GEN1 = b"\xfe\x0a\x79\x8c"
 #: Gen-2/Gen-3 outer magic. First 4 bytes LE = 0xAE640A3F. BIBLE §3.1, §4.1.
 MAGIC_GEN2 = b"\x3f\x0a\x64\xae"
 
-#: Inner sub-image magic1 (LE u32 = 0x7CA55B9A). BIBLE §5.
+#: Inner sub-image magic1. Bytes 7c a5 5b 9a, LE u32 = 0x9A5BA57C. BIBLE §5.
+#: (0x7CA55B9A is the big-endian/byte-string reading, not the LE u32.)
 INNER_MAGIC1 = b"\x7c\xa5\x5b\x9a"
 
-#: Inner sub-image magic2 (LE u32 = 0xFE0A798C — same 4 bytes as Gen-1
-#: outer, see BIBLE §1 + §5).
+#: Inner sub-image magic2. Bytes fe 0a 79 8c, LE u32 = 0x8C790AFE — the
+#: same 4 bytes as the Gen-1 outer magic (so the same LE u32), see BIBLE §1 + §5.
 INNER_MAGIC2 = b"\xfe\x0a\x79\x8c"
 
 #: Allwinner LiveSuite SD-image magic — surfaces in this decision tree

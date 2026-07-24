@@ -350,7 +350,7 @@ def test_list_devices_without_pyusb_returns_empty():
 
 
 # ---------------------------------------------------------------------------
-# Phase 2-4 stubs must be explicitly unimplemented (read-only in Phase 1)
+# Phase 2-4 stubs must be explicitly unimplemented (no erase/write in Phase 1)
 # ---------------------------------------------------------------------------
 
 

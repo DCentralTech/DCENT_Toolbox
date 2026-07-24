@@ -59,7 +59,10 @@ KEY_SMALL: dict[int, int] = {0: 0xBABEFACE, 1: 0xFEEDCAFE, 2: 0xDEADBEEF, 3: 0xA
 EEPROM_SIZE = 256
 HEADER_RANGE = (0, 2)        # plaintext: byte 0 = format version, byte 1 = algo<<4 | key_index
 REGION1_RANGE = (2, 98)      # 96 B = 24 words — board identity (factory_job, chip_bin, frequency, sweep_freq_*)
-REGION2_RANGE = (98, 114)    # 16 B = 4 words — factory-test params (freq_target, voltage_offset, grade_curr, ...)
+REGION2_RANGE = (98, 114)    # 16 B = 4 words — factory-test params. Decrypted field order (per the
+#                              # real-dump-validated tools/decrypt_eeprom.parse_region2_fields):
+#                              # voltage_cv @ +0 (LE u16), frequency_mhz @ +2, nonce_rate @ +4, ... —
+#                              # voltage is first, NOT frequency.
 REGION3_RANGE = (114, 250)   # 136 B = 34 words — sweep-test data + serial[16] / fab_date[8] / hw_revision / asic_count
 SENTINEL_OFFSET = 255        # should contain 0x5A on a valid board
 

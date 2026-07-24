@@ -591,6 +591,22 @@ async def run_upgrade_transfer(
             resyncs += 1
             resync = resolve_offset_resync(res.status_msg)
             reset_to, rotate = resync if resync is not None else (0, True)
+            # The resync target is MINER-SUPPLIED (parsed from the Err04 status
+            # message). A value past EOF would make `while offset < file_size`
+            # exit and falsely report ok=True on an INCOMPLETE flash — a phantom
+            # "transfer complete" on a destructive OTA. Fail closed instead.
+            if reset_to > file_size:
+                return UpgradeTransferOutcome(
+                    ok=False,
+                    pages_sent=pages_sent,
+                    final_offset=offset,
+                    err_code=UpgradeErrCode.UPGRADE_ERR_OFFSET,
+                    message=(
+                        f"miner requested resync offset {reset_to} beyond file "
+                        f"size {file_size} — aborting to avoid a false-complete flash"
+                    ),
+                    resyncs=resyncs,
+                )
             offset = reset_to
             if rotate:
                 uid = uid_factory()
