@@ -115,6 +115,14 @@ _FAMILY_BY_PREFIX: tuple[tuple[str, str], ...] = (
     ("cv1835-", "cv1835"),
     ("bcb100-", "bcb100"),
     ("bitaxe-", "esp32-s3"),
+    # Third-party ESP32-S3 BitAxe-class vendor families. These board_targets
+    # are ESP boards exactly like the "bitaxe-*" ones (same SoC, same firmware
+    # images); without these prefixes they resolved to "unknown" and therefore
+    # to device_family "unknown", which is wrong for every ESP consumer.
+    # Support tier is carried by the ESP board-version row, NOT by this map —
+    # family resolution says "what kind of hardware", never "is it proven".
+    ("hammer-", "esp32-s3"),
+    ("lucky-", "esp32-s3"),
     ("innosilicon-", "innosilicon-armv7"),
     ("whatsminer-", "whatsminer-h616"),
     # Roadmap uses "xil-*" for Xilinx Zynq variants the install facts spell
@@ -196,6 +204,13 @@ _CLASSIFIER_FALLBACK_BOARDS: tuple[tuple[str, str], ...] = (
 # requires the typed hardware-enablement policy and an install producer to be
 # advanced together.
 _NONINSTALLABLE_EVIDENCE_BOARDS: tuple[tuple[str, str], ...] = (
+    # 2026-08-02: DCENT_OS registered `bcb100-s19jpro` as an all-`Denied`
+    # `BoardDesc` row, so the `bcb100-s19jpro-passthrough-lab` install fact is
+    # no longer published and the exact SKU left the install-fact registry.
+    # Hardware identity must still resolve for classification/diagnostics —
+    # `preflight.detect_board_target` still returns this string — which is
+    # exactly what this seed is for.  Presence here implies NO install route.
+    ("bcb100-s19jpro", "bcb100"),
     ("cv1835-s19i", "cv1835"),
     ("cv1835-s19jpro", "cv1835"),
     ("cv1835-s19kpro", "cv1835"),
@@ -278,10 +293,21 @@ _BM_CHIP_RE = re.compile(r"BM\d{3,4}[a-z]?", re.IGNORECASE)
 # roadmap — no invented data. A target NOT listed here keeps its generation's
 # ASIC set (honest "this generation includes these chips").
 _PER_TARGET_ASIC: dict[str, tuple[str, ...]] = {
+    # 2026-08-03 mapping correction (W8-G): the "+" variants carry BM1397 and
+    # the "e" variants (S17e/T17e) carry BM1396 -- operator-confirmed, and
+    # corroborated by four independent sources including the vendor power
+    # catalog. The prior reversal originated in PR-056
+    # (research/s17/2026-05-16-bm1396-vs-bm1397-disambiguation.md),
+    # whose model attribution is retracted in that document's correction banner.
+    # NOTE: "BM1397E" below is left exactly as seeded. It has no provenance
+    # anywhere in the research corpus (it appears only here and in the shape
+    # check in test_board_catalog_consistency.py), and there is no am2-s17e
+    # board_target for it to belong to. It is NOT part of this correction --
+    # adjudicating it needs its own evidence, not an inference from this one.
     "am2-s17": ("BM1397", "BM1397E"),
-    "am2-s17plus": ("BM1396",),
+    "am2-s17plus": ("BM1397",),
     "am2-t17": ("BM1397",),
-    "am2-t17plus": ("BM1396",),
+    "am2-t17plus": ("BM1397",),
     "amlogic-s21": ("BM1368",),
     "cv1835-s21": ("BM1368",),
     "xil-s21-hydro": ("BM1368",),
@@ -389,6 +415,15 @@ class EspBoardVersionDescriptor:
 
 
 ESP_BOARD_VERSION_PROFILES: tuple[EspBoardVersionDescriptor, ...] = (
+    # ── MIRROR OF dcentaxe-hal/src/board.rs `BoardVersionProfile::ALL` ──
+    # Row-for-row, in source order. Regenerate rather than hand-edit; the
+    # drift gate in tests/test_board_catalog_consistency.py re-parses the
+    # Rust array and fails on any divergence.
+    #
+    # Rows whose peripherals are all `None` (Hammer BC0x and DC0x) are
+    # honest: no driver exists for those parts, so the firmware refuses
+    # mining fail-closed on them. `MSBT0501` rows are the Hammer DC0x
+    # SCRYPT boards — the only non-SHA-256 entries in the registry.
     EspBoardVersionDescriptor("2.2", "bitaxe-max", "Max", "BM1397", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
     EspBoardVersionDescriptor("102", "bitaxe-max", "Max", "BM1397", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
     EspBoardVersionDescriptor("0.11", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
@@ -412,23 +447,49 @@ ESP_BOARD_VERSION_PROFILES: tuple[EspBoardVersionDescriptor, ...] = (
     EspBoardVersionDescriptor("701", "bitaxe-hex-supra", "HexSupra", "BM1368", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "focused-run", "experimental"),
     EspBoardVersionDescriptor("702", "bitaxe-hex-supra", "HexSupra", "BM1368", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "focused-run", "experimental"),
     EspBoardVersionDescriptor("801", "bitaxe-gt", "GammaTurbo", "BM1370", 2, "Tps546", "Emc2103", "Emc2103", False, "Ssd1306", "focused-run", "experimental"),
-    # DCENT_axe legacy 3-digit rows — kept as resolvable aliases of the
-    # canonical 9### registry rows below (BOARD_VERSION_REGISTRY.md §5
-    # migration 900→9010 / 910→9040 / 920→9060). Row 900 is Tps546 +
-    # has_ina260=False per firmware truth (dcent-axe-BM1397 netlist, PREFAB
-    # R-10; the old Ds4432u/True row here was exactly the power-inversion-class
-    # drift flagged by FULL_PREFAB_REVIEW_2026-07-11 M-5).
     EspBoardVersionDescriptor("900", "dcent-axe-bm1397", "DcentAxeBm1397", "BM1397", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "host", "experimental"),
     EspBoardVersionDescriptor("910", "dcent-axe-quad-bm1397", "DcentAxeQuadBm1397", "BM1397", 4, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
     EspBoardVersionDescriptor("920", "dcent-axe-hex-bm1397", "DcentAxeHexBm1397", "BM1397", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
-    # DCENT_axe canonical `9###` registry rows (wired live 2026-07-11,
-    # FULL_PREFAB_REVIEW_2026-07-11 H-3) — byte-parallel with
-    # dcentaxe-hal/src/board.rs `BoardVersionProfile::ALL` (same numbers, same
-    # order); the drift gate in tests/test_board_catalog_consistency.py pins
-    # the two lists in parity.
     EspBoardVersionDescriptor("9010", "dcent-axe-bm1397", "DcentAxeBm1397", "BM1397", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "host", "experimental"),
     EspBoardVersionDescriptor("9040", "dcent-axe-quad-bm1397", "DcentAxeQuadBm1397", "BM1397", 4, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
     EspBoardVersionDescriptor("9060", "dcent-axe-hex-bm1397", "DcentAxeHexBm1397", "BM1397", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("3001", "hammer-bc01", "HammerBc01", "BM1370", 1, "None", "None", "None", False, "None", "host", "experimental"),
+    EspBoardVersionDescriptor("3011", "hammer-bc01-pro", "HammerBc01Pro", "BM1373", 1, "None", "None", "None", False, "None", "host", "experimental"),
+    EspBoardVersionDescriptor("3002", "hammer-bc02", "HammerBc02", "BM1370", 2, "None", "None", "None", False, "None", "host", "experimental"),
+    EspBoardVersionDescriptor("3004", "hammer-bc04", "HammerBc04", "BM1370", 4, "None", "None", "None", False, "None", "host", "experimental"),
+    EspBoardVersionDescriptor("hammer-bc01", "hammer-bc01", "HammerBc01", "BM1370", 1, "None", "None", "None", False, "None", "host", "experimental"),
+    EspBoardVersionDescriptor("hammer-bc01-pro", "hammer-bc01-pro", "HammerBc01Pro", "BM1373", 1, "None", "None", "None", False, "None", "host", "experimental"),
+    EspBoardVersionDescriptor("hammer-bc02", "hammer-bc02", "HammerBc02", "BM1370", 2, "None", "None", "None", False, "None", "host", "experimental"),
+    EspBoardVersionDescriptor("hammer-bc04", "hammer-bc04", "HammerBc04", "BM1370", 4, "None", "None", "None", False, "None", "host", "experimental"),
+    EspBoardVersionDescriptor("3102", "hammer-dc02", "HammerDc02", "MSBT0501", 2, "None", "None", "None", False, "None", "none", "experimental"),
+    EspBoardVersionDescriptor("3104", "hammer-dc04", "HammerDc04", "MSBT0501", 4, "None", "Emc2302", "None", False, "None", "none", "experimental"),
+    EspBoardVersionDescriptor("3106", "hammer-dc06", "HammerDc06", "MSBT0501", 6, "None", "Emc2302", "None", False, "None", "none", "experimental"),
+    EspBoardVersionDescriptor("2006", "lucky-lv06", "LuckyLv06", "BM1366", 1, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "none", "experimental"),
+    EspBoardVersionDescriptor("2007", "lucky-lv07", "LuckyLv07", "BM1366", 2, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "none", "experimental"),
+    EspBoardVersionDescriptor("2008", "lucky-lv08", "LuckyLv08", "BM1366", 9, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "none", "experimental"),
+    # Nerd multi-ASIC + Q-series `4XXX` rows. These boards publish no vendor
+    # board_version of their own (upstream's whole line inherits m_version 501),
+    # so the 4-digit strings are D-Central's, allocated like Hammer's 3XXX and
+    # Lucky's 2XXX. Display is TDisplayS3: honest metadata for the panel that is
+    # fitted, even though the firmware runs headless for want of an ST7789 driver.
+    EspBoardVersionDescriptor("4001", "nerdqx", "NerdQX", "BM1370", 4, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
+    EspBoardVersionDescriptor("4002", "nerdhaxe-gamma", "NerdHaxeGamma", "BM1370", 6, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
+    EspBoardVersionDescriptor("4003", "nerdeko", "NerdEko", "BM1370", 12, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
+    EspBoardVersionDescriptor("4370", "q1370", "Q1370", "BM1370", 4, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
+    EspBoardVersionDescriptor("4373", "q1373", "Q1373", "BM1373", 4, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
+    # NerdAxe single-ASIC pair. These DO publish vendor versions (204 / 200) but
+    # both land inside the BitAxe Ultra namespace, and "204" is already a real
+    # BitAxe Ultra row — so they take 4XXX like the rest. NerdAxe is BM1366 on a
+    # DS4432U; the γ is BM1370 on a TPS546. They were one mislabelled row.
+    EspBoardVersionDescriptor("4004", "nerdaxe", "NerdAxe", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "TDisplayS3", "host", "experimental"),
+    EspBoardVersionDescriptor("4005", "nerdaxe-gamma", "NerdAxeGamma", "BM1370", 1, "Tps546", "Emc2101", "Emc2101", False, "TDisplayS3", "host", "experimental"),
+    # BitForge — a new vendor, so it opens its own century. The board publishes
+    # no version string at all (forge-os identifies it by a compile-time enum),
+    # so there is nothing to collide with. 2x BM1370 in PARALLEL on one
+    # TPS546A24 rail; its two EMC2101s sit behind a PCA9544A bus mux at 0x70 on
+    # channels 2/3. Headless: two status LEDs, no panel.
+    EspBoardVersionDescriptor("4100", "bitforge-nano", "BitForgeNano", "BM1370", 2, "Tps546", "Emc2101", "Emc2101", True, "None", "host", "experimental"),
+    EspBoardVersionDescriptor("4200", "bitaxe-naja", "BitaxeNaja", "BM1373", 2, "Tps546", "Emc2103", "Emc2103", False, "None", "host", "experimental"),
 )
 
 

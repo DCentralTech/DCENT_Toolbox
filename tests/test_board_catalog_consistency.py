@@ -167,10 +167,15 @@ def test_s21_variants_are_per_target_disambiguated():
 
 
 def test_s17_t17_plus_variants_are_per_target_disambiguated():
+    # 2026-08-03 mapping correction (W8-G): the "+" variants carry BM1397 and
+    # the "e" variants (S17e/T17e) carry BM1396. Until 2026-08-03 this test
+    # pinned the reversal, which originated in PR-056
+    # (research/s17/2026-05-16-bm1396-vs-bm1397-disambiguation.md
+    # -- model attribution now retracted in that document's correction banner).
     assert "BM1397" in bc.asic_chips_for_target("am2-s17")
     assert bc.asic_chips_for_target("am2-t17") == frozenset({"BM1397"})
-    assert bc.asic_chips_for_target("am2-s17plus") == frozenset({"BM1396"})
-    assert bc.asic_chips_for_target("am2-t17plus") == frozenset({"BM1396"})
+    assert bc.asic_chips_for_target("am2-s17plus") == frozenset({"BM1397"})
+    assert bc.asic_chips_for_target("am2-t17plus") == frozenset({"BM1397"})
 
 
 def test_bitaxe_gamma_is_bm1370():
@@ -203,6 +208,37 @@ _ESP_MODEL_META = {
     "DcentAxeBm1397": ("dcent-axe-bm1397", 1, "Ssd1306", "experimental"),
     "DcentAxeQuadBm1397": ("dcent-axe-quad-bm1397", 4, "Ssd1306", "experimental"),
     "DcentAxeHexBm1397": ("dcent-axe-hex-bm1397", 6, "Ssd1306", "experimental"),
+    # Hammer BC0x (EXPERIMENTAL, 2026-07-27): headless (vendor ST7789 is not
+    # driven by DCENT_OS), fan/temp/power=None, mining refused fail-closed.
+    "HammerBc01": ("hammer-bc01", 1, "None", "experimental"),
+    "HammerBc01Pro": ("hammer-bc01-pro", 1, "None", "experimental"),
+    "HammerBc02": ("hammer-bc02", 2, "None", "experimental"),
+    "HammerBc04": ("hammer-bc04", 4, "None", "experimental"),
+    # Hammer DC0x (EXPERIMENTAL, 2026-07-27): the SCRYPT boards
+    # (MSBT0501). Headless, temp/power = None so mining is refused
+    # fail-closed; DC04/DC06 declare their real EMC2302 fan controller.
+    "HammerDc02": ("hammer-dc02", 2, "None", "experimental"),
+    "HammerDc04": ("hammer-dc04", 4, "None", "experimental"),
+    "HammerDc06": ("hammer-dc06", 6, "None", "experimental"),
+    # Lucky Miner LVxx (EXPERIMENTAL): stock BitAxe SSD1306 OLED.
+    "LuckyLv06": ("lucky-lv06", 1, "Ssd1306", "experimental"),
+    "LuckyLv07": ("lucky-lv07", 2, "Ssd1306", "experimental"),
+    "LuckyLv08": ("lucky-lv08", 9, "Ssd1306", "experimental"),
+    # Nerd multi-ASIC + Q-series. All carry the Lilygo T-Display S3 the Nerd
+    # board class drives; the firmware runs them headless for want of an ST7789
+    # driver, which is a driver gap, not a different panel.
+    "NerdQX": ("nerdqx", 4, "TDisplayS3", "experimental"),
+    "NerdHaxeGamma": ("nerdhaxe-gamma", 6, "TDisplayS3", "experimental"),
+    "NerdEko": ("nerdeko", 12, "TDisplayS3", "experimental"),
+    "Q1370": ("q1370", 4, "TDisplayS3", "experimental"),
+    "Q1373": ("q1373", 4, "TDisplayS3", "experimental"),
+    # NerdAxe pair — single-ASIC, same T-Display S3. Corrected 2026-07-28: the
+    # parent is BM1366 + DS4432U, the γ is BM1370 + TPS546. One row used to
+    # claim the γ's silicon under the parent's name.
+    "NerdAxe": ("nerdaxe", 1, "TDisplayS3", "experimental"),
+    "NerdAxeGamma": ("nerdaxe-gamma", 1, "TDisplayS3", "experimental"),
+    "BitForgeNano": ("bitforge-nano", 2, "None", "experimental"),
+    "BitaxeNaja": ("bitaxe-naja", 2, "None", "experimental"),
 }
 
 
@@ -258,19 +294,26 @@ def _rust_esp_board_version_profiles() -> dict[str, dict]:
         / "board.rs"
     )
     src = board_rs.read_text(encoding="utf-8")
+    # The array length is READ FROM THE RUST SOURCE, never hardcoded here.
+    # Three hardcoded copies of the row count used to live in this file and
+    # every new board family had to remember all three; the count now comes
+    # from the one place that is authoritative.
     array = re.search(
-        r"pub const ALL: \[BoardVersionProfile; 29\] = \[(?P<body>.*?)\n\s*\];",
+        r"pub const ALL: \[BoardVersionProfile; (?P<declared>\d+)\] = \[(?P<body>.*?)\n\s*\];",
         src,
         re.S,
     )
     assert array, "failed to locate BoardVersionProfile::ALL in dcentaxe-hal"
+    declared_len = int(array.group("declared"))
 
     rows: dict[str, dict] = {}
+    seen_versions: list[str] = []
     for row in re.finditer(r"Self\s*\{(?P<body>.*?)\n\s*\},", array.group("body"), re.S):
         body = row.group("body")
         model_key = _rust_enum(body, "model", "BitAxeModel")
         board_target, chip_count, display_kind, support_status = _ESP_MODEL_META[model_key]
         version = _rust_literal(body, "board_version")
+        seen_versions.append(version)
         rows[version] = {
             "board_version": version,
             "board_target": board_target,
@@ -285,15 +328,42 @@ def _rust_esp_board_version_profiles() -> dict[str, dict]:
             "live_proof": _rust_live_proof(body),
             "support_status": support_status,
         }
+
+    # A duplicate `board_version` in the Rust array is a SAFETY defect, not a
+    # cosmetic one: `BoardVersionProfile::find()` is a linear first-match scan,
+    # so the second row is unreachable and the board it describes silently
+    # resolves to the first row's model/chip-count. It would ALSO vanish here
+    # (dict assignment overwrites), turning a real collision into a confusing
+    # length mismatch. Fail loudly, at the collision.
+    duplicates = sorted({v for v in seen_versions if seen_versions.count(v) > 1})
+    assert not duplicates, (
+        f"duplicate board_version key(s) in BoardVersionProfile::ALL: {duplicates}; "
+        "a duplicate is unreachable dead code in find() and silently collapses "
+        "the drift mirror"
+    )
+    # Guards the declared array length against the rows actually parsed: a
+    # stale `[BoardVersionProfile; N]` literal or a row this regex failed to
+    # match would otherwise pass silently.
+    assert len(seen_versions) == declared_len, (
+        f"BoardVersionProfile::ALL declares {declared_len} rows but "
+        f"{len(seen_versions)} parsed"
+    )
     return rows
 
 
 def test_esp_board_version_catalog_mirrors_dcentaxe_hal_registry():
     rust_rows = _rust_esp_board_version_profiles()
-    mirrored = {row.board_version: row.to_dict() for row in bc.iter_esp_board_versions()}
+    esp_rows = tuple(bc.iter_esp_board_versions())
+    mirrored = {row.board_version: row.to_dict() for row in esp_rows}
 
-    assert len(rust_rows) == 29
-    assert len(mirrored) == 29
+    # Same collapse hazard on the Python side of the mirror.
+    assert len(mirrored) == len(esp_rows), (
+        "duplicate board_version in ESP_BOARD_VERSION_PROFILES: "
+        f"{len(esp_rows)} rows collapsed to {len(mirrored)} keys"
+    )
+    # Row COUNT is derived from the Rust source (see
+    # _rust_esp_board_version_profiles) — do not reintroduce a magic number.
+    assert len(mirrored) == len(rust_rows)
     assert mirrored == rust_rows
 
 
@@ -344,6 +414,38 @@ def test_esp_board_version_lookup_pins_power_and_display_traps():
     assert dcent_single.board_target == "dcent-axe-bm1397"
     assert dcent_single.power_controller == "Tps546"
     assert dcent_single.has_ina260 is False
+
+    # Lucky Miner LVxx (4-digit `2XXX` third-party namespace). Two traps are
+    # pinned here:
+    #  * the vendor's own "302" string is NOT usable — it is the genuine
+    #    BitAxe Hex Ultra row, a 6-chip 3-domain board. LV08 is 9 chips on ONE
+    #    domain; resolving one as the other is a rail-voltage safety event.
+    #  * no Lucky hardware exists on any bench: live_proof stays "none" and
+    #    support_status stays "experimental".
+    lucky = {v: bc.lookup_esp_board_version(v) for v in ("2006", "2007", "2008")}
+    for version, row in lucky.items():
+        assert row is not None, version
+        assert row.asic == "BM1366"
+        assert row.power_controller == "Tps546"
+        assert row.fan_controller == "Emc2302"
+        assert row.temp_sensor == "Tmp1075"
+        assert row.live_proof == "none"
+        assert row.support_status == "experimental"
+    assert lucky["2006"].board_target == "lucky-lv06"
+    assert lucky["2006"].chip_count == 1
+    assert lucky["2007"].chip_count == 2
+    assert lucky["2008"].board_target == "lucky-lv08"
+    assert lucky["2008"].chip_count == 9
+    hex_ultra_302 = bc.lookup_esp_board_version("302")
+    assert hex_ultra_302 is not None
+    assert hex_ultra_302.board_target == "bitaxe-hex-ultra"
+    assert hex_ultra_302.chip_count == 6
+
+    # Third-party ESP board_targets resolve to the ESP device family (they are
+    # ESP32-S3 BitAxe-class boards); an "unknown" here mis-routes every ESP
+    # consumer that keys on the family.
+    for target in ("lucky-lv06", "lucky-lv08", "hammer-bc04", "hammer-dc06"):
+        assert bc.device_family_for_board_target(target) == "esp", target
 
 
 # ── Runtime PRODUCERS (classifier / detector / flash_readiness) resolve ────

@@ -25,12 +25,21 @@ def test_classify_x19_xxtea_preamble():
     assert "BHB42" in result.family
 
 
-def test_classify_x21_requires_bosminer_shellout():
+def test_classify_format5_is_xxtea_decodable_offline():
+    # Format 5 (0x05 0x11) is XXTEA, closed byte-exact — NOT AES, and it does
+    # NOT require shelling out to bosminer. See
+    # internal development notes
     result = classify_eeprom(bytes.fromhex("05 11 b2 1f ec 3a"))
 
-    assert result.parser == "x21_aes"
-    assert result.offline_status == "requires_bosminer_eeprom_parse"
+    assert result.parser == "x21_aes"  # legacy dispatch token; cipher is XXTEA
+    assert result.offline_status == "decodable_offline_xxtea"
     assert "BM1366" in result.family
+    # The corrected model: XXTEA, decodable offline (not AES / not shellout-only).
+    assert "XXTEA" in result.notes
+    assert "retired" in result.notes
+    assert result.offline_status != "requires_bosminer_eeprom_parse"
+    # A3HB7xxxx is format 1, not this 0x05 format.
+    assert "A3HB7" not in result.family
 
 
 def test_xxtea_roundtrip_public_algorithm():

@@ -289,6 +289,30 @@ def test_avalon_upgrade_transfer_unreachable_bails():
     assert out.pages_sent == 1
 
 
+def test_avalon_upgrade_transfer_err04_resync_beyond_eof_fails_closed():
+    # A miner (buggy or hostile) that answers a page with an Err04 resync to an
+    # offset PAST end-of-file must NOT phantom-complete: without the bound check
+    # `offset = reset_to` would jump past file_size, exit `while offset <
+    # file_size`, and return ok=True on an INCOMPLETE destructive flash.
+    payload = b"\x03" * 500  # 1 page @ 500
+
+    async def send(line, offset, plen):
+        return UpgradeSendResult(
+            ok=False,
+            err_code=UpgradeErrCode.UPGRADE_ERR_OFFSET,
+            # expected (Y) is hex; 0xffffffff >> the 500-byte file.
+            status_msg="Err04: offset (0) is not expected (ffffffff)",
+        )
+
+    out = asyncio.run(
+        run_upgrade_transfer(send, payload, "v", api_ver=2, uid=1)
+    )
+    assert out.ok is False
+    assert out.err_code == UpgradeErrCode.UPGRADE_ERR_OFFSET
+    assert out.final_offset == 0  # never advanced past the rejected page
+    assert "beyond file size" in out.message
+
+
 def test_avalon_upgrade_plan_frames_offsets_and_cmd_ids():
     frames = plan_upgrade_frames(
         b"z" * 2000, api_ver=2, version="YYMMDDnn", uid=1_564_252_679,

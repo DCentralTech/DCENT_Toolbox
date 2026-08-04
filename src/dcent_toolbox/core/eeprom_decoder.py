@@ -3,11 +3,25 @@
 
 """Clean-room EEPROM classification and decode helpers.
 
-This module deliberately does not ship x21 AES keys or keygen logic. For
-0x05/0x11 x21 boards, callers can either supply key material explicitly or use
-the target's own `bosminer eeprom-parse` binary when it is available. The XXTEA
-implementation here is the public algorithm; callers must provide any x19 key
-material explicitly.
+Format 4 (``0x04 0x11``) and format 5 (``0x05 0x11``) are both **XXTEA**, and
+both are closed byte-exact against a 20-sample known-plaintext corpus (delta
+``0x9E3779B9``; three independent XXTEA blocks with round counts 8/19/7; key
+``KEY_LARGE[1]``, already held in-tree). A working stdlib-only offline decoder
+lives at
+internal development notes and
+``17/20`` corpus samples decode to 37/37 fields exact and re-encrypt to a
+byte-identical page. The old "``0x05`` = AES / shell out to ``bosminer``"
+model is **retired** — formats 4/5 are decodable offline; ``bosminer
+eeprom-parse`` is a fallback convenience, not a requirement.
+
+The XXTEA implementation here is the public algorithm. This module's built-in
+``decode_x19_plain``/``decode_x21_aes`` helpers still take caller-supplied key
+material and do not bake in the three-block region layout — use the evidence
+decoder above for a full offline decode.
+
+Format 1 (``0x01 0x41``, e.g. A3HB70xxx S21 Pro/XP) exposes ``board_name`` in
+plaintext behind a 16-byte plaintext header; ``0x41`` is ``board_name[0]``
+(``'A'``), NOT a key-version selector. Its enciphered body key is unrecovered.
 """
 
 from __future__ import annotations
@@ -206,12 +220,21 @@ def classify_eeprom(raw: bytes | str) -> EepromClassification:
         )
     if data[0] == 0x05 and data[1] == 0x11:
         return EepromClassification(
+            # `parser` is a legacy dispatch token retained for the
+            # `decode_x21_aes` caller path; the cipher is XXTEA, not AES.
             parser="x21_aes",
-            family="BHB56/68xxx or A3HB7xxxx (BM1366/1368/1370)",
+            family="BHB56xxx / BHB68xxx (BM1366/1368/1370)",
             preamble=preamble,
             encrypted=True,
-            offline_status="requires_bosminer_eeprom_parse",
-            notes="x21 AES keygen is not shipped; shell out to bosminer on target",
+            offline_status="decodable_offline_xxtea",
+            notes=(
+                "Format 5 is XXTEA (delta 0x9E3779B9; three blocks, rounds "
+                "8/19/7; key held in-tree), closed byte-exact. Offline decoder: "
+                "internal development notes "
+                "The old '0x05 = AES / shell out to bosminer' claim is retired. "
+                "A3HB70xxx (S21 Pro/XP) is NOT this format — it is format 1 "
+                "(0x01 0x41), decoded elsewhere."
+            ),
         )
 
     return EepromClassification(

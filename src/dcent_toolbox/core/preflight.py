@@ -115,8 +115,9 @@ class MinerState:
     eeprom_bus: dict[str, str] = field(default_factory=dict)
     # When the target is a BraiinsOS+ unit with bosminer installed, we
     # ask it to identify the model. Far more reliable than raw EEPROM
-    # bytes for variant disambiguation (BraiinsOS x21_aes parser handles
-    # the AES decrypt — clean license boundary, we never ship their key).
+    # bytes for variant disambiguation (bosminer's eeprom parser handles
+    # the decrypt — the cipher is XXTEA, not AES; clean license boundary,
+    # we never ship their key).
     bosminer_detected_model: str = ""
     # /etc/bosminer.toml model field — set when running BraiinsOS+ image.
     bosminer_toml_model: str = ""
@@ -1537,14 +1538,22 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
     # EEPROM corruption check. Healthy hashboard EEPROMs start with one of
     # two known preambles in BraiinsOS+'s `bosminer eeprom-parse` registry:
     #
-    #   0x04 0x11 — BHB42xxx (BM1362, S19j Pro family). Decoded by the
-    #               x19_J / x19_plain parsers.
-    #   0x05 0x11 — BHB56xxx + BHB68xxx + A3HB7xxxx (BM1366/1368/1370 family;
-    #               S19K Pro NoPic, S19 XP, S21 family). Decoded by the
-    #               AES-encrypted x21_aes parser.
+    #   0x04 0x11 — BHB42xxx (BM1362, S19j Pro family). XXTEA (format 4),
+    #               closed byte-exact.
+    #   0x05 0x11 — BHB56xxx + BHB68xxx (BM1366/1368/1370 family; S19K Pro
+    #               NoPic, S19 XP, S21 family). XXTEA (format 5), closed
+    #               byte-exact — NOT AES. Decodable offline; see
+    # internal development notes
+    #
+    # NOT accepted by this gate (format 1): A3HB4xxxx / A3HB7xxxx (S21 Pro/XP,
+    # BM1370) use header 0x01 0x41, where 0x41 is board_name[0] ('A'), NOT a
+    # key-version selector. Accepting format 1 here would be a gate change and
+    # requires operator sign-off (see the P-1 proposal in the 2026-08-02
+    # hardware-enablement queue) — it is deliberately left out of the tuple.
     #
     # Live-verified on lab unit (S19K Pro NoPic, BHB56902, all 3 boards):
-    # `bosminer eeprom-parse` returns full chip metadata for 0x05 0x11.
+    # `bosminer eeprom-parse` returns full chip metadata for 0x05 0x11 (a
+    # convenience fallback; formats 4/5 are also decodable offline).
     # See research/s19/S19K_PRO_BOSMINER_INIT_RE.md.
     #
     # Future preambles (0x06+) should be added here as new hashboard
