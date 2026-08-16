@@ -6,7 +6,7 @@
 The partition roles, offsets, and window sizes the install / backup / recovery
 path depends on were restated as bare magic numbers across many files: the
 Amlogic rootfs window (``0x2800000``) alone appeared in six source files, its
-offset (``0x5700000``) in four, and the S9 U-Boot env size (``131072``) in four.
+offset (``0x05100000``) in four, and the S9 U-Boot env size (``131072``) in four.
 A single wrong offset bricks a unit, and a value changed in one file but not
 another produces an install/backup plan that disagrees with itself. This module
 is the ONE place they live; a drift gate (``tests/test_nand_layout.py``) asserts
@@ -24,12 +24,18 @@ constants. The drift gate instead asserts the numbers stay in sync.
 from __future__ import annotations
 
 # ── Bitmain Amlogic (A113D) rootfs window ──────────────────────────────────
-# Live lab unit RE: stock Amlogic boots its rootfs as a uImage at /dev/mtd5 offset
-# 0x5700000 (mtd5 base 0x06100000, nandrootfs 0x0B800000); the writable window
-# is 0x2800000 (40 MiB) / 320 erase blocks.
+# Live lab unit dmesg: physical mtd5 starts at 0x06700000 (size-sum 0x06100000 plus
+# the 6 MiB mtd0→mtd1 hole). Local window = nandrootfs 0x0B800000 − 0x06700000
+# = 0x05100000. The old 0x05700000 pairing omitted the hole and is refused.
+# Writable window is 0x2800000 (40 MiB) / 320 erase blocks.
 AMLOGIC_ROOTFS_MTD = "/dev/mtd5"
-AMLOGIC_ROOTFS_OFFSET_HEX = "0x5700000"
-AMLOGIC_ROOTFS_OFFSET = 0x5700000
+AMLOGIC_ROOTFS_OFFSET_HEX = "0x05100000"
+AMLOGIC_ROOTFS_OFFSET = 0x05100000
+AMLOGIC_RECOVERY_FLAG_OFFSET_HEX = "0x04D00000"
+AMLOGIC_RECOVERY_FLAG_OFFSET = 0x04D00000
+AMLOGIC_MTD5_PHYSICAL_BASE = 0x06700000
+AMLOGIC_MTD5_SIZE_SUM_REFUSED = 0x06100000
+AMLOGIC_MTD0_TO_MTD1_HOLE = 0x600000
 AMLOGIC_ROOTFS_WINDOW_HEX = "0x2800000"
 AMLOGIC_ROOTFS_WINDOW_BYTES = 0x2800000  # 40 MiB
 AMLOGIC_ROOTFS_ERASE_BLOCKS = 320

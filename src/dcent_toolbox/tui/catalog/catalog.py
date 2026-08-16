@@ -442,7 +442,7 @@ def _normalize_family(board_target: str, filename_hint: str) -> str:
 _FAMILY_ROUTES: dict[str, tuple[str, ...]] = {
     "am1-s9":           ("am1-sysupgrade-ab",),
     "am2-s19":          ("stock-am2-s19-evidence-gap",),
-    "am2-s17":          ("am2-sysupgrade-ab", "am2-braiins-bridge"),
+    "am2-s17":          ("stock-am2-s17-evidence-gap",),
     "am2-s19pro":       ("am2-sysupgrade-ab", "am2-braiins-bridge"),
     "am2-s19jpro":      ("am2-sysupgrade-ab", "am2-braiins-bridge"),
     "am3-aml-s19jpro":  ("am3-control-board-replacement",

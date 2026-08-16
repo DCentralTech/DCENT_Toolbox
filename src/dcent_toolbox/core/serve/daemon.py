@@ -53,7 +53,7 @@ from dcent_toolbox.core.serve.metrics import (
 # Defaults — chosen to match the rest of the toolbox conventions.
 DEFAULT_BIND = "127.0.0.1"
 DEFAULT_PORT = 9833  # mnemonic: 9-8-3-3 ~ "DCEE"; outside the well-known range
-DEFAULT_SCAN = "192.168.1.0/24"
+DEFAULT_SCAN = ""  # neighbour-first; explicit CIDR is presence fallback only
 DEFAULT_POLL_INTERVAL_S = 30.0
 # Discovery is cheaper than per-miner SSH polls but still floods the LAN;
 # default to a slow rescan so a fixed fleet isn't re-scanned every poll.
@@ -103,16 +103,24 @@ class ServeConfig:
 
 
 def _default_scan() -> ScanFn:
-    from dcent_toolbox.core.scanner import scan_network
+    from dcent_toolbox.core.fleet_discovery import is_neighbour_first_range
+    from dcent_toolbox.core.lan_discovery import neighbour_first_identify
+    from dcent_toolbox.utils.network import local_default_cidr
 
     async def _scan(network: str, *, concurrency: int, timeout: float, miners_only: bool):
-        return await scan_network(
-            network,
-            concurrency=concurrency,
+        fallback = (
+            local_default_cidr()
+            if is_neighbour_first_range(network)
+            else (network or local_default_cidr())
+        )
+        miners, _found = await neighbour_first_identify(
+            fallback_cidr=fallback,
             timeout=timeout,
+            concurrency=concurrency,
             identify=True,
             miners_only=miners_only,
         )
+        return miners
 
     return _scan
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 from dcent_toolbox.core.miner import (
     Miner,
@@ -16,7 +17,7 @@ from dcent_toolbox.core.miner import (
 )
 from dcent_toolbox.core.credentials import get_credentials
 from dcent_toolbox.transport.http import http_get, http_get_json
-from dcent_toolbox.transport.cgminer_api import get_version
+from dcent_toolbox.transport.cgminer_api import cgminer_command, get_version
 from dcent_toolbox.transport.ssh import ssh_command
 from dcent_toolbox.utils.logging import log
 from dcent_toolbox.utils.network import check_port
@@ -155,9 +156,13 @@ def _raise_confidence(current: str, new_value: str) -> str:
 
 
 def _sync_platform_basics(miner: Miner) -> None:
-    """Populate non-destructive platform hints from current miner state."""
+    """Populate non-destructive platform hints from current miner state.
+
+    Does not copy the marketing model into ``board_target`` and does not
+    guess ``amlogic`` / ``am2`` / ``am1`` from an S19j / S21 / S19 / S9
+    substring. Unique catalog identity is applied separately.
+    """
     profile = miner.platform
-    model = miner.model.lower()
 
     _add_unique(profile.capabilities, "detect")
 
@@ -175,20 +180,11 @@ def _sync_platform_basics(miner: Miner) -> None:
     if miner.firmware_version and not profile.firmware_variant:
         profile.firmware_variant = miner.firmware_version
 
-    if miner.model and profile.board_target in ("", "unknown"):
-        profile.board_target = miner.model
+    # Marketing model is not a control board. Unique catalog ids (S9,
+    # some Bitaxe SKUs) are written by the shared capability ladder.
+    from dcent_toolbox.core.device_capabilities import apply_unique_platform_identity
 
-    if profile.board_family in ("", "unknown"):
-        if any(token in model for token in ("s21", "s19j")):
-            profile.board_family = "amlogic"
-        elif any(token in model for token in ("s17", "t17", "s19", "t19")):
-            profile.board_family = "am2"
-        elif any(token in model for token in ("s9", "t9", "r4")):
-            profile.board_family = "am1"
-
-    if miner.make == MinerMake.BITAXE or miner.firmware == FirmwareType.BITAXE:
-        profile.board_family = "esp32-bitaxe"
-        profile.board_target = miner.model or profile.board_target
+    apply_unique_platform_identity(miner)
 
     # Attach the hash ASIC. A device-reported ASICModel (captured during the
     # AxeOS probe into profile.asic) is device truth and wins. Otherwise resolve
@@ -212,6 +208,77 @@ def _sync_platform_basics(miner: Miner) -> None:
                 profile.evidence,
                 f"asic-conflict:reported={profile.asic},catalog={expected}",
             )
+
+
+_SOC_MODEL_LABELS = frozenset(
+    {
+        "amlogic",
+        "zynq",
+        "xilinx",
+        "am335x",
+        "am335",
+        "beaglebone",
+        "cv1835",
+        "cvitek",
+        "meson",
+        "axg",
+        "unknown",
+    }
+)
+
+
+def _is_soc_label_not_sku(value: str) -> bool:
+    """True when a string is a SoC/DT label, not a miner SKU.
+
+    Live Braiins Amlogic S19k Pro reports ``DT_MODEL=Amlogic``. That must
+    not become ``miner.model`` or Identify cannot unique-pick amlogic-s19k.
+    """
+
+    raw = (value or "").strip()
+    if not raw:
+        return True
+    token = re.sub(r"[^a-z0-9]+", "", raw.lower())
+    if token in _SOC_MODEL_LABELS:
+        return True
+    if any(part in token for part in ("s19", "s21", "s9", "t17", "t19", "t21", "avalon")):
+        return False
+    if any(part in token for part in ("amlogic", "zynq", "xilinx", "meson", "beagle", "cvitek")):
+        return True
+    return False
+
+
+def sku_from_devdetails_payload(data: Any) -> str:
+    """Return a unique SKU from a 4028 ``devdetails`` reply, or empty."""
+
+    if not isinstance(data, dict):
+        return ""
+    rows = data.get("DEVDETAILS")
+    if not isinstance(rows, list):
+        return ""
+    found: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        model = str(row.get("Model") or row.get("model") or "").strip()
+        if model and not _is_soc_label_not_sku(model):
+            found.append(model)
+    uniq = list(dict.fromkeys(found))
+    return uniq[0] if len(uniq) == 1 else ""
+
+
+async def _apply_devdetails_sku(miner: Miner) -> None:
+    """Fill miner.model from 4028 DEVDETAILS when it is still a SoC label."""
+
+    if not miner.has_api:
+        return
+    if miner.model and not _is_soc_label_not_sku(miner.model):
+        return
+    data = await cgminer_command(miner.ip, "devdetails")
+    sku = sku_from_devdetails_payload(data)
+    if not sku:
+        return
+    miner.model = sku
+    _add_unique(miner.platform.evidence, f"api:devdetails:model={sku}")
 
 
 def _guess_detection_evidence(miner: Miner) -> str:
@@ -305,21 +372,46 @@ def _record_platform_detection(
         profile.firmware_variant = miner.firmware_version
 
 
+def _xilinx_4_kernel(kernel: str) -> bool:
+    """Held S17/S19 AM2 kernels: ``4.6.0-xilinx`` and ``4.x.x-xilinx``."""
+
+    text = (kernel or "").lower()
+    if "xilinx" not in text:
+        return False
+    return bool(re.search(r"(?:^|[\s-])4[\.x]", text))
+
+
 def _apply_bitmain_bb_http_hints(miner: Miner, data: dict) -> None:
-    """Recognize stock Bitmain BeagleBone/AM335x units from CGI system info."""
+    """Recognize SoC from stock Bitmain ``get_system_info.cgi`` JSON.
+
+    AM335x tokens stay BeagleBone. Held Xilinx kernels are version-split:
+    S9 ``3.14.0-xilinx`` is AM1; S17/S19 ``4.6.0-xilinx`` / ``4.x.x-xilinx``
+    is AM2. Bare ``xilinx`` is recorded but is not a unique family.
+    """
     kernel = str(data.get("system_kernel_version", "")).lower()
     filesystem = str(data.get("system_filesystem_version", "")).lower()
     model = str(data.get("minertype", "")).lower()
     combined = " ".join([kernel, filesystem, model])
 
-    if not any(token in combined for token in ("am33", "am335", "beaglebone")):
+    if any(token in combined for token in ("am33", "am335", "beaglebone")):
+        miner.platform.board_family = "am3-bb"
+        miner.platform.board_target = "am3-bb-s19jpro" if "s19j" in model else "am3-bb"
+        _add_unique(miner.platform.evidence, "http:/cgi-bin/get_system_info.cgi:am335x")
+        _add_unique(miner.platform.transports, "ssh-dropbear-legacy")
+        _add_unique(miner.platform.capabilities, "bb-exec-transfer")
         return
 
-    miner.platform.board_family = "am3-bb"
-    miner.platform.board_target = "am3-bb-s19jpro" if "s19j" in model else "am3-bb"
-    _add_unique(miner.platform.evidence, "http:/cgi-bin/get_system_info.cgi:am335x")
-    _add_unique(miner.platform.transports, "ssh-dropbear-legacy")
-    _add_unique(miner.platform.capabilities, "bb-exec-transfer")
+    if "xilinx" not in kernel:
+        return
+    if "3.14" in kernel:
+        miner.platform.board_family = "am1"
+        _add_unique(miner.platform.evidence, "http:/cgi-bin/get_system_info.cgi:xilinx-3.14")
+        return
+    if _xilinx_4_kernel(kernel):
+        miner.platform.board_family = "am2"
+        _add_unique(miner.platform.evidence, "http:/cgi-bin/get_system_info.cgi:xilinx-4")
+        return
+    _add_unique(miner.platform.evidence, "http:/cgi-bin/get_system_info.cgi:xilinx")
 
 
 def _apply_bitmain_bb_ssh_hints(miner: Miner, output: str) -> None:
@@ -399,6 +491,14 @@ async def detect_firmware(miner: Miner, password: str | None = None) -> Miner:
     if miner.has_ssh:
         await _detect_via_ssh(miner, password)
 
+    # Braiins Amlogic DT_MODEL is often just "Amlogic". Recover the SKU
+    # from 4028 DEVDETAILS (live .88: Model=Antminer S19k Pro).
+    if miner.has_api:
+        await _apply_devdetails_sku(miner)
+        from dcent_toolbox.core.device_capabilities import apply_unique_platform_identity
+
+        apply_unique_platform_identity(miner)
+
     # Fallback: guess from port pattern
     if miner.firmware == FirmwareType.UNKNOWN:
         miner.firmware = _guess_firmware(miner)
@@ -442,6 +542,11 @@ async def _detect_via_http(miner: Miner, password: str | None = None) -> None:
                 transports=["http-cgi"],
                 capabilities=["auth-http"],
             )
+            from dcent_toolbox.core.device_capabilities import (
+                apply_unique_platform_identity,
+            )
+
+            apply_unique_platform_identity(miner)
             return
 
     # Stock Bitmain often exposes only the HTTP digest challenge before auth.
@@ -731,6 +836,19 @@ async def _detect_via_ssh(miner: Miner, password: str | None = None) -> None:
     detect_cmd = (
         'if [ -f /etc/bos_version ]; then echo "FW=braiinsos"; cat /etc/bos_version | head -1; '
         'elif [ -f /etc/dcentos-version ]; then echo "FW=dcentos"; cat /etc/dcentos-version; '
+        # ePIC UMC OS. `/etc/issue` is byte-identical ("ASIC RESISTANCE IS
+        # FUTILE\n", 26 B) across all three carrier rootfs trees and both held
+        # releases (v1.20.4, v1.22.0), and the string appears in ZERO other held
+        # firmware tree (VNish, stock Bitmain, LuxOS, S19j, S21 all measured 0),
+        # so it partitions the corpus rather than merely matching. `bms-miner`
+        # is their daemon and is the live-process corroboration. Checked before
+        # the process-name branches because ePIC runs none of luxminer/dashd/
+        # bmminer and would otherwise land in FW=unknown.
+        #
+        # NOTE `/etc/os-release` is NOT usable here: on every held ePIC tree it
+        # is plain unbranded Buildroot.
+        'elif grep -q "ASIC RESISTANCE IS FUTILE" /etc/issue 2>/dev/null '
+        '|| pidof bms-miner >/dev/null 2>&1; then echo "FW=epic_umcos"; '
         'elif pidof luxminer >/dev/null 2>&1 || [ -f /config/luxminer.toml ]; then echo "FW=luxos"; '
         'elif pidof dashd >/dev/null 2>&1; then echo "FW=vnish"; '
         'elif [ -d /var/avalon ] || ls /etc/*avalon* >/dev/null 2>&1 || grep -qi avalon /etc/issue 2>/dev/null; then echo "FW=stock_canaan"; '
@@ -741,7 +859,14 @@ async def _detect_via_ssh(miner: Miner, password: str | None = None) -> None:
         'elif tr "\\000" "\\n" < /proc/device-tree/compatible 2>/dev/null | grep -qi amlogic; then echo "SOC=amlogic"; '
         'elif grep -qi zynq /proc/cpuinfo 2>/dev/null; then echo "SOC=zynq"; '
         'else echo "SOC=unknown"; fi; '
-        'if [ -r /proc/device-tree/model ]; then printf "DT_MODEL="; tr "\\000" "\\n" < /proc/device-tree/model 2>/dev/null | head -1; fi'
+        'if [ -r /proc/device-tree/model ]; then printf "DT_MODEL="; tr "\\000" "\\n" < /proc/device-tree/model 2>/dev/null | head -1; fi; '
+        # Emitted LAST so it can only ever FILL an unclassified board_family,
+        # never overrule the SOC= or DT_MODEL= evidence parsed above. ePIC UMC
+        # OS ships this file naming its own carrier
+        # ("antminer-xilinx-umcos-bms-nand" / "antminer-beagleboard-…"); it is
+        # absent on their Amlogic tree, which the SOC= probe already covers.
+        # Harmless on other firmwares, which simply do not have the file.
+        'if [ -r /etc/hwrevision ]; then printf "HWREVISION="; head -1 /etc/hwrevision; fi'
     )
 
     for user, passwd in creds:
@@ -766,6 +891,7 @@ async def _detect_via_ssh(miner: Miner, password: str | None = None) -> None:
                         "luxos": FirmwareType.LUXOS,
                         "stock_canaan": FirmwareType.STOCK_CANAAN,
                         "stock": FirmwareType.STOCK_BITMAIN,
+                        "epic_umcos": FirmwareType.EPIC_UMCOS,
                     }
                     miner.firmware = fw_map.get(fw_str, FirmwareType.UNKNOWN)
                     # Only label make=BITMAIN for Bitmain/Bitmain-firmware
@@ -776,16 +902,17 @@ async def _detect_via_ssh(miner: Miner, password: str | None = None) -> None:
                     elif miner.firmware != FirmwareType.UNKNOWN:
                         miner.make = MinerMake.BITMAIN
                 elif line.startswith("SOC="):
-                    # Authoritative SSH SoC evidence sets board_family BEFORE the
-                    # later _sync_platform_basics model-substring fallback runs, so
-                    # a Zynq/BeagleBone S19j Pro is no longer mislabeled amlogic by
-                    # the "s19j" token. Zynq is AM2 for modern S17/S19-class
-                    # control boards, except S9/T9/R4-class DT_MODEL evidence is
-                    # AM1. am335x is handled by the BB hint below (runs last, wins
-                    # for am3-bb). Only fill when unclassified.
+                    # Authoritative SSH SoC evidence sets board_family. Zynq is
+                    # AM2 for modern S17/S19-class control boards, except
+                    # S9/T9/R4-class DT_MODEL evidence is AM1. am335x is
+                    # handled by the BB hint below (runs last, wins for
+                    # am3-bb). Only fill when unclassified. Model-substring
+                    # family guesses are not applied.
                     soc = line.split("=", 1)[1].strip().lower()
                     if miner.platform.board_family in ("", "unknown"):
                         if soc == "zynq":
+                            # Generic zynq is {am1, am2}. Do not unique-pick
+                            # AM2; S9/T9/R4 AM1 comes from DT_MODEL below.
                             if any(
                                 token in output_lower
                                 for token in (
@@ -796,26 +923,49 @@ async def _detect_via_ssh(miner: Miner, password: str | None = None) -> None:
                                 )
                             ):
                                 miner.platform.board_family = "am1"
-                            else:
-                                miner.platform.board_family = "am2"
                         elif soc == "amlogic":
                             miner.platform.board_family = "amlogic"
-                        if soc in ("zynq", "amlogic"):
+                        elif soc in ("am335x", "am335", "am33xx"):
+                            miner.platform.board_family = "am3-bb"
+                        elif soc in ("cv1835", "cvitek"):
+                            miner.platform.board_family = "cv1835"
+                        if soc and soc not in {"unknown", "none", "n/a", ""}:
                             _add_unique(miner.platform.evidence, f"ssh:soc={soc}")
                 elif line.startswith("DT_MODEL="):
                     dt_model = line.split("=", 1)[1].strip()
                     if dt_model:
-                        miner.model = dt_model
+                        _add_unique(
+                            miner.platform.evidence, f"ssh:dt_model={dt_model[:80]}"
+                        )
+                        if not _is_soc_label_not_sku(dt_model):
+                            miner.model = dt_model
                         dt_lower = dt_model.lower()
                         if any(token in dt_lower for token in ("antminer s9", "antminer t9", "antminer r4")):
                             miner.platform.board_family = "am1"
                             if "s9" in dt_lower:
                                 miner.platform.board_target = "am1-s9"
+                elif line.startswith("HWREVISION="):
+                    # Additive carrier evidence, never a contradiction: only
+                    # fills board_family when nothing authoritative classified
+                    # it. Measured byte-exact on both held ePIC releases.
+                    hwrev = line.split("=", 1)[1].strip().lower()
+                    if hwrev:
+                        _add_unique(miner.platform.evidence, f"ssh:hwrevision={hwrev.split()[0]}")
+                        if miner.platform.board_family in ("", "unknown"):
+                            if "beagleboard" in hwrev or "beaglebone" in hwrev:
+                                miner.platform.board_family = "am3-bb"
+                            elif "antminer-xilinx" in hwrev or "xilinx-umcos" in hwrev:
+                                miner.platform.board_family = "am2"
                 elif miner.firmware == FirmwareType.BRAIINSOS and "=" not in line:
                     miner.firmware_version = line.strip()
                     miner.platform.firmware_variant = miner.firmware_version
             _apply_bitmain_bb_ssh_hints(miner, output)
             _apply_amlogic_axg_ssh_hints(miner, output)
+            from dcent_toolbox.core.device_capabilities import (
+                apply_unique_platform_identity,
+            )
+
+            apply_unique_platform_identity(miner)
             break
 
 

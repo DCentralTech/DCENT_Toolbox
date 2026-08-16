@@ -15,7 +15,7 @@ Chain (all steps are read-only / plan-only by contract):
   3. ``dcent unlock <ip> --plan``  — OPTIONAL (``--allow-unlock``); PLAN only,
                                      never executes; just surfaces the proof
                                      ladder + suggests the explicit unlock
-  4. ``dcent backup nand <ip>``    — partition map only (no NAND write)
+  4. ``dcent backup nand <ip> --plan`` — partition map plan (no SSH)
   5. ``dcent install <ip> --plan`` — JSON install plan
 
 Output envelope
@@ -85,6 +85,14 @@ _LADDER_ORDER: tuple[str, ...] = (
     PROOF_LADDER_ROLLBACK_COMMITTED,
     PROOF_LADDER_MINING_PROOF_OBSERVED,
 )
+
+
+def _plan_only_suggestion(cmd: str | None) -> str:
+    """Recover never emits a generic ``--yes`` / ``--confirm-bricked`` commit."""
+
+    from dcent_toolbox.core.doctor import sanitize_next_command
+
+    return sanitize_next_command(cmd)
 
 
 # Per-step status. PASS / WARN / FAIL / SKIPPED / ERROR map the CHAINED
@@ -300,15 +308,27 @@ async def _step_doctor(
     target: str, password: Optional[str], timeout: float
 ) -> RecoverStepResult:
     """Step 1 — run the doctor orchestrator."""
-    from dcent_toolbox.core.doctor import CheckStatus, run_doctor
+    from dcent_toolbox.core.doctor import (
+        CheckStatus,
+        doctor_exit_code,
+        doctor_refuses_writes,
+        run_doctor,
+    )
 
     report = await run_doctor(
         target, mode="quick", password=password, timeout=timeout
     )
-    # Doctor never crashes; map its severity to our status / proof-ladder.
+    # Consume the same fail-closed doctor_exit_code the CLI uses.
+    # Write admission is stricter than process exit: ERROR on
+    # preflight/fingerprint/credentials/verify_mining, unidentified
+    # fingerprint WARNING, or fingerprint SKIPPED, refuses install
+    # even when exit is 0.
     counts = report.severity_counts
-    if counts.blocker > 0:
+    code = doctor_exit_code([report])
+    if doctor_refuses_writes(report) or code == 2:
         status = STATUS_FAIL
+    elif code == 1:
+        status = STATUS_WARN
     elif counts.error > 0 and counts.pass_ == 0:
         status = STATUS_ERROR
     elif counts.warning > 0 or counts.fail > 0:
@@ -340,6 +360,7 @@ async def _step_doctor(
         detail=(
             f"{report.board_family or 'unknown'} / "
             f"{report.firmware or 'unknown'} — "
+            f"doctor_exit={code} · "
             f"{counts.blocker} blocker · "
             f"{counts.warning} warning · "
             f"{counts.error} error · "
@@ -414,7 +435,7 @@ async def _step_unlock_plan(target: str) -> RecoverStepResult:
         # No --method: unlock CLI auto-detects from the target board.
         # run_recover inserts a board-specific method flag when fingerprint
         # returned a confident board type.
-        suggested_next_command=f"dcent unlock {target} --yes",
+        suggested_next_command=f"dcent unlock {target} --plan",
     )
 
 
@@ -436,7 +457,7 @@ async def _step_backup_nand_plan(target: str) -> RecoverStepResult:
             "separate explicit step. The TUI Ctrl+N wizard is the "
             "recovery-grade flow."
         ),
-        suggested_next_command=f"dcent backup nand {target}",
+        suggested_next_command=f"dcent backup nand {target} --plan",
     )
 
 
@@ -491,7 +512,7 @@ async def _step_install_plan(
             method.value if hasattr(method, "value") else (str(method) if method else "?")
         )
         detail = f"install plan: {outcome} (method={method_label})"
-        suggested = f"dcent install {target} --yes"
+        suggested = f"dcent install {target} --plan --json"
     else:
         status = STATUS_WARN
         proof_state = PROOF_LADDER_LOCAL_ARTIFACT_ONLY
@@ -542,11 +563,26 @@ async def run_recover(
     )
     steps.append(fp_step)
 
+    doctor_refuses_writes = doctor_step.status in (STATUS_FAIL, STATUS_ERROR)
+
     # Decide whether step 3 (unlock plan) is warranted: only when the
     # caller passed --allow-unlock AND doctor surfaced SSH as
     # unavailable (proof_scope == not_target_contacted on the doctor row).
     ssh_unavailable = doctor_step.proof_scope == "not_target_contacted"
-    if allow_unlock and ssh_unavailable:
+    if allow_unlock and doctor_refuses_writes:
+        steps.append(
+            RecoverStepResult(
+                step="unlock_plan",
+                status=STATUS_SKIPPED,
+                proof_ladder_state=PROOF_LADDER_LOCAL_ARTIFACT_ONLY,
+                proof_scope="not_target_contacted",
+                detail=(
+                    f"doctor status={doctor_step.status} — "
+                    "unlock plan refused."
+                ),
+            )
+        )
+    elif allow_unlock and ssh_unavailable:
         unlock_step = await _safe_step(
             "unlock_plan",
             lambda: _step_unlock_plan(target),
@@ -570,7 +606,7 @@ async def run_recover(
         ):
             method_flag = _FP_METHOD_HINT[_fp_board.lower()]
             unlock_step.suggested_next_command = (
-                f"dcent unlock {target} {method_flag} --yes"
+                f"dcent unlock {target} {method_flag} --plan"
             )
         steps.append(unlock_step)
     elif allow_unlock and not ssh_unavailable:
@@ -588,6 +624,7 @@ async def run_recover(
         )
 
     # Step 4 — backup nand plan (default on; --no-backup-plan to skip).
+    # Doctor FAIL/ERROR is a write refuse: do not plan NAND backup.
     if no_backup_plan:
         steps.append(
             RecoverStepResult(
@@ -596,6 +633,19 @@ async def run_recover(
                 proof_ladder_state=PROOF_LADDER_LOCAL_ARTIFACT_ONLY,
                 proof_scope="not_target_contacted",
                 detail="--no-backup-plan was set.",
+            )
+        )
+    elif doctor_refuses_writes:
+        steps.append(
+            RecoverStepResult(
+                step="backup_nand_plan",
+                status=STATUS_SKIPPED,
+                proof_ladder_state=PROOF_LADDER_LOCAL_ARTIFACT_ONLY,
+                proof_scope="not_target_contacted",
+                detail=(
+                    f"doctor status={doctor_step.status} — "
+                    "backup nand plan refused (same gate as Recovery TUI)."
+                ),
             )
         )
     else:
@@ -608,6 +658,7 @@ async def run_recover(
         )
 
     # Step 5 — install plan (default on; --no-install-plan to skip).
+    # Doctor FAIL/ERROR is a write refuse: do not plan install.
     if no_install_plan:
         steps.append(
             RecoverStepResult(
@@ -616,6 +667,20 @@ async def run_recover(
                 proof_ladder_state=PROOF_LADDER_LOCAL_ARTIFACT_ONLY,
                 proof_scope="not_target_contacted",
                 detail="--no-install-plan was set.",
+            )
+        )
+    elif doctor_refuses_writes:
+        steps.append(
+            RecoverStepResult(
+                step="install_plan",
+                status=STATUS_SKIPPED,
+                proof_ladder_state=PROOF_LADDER_LOCAL_ARTIFACT_ONLY,
+                proof_scope="not_target_contacted",
+                detail=(
+                    f"doctor status={doctor_step.status} — "
+                    "install plan refused (same gate as Recovery TUI)."
+                ),
+                suggested_next_command="dcent doctor {0} --json".format(target),
             )
         )
     else:
@@ -637,6 +702,10 @@ async def run_recover(
     seen: set[str] = set()
     suggested: list[str] = []
     for s in steps:
+        if s.suggested_next_command:
+            s.suggested_next_command = _plan_only_suggestion(
+                s.suggested_next_command
+            )
         cmd = s.suggested_next_command
         if cmd and cmd not in seen:
             seen.add(cmd)

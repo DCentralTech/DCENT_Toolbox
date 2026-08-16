@@ -4,7 +4,7 @@
 """Proof-ladder confirm modal.
 
 Implements the two-phase safety gate for write/destructive/lab risk
-tools. Read-risk tools bypass this modal entirely (they execute
+tools. Most read-risk tools bypass this modal (they execute
 directly from the caller).
 
 Phase 1 — PLAN
@@ -563,12 +563,35 @@ class ProofLadderConfirm(ModalScreen[Optional[ToolResult]]):
 
         result: ToolResult | None = None
         sentinel_payload: dict | None = None
+        from dcent_toolbox.core.wizard_identity import confirm_install_execute_block
+
+        blocked = confirm_install_execute_block(
+            self._spec.name, self._targets, self._args
+        )
+        if blocked:
+            result = ToolResult(
+                ok=False,
+                proof_ladder_state="failed",
+                proof_scope="not_target_contacted",
+                summary=blocked,
+                targets=list(self._targets),
+                error=blocked,
+                device_contact="none",
+            )
+            self._final_result = result
+            self._executing = False
+            self._phase = "done"
+            if self._output_log is not None:
+                self._output_log.write(f"[red]execute refused:[/red] {blocked}")
+            self._refresh_labels()
+            return
         # The operator pressed Y to authorise this execute phase, which IS the
         # confirmation the CLI's `--yes` gate demands. Inject yes=True here (only
         # on execute, never on the plan phase) so destructive ops — install/flash
         # routed through palette / device-menu / fleet-ops — actually run instead
         # of returning confirmation_required and silently no-op'ing (A2d-2).
         # Tools without a --yes gate ignore the extra key.
+        # Write-blocked install identities never reach this branch.
         execute_args = {**self._args, "yes": True}
         try:
             async for line in stream_tool(

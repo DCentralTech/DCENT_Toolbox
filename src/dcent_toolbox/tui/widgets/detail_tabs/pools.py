@@ -21,7 +21,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.widgets import DataTable, Static
 
-from .base import DetailTab
+from .base import DetailTab, result_is_plan_gated
 
 
 class PoolsTab(DetailTab):
@@ -31,6 +31,7 @@ class PoolsTab(DetailTab):
         Binding("e", "edit_pools", "Edit pools", show=False),
         Binding("a", "add_pool", "Add pool", show=False),
         Binding("d", "del_pool", "Delete pool", show=False),
+        Binding("y", "fetch_live", "Fetch live pools", show=False),
     ]
 
     DEFAULT_CSS = ""
@@ -67,23 +68,42 @@ class PoolsTab(DetailTab):
 
     async def _do_refresh(self) -> None:
         result = await self._invoke("pools-get")
+        if self._keep_authorized_live(result):
+            return
         self.last_result = result
-        if self._summary is not None:
-            if not result.ok:
-                self._summary.update(
-                    f"[red]pools-get failed:[/red] {result.summary}"
-                )
+        if result_is_plan_gated(result):
+            if self._summary is not None:
+                self._summary.update(self._plan_gated_markup("pools-get"))
+            return
+        self._apply_pools_result(result)
+
+    def action_fetch_live(self) -> None:
+        self.request_authorized_live("pools-get")
+
+    def _apply_authorized_live(self, name: str, result) -> None:
+        if name != "pools-get" or result is None:
+            return
+        if result_is_plan_gated(result):
+            if self._live_fetched:
                 return
-            n = len(result.rows or [])
+            if self._summary is not None:
+                self._summary.update(self._plan_gated_markup("pools-get"))
+            return
+        self.last_result = result
+        self._apply_pools_result(result)
+
+    def _apply_pools_result(self, result) -> None:
+        self._mark_live_applied()
+        pool_list = self._extract_pools(getattr(result, "rows", None) or [])
+        if self._summary is not None:
             self._summary.update(
-                f"[bold]── POOLS ──[/bold]  {n} pool(s) configured · "
+                f"[bold]── POOLS ──[/bold]  {len(pool_list)} pool(s) configured · "
                 "press [bold]E[/bold] to edit · [bold]A[/bold] add · "
-                "[bold]D[/bold] delete"
+                "[bold]D[/bold] delete · [bold]Y[/bold] live fetch"
             )
         if self._table is None:
             return
         self._table.clear()
-        pool_list = self._extract_pools(result.rows or [])
         for idx, pool in enumerate(pool_list):
             url = str(pool.get("url") or "")
             port = ""

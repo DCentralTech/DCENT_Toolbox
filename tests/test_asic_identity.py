@@ -14,6 +14,8 @@ from dcent_toolbox.core.miner import FirmwareType, Miner, PlatformProfile
 def test_resolver_returns_single_chip_targets():
     assert bc.resolve_asic_for_target("am2-s19jpro-zynq") == "BM1362"
     assert bc.resolve_asic_for_target("bitaxe-gamma") == "BM1370"
+    assert bc.resolve_asic_for_target("amlogic-s19jproplus") == "BM1362"
+    assert bc.resolve_asic_for_target("amlogic-s19jxp") == "BM1366"
     assert bc.resolve_asic_for_target("amlogic-s21") == "BM1368"
     assert bc.resolve_asic_for_target("amlogic-s21pro") == "BM1370"
 

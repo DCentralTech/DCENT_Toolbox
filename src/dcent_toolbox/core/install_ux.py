@@ -41,6 +41,7 @@ __all__ = [
     "failure_explanation",
     "success_message",
     "sd_card_instructions",
+    "is_s19k_homer_target",
 ]
 
 # Plain-language rendering of the developer envelope states.
@@ -136,8 +137,8 @@ def sd_card_instructions(board_target: str) -> list[str]:
     )
     experimental = sd.klass is MethodClass.PUBLIC_BETA_EXPERIMENTAL
     steps: list[str] = [
-        f"1. Download the DCENT_OS public-beta SD image for {label} from the "
-        "official DCENT_OS downloads page.",
+        f"1. Download or otherwise obtain the named DCENT_OS public-beta SD "
+        f"image for {label} (Toolbox does not invent a download URL).",
         "2. Check the download's SHA256 matches the number published next to it "
         "(the installer refuses an image whose signature does not verify).",
         "3. Write the image to an SD card (8 GB+ is plenty) with balenaEtcher or "
@@ -196,6 +197,11 @@ class HomerPlan:
     #: Exact download→write→insert→boot SD steps, present only when SD card is a
     #: shippable path for this board (empty otherwise).
     sd_instructions: tuple[str, ...] = ()
+    #: P0 S19k honesty overlay (empty for non-S19k boards).
+    lab_only_banner: str = ""
+    honesty_gates: tuple[str, ...] = ()
+    honesty_tracks: tuple[str, ...] = ()
+    s19k_honesty: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -211,11 +217,36 @@ class HomerPlan:
             "rollback_note": self.rollback_note,
             "next_action": self.next_action,
             "sd_instructions": list(self.sd_instructions),
+            "lab_only_banner": self.lab_only_banner,
+            "honesty_gates": list(self.honesty_gates),
+            "honesty_tracks": list(self.honesty_tracks),
+            "s19k_honesty": dict(self.s19k_honesty),
+            # Locked top-level flags when S19k honesty is present.
+            **(
+                {
+                    "customer_writable": self.s19k_honesty.get("customer_writable"),
+                    "flash_allowed": self.s19k_honesty.get("flash_allowed"),
+                    "route_status": self.s19k_honesty.get("route_status"),
+                    "mining_claimed": self.s19k_honesty.get("mining_claimed"),
+                    "board_family": self.s19k_honesty.get("board_family"),
+                }
+                if self.s19k_honesty
+                else {}
+            ),
         }
 
     def render_lines(self) -> list[str]:
         """Render the flow as plain terminal lines (no color markup)."""
         lines = [self.headline, ""]
+        if self.lab_only_banner:
+            lines.append(self.lab_only_banner)
+            lines.append("")
+        if self.honesty_gates:
+            lines.append("Gates: " + "; ".join(self.honesty_gates))
+        if self.honesty_tracks:
+            for t in self.honesty_tracks:
+                lines.append(f"  · {t}")
+            lines.append("")
         if self.recommended_method:
             lines.append(
                 f"Recommended: {self.recommended_method_display} "
@@ -246,6 +277,26 @@ class HomerPlan:
         return lines
 
 
+
+def is_s19k_homer_target(board_target: str) -> bool:
+    """True when Homer must use the S19k lab-only honesty overlay."""
+    from dcent_toolbox.core.s19k_honesty import is_s19k_board_target
+
+    return is_s19k_board_target(board_target)
+
+
+def _homer_stock_first_install_blocked(board_target: str) -> bool:
+    """True when Homer must not name a stock first-install capsule."""
+    from dcent_toolbox.core.stock_s19_first_install import (
+        classify_s19_sku,
+        is_stock_first_install_block_sku,
+    )
+
+    return is_stock_first_install_block_sku(
+        classify_s19_sku(board_target=board_target)
+    )
+
+
 def _method_status(klass: MethodClass) -> str:
     if klass is MethodClass.PUBLIC_BETA_SUPPORTED:
         return "ok"
@@ -262,34 +313,148 @@ def build_homer_plan(
     network_reachable: bool = True,
     signed_artifact_available: Optional[bool] = None,
     backup_ready: bool = False,
+    expected_filenames: tuple[str, ...] = (),
+    artifact_status: str = "",
+    artifact_present: bool = False,
+    artifact_inspected: bool = False,
+    artifact_inspect_ok: bool = False,
+    fetch_status: str = "",
+    firmware: str = "",
 ) -> HomerPlan:
     """Build the one-flow install narrative for a detected board.
 
     ``signed_artifact_available``/``backup_ready`` are what the caller observed;
     when unknown, pass ``None``/``False`` and the checklist shows a "to do".
+    ``expected_filenames`` / ``artifact_status`` come from the plan-only
+    locator: Homer must name those files, not defer to a second command.
     """
     label = human_board_label(board_target)
     options = classifications_for(board_target)
     rec = recommended_method(board_target, network_reachable=network_reachable)
     rec_cls = options[rec] if rec is not None else None
 
+    s19k_overlay = None
+    if is_s19k_homer_target(board_target):
+        from dcent_toolbox.core.s19k_honesty import s19k_homer_overlay
+
+        s19k_overlay = s19k_homer_overlay(
+            board_target,
+            firmware=firmware,
+            network_reachable=network_reachable,
+        )
+
     headline = f"Found: {label}."
-    if rec is None:
+    if s19k_overlay is not None:
+        headline = s19k_overlay["headline"]
+    elif rec is None:
         headline += " DCENT_OS install is not supported for it yet."
 
     rec_display = rec.display if rec is not None else "—"
     rec_conf = rec_cls.confidence_label if rec_cls is not None else "Not supported yet"
+    if s19k_overlay is not None:
+        rec_display = s19k_overlay["recommended_method_display"]
+        rec_conf = s19k_overlay["recommended_confidence"]
 
     # Signed-artifact + backup checklist statuses.
-    if signed_artifact_available is True:
-        art_status, art_detail = "ok", "A signed firmware image is available."
-    elif signed_artifact_available is False:
+    named = ", ".join(expected_filenames[:4])
+    loc_status = (artifact_status or "").strip().lower()
+    have_file = (
+        artifact_present
+        or signed_artifact_available is True
+        or loc_status == "found"
+    )
+    fetch_note = ""
+    if (fetch_status or "") == "no_verified_url":
+        fetch_note = (
+            " No verified public URL is published; Toolbox will not invent one."
+        )
+    elif (fetch_status or "") == "refused":
+        fetch_note = " The offered download URL was refused."
+    if loc_status == "ambiguous":
         art_status, art_detail = "blocked", (
-            "No signed firmware image is available for this miner yet."
+            "Control board is not unique — refusing to name one signed package."
+        )
+    elif board_target == "am2-s19":
+        art_status, art_detail = "blocked", (
+            "Stock base S19 has no customer signed package. "
+            "Do not use an S19 Pro, S19j Pro, or XIL3 file."
+            + fetch_note
+        )
+    elif _homer_stock_first_install_blocked(board_target):
+        art_status, art_detail = "blocked", (
+            "This SKU is not a customer stock first-install path. "
+            "T21 is not S19. S21 CVitek / S21 Hydro is not S19. "
+            "A sysupgrade filename is not first-install authority."
+            + fetch_note
+        )
+    elif have_file and named:
+        art_status, art_detail = "ok", (
+            f"Local file matches expected name ({named}). "
+            "Filename match is not a signature."
+            + fetch_note
+        )
+    elif have_file:
+        art_status, art_detail = "ok", (
+            "A local file matches the expected package name. "
+            "Filename match is not a signature."
+            + fetch_note
+        )
+    elif named:
+        art_status, art_detail = "blocked", (
+            f"Need a local signed package named {named}."
+            + fetch_note
+            + " After you have the file, run `dcent package inspect <path>`."
+        )
+    elif loc_status in {"missing", "unsupported"} or signed_artifact_available is False:
+        art_status, art_detail = "blocked", (
+            "No signed DCENT_OS customer package is published for this exact "
+            "control board yet."
+            + fetch_note
         )
     else:
         art_status, art_detail = "todo", (
-            "We will pick and verify the correct signed image for you."
+            f"Name the expected signed package with `dcent artifact --board {board_target}` "
+            "then `dcent package inspect` the local file. Toolbox does not invent a download URL."
+            + fetch_note
+        )
+    if have_file and artifact_inspect_ok:
+        verify_status, verify_detail = (
+            "ok",
+            "Local package inspected and pin-verified. Install stays plan-only.",
+        )
+        write_status, write_detail = (
+            "todo",
+            "Package is present and inspected. Next is `dcent install <ip> --plan`. "
+            "Nothing is written from this checklist.",
+        )
+    elif have_file and artifact_inspected:
+        verify_status, verify_detail = (
+            "blocked",
+            "Local file was inspected and is not a pin-verified signed package.",
+        )
+        write_status, write_detail = (
+            "blocked",
+            "Install waits until a pin-verified signed package is present. "
+            "Nothing is written.",
+        )
+    elif have_file:
+        verify_status, verify_detail = (
+            "blocked",
+            "File is present but has not passed `dcent package inspect`.",
+        )
+        write_status, write_detail = (
+            "blocked",
+            "Install waits until the signed package is inspected. Nothing is written.",
+        )
+    else:
+        verify_status, verify_detail = (
+            "blocked",
+            "Signature check waits until the named signed package is present and inspected.",
+        )
+        write_status, write_detail = (
+            "blocked",
+            "Install waits until the signed package is present and inspected. "
+            "Nothing is written.",
         )
     backup_status = "ok" if backup_ready else "todo"
     backup_detail = (
@@ -334,12 +499,10 @@ def build_homer_plan(
                   backup_detail, backup_status),
         HomerStep(5, "Get the right firmware",
                   art_detail, art_status),
-        HomerStep(6, "Check the firmware is genuine",
-                  "We verify the image signature before anything is written. If "
-                  "it does not match, we stop.", "ready"),
+        HomerStep(6, "Inspect the local package",
+                  verify_detail, verify_status),
         HomerStep(7, "Install",
-                  "We write to the spare slot and show progress, so your working "
-                  "firmware stays intact until the new one is proven.", "ready"),
+                  write_detail, write_status),
         HomerStep(8, "If something goes wrong",
                   "We explain the problem in plain words and how to recover.",
                   "ready"),
@@ -374,7 +537,7 @@ def build_homer_plan(
         sd_instructions = tuple(sd_card_instructions(board_target))
 
     if rec is InstallMethod.NETWORK_OTA:
-        next_action = "Run: dcent install <your-miner-ip>"
+        next_action = "Run: dcent install <your-miner-ip> --plan"
     elif rec is InstallMethod.SD_CARD:
         model = _SD_GUIDE_MODEL.get(board_target, "<your-model>")
         next_action = f"Follow the SD steps above (jumper: dcent sdcard guide --model {model})"
@@ -382,6 +545,43 @@ def build_homer_plan(
         next_action = "Run: dcent uart plan --board " + board_target
     else:
         next_action = "Run: dcent detect <your-miner-ip> (inspection only)"
+
+    lab_banner = ""
+    honesty_gates: tuple[str, ...] = ()
+    honesty_tracks: tuple[str, ...] = ()
+    honesty_dict: dict = {}
+    if s19k_overlay is not None:
+        lab_banner = s19k_overlay["banner"]
+        honesty_gates = tuple(s19k_overlay["gates"])
+        honesty_tracks = tuple(s19k_overlay["tracks"])
+        honesty_dict = dict(s19k_overlay["honesty"])
+        risk = s19k_overlay["risk_warning"]
+        rollback = s19k_overlay["rollback_note"]
+        next_action = s19k_overlay["next_action"]
+        # Replace terminal "You are mining" step — never admit mining on S19k P0.
+        steps_list = list(steps)
+        if steps_list and steps_list[-1].number == 9:
+            steps_list[-1] = HomerStep(
+                9,
+                s19k_overlay["terminal_step_title"],
+                s19k_overlay["terminal_step_detail"],
+                "warn",
+            )
+        # Method step: lab dual-track, not blank unsupported.
+        steps_list[2] = HomerStep(
+            3,
+            "Pick the lab track (not customer-ready)",
+            (
+                f"{lab_banner}. Track1 Braiins SSH tmp (tryable_beta) or Track2 "
+                "Stock Bitmain first-install (planner only). "
+                "Not customer install / not stock. flash_allowed=false on both tracks today."
+            ),
+            "warn",
+        )
+        steps = tuple(steps_list)
+        # Keep recommended_method None so we do not imply a shippable OTA,
+        # but confidence/display already carry the lab track label.
+        rec = None
 
     return HomerPlan(
         board_target=board_target,
@@ -396,4 +596,8 @@ def build_homer_plan(
         rollback_note=rollback,
         next_action=next_action,
         sd_instructions=sd_instructions,
+        lab_only_banner=lab_banner,
+        honesty_gates=honesty_gates,
+        honesty_tracks=honesty_tracks,
+        s19k_honesty=honesty_dict,
     )

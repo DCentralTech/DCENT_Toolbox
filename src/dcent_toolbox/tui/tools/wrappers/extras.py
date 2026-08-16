@@ -1151,9 +1151,29 @@ _SDCARD_AM2_BUILD_SPEC = ToolSpec(
     supports_bulk=False,
     has_plan_mode=True,
     args=(
-        ArgSpec("build_args", "str", description="Extra args forwarded to builder script"),
+        ArgSpec(
+            "board_target",
+            "choice",
+            default="am2-s19pro",
+            choices=("am2-s17p", "am2-s19pro", "am2-s19j"),
+            description="Exact AM2 board target",
+        ),
+        ArgSpec("artifacts", "path", description="S19j Pro boot-artifact directory"),
+        ArgSpec("payload_tar", "path", description="S19j Pro DCENT_OS payload tar"),
+        ArgSpec("payload_dir", "path", description="S19j Pro extracted payload directory"),
+        ArgSpec("device", "str", description="Optional removable SD device"),
+        ArgSpec(
+            "accept_lab_media",
+            "bool",
+            default=False,
+            description="Acknowledge Experimental AM2 removable-media write",
+        ),
+        ArgSpec("build_args", "str", description="Legacy typed variant arguments"),
     ),
-    description="Run the AM2 SD image builder script. Local artifact work only.",
+    description=(
+        "Build exact matrix-authorized AM2 boot media and optionally pass it "
+        "through the guarded raw-card writer. Never authorizes NAND/eMMC."
+    ),
     category="firmware",
     applies_to_firmware=(),
 )
@@ -1242,10 +1262,20 @@ async def _run_sdcard_action(action: str, *, targets, args, plan_only, on_log):
     ns = build_namespace(
         sdcard_action=action,
         build_args=build_args,
+        board_target=args.get("board_target"),
+        artifacts=args.get("artifacts"),
+        payload_tar=args.get("payload_tar"),
+        payload_dir=args.get("payload_dir"),
+        bitstream=args.get("bitstream"),
+        xil_config=args.get("xil_config"),
+        size_mb=args.get("size_mb"),
+        device=args.get("device"),
+        accept_lab_media=bool(args.get("accept_lab_media")),
+        am2_write_yes=bool(args.get("yes")),
+        dry_run=False,
         target=(targets[0] if targets else args.get("target")),
         artifact_dir=args.get("artifact_dir"),
         runtime_config=args.get("runtime_config"),
-        payload_tar=args.get("payload_tar"),
         output_dir=args.get("output_dir"),
         output_format="json",
     )

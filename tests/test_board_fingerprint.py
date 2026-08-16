@@ -35,7 +35,10 @@ from dcent_toolbox.exploits.board_fingerprint import (
     BoardFingerprint,
     BoardType,
     ExploitFeasibility,
+    _identify_board,
     _map_exploits,
+    _miner_model_from_probe,
+    _probe_cpu,
 )
 
 # Every board class the fingerprinter maps exploits for.
@@ -44,6 +47,7 @@ ALL_BOARD_TYPES = [
     BoardType.BBB,
     BoardType.AMLOGIC,
     BoardType.CVITEK,
+    BoardType.BCB100,
 ]
 
 
@@ -261,6 +265,65 @@ def test_cvitek_is_entirely_evidence_gap_for_board_specific_routes():
         assert e.automation_status is AutomationStatus.EVIDENCE_GAP, (
             f"CVitek/{e.name} must be EVIDENCE_GAP, got {e.automation_status.value}"
         )
+
+
+def test_bcb100_is_entirely_evidence_gap_for_board_specific_routes():
+    board_specific = [
+        e
+        for e in _mapped(BoardType.BCB100)
+        if e.name
+        not in {
+            "Password Recovery",
+            "VNish Security Audit",
+            "Config Backup/Restore",
+        }
+    ]
+    assert board_specific
+    assert all(
+        entry.automation_status is AutomationStatus.EVIDENCE_GAP
+        for entry in board_specific
+    )
+
+
+@pytest.mark.parametrize(
+    ("probe", "expected"),
+    [
+        ("Antminer S21 Pro build 1", "S21 Pro"),
+        ("Antminer-S21XP-release", "S21 XP"),
+        ("Antminer S21 XP Imm", "S21 XP Imm"),
+        ("Antminer S21 Pro+", "S21 Pro+"),
+        ("Antminer S21++", "S21++"),
+        ("Antminer S21+", "S21+"),
+        ("Antminer S19j XP", "S19j XP"),
+        ("Antminer S19j Pro+", "S19j Pro+"),
+        ("Antminer S19j Pro-A", "S19j Pro-A"),
+        ("Antminer T21", "T21"),
+    ],
+)
+def test_miner_model_probe_preserves_safety_critical_variant(probe, expected):
+    assert _miner_model_from_probe(probe) == expected
+
+
+@pytest.mark.asyncio
+async def test_stm32mp157_probe_populates_bcb100_soc_and_variant(monkeypatch):
+    async def fake_ssh_command(*args, **kwargs):
+        return (
+            "processor: 0\nHardware: STM32MP1\n---\narmv7l\n---\n"
+            "braiins,bcb100 stm,stm32mp157\n---\nBCB100\n---\n"
+            "/sys/devices/platform/stm32mp157\n---\nstm,stm32mp157"
+        )
+
+    monkeypatch.setattr(
+        "dcent_toolbox.exploits.board_fingerprint.ssh_command", fake_ssh_command
+    )
+    fp = BoardFingerprint(ip="192.0.2.10")
+
+    await _probe_cpu(fp.ip, "root", "password", fp)
+    _identify_board(fp)
+
+    assert fp.board_type is BoardType.BCB100
+    assert fp.soc == "STM32MP157"
+    assert fp.board_variant == "BCB100"
 
 
 @pytest.mark.parametrize("board_type", ALL_BOARD_TYPES)

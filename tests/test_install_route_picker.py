@@ -231,10 +231,15 @@ def test_evidence_gap_lab_routes_are_not_optimistically_guarded_lab():
     with a lab shape must report ``evidence_gap_lab`` with honest
     "needs a bench unit" guidance — NOT ``guarded_lab`` (which implies it
     becomes runnable once a lab gate is met)."""
+    # `bcb100-s19jpro-passthrough-lab` was in this list until 2026-08-02. It
+    # is now filtered out of the install-fact namespace entirely by the typed
+    # `bcb100-s19jpro` all-`Denied` policy, so there is no route object left to
+    # classify. Its correct absence is pinned by
+    # `tests/test_install_bcb100_routes.py::
+    # test_phase1f_bcb100_install_lane_is_denied_by_typed_policy`.
     for route_id in (
         "vnish-am2-s19pro-zynq-persistent-lab",
         "luxos-am2-s19jpro-zynq-persistent-lab",
-        "bcb100-s19jpro-passthrough-lab",
     ):
         route = find_route_by_id(route_id)
         assert route is not None, route_id
@@ -260,6 +265,24 @@ def test_guarded_lab_is_reserved_for_executable_supported_routes():
 def test_classifier_family_keeps_base_am2_s19_distinct_from_s19_pro():
     assert install_command._classifier_family("am2", "am2-s19") == "am2-s19"
     assert install_command._classifier_family("am2", "am2-s19pro") == "am2-s19pro"
+
+
+@pytest.mark.parametrize(
+    ("target", "family"),
+    [
+        ("amlogic-s19jproplus", "am3-aml-s19jproplus"),
+        ("amlogic-s19jxp", "am3-aml-s19jxp"),
+        ("amlogic-s19xp", "am3-aml-s19xp"),
+        ("amlogic-s19j", "am3-aml-s19jpro"),
+        ("amlogic-s19k", "am3-aml-s19kpro"),
+        ("amlogic-s21pro", "am3-aml-s21pro"),
+        ("amlogic-s21xp", "am3-aml-s21xp"),
+        ("amlogic-s21", "am3-aml-s21"),
+        ("amlogic-t21", "am3-aml-t21"),
+    ],
+)
+def test_classifier_family_preserves_exact_amlogic_target(target, family):
+    assert install_command._classifier_family("amlogic", target) == family
 
 
 # ---------------------------------------------------------------------------

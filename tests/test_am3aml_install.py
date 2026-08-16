@@ -97,6 +97,18 @@ def test_classify_axg_from_markers_and_model_without_declared_target():
     assert cls.confidence == "high"
 
 
+def test_s19jxp_classifies_to_its_own_operator_target_not_s19xp():
+    signals = {
+        "board_family": "amlogic",
+        "model": "Antminer S19j XP",
+        "markers": ["axg_s400_antminer.dtb", "BHB56xx", "Platform:0x0811", "/dev/nand_env"],
+    }
+    cls = classify_am3aml_board(signals)
+    assert cls.supported is True
+    assert cls.board_target == "amlogic-s19jxp"
+    assert cls.board_target != "amlogic-s19xp"
+
+
 def test_signals_collected_from_amlogic_simulator_profile_carry_axg_markers():
     signals = collect_am3aml_signals(default_profile("amlogic-s19k"))
     assert signals.source_kind == "device_profile"

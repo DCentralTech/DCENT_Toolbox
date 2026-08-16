@@ -146,7 +146,10 @@ Two labels you'll see:
 - **Operator-gated** — code-complete and tested; the live write/execute step
   waits for your explicit go-ahead, on your own hardware.
 
-Use `dcent support --flash-readiness`, `dcent install --list-routes`, and each
+Start with `dcent fingerprint <IP> --json` and feed that evidence to
+`dcent controlboard-route --fingerprint-json <file> --json`; broad Zynq results
+also require an independently observed `--board-family am1|am2`. Then use
+`dcent support --flash-readiness`, `dcent install --list-routes`, and each
 command's `--dry-run` / `--plan` output to see exactly what a route will do
 before you run it. Where a capability is early, we label it plainly — the
 experimental Stratum V2 client, for instance, has no encrypted Noise handshake
@@ -179,7 +182,7 @@ misrouting or MITM during install.
 
 ## Can it install DCENT_OS on any Antminer? — the honest per-board reality
 
-**Not on every board — and the reason is hardware, not software effort.** Stock
+**Not on every board yet.** Stock
 Antminers ship with SSH disabled and (post-July-2019) RSA-signed firmware.
 Getting a root foothold and flashing custom firmware hits a **generational
 hardware wall**: the signing chain cannot be forged, so each board generation
@@ -196,17 +199,17 @@ media/console) · **Hardware-limited** (hardware-fused, board swap/external flas
 
 | Control board · generation | Software SSH-enable on LOCKED stock | DCENT_OS install readiness | Verdict |
 |---|---|---|---|
-| **Zynq / XIL — S9/S9i AM1** | YES — remote web-CGI and signed-stock unlock rails, wired into `install --auto-unlock` | Route-backed S9 install rail exists, with public artifact + witnessed live capstone still required | **Public-gated route** |
-| **Zynq / XIL — S17/T17 AM2** | Board-specific foothold possible; exact S17 stock route requires promotion evidence | Runtime-only on BraiinsOS; stock S17 has no customer write route | **No customer write route** |
-| **Zynq / XIL — S19 Pro / S19j Pro AM2** | SSH foothold depends on source firmware; stock single-slot is not silently flashed | Runtime routes plus guarded DCENT_OS-source self-update; vendor-source first install has no executable method pending an authenticated capsule and state migration | **Self-update lab / first-install evidence gap** |
-| **Plain S19** | Not inferred from S19 Pro/S19j Pro | Named platform entry; customer write route waits for exact board-target promotion | **No customer write route** |
+| **Zynq / XIL — S9/S9i/S9j/S9D/T9+ AM1** | YES on evidenced legacy stock epochs; never inferred from model alone | S9 has the route-backed install rail. Exact S9i/S9j/S9D/T9+ host artifacts are hash-pinned, while raw-card write and boot authority wait for a witnessed physical selector | **S9 public-gated; siblings Experimental host artifacts** |
+| **Zynq / XIL — S17/T17 AM2** | Board-specific foothold possible; exact stock path requires promotion evidence | S17 Pro has an Experimental external-media builder. Exact S17/T17 recovery capsules can be analyzed, but lack a held first-stage loader and cannot form recovery media | **Runtime/host evidence; no stock write route** |
+| **Zynq / XIL — S19 Pro / S19j Pro AM2** | SSH foothold depends on source firmware; stock single-slot is not silently flashed | Runtime routes plus guarded DCENT_OS-source self-update and exact target-bound external-media host/card preparation. The card path has volatile-root/PID1 containment but remains boot-unauthorized pending release provenance, resident-U-Boot safety proof, and hardware witness | **Self-update lab / Experimental media preparation** |
+| **Plain S19** | Not inferred from S19 Pro/S19j Pro | Exact target-unique Xilinx vendor recovery media can be verified/materialized; this is recovery, not a DCENT_OS install | **Vendor recovery only / install evidence gap** |
 | **BeagleBone / AM335x** (S19j / S19j Pro) | SSH is often present as non-root `miner`; 22322 escalation is fail-closed | Physical SD-first route; NAND install waits for SD recovery, NAND backup, and restore-to-stock promotion | **Hardware/manual route required** |
-| **Amlogic / A113D** (S19j Pro / S19k Pro / S21) | A Mar-2024..Aug-2025 assisted USB-OTG downgrade exists; Sept-2025+ has no software path | Runtime/rootfs-window lab only with exact root SSH, backup, readback, and recovery proof | **Lab route / hardware-limited** |
-| **CVitek / CV1835** (S19k Pro/S21/KS3/S19XP) | NO — RSA+AES eFuse-locked FIP | No SD route; eMMC recovery and bench evidence required before write paths are exposed | **Hardware-limited** |
+| **Amlogic / A113D** (S19j Pro / S19k Pro / S19 XP / S21 / Pro / XP / T21) | A Mar-2024..Aug-2025 assisted USB-OTG downgrade exists; Sept-2025+ stock requires an external physical route | Exact packages plus no-contact selectors/backup-first transaction plans exist for admitted identities; live rootfs-window execution stays proof-gated | **Experimental lab route / late-lock hardware-limited** |
+| **CVitek / CV1835** | NO stock-signing bypass — RSA+AES eFuse-locked FIP | Exact S19j Pro/AnthillOS runtime candidate staging, rollback, and external reinjection are implemented; no local boot hook, DCENT start, SD route, or OS-install authority | **Experimental runtime preparation / install denied** |
 
 **Bottom line:** "install DCENT_OS on any Antminer, software-only" is **not
-true** — Amlogic Sept-2025+ and CVitek CV1835 are hardware-fused with no
-software path (external eMMC or a control-board swap only). DCENT_Toolbox now
+true**. Amlogic Sept-2025+ stock and CVitek's signed FIP still require a physical
+or already-open environment before the current offline work can proceed. DCENT_Toolbox now
 keeps the unlock, route, artifact, and proof state separate: S9 is a public-gated
 route; S17/plain S19 have no customer write route; AM2 S19 Pro/S19j Pro has a
 DCENT_OS-source self-update lab route while vendor first install remains an evidence gap; BB,
@@ -328,6 +331,16 @@ dcent clean <MINER_IP> --dry-run
 # Inspect SD-card readiness before any write
 dcent sdcard matrix
 dcent support --flash-readiness
+dcent fingerprint <MINER_IP> --json > fingerprint.json
+dcent controlboard-route --fingerprint-json fingerprint.json --json
+dcent sdcard am1-artifact --board-target am1-s9i --bundle ./exact-s9i-bundle
+dcent recovery xilinx am2-xil-s19j --json
+dcent recovery xilinx-held am2-s17plus --json
+dcent sdcard xilinx-dcent --board-target am2-xil-s19jpro --ramdisk ./dcent-am2-s19j.uimg --output ./dcent-am2-s19j.img --observed-hardware-target am2-xil-s19jpro --dry-run
+dcent amlogic-route --assess-model s19xp --json
+dcent package cv1835-variant-evidence --json
+dcent package am3-bb-evidence --list --json
+dcent package am3-bb-evidence am3-bb-s19j --corpus-root <dcent-projects-root> --json
 dcent sdcard am3-bb-validate ./dcentos-am3-bb-s19jpro-sdcard.tar   # <path-to-your-DCENT_OS-artifact>
 
 # Install + verify
@@ -368,9 +381,11 @@ run `dcent support --flash-readiness` and `dcent install --list-routes` before
 assuming a write path is proven for a given unit.
 
 - **am1-XIL** — Zynq 7010, S9 family
-- **am2-XIL** — Zynq 7007S, S17 / S19 / S19j Pro (incl. Loki-modded XIL);
-  S21 Hydro is cataloged only and has no install route until exact hardware proof exists
-- **am3-BB** — AM335x BeagleBone (S19j Pro on `S19J_IO_BOARD_V2_0`)
+- **am2-XIL** — Zynq 7007S/7020, S17/S17+/S17e, T17/T17+/T17e, and exact
+  S19/T19/S21 air/Hydro variants. Ten target-bound recovery profiles and 23
+  additional exact held-archive profiles are visible; neither class implies a
+  DCENT_OS install.
+- **am3-BB** — AM335x BeagleBone (exact S19-88/S19j/S19j Pro vendor-media evidence; DCENT removable-media target only for S19j Pro on `S19J_IO_BOARD_V2_0`)
 - **am3-AML** — Amlogic A113D (S19j Pro / S19k Pro / S21 / T21)
 - **cv1835** — Cvitek CV1835 ARM64 (S19j Pro / S19k Pro / S21 / S19i / S19XP / T19)
 - **bcb100** — STM32MP15 Braiins Open Hardware control board

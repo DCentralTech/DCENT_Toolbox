@@ -80,6 +80,7 @@ class RecoveryWizard(ModalScreen[Optional[ToolResult]]):
         self._step: str = _STEP_TARGET
         self._target_ip: Optional[str] = initial_target
         self._doctor_report: Any = None
+        self._doctor_exit_code: int | None = None
         self._chosen_path: Optional[str] = None
         self._final_result: Optional[ToolResult] = None
         # Widget refs filled in compose.
@@ -272,19 +273,39 @@ class RecoveryWizard(ModalScreen[Optional[ToolResult]]):
             return
         self._log_line(f"[dim]running dcent doctor {target}…[/]")
         try:
-            from ...core.doctor import run_doctor
+            from ...core.doctor import (
+                doctor_exit_code,
+                doctor_refuses_writes,
+                run_doctor,
+            )
             report = await run_doctor(target=target, mode="quick", timeout=20.0)
         except Exception as exc:  # noqa: BLE001
             self._log_line(f"[red]doctor failed: {exc}[/]")
             report = None
+            doctor_exit_code = None  # type: ignore[assignment]
         self._doctor_report = report
-        if report is not None:
-            try:
+        if report is None or doctor_exit_code is None:
+            self._doctor_exit_code = 2
+        else:
+            self._doctor_exit_code = doctor_exit_code([report])
+            n_checks = len(getattr(report, "checks", []) or [])
+            if self._doctor_exit_code == 2:
                 self._log_line(
-                    f"[green]doctor done: {len(report.checks)} checks[/]"
+                    f"[red]doctor BLOCKER ({n_checks} checks) — "
+                    "write recovery is refused[/]"
                 )
-            except Exception:  # noqa: BLE001
-                pass
+            elif doctor_refuses_writes(report):
+                self._log_line(
+                    f"[red]doctor ERROR ({n_checks} checks) — "
+                    "write recovery is refused[/]"
+                )
+            elif self._doctor_exit_code == 1:
+                self._log_line(
+                    f"[yellow]doctor cannot certify DCENT_OS mining-PROVEN "
+                    f"({n_checks} checks)[/]"
+                )
+            else:
+                self._log_line(f"[green]doctor done: {n_checks} checks[/]")
         self._advance(_STEP_FINDINGS)
 
     # ------------------------------------------------------------------
@@ -303,6 +324,18 @@ class RecoveryWizard(ModalScreen[Optional[ToolResult]]):
             )
             return
         lines = [f"[bold]Doctor report for {self._target_ip}[/bold]\n"]
+        from ...core.doctor import doctor_refuses_writes
+
+        code = getattr(self, "_doctor_exit_code", None)
+        if doctor_refuses_writes(r) or code == 2:
+            lines.append(
+                "[red]Doctor blocker/ERROR — Full/Install recovery is refused.[/]\n"
+            )
+        elif code == 1:
+            lines.append(
+                "[yellow]Doctor cannot certify DCENT_OS mining-PROVEN. "
+                "Install stays plan-gated.[/]\n"
+            )
         try:
             checks = getattr(r, "checks", []) or []
             for c in checks[:12]:
@@ -316,7 +349,11 @@ class RecoveryWizard(ModalScreen[Optional[ToolResult]]):
             # ``suggested_commands`` attr never existed, so getattr's []
             # default silently emptied the Recovery wizard's central
             # operator hand-off. Use the real field name.
-            commands = getattr(r, "suggested_next_commands", []) or []
+            from ...core.doctor import sanitize_suggested_commands
+
+            commands = sanitize_suggested_commands(
+                getattr(r, "suggested_next_commands", []) or []
+            )
             if commands:
                 lines.append("\n[bold]Suggested next commands:[/]")
                 for cmd in commands[:5]:
@@ -351,9 +388,17 @@ class RecoveryWizard(ModalScreen[Optional[ToolResult]]):
             )
         )
 
+    def _writes_refused(self) -> bool:
+        from ...core.doctor import doctor_refuses_writes
+
+        return doctor_refuses_writes(getattr(self, "_doctor_report", None))
+
     @on(Button.Pressed, "#recovery-path-full")
     def _pick_full(self, event: Button.Pressed) -> None:
         event.stop()
+        if self._writes_refused():
+            self._log_line("[red]Doctor blocker — write recovery refused[/]")
+            return
         self._chosen_path = _PATH_FULL_RECOVERY
         self._advance(_STEP_BACKUP)
         self._run_backup_then_install()
@@ -361,6 +406,9 @@ class RecoveryWizard(ModalScreen[Optional[ToolResult]]):
     @on(Button.Pressed, "#recovery-path-install")
     def _pick_install(self, event: Button.Pressed) -> None:
         event.stop()
+        if self._writes_refused():
+            self._log_line("[red]Doctor blocker — write recovery refused[/]")
+            return
         self._chosen_path = _PATH_INSTALL_ONLY
         self._advance(_STEP_INSTALL)
         self._run_install_then_verify_inline()
@@ -588,6 +636,11 @@ class RecoveryWizard(ModalScreen[Optional[ToolResult]]):
 
     def action_advance(self) -> None:
         if self._step == _STEP_FINDINGS:
+            if self._writes_refused():
+                self._log_line(
+                    "[red]Doctor blocker — not advancing to write paths[/]"
+                )
+                return
             self._advance(_STEP_PICK_PATH)
 
     def action_back(self) -> None:

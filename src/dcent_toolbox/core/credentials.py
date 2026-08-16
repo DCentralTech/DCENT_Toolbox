@@ -46,28 +46,42 @@ ALL_CREDENTIALS: list[tuple[str, str]] = [
 def get_credentials(
     firmware: FirmwareType | None = None,
     password: str | None = None,
+    extra_creds: list[tuple[str, str]] | None = None,
 ) -> list[tuple[str, str]]:
     """Get ordered credential list for a firmware type.
 
     If password is provided, it's prepended as ("root", password).
-    If firmware type is known, firmware-specific creds come first.
-    Falls back to universal list.
+    ``extra_creds`` (e.g. image-derived provisioned accounts from
+    ``exploits.provisioned_accounts.ProvisionedAccountReport.to_credentials``)
+    are tried next, before the firmware-specific and universal defaults — a
+    provisioned account read out of the actual firmware image beats a guess.
+    If firmware type is known, firmware-specific creds come first of the
+    defaults. Falls back to universal list. Order is preserved and the result
+    is de-duplicated.
     """
     creds: list[tuple[str, str]] = []
 
+    def _add(cred: tuple[str, str]) -> None:
+        if cred not in creds:
+            creds.append(cred)
+
     # User-supplied password first
     if password is not None:
-        creds.append(("root", password))
+        _add(("root", password))
+
+    # Image-derived provisioned accounts next (highest-signal after an explicit
+    # operator password: these were read out of the model's own firmware image).
+    if extra_creds:
+        for cred in extra_creds:
+            _add(cred)
 
     # Firmware-specific credentials
     if firmware and firmware in FIRMWARE_CREDENTIALS:
         for cred in FIRMWARE_CREDENTIALS[firmware]:
-            if cred not in creds:
-                creds.append(cred)
+            _add(cred)
 
     # Universal fallback
     for cred in ALL_CREDENTIALS:
-        if cred not in creds:
-            creds.append(cred)
+        _add(cred)
 
     return creds

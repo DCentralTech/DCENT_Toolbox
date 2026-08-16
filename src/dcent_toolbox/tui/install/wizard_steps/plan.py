@@ -96,6 +96,33 @@ class PlanStep:
             )
             lines.append("")
 
+        targets = state.get("targets") or []
+        if targets:
+            shared = (state.get("shared_profiles") or {}).get(targets[0]) or {}
+            if shared:
+                lines.append(
+                    f"[bold]Shared profile:[/bold] {shared.get('status') or '?'} "
+                    f"· {shared.get('board_target') or '(no unique board)'}"
+                )
+                prep = shared.get("prepare") or {}
+                if prep.get("command"):
+                    lines.append(f"Prepare (plan only): {prep.get('command')}")
+                art = shared.get("artifact") or {}
+                fetch = art.get("fetch_plan") or {}
+                if fetch:
+                    lines.append(
+                        f"Fetch: {fetch.get('status')} url={fetch.get('url') or '(none)'}"
+                    )
+                nxt = shared.get("next_action") or ""
+                if nxt:
+                    lines.append(f"Next: {nxt}")
+                from dcent_toolbox.core.wizard_identity import wizard_execute_block
+
+                blocked = wizard_execute_block(state)
+                if blocked:
+                    lines.append(f"[red]Execute refused:[/red] {blocked}")
+                lines.append("[dim]Wizard next actions stay plan-only.[/dim]")
+                lines.append("")
         plan = state.get("plan_result")
         plan_running = state.get("plan_running", False)
         if plan_running and plan is None:
@@ -158,15 +185,26 @@ class PlanStep:
             else:
                 lines.append("[bold green]lab unit gate satisfied.[/bold green]")
         else:
-            lines.append(
-                "[yellow]Press Y to authorise execution[/yellow]"
-            )
+            from dcent_toolbox.core.wizard_identity import wizard_execute_block
+
+            if wizard_execute_block(state):
+                lines.append(
+                    "[dim]Y is disabled — execute is write-blocked.[/dim]"
+                )
+            else:
+                lines.append(
+                    "[yellow]Press Y to authorise execution[/yellow]"
+                )
         return "\n".join(lines)
 
     @staticmethod
     def can_advance(state: dict[str, Any]) -> bool:
+        from dcent_toolbox.core.wizard_identity import wizard_execute_block
+
         plan = state.get("plan_result")
         if plan is None or not plan.ok:
+            return False
+        if wizard_execute_block(state):
             return False
         if has_evidence_gap_target(state.get("targets") or []):
             return state.get("double_y_count", 0) >= 2

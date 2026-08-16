@@ -19,7 +19,10 @@ BM139x mining driver). SD-boot is the recommended first contact for all four.
 from __future__ import annotations
 
 from dcent_toolbox.core.installer import (
+    InstallSupportFact,
     _canonical_board_target,
+    _install_fact_allowed_by_enablement,
+    _policy_targets_for_fact,
     iter_install_support_facts,
 )
 from dcent_toolbox.core.preflight import MinerState, detect_board_target
@@ -89,8 +92,9 @@ def test_undercovered_am2_s17_stock_evidence_gap():
     assert fact.board_family == "am2"
     assert fact.board_target == "am2-s17"
     assert fact.planner_outcome == "evidence-gap"
-    # Does NOT collide with the existing braiinsos-am2-s17-runtime route.
-    assert "braiinsos-am2-s17-runtime" in _facts_by_route()
+    assert "braiinsos-am2-s17-runtime" not in _facts_by_route()
+    assert fact.install_method == ""
+    assert fact.transports == ()
 
 
 def test_undercovered_am2_s19pro_stock_evidence_gap():
@@ -140,10 +144,74 @@ def test_undercovered_signposts_have_no_write_path():
         assert fact.planner_outcome == "evidence-gap"
 
 
+def test_denied_policy_retains_signposts_but_not_runtime_passthrough():
+    """Denied identity may stay visible, but gains no target-contact lane."""
+    route_ids = set(_facts_by_route())
+    assert "stock-am1-s11-evidence-gap" in route_ids
+    assert "stock-am1-s15-evidence-gap" in route_ids
+    assert "bcb100-s19jpro-passthrough-lab" not in route_ids
+
+
+def test_amlogic_classifier_aliases_resolve_to_exact_matrix_rows():
+    expected = {
+        "amlogic-s19j": "am3-s19jpro-aml",
+        "amlogic-s19k": "am3-s19k",
+        "amlogic-s19xp": "am3-s19xp",
+        "amlogic-s19jxp": "am3-s19jxp",
+        "amlogic-s19jproplus": "am3-s19jproplus",
+        "amlogic-s21": "am3-s21",
+        "amlogic-s21pro": "am3-s21pro",
+        "amlogic-s21xp": "am3-s21xp",
+        "amlogic-t21": "am3-t21",
+    }
+    for board_target, policy_target in expected.items():
+        fact = InstallSupportFact(
+            source_firmware="stock",
+            board_family="amlogic",
+            board_target=board_target,
+            route_id=f"test-{board_target}",
+            planner_outcome="evidence-gap",
+            install_method="",
+        )
+        assert _policy_targets_for_fact(fact) == (policy_target,)
+
+
+def test_unknown_amlogic_alias_retains_only_a_pure_signpost():
+    common = dict(
+        source_firmware="stock",
+        board_family="amlogic",
+        board_target="amlogic-unknown-controller",
+    )
+    signpost = InstallSupportFact(
+        **common,
+        route_id="unknown-amlogic-signpost",
+        planner_outcome="evidence-gap",
+        install_method="",
+    )
+    runtime = InstallSupportFact(
+        **common,
+        route_id="unknown-amlogic-runtime",
+        planner_outcome="runtime-only",
+        install_method="runtime",
+    )
+    writer = InstallSupportFact(
+        **common,
+        route_id="unknown-amlogic-writer",
+        planner_outcome="supported",
+        install_method="amlogic_rootfs_window",
+    )
+    assert _install_fact_allowed_by_enablement(signpost) is True
+    assert _install_fact_allowed_by_enablement(runtime) is False
+    assert _install_fact_allowed_by_enablement(writer) is False
+
+
 # ── 3. Canonicalizer preserves the new named targets ───────────────────────
 
 
 def test_canonical_board_target_preserves_new_targets():
+    assert _canonical_board_target("am1-s9se") == "am1-s9se"
+    assert _canonical_board_target("Antminer S9 SE") == "am1-s9se"
+    assert _canonical_board_target("am1-s9") == "am1-s9"
     assert _canonical_board_target("am1-s11") == "am1-s11"
     assert _canonical_board_target("am1-s15") == "am1-s15"
     assert _canonical_board_target("am2-s19") == "am2-s19"
@@ -177,6 +245,12 @@ def test_classifier_s11_resolves_named_not_unknown():
 def test_classifier_s15_resolves_named_not_unknown():
     assert detect_board_target(_state("Antminer S15", "am1-s15", 14)) == "am1-s15"
     assert detect_board_target(_state("Antminer T15", "am1-t15", 14)) == "am1-s15"
+
+
+def test_classifier_s9se_does_not_collapse_to_am1_s9():
+    assert detect_board_target(_state("Antminer S9 SE", "am1", 14)) == "am1-s9se"
+    assert detect_board_target(_state("Antminer S9SE", "am1-s9se", 14)) == "am1-s9se"
+    assert detect_board_target(_state("Antminer S9", "am1-s9", 14)) == "am1-s9"
 
 
 def test_classifier_base_s19_resolves_named_not_unknown():

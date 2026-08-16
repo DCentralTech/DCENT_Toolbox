@@ -237,6 +237,11 @@ _ESP_MODEL_META = {
     # claim the γ's silicon under the parent's name.
     "NerdAxe": ("nerdaxe", 1, "TDisplayS3", "experimental"),
     "NerdAxeGamma": ("nerdaxe-gamma", 1, "TDisplayS3", "experimental"),
+    "NerdQaxePlus": ("nerdqaxe-plus", 4, "TDisplayS3", "experimental"),
+    "NerdQaxePP": ("nerdqaxe-pp", 4, "TDisplayS3", "experimental"),
+    "NerdOctaxePlus": ("nerdoctaxe-plus", 8, "TDisplayS3", "experimental"),
+    "NerdOctaxeGamma": ("nerdoctaxe-gamma", 8, "TDisplayS3", "experimental"),
+    "NerdNOS": ("nerdnos", 1, "None", "experimental"),
     "BitForgeNano": ("bitforge-nano", 2, "None", "experimental"),
     "BitaxeNaja": ("bitaxe-naja", 2, "None", "experimental"),
 }
@@ -554,17 +559,46 @@ def test_detector_board_families_resolve():
 
 
 def test_flash_readiness_rows_resolve():
+    from dcent_toolbox.core.am2_xilinx_held_media_census import (
+        held_xilinx_media_profiles,
+    )
     from dcent_toolbox.core.flash_readiness import build_flash_readiness
 
     known_targets = bc.known_board_targets()
+    archive_evidence_only = {
+        profile.board_target
+        for profile in held_xilinx_media_profiles()
+        if not profile.registered_policy_target
+    }
     bad_targets = []
     bad_families = []
     for row in build_flash_readiness():
         target = getattr(row, "board_target", "")
         family = getattr(row, "board_family", "")
-        if target and target not in _TARGET_SENTINELS and target not in known_targets:
+        if (
+            target
+            and target not in _TARGET_SENTINELS
+            and target not in archive_evidence_only
+            and target not in known_targets
+        ):
             bad_targets.append(target)
         if family and family != "unknown" and not bc.is_known_board_family(family):
             bad_families.append(family)
     assert not bad_targets, f"flash_readiness rows name board_targets missing from catalog: {sorted(set(bad_targets))}"
     assert not bad_families, f"flash_readiness rows name board_families missing from catalog: {sorted(set(bad_families))}"
+
+
+def test_archive_only_xilinx_evidence_never_becomes_a_hardware_descriptor():
+    from dcent_toolbox.core.am2_xilinx_held_media_census import (
+        held_xilinx_media_profiles,
+    )
+
+    archive_only = {
+        profile.board_target
+        for profile in held_xilinx_media_profiles()
+        if not profile.registered_policy_target
+    }
+    assert len(archive_only) == 20
+    for target in archive_only:
+        assert bc.lookup_board(target) is None
+        assert bc.install_target_state_for_board_target(target) == "disabled_coming_later"

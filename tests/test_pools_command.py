@@ -97,6 +97,28 @@ def test_run_get_no_targets_emits_empty_json_envelope(capsys, monkeypatch):
     assert json.loads(out) == {"results": []}
 
 
+def test_run_get_plan_does_not_contact_miners(capsys, monkeypatch):
+    from dcent_toolbox.core.miner import Miner
+
+    def _fail_detect(*_a, **_k):
+        raise AssertionError("detect_firmware must not run on pools get --plan")
+
+    monkeypatch.setattr(pools, "get_targets", lambda args: [Miner(ip="10.0.0.20")])
+    monkeypatch.setattr(pools, "detect_firmware", _fail_detect)
+    args = argparse.Namespace(
+        output_format="json",
+        pools_action="get",
+        targets=["10.0.0.20"],
+        dry_run=True,
+    )
+    pools.run(args)
+    payload = json.loads(capsys.readouterr().out)
+    row = payload["results"][0]
+    assert row["proof_scope"] == "not_target_contacted"
+    assert row["pools_state"] == "dry_run_ready"
+    assert row["pools"] == []
+
+
 # ---------------------------------------------------------------------------
 # pools set helper coverage
 # ---------------------------------------------------------------------------

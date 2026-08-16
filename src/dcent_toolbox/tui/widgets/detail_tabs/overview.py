@@ -27,13 +27,18 @@ import json
 from typing import Any, Optional
 
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.widgets import Static
 
-from .base import DetailTab
+from .base import DetailTab, result_is_plan_gated, unwrap_info_row
 
 
 class OverviewTab(DetailTab):
     """Overview tab — single-pane :class:`Static` that renders ``info``."""
+
+    BINDINGS = [
+        Binding("y", "fetch_live", "Fetch live info", show=False),
+    ]
 
     DEFAULT_CSS = ""
 
@@ -59,33 +64,51 @@ class OverviewTab(DetailTab):
         yield self._body
 
     async def _do_refresh(self) -> None:
-        snapshot = self._snapshot_from_data_source()
-        if snapshot is not None and self._body is not None:
-            self._body.update(self._format(snapshot, source="live-source"))
-            self.last_result = snapshot
-            # Subscription-only is still a successful render. If the tool
-            # bridge becomes the canonical, we'd retry — but the snapshot
-            # already contains hashrate/temps/etc.
-            return
-
         result = await self._invoke("info")
+        if self._keep_authorized_live(result):
+            return
         self.last_result = result
+        if result_is_plan_gated(result):
+            if self._body is not None:
+                self._body.update(self._plan_gated_markup("info"))
+            return
+        self._apply_info_result(result)
+
+    def action_fetch_live(self) -> None:
+        self.request_authorized_live("info")
+
+    def _apply_authorized_live(self, name: str, result) -> None:
+        if name != "info" or result is None:
+            return
+        if result_is_plan_gated(result):
+            if self._live_fetched:
+                return
+            if self._body is not None:
+                self._body.update(self._plan_gated_markup("info"))
+            return
+        self.last_result = result
+        self._apply_info_result(result)
+
+    def _apply_info_result(self, result) -> None:
         body = self._body
+        rows = getattr(result, "rows", None) or []
+        self._mark_live_applied()
         if body is None:
             return
-        if not result.ok:
+        if rows:
+            body.update(self._format(unwrap_info_row(rows[0]), source="run_tool"))
+            return
+        raw = getattr(result, "raw_output", "") or ""
+        if raw and not str(raw).lstrip().startswith("{"):
+            body.update(raw)
+            return
+        if not getattr(result, "ok", True):
             body.update(
-                f"[red]info failed:[/red] {result.summary}\n"
-                f"{result.error or ''}"
+                f"[red]info failed:[/red] {getattr(result, 'summary', '')}\n"
+                f"{getattr(result, 'error', '') or ''}"
             )
             return
-        rows = result.rows or []
-        # Try the JSON-row shape first.
-        if rows:
-            body.update(self._format(rows[0], source="run_tool"))
-            return
-        # Fall back to raw output if rows are missing.
-        body.update(result.raw_output or "[dim](no info returned)[/dim]")
+        body.update("[dim](no info returned)[/dim]")
 
     # ------------------------------------------------------------------
     # Data extraction

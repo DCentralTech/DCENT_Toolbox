@@ -13,8 +13,8 @@ demo data source (no network contact).
 
 Flags:
 
-* ``--scan CIDR``                Discovery CIDR used when you press ``R``
-  (default: ``192.168.1.0/24``).
+* ``--scan CIDR``                Optional presence-probe CIDR when you press ``R``
+  (default: neighbour-first; local /24 only as empty-ARP fallback).
 * ``--auto-scan``                Scan the network on launch (old default).
 * ``--targets IP[,IP...]``       Poll the given IPs immediately; skips
   CIDR discovery entirely.
@@ -78,10 +78,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--scan",
         default=None,
         help=(
-            "CIDR / range to scan when you press R (or on launch with "
-            "--auto-scan). Default: the auto-detected local /24 of your "
-            "default-route interface (falls back to "
-            f"{DEFAULT_CIDR} if it can't be determined)."
+            "Optional CIDR presence-probe fallback when you press R "
+            "(or on launch with --auto-scan). Empty = neighbour-first "
+            "(ARP/UDP, then a cheap port-80 probe of the auto-detected "
+            f"local /24; last-resort fallback {DEFAULT_CIDR})."
         ),
     )
     p.add_argument(
@@ -211,9 +211,9 @@ def run(args: argparse.Namespace) -> None:
 
     use_mock = getattr(args, "mock", False)
     seed = getattr(args, "seed", None)
-    # ``--scan`` defaults to None → autodetect the local /24 (TUI-6).
-    # An explicit ``--scan CIDR`` always wins.
-    scan_range = getattr(args, "scan", None) or _default_scan_cidr()
+    # Empty / omitted ``--scan`` is neighbour-first. An explicit CIDR is
+    # only a presence-probe fallback after ARP is empty.
+    scan_range = getattr(args, "scan", None) or ""
     targets_csv = getattr(args, "targets", "") or ""
     targets = tuple(
         t.strip() for t in targets_csv.split(",") if t.strip()

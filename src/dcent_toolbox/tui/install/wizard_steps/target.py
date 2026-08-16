@@ -35,11 +35,20 @@ class TargetStep:
             human_board_label,
             recommended_method,
         )
+        from dcent_toolbox.core.wizard_identity import attach_shared_profiles
+
+        if "shared_profiles" not in state:
+            attach_shared_profiles(state)
         lines = [f"[bold]Targets ({len(targets)})[/bold]:"]
         for t in targets:
             ctx = (state.get("contexts") or {}).get(t) or {}
+            shared = (state.get("shared_profiles") or {}).get(t) or {}
             fw = ctx.get("firmware_type") or "[dim]unknown[/dim]"
-            family = ctx.get("family") or ""
+            family = (
+                shared.get("board_target")
+                or ctx.get("family")
+                or ""
+            )
             asic = ctx.get("asic") or "[dim]?[/dim]"
             board = ctx.get("control_board") or "[dim]?[/dim]"
             sku = ctx.get("hashboard_sku") or "[dim]?[/dim]"
@@ -49,7 +58,13 @@ class TargetStep:
             # Plain-language line (the miner was discovered on the network, so
             # treat it as reachable for the recommendation).
             plain = ""
-            if family:
+            status = shared.get("status") or ""
+            if status in {"ambiguous", "incomplete"}:
+                plain = (
+                    f"\n      [yellow]{shared.get('headline') or 'Control board is not unique.'}[/yellow]"
+                    "\n      [dim]Identify the control board before install. Plan-only.[/dim]"
+                )
+            elif family:
                 label = human_board_label(family)
                 rec = recommended_method(family, network_reachable=True)
                 if rec is not None:
@@ -64,6 +79,15 @@ class TargetStep:
                         f"\n      [bold]{label}[/bold] — "
                         "[yellow]not supported yet for install[/yellow]"
                     )
+            expected = (
+                ((shared.get("artifact") or {}).get("expected_filenames")) or []
+            )
+            if expected:
+                plain += (
+                    "\n      [dim]expected package: "
+                    + ", ".join(expected[:3])
+                    + "[/dim]"
+                )
             lines.append(
                 f"  • {t}{warn}{plain}\n"
                 f"      [dim]firmware={fw}  family={family or 'unknown'}\n"

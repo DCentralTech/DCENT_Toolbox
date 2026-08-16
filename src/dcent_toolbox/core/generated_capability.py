@@ -21,7 +21,7 @@ CAPABILITY_SCHEMA_VERSION = 3
 RUNTIME_CAPABILITY_VALUES = ('detect', 'inventory', 'monitoring', 'pools-read', 'pools-rw', 'config-read', 'config-rw', 'reboot', 'logs-read', 'backup', 'restore', 'flash-ota', 'flash-otawww', 'nvs-gen', 'settings-patch', 'asic-options', 'statistics', 'identify', 'wifi-scan', 'power-control')
 INSTALL_CAPABILITY_VALUES = ('auth-ssh', 'root-ssh', 'persistent-install', 'runtime-install', 'restore-verified', 'recovery-staged', 'backup', 'physical-sd-card', 'luxos-uninstall', 'vnish-cgminer-detected', 'target-sysupgrade-first-install-capsule', 'bcb100-accept-unverified', 'http-ota-or-usb-serial', 'manifest-board-match', 'stock-bmu-root-flasher')
 PLANNER_OUTCOME_VALUES = ('supported', 'ota-supported', 'runtime-only', 'evidence-gap')
-PROOF_SCOPE_VALUES = ('exact_target', 'exact_target_lab_only', 'passthrough_only', 'physical_media_required', 'upload_only_boot_pending')
+PROOF_SCOPE_VALUES = ('exact_target', 'exact_target_lab_only', 'local_artifact_only', 'passthrough_only', 'physical_media_required', 'upload_only_boot_pending')
 
 class RuntimeCapability(_VocabEnum):
     DETECT = 'detect'
@@ -71,6 +71,7 @@ class PlannerOutcome(_VocabEnum):
 class ProofScope(_VocabEnum):
     EXACT_TARGET = 'exact_target'
     EXACT_TARGET_LAB_ONLY = 'exact_target_lab_only'
+    LOCAL_ARTIFACT_ONLY = 'local_artifact_only'
     PASSTHROUGH_ONLY = 'passthrough_only'
     PHYSICAL_MEDIA_REQUIRED = 'physical_media_required'
     UPLOAD_ONLY_BOOT_PENDING = 'upload_only_boot_pending'

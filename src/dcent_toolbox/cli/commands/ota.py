@@ -9,16 +9,18 @@ Two rails live under ``dcent ota``:
   ``expected_version_observed``; rollback / mining proof are never inferred.
 * ``dcent ota update-fleet`` (DCENT_OS — Antminer / WhatsMiner) — the PROVEN
   on-device A/B sysupgrade + ``fw_setenv`` slot-swap, promoted from the
-  lab-gated single-unit ``dcent install`` route to a batch fleet rail. It
-  REUSES ``core.installer.create_install_plan`` + ``execute_install`` (which in
-  turn call the AM2-proven ``firmware_backup.write_target_sysupgrade``
-  writer) — this module NEVER reimplements a flash path and NEVER bypasses the
-  installer's safety gates. The proof ladder for this rail can climb to
-  ``expected_version_observed`` (the package manifest version/board/model
-  matching observed post-flash telemetry) and reports rollback/slot facts
-  honestly (the writer is fail-closed: the U-Boot ``firmware=`` env flip happens
-  only after readback + V1-V14 cold-boot proof, so a generic online-after-upload
-  is NOT verified OTA).
+  lab-gated single-unit ``dcent install`` route to a batch fleet rail, and
+  extended (2026-08-15) to the S21-class Amlogic guarded rootfs-window writer.
+  It REUSES ``core.installer.create_install_plan`` + ``execute_install``
+  (which in turn call the AM2-proven ``firmware_backup.write_target_sysupgrade``
+  writer on A/B targets, or ``write_amlogic_rootfs_window`` on
+  am3-s21/s21pro/s21xp/t21/s19k targets) — this module NEVER reimplements a
+  flash path and NEVER bypasses the installer's safety gates (root SSH +
+  restore-verified ``--artifact-dir`` + signed package). The A/B proof ladder
+  can climb to ``expected_version_observed``; the Amlogic rail honestly
+  terminates at ``write_verified_readback`` because its writer never reboots.
+  Both rails report rollback/slot facts honestly (fail-closed writers: no env
+  flip / no reboot happens unless every gate passed).
 """
 
 from __future__ import annotations
@@ -131,22 +133,30 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     up.set_defaults(func=run_update)
 
-    # ota update-fleet — DCENT_OS A/B sysupgrade + fw_setenv slot-swap rail
+    # ota update-fleet — DCENT_OS A/B sysupgrade + Amlogic rootfs-window rail
     uf = sub.add_parser(
         "update-fleet",
-        help="OTA update installed DCENT_OS fleets via on-device A/B sysupgrade",
+        help="OTA install/update DCENT_OS fleets (A/B sysupgrade + Amlogic rootfs-window)",
         description=(
             "Promote the PROVEN on-device A/B sysupgrade + fw_setenv slot-swap "
             "(live on lab unit/.109) from a single-unit lab route to a batch fleet "
-            "OTA rail. Routes DCENT_OS-source Antminer/WhatsMiner targets through "
-            "core.installer.create_install_plan + execute_install (which call the "
-            "canonical write_target_sysupgrade writer). Reports the proof ladder "
-            "explicitly: dry_run_ready, confirmation_required, upload_accepted, "
-            "device_online_after_upload, expected_version_observed, "
-            "rollback_committed, mining_proof_observed. The rail climbs to "
+            "OTA rail, and extend the same fan-out to the S21-class Amlogic "
+            "rootfs-window writer (am3-s21 / am3-s21pro / am3-s21xp / am3-t21 / "
+            "am3-s19k packages). Routes every target through "
+            "core.installer.create_install_plan + execute_install — no flash "
+            "path is duplicated and NO installer gate is relaxed (A/B rail: "
+            "write_target_sysupgrade; Amlogic rail: write_amlogic_rootfs_window "
+            "behind root SSH + restore-verified --artifact-dir, write + "
+            "readback, NO auto-reboot). Reports the proof ladder explicitly: "
+            "dry_run_ready, confirmation_required, upload_accepted, "
+            "device_online_after_upload, write_verified_readback (Amlogic), "
+            "expected_version_observed, rollback_committed, "
+            "mining_proof_observed. The A/B rail climbs to "
             "expected_version_observed (manifest version/board/model matching "
-            "observed post-flash telemetry); rollback and mining proof are not "
-            "inferred from a generic online-after-upload."
+            "observed post-flash telemetry); the Amlogic rail honestly stops "
+            "at write_verified_readback because the writer never reboots; "
+            "rollback and mining proof are never inferred from a generic "
+            "online-after-upload."
         ),
     )
     uf.add_argument("targets", nargs="+", help="Target IPs, CIDR ranges, or CSV files")
@@ -163,7 +173,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         default="",
         help=(
             "Restore-verified artifact dir for the target (required by the "
-            "installer's TARGET_SYSUPGRADE am2 branch)"
+            "installer's TARGET_SYSUPGRADE am2 branch AND the Amlogic "
+            "rootfs-window branch — for stock/VNish S21-class units this is "
+            "the full-window NAND backup + restore proof of THIS exact unit)"
         ),
     )
     uf.add_argument(
@@ -183,6 +195,16 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         dest="am2_recovery_staged",
         action="store_true",
         help="Required AM2 lab acknowledgement: serial/SD recovery is staged",
+    )
+    uf.add_argument(
+        "--accept-vnish-aml-rootfs-window",
+        action="store_true",
+        dest="accept_vnish_aml_rootfs_window",
+        help=(
+            "Acknowledge the guarded VNish-on-Amlogic rootfs-window lab route "
+            "(VNishCgminer-detected S19j/S21-class units; same root SSH + "
+            "restore-verified gates as the stock route)"
+        ),
     )
     uf.add_argument(
         "--accept-unsigned-package-lab-only",
@@ -866,7 +888,39 @@ def _print_otawww_rows(
 #   - blocked : the installer planner refused (gate/blocker) before any write.
 OTA_STATE_FLASH_VERIFIED = "flash_verified"
 OTA_STATE_BLOCKED = "blocked"
-FLEET_OTA_INSTALL_METHODS = frozenset({"target_sysupgrade"})
+# S21/S19k-class Amlogic rootfs-window rail: the host-driven writer wrote the
+# mtd5 rootfs window and the READBACK matched (execute_install's own success
+# boundary for InstallMethod.AMLOGIC_ROOTFS_WINDOW). The writer deliberately
+# does NOT reboot, so expected_version_observed is impossible by construction
+# at this point — the operator reboots, then verifies. Distinct honest state;
+# never merged with flash_verified (which implies an A/B env flip happened).
+OTA_STATE_WRITE_VERIFIED = "write_verified_readback"
+# Both planner-executable persistent writers the fleet rail fans out over.
+# target_sysupgrade: on-device A/B slot swap (am1/am2 Zynq).
+# amlogic_rootfs_window: host-driven mtd5 rootfs window write + readback, no
+# auto-reboot (am3-aml S21/S21 Pro/S21 XP/T21/S19k-class, root SSH +
+# restore-verified artifact gates live in create_install_plan/execute_install
+# and are NEVER relaxed here).
+FLEET_OTA_INSTALL_METHODS = frozenset({"target_sysupgrade", "amlogic_rootfs_window"})
+# Manifest board_target prefixes that identify an Amlogic A113D rootfs-window
+# package (used ONLY for human-facing copy — the per-plan install_method check
+# below remains the authority on what actually executes).
+_AMLOGIC_ROOTFS_WINDOW_TARGET_PREFIXES = ("am3-s", "am3-t")
+
+
+def _package_ota_rail(package: Any) -> str:
+    """Human-facing rail label for a package's manifest board_target.
+
+    Returns ``"rootfs_window"`` for Amlogic A113D packages (am3-s21,
+    am3-s21pro, am3-s21xp, am3-t21, am3-s19k, ...), ``"ab_sysupgrade"``
+    otherwise (am1/am2 Zynq A/B). Copy-only: the planner's per-target
+    ``install_method`` decides what executes.
+    """
+
+    board_target = str(getattr(getattr(package, "manifest", None), "board_target", "") or "")
+    if board_target.startswith(_AMLOGIC_ROOTFS_WINDOW_TARGET_PREFIXES):
+        return "rootfs_window"
+    return "ab_sysupgrade"
 
 # Injection seams (mirror core.upgrade.executor) so tests never contact a
 # live miner. Defaults bind the real installer lazily.
@@ -950,7 +1004,17 @@ def run_update_fleet(args: argparse.Namespace) -> None:
         console.print(f"[green]Package validated: {package_path.name} ({sig_note})[/green]")
 
     dry_run = getattr(args, "dry_run", False)
+    rail = _package_ota_rail(package)
     if dry_run:
+        if rail == "rootfs_window":
+            no_contact_detail = (
+                "No SSH, plan, rootfs-window write, reboot, or verification "
+                "was attempted."
+            )
+        else:
+            no_contact_detail = (
+                "No SSH, plan, sysupgrade write, env flip, or verification was attempted."
+            )
         rows = [
             _fleet_plan_row(
                 miner.ip,
@@ -960,7 +1024,7 @@ def run_update_fleet(args: argparse.Namespace) -> None:
                 confirmation_state=CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
                 ota_state=OTA_STATE_DRY_RUN_READY,
                 success=True,
-                detail_suffix="No SSH, plan, sysupgrade write, env flip, or verification was attempted.",
+                detail_suffix=no_contact_detail,
             )
             for miner in miners
         ]
@@ -969,6 +1033,18 @@ def run_update_fleet(args: argparse.Namespace) -> None:
 
     yes = getattr(args, "yes", False)
     if not yes:
+        if rail == "rootfs_window":
+            confirm_detail = (
+                "Fleet OTA executes the guarded Amlogic rootfs-window write "
+                "(mtd5, 40 MiB window); requires root SSH + a restore-verified "
+                "backup of each unit (--artifact-dir). Readback-verified, NO "
+                "auto-reboot; requires --yes after reviewing this plan."
+            )
+        else:
+            confirm_detail = (
+                "Fleet OTA executes a destructive A/B slot flash; requires --yes "
+                "after reviewing this plan."
+            )
         rows = [
             _fleet_plan_row(
                 miner.ip,
@@ -978,7 +1054,7 @@ def run_update_fleet(args: argparse.Namespace) -> None:
                 confirmation_state=CONFIRMATION_STATE_REQUIRED,
                 ota_state=OTA_STATE_CONFIRMATION_REQUIRED,
                 success=False,
-                detail_suffix="Fleet OTA executes a destructive A/B slot flash; requires --yes after reviewing this plan.",
+                detail_suffix=confirm_detail,
             )
             for miner in miners
         ]
@@ -989,10 +1065,18 @@ def run_update_fleet(args: argparse.Namespace) -> None:
         console.print(
             f"\n[bold yellow]Fleet OTA {package_path.name} to {len(miners)} DCENT_OS device(s)[/bold yellow]"
         )
-        console.print(
-            "[yellow]Each device flashes its INACTIVE A/B slot and flips the U-Boot "
-            "firmware= env (fail-closed: env flip only after readback + V1-V14 proof).[/yellow]\n"
-        )
+        if rail == "rootfs_window":
+            console.print(
+                "[yellow]Each unit's mtd5 rootfs window is written + readback-verified "
+                "via the guarded Amlogic lab writer (fail-closed: root SSH + "
+                "restore-verified backup required; the ORIGINAL stock rootfs stays "
+                "backed up in --artifact-dir). Reboot is NOT sent automatically.[/yellow]\n"
+            )
+        else:
+            console.print(
+                "[yellow]Each device flashes its INACTIVE A/B slot and flips the U-Boot "
+                "firmware= env (fail-closed: env flip only after readback + V1-V14 proof).[/yellow]\n"
+            )
         try:
             confirm = input("Continue? [y/N] ")
         except EOFError:
@@ -1017,6 +1101,7 @@ def run_update_fleet(args: argparse.Namespace) -> None:
             artifact_dir=artifact_dir,
             accept_am2_persistent_beta=getattr(args, "accept_am2_persistent_beta", False),
             am2_recovery_staged=getattr(args, "am2_recovery_staged", False),
+            accept_vnish_aml_rootfs_window=getattr(args, "accept_vnish_aml_rootfs_window", False),
             accept_unsigned_package_lab_only=accept_unsigned,
             expected_metadata=expected_metadata,
             signature_status=signature_status,
@@ -1039,6 +1124,7 @@ async def _run_fleet_ota(
     artifact_dir: str,
     accept_am2_persistent_beta: bool,
     am2_recovery_staged: bool,
+    accept_vnish_aml_rootfs_window: bool = False,
     accept_unsigned_package_lab_only: bool,
     expected_metadata: dict[str, str],
     signature_status: str,
@@ -1052,8 +1138,12 @@ async def _run_fleet_ota(
 
     For each target: ``create_install_plan`` (SSH recon, route selection,
     safety gates) → if executable, ``execute_install`` (drives the
-    write_target_sysupgrade dual-slot writer) → optional post-flash
-    telemetry observation to climb to ``expected_version_observed``.
+    ``write_target_sysupgrade`` dual-slot writer on A/B targets, or the
+    ``write_amlogic_rootfs_window`` guarded lab writer on S21/S19k-class
+    Amlogic targets) → optional post-flash telemetry observation to climb
+    to ``expected_version_observed`` (A/B rail only — the rootfs-window
+    writer never reboots, so version observation is impossible at command
+    time and is honestly reported as ``write_verified_readback``).
 
     ``create_plan_fn`` / ``execute_install_fn`` / ``observe_fn`` are
     injectable so tests never contact a live miner.
@@ -1079,6 +1169,7 @@ async def _run_fleet_ota(
                 artifact_dir=artifact_dir,
                 accept_am2_persistent_beta=accept_am2_persistent_beta,
                 am2_recovery_staged=am2_recovery_staged,
+                accept_vnish_aml_rootfs_window=accept_vnish_aml_rootfs_window,
                 accept_unsigned_package_lab_only=accept_unsigned_package_lab_only,
             )
         except Exception as exc:  # noqa: BLE001
@@ -1145,6 +1236,7 @@ async def _run_fleet_ota(
             expected_metadata=expected_metadata,
             signature_status=signature_status,
             observe_fn=observe_fn,
+            install_method=install_method,
         )
 
     return await run_batch(
@@ -1163,6 +1255,7 @@ async def _classify_fleet_result(
     expected_metadata: dict[str, str],
     signature_status: str,
     observe_fn: Callable[[Any], Awaitable[dict[str, str]]],
+    install_method: str = "",
 ) -> BatchResult:
     """Map an :class:`InstallResult` onto the OTA proof ladder.
 
@@ -1180,11 +1273,67 @@ async def _classify_fleet_result(
       matches the package manifest version/board/model. A failed/empty
       telemetry read stays at ``flash_verified`` (we do not fabricate a
       version match from a successful flash alone).
+    * ``install_method == "amlogic_rootfs_window"`` (S21/S19k-class Amlogic):
+      a successful execute boundary is the writer's OWN readback proof — the
+      mtd5 rootfs window was written and read back byte-verified, and the
+      writer deliberately NEVER reboots. So the honest terminal
+      proof_ladder_state/proof_scope pair at command time is
+      ``write_verified_readback`` /
+      ``rootfs_window_write_verified_readback_no_reboot``:
+      expected_version_observed is impossible by construction (the unit
+      still runs its previous OS until the operator reboots), and telemetry
+      is intentionally NOT probed — a stock/VNish API answering
+      /api/system/info could never legitimately match the DCENT manifest
+      before the reboot, and we refuse to even suggest otherwise.
     """
     success = bool(getattr(result, "success", False))
     post_verify = getattr(result, "post_verify", "") or ""
     error = getattr(result, "error", "") or ""
     flipped_slot = _parse_flipped_slot(post_verify, getattr(result, "stage1_log", "") or "")
+
+    if install_method == "amlogic_rootfs_window":
+        if not success:
+            readback_mismatch = "readback mismatched" in (error or "")
+            return _fleet_result(
+                miner,
+                success=False,
+                ota_state=OTA_STATE_FAILED,
+                upload_state="attempted",
+                verification_state="readback_mismatch_do_not_reboot" if readback_mismatch else "flash_failed",
+                detail=(
+                    f"Amlogic rootfs-window write failed: {error or 'execute_install returned success=False'}. "
+                    "Fail-closed: reboot NOT sent; the unit keeps running its "
+                    "current OS and the pre-install stock rootfs backup stays "
+                    "in --artifact-dir for restore."
+                ),
+                error=error or "execute_install returned success=False",
+                expected_metadata=expected_metadata,
+                signature_status=signature_status,
+                proof_scope="rootfs_window_failed_no_reboot",
+                rollback_state="not_rebooted_stock_backup_retained",
+                rail="dcentos_fleet_rootfs_window",
+            )
+        detail = (
+            f"{post_verify or 'Amlogic rootfs window written + readback-verified'}; "
+            "reboot NOT sent — expected_version_observed requires an "
+            "operator-gated reboot into DCENT_OS, then `dcent verify <ip>` / "
+            "`dcent info <ip>`; rollback = restore the artifact-dir backup "
+            "(revert_to_stock_am3_aml_s21.sh) before reboot if needed"
+        )
+        return _fleet_result(
+            miner,
+            success=True,
+            ota_state=OTA_STATE_WRITE_VERIFIED,
+            upload_state=OTA_UPLOAD_ACCEPTED,
+            verification_state=OTA_STATE_WRITE_VERIFIED,
+            detail=detail,
+            message=detail,
+            expected_metadata=expected_metadata,
+            signature_status=signature_status,
+            proof_scope="rootfs_window_write_verified_readback_no_reboot",
+            rollback_state="not_rebooted_stock_backup_retained",
+            rail="dcentos_fleet_rootfs_window",
+        )
 
     if not success:
         return _fleet_result(
@@ -1335,6 +1484,7 @@ def _fleet_result(
     proof_scope: str = "",
     flipped_slot: str = "",
     rollback_state: str = "",
+    rail: str = "dcentos_fleet_ab_sysupgrade",
 ) -> BatchResult:
     return BatchResult(
         miner=miner,
@@ -1342,7 +1492,7 @@ def _fleet_result(
         message=message,
         error=error,
         data={
-            "rail": "dcentos_fleet_ab_sysupgrade",
+            "rail": rail,
             "ota_state": ota_state,
             "upload_state": upload_state,
             "verification_state": verification_state,
@@ -1375,7 +1525,9 @@ def _fleet_proof_ladder_state(ota_state: str, upload_state: str = "") -> str:
         OTA_STATE_EXPECTED_VERSION_OBSERVED,
     ):
         return ota_state
-    if ota_state == OTA_STATE_FLASH_VERIFIED:
+    if ota_state in (OTA_STATE_FLASH_VERIFIED, OTA_STATE_WRITE_VERIFIED):
+        # Both are the writer's own proven write boundary that has NOT yet
+        # reached expected_version_observed.
         return "upload_accepted"
     if ota_state == OTA_STATE_BLOCKED:
         return "failed"
@@ -1431,6 +1583,17 @@ def _fleet_update_rows(results: list[BatchResult]) -> list[dict[str, object]]:
         data = r.data if isinstance(r.data, dict) else {}
         expected = data.get("expected", {}) if isinstance(data.get("expected"), dict) else {}
         observed = data.get("observed", {}) if isinstance(data.get("observed"), dict) else {}
+        rail = str(data.get("rail", "dcentos_fleet_ab_sysupgrade"))
+        if rail == "dcentos_fleet_rootfs_window":
+            verification_plan = (
+                "local_package_validation -> ssh_plan -> amlogic_rootfs_window_write "
+                "-> readback_verify -> (operator reboot) -> expected_version_observation"
+            )
+        else:
+            verification_plan = (
+                "local_package_validation -> ssh_plan -> ab_sysupgrade_write "
+                "-> readback_v1_v14_proof -> uboot_env_flip -> expected_version_observation"
+            )
         rows.append(
             {
                 "ip": r.miner.ip,
@@ -1450,10 +1613,8 @@ def _fleet_update_rows(results: list[BatchResult]) -> list[dict[str, object]]:
                 "flipped_slot": data.get("flipped_slot", ""),
                 "rollback_state": data.get("rollback_state", ""),
                 "proof_scope": data.get("proof_scope", ""),
-                "verification_plan": (
-                    "local_package_validation -> ssh_plan -> ab_sysupgrade_write "
-                    "-> readback_v1_v14_proof -> uboot_env_flip -> expected_version_observation"
-                ),
+                "verification_plan": verification_plan,
+                "rail": rail,
                 "detail": data.get("detail") or r.message or r.error,
             }
         )
@@ -1479,6 +1640,7 @@ _FLEET_FIELDNAMES = [
     "rollback_state",
     "proof_scope",
     "verification_plan",
+    "rail",
     "detail",
 ]
 
@@ -1490,6 +1652,8 @@ def _fleet_status_plain(state: str) -> str:
         return "OBSERVED"
     if state == OTA_STATE_FLASH_VERIFIED:
         return "FLASHED"
+    if state == OTA_STATE_WRITE_VERIFIED:
+        return "WRITTEN"
     if state == OTA_STATE_BLOCKED:
         return "BLOCKED"
     return "FAIL"
@@ -1501,6 +1665,8 @@ def _fleet_status_label(state: str) -> str:
         return "[green]OBSERVED[/green]"
     if plain == "FLASHED":
         return "[green]FLASHED[/green]"
+    if plain == "WRITTEN":
+        return "[green]WRITTEN[/green]"
     if plain in ("PLAN",):
         return f"[yellow]{plain}[/yellow]"
     if plain == "BLOCKED":
@@ -1567,11 +1733,13 @@ def _print_fleet_ota_results(console: Console, results: list[BatchResult], *, fm
         return
     observed = sum(1 for r in rows if r["ota_state"] == OTA_STATE_EXPECTED_VERSION_OBSERVED)
     flashed = sum(1 for r in rows if r["ota_state"] == OTA_STATE_FLASH_VERIFIED)
+    written = sum(1 for r in rows if r["ota_state"] == OTA_STATE_WRITE_VERIFIED)
     blocked = sum(1 for r in rows if r["ota_state"] == OTA_STATE_BLOCKED)
-    failed = len(rows) - observed - flashed - blocked
+    failed = len(rows) - observed - flashed - written - blocked
     console.print(
         f"\n[bold]{observed}/{len(rows)} expected version observed; "
         f"{flashed} A/B flash verified (version not yet observed); "
+        f"{written} rootfs-window written+readback-verified (reboot not sent); "
         f"{blocked} blocked by installer gate; {failed} failed[/bold]"
     )
 

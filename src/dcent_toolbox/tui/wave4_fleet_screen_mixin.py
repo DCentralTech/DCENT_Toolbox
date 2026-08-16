@@ -171,7 +171,24 @@ def _after_fleet_args(
     if args is None:
         # Cancelled the arg prompt.
         return
-    if spec.risk == "read":
+    if getattr(spec, "name", "") == "install":
+        from dcent_toolbox.core.wizard_identity import bind_install_identity_args
+
+        ds = getattr(self, "_data", None)
+        devices = []
+        core = None
+        if ds is not None:
+            try:
+                devices = list(ds.devices())
+            except Exception:  # noqa: BLE001
+                devices = []
+            core = getattr(ds, "_miners", None)
+        args = bind_install_identity_args(
+            args, targets, devices=devices, core_miners=core
+        )
+    from .tools import tui_click_requires_confirm
+
+    if not tui_click_requires_confirm(spec):
         _run_fleet_read(self, spec, targets, args)
         return
     # write / destructive / lab: push FleetPlanTable.

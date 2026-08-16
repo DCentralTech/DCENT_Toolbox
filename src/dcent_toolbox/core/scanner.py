@@ -46,6 +46,29 @@ async def scan_network(
         ports = [80, 22, 4028, 8080, 443, 4433]
 
     ips = parse_network(network)
+    return await scan_hosts(
+        ips,
+        ports=ports,
+        timeout=timeout,
+        concurrency=concurrency,
+        identify=identify,
+        miners_only=miners_only,
+    )
+
+
+async def scan_hosts(
+    ips: list[str],
+    ports: list[int] | None = None,
+    timeout: float = 1.0,
+    concurrency: int = 50,
+    identify: bool = True,
+    miners_only: bool = False,
+) -> list[Miner]:
+    """Scan an explicit IP list. Used by ARP/UDP discovery (no CIDR)."""
+
+    if ports is None:
+        ports = [80, 22, 4028, 8080, 443, 4433]
+
     log.info(f"Scanning {len(ips)} addresses on ports {ports}")
 
     miners: list[Miner] = []
@@ -76,113 +99,33 @@ async def scan_network(
 
 
 async def _identify(miner: Miner, timeout: float = 3.0) -> None:
-    """Positively fingerprint a host as a miner via HTTP + CGMiner API.
+    """Positively fingerprint a host using the same unauthenticated stack as detect.
 
-    Sets ``miner.confirmed_miner`` only on a real miner signal. HTTP-only
-    hosts that match no signature stay unconfirmed (they are likely not
-    miners).
+    HTTP digest-challenge, DCENT/VNish APIs, Luci, root-page fingerprints,
+    CGMiner/BTMiner 4028, and WhatsMiner V3 on 4433. No SSH. Sets
+    ``confirmed_miner`` only on a real miner signal.
     """
-    ip = miner.ip
+    from dcent_toolbox.core import detector
 
-    if 80 in miner.ports_open:
-        await _identify_via_http(miner, timeout=timeout)
+    if 80 in miner.ports_open or 8080 in miner.ports_open:
+        await detector._detect_via_http(miner)
 
-    # CGMiner API (port 4028) is a strong positive miner signal even when the
-    # web UI is unrecognised — LuxOS / BraiinsOS / stock / Avalon all answer
-    # `version`. But a 4028 responder is NOT automatically Bitmain: only set
-    # make=BITMAIN on a POSITIVE Bitmain signal (BMMiner field or "Antminer"
-    # Type). Avalon (PROD=AvalonMiner) → CANAAN; a bare CGMiner box keeps an
-    # UNKNOWN make and lets the authenticated detector pin the vendor.
-    if not miner.confirmed_miner and 4028 in miner.ports_open:
-        data = await get_version(ip, timeout=timeout)
-        v = _version_record(data)
-        if data is not None and v:
-            miner.confirmed_miner = True
-            miner.model = v.get("Type", miner.model) or v.get("MODEL", miner.model) or miner.model
-            if _is_avalon_version_record(v):
-                miner.make = MinerMake.CANAAN
-                miner.firmware = FirmwareType.STOCK_CANAAN
-                prod = str(v.get("PROD") or v.get("MODEL") or "")
-                if prod:
-                    miner.model = prod
-            elif _is_bitmain_version_record(v):
-                miner.make = MinerMake.BITMAIN
-                miner.firmware = FirmwareType.STOCK_BITMAIN
-            elif "CGMiner" in v:
-                # Could be stock / BraiinsOS / LuxOS / DCENT_OS — leave the
-                # precise firmware AND make to the authenticated detector.
-                # The host is a confirmed miner regardless; do NOT guess Bitmain.
-                pass
+    if 4028 in miner.ports_open or 4433 in miner.ports_open:
+        await detector._detect_via_api(miner)
 
-    # WhatsMiner (MicroBT) speaks a {"cmd": ...} shape that the CGMiner probe
-    # above does not identify. Probe it explicitly so WhatsMiners stop falling
-    # through unconfirmed / mislabeled.
-    if not miner.confirmed_miner and 4028 in miner.ports_open:
-        btminer = await _btminer_get_version(ip, timeout=timeout)
-        if _is_btminer_version_payload(btminer):
-            miner.confirmed_miner = True
-            miner.make = MinerMake.MICROBT
-            miner.firmware = FirmwareType.STOCK_WHATSMINER
-            msg = btminer.get("Msg") if isinstance(btminer, dict) else None
-            if isinstance(msg, dict):
-                miner.model = msg.get("model") or msg.get("miner_type") or miner.model
+    if miner.firmware != FirmwareType.UNKNOWN:
+        miner.confirmed_miner = True
+        return
+
+    evidence = getattr(miner.platform, "evidence", None) or []
+    if any(str(item).startswith("api:VERSION") for item in evidence):
+        miner.confirmed_miner = True
 
 
 async def _identify_via_http(miner: Miner, timeout: float = 3.0) -> None:
-    """Try to identify miner type via HTTP fingerprinting."""
-    ip = miner.ip
+    """HTTP identify — same unauthenticated digest/API/root stack as detect."""
+    from dcent_toolbox.core import detector
 
-    # Try stock Bitmain CGI (digest auth)
-    data = await http_get_json(
-        f"http://{ip}/cgi-bin/get_system_info.cgi",
-        username="root", password="root",
-        timeout=timeout, digest_auth=True,
-    )
-    if data:
-        miner.model = data.get("minertype", "")
-        miner.firmware_version = data.get("system_filesystem_version", "")
-        miner.firmware = FirmwareType.STOCK_BITMAIN
-        miner.make = MinerMake.BITMAIN
+    await detector._detect_via_http(miner)
+    if miner.firmware != FirmwareType.UNKNOWN:
         miner.confirmed_miner = True
-        return
-
-    # Try BraiinsOS
-    resp = await http_get(f"http://{ip}/cgi-bin/luci/", timeout=timeout)
-    if resp and resp.status_code == 200 and "braiins" in resp.text.lower():
-        miner.firmware = FirmwareType.BRAIINSOS
-        miner.make = MinerMake.BITMAIN
-        miner.confirmed_miner = True
-        return
-
-    # Try VNish / Stock / DCENTos via root page
-    resp = await http_get(f"http://{ip}/", timeout=timeout)
-    if resp and resp.status_code == 200:
-        text = resp.text.lower()
-        if "vnish" in text:
-            miner.firmware = FirmwareType.VNISH
-            miner.make = MinerMake.BITMAIN
-            miner.confirmed_miner = True
-        elif "luxos" in text or "luxminer" in text:
-            miner.firmware = FirmwareType.LUXOS
-            miner.make = MinerMake.BITMAIN
-            miner.confirmed_miner = True
-        elif "dcentos" in text or "dcentral" in text:
-            miner.firmware = FirmwareType.DCENTOS
-            miner.make = MinerMake.BITMAIN
-            miner.confirmed_miner = True
-        elif "axeos" in text or "bitaxe" in text:
-            miner.firmware = FirmwareType.BITAXE
-            miner.make = MinerMake.BITAXE
-            miner.confirmed_miner = True
-        elif "avalon" in text or "canaan" in text:
-            miner.firmware = FirmwareType.STOCK_CANAAN
-            miner.make = MinerMake.CANAAN
-            miner.confirmed_miner = True
-        elif "antminer" in text:
-            miner.firmware = FirmwareType.STOCK_BITMAIN
-            miner.make = MinerMake.BITMAIN
-            miner.confirmed_miner = True
-        elif "whatsminer" in text or "microbt" in text:
-            miner.firmware = FirmwareType.STOCK_WHATSMINER
-            miner.make = MinerMake.MICROBT
-            miner.confirmed_miner = True

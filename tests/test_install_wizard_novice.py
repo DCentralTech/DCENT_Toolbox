@@ -18,6 +18,7 @@ from dcent_toolbox.tui.install.wizard_steps import (
     STEP_ORDER,
     MethodStep,
     SdCardStep,
+    UsbOtgStep,
 )
 from dcent_toolbox.tui.install.wizard_steps.method import default_method_for
 from dcent_toolbox.tui.tools import ToolResult
@@ -81,11 +82,11 @@ def test_method_step_select_next_cycles_choices():
     state = _s9_state()
     MethodStep.render(state)  # seed default = network-ota
     seen = {state["chosen_method"]}
-    for _ in range(3):
+    for _ in range(4):
         MethodStep.select_next(state, 1)
         seen.add(state["chosen_method"])
-    # All three methods are reachable by cycling.
-    assert seen == {"sd-card", "network-ota", "uart-rescue"}
+    # Every install/recovery method is reachable by cycling.
+    assert seen == {"sd-card", "network-ota", "usb-otg", "uart-rescue"}
 
 
 def test_method_step_unmapped_board_defaults_to_sd_and_never_stars():
@@ -180,6 +181,25 @@ def test_wizard_network_choice_skips_sdcard_to_route():
     w.set_step_for_test("method")
     w.state["chosen_method"] = "network-ota"
     assert w._next_step_idx() == STEP_ORDER.index("route")
+
+
+def test_wizard_usb_otg_choice_branches_to_terminal_guidance():
+    w = _wizard()
+    w.set_step_for_test("method")
+    w.state["chosen_method"] = "usb-otg"
+    assert w._next_step_idx() == STEP_ORDER.index("usb_otg")
+
+
+def test_usb_otg_step_is_exact_and_non_executing_for_amlogic():
+    state = {
+        "targets": ["10.0.0.5"],
+        "contexts": {"10.0.0.5": {"family": "am3-aml-s21pro"}},
+        "chosen_method": "usb-otg",
+    }
+    body = UsbOtgStep.render(state)
+    assert '--model "S21 Pro" --dry-run' in body
+    assert "does not execute USB recovery or contact the miner" in body
+    assert "--live-burn" not in body
 
 
 def test_wizard_sdcard_step_is_terminal_in_the_machine():

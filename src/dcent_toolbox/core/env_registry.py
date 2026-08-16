@@ -157,7 +157,13 @@ ENV_GATES: list[EnvGate] = [
         name="DCENT_BCB100_ACCEPT_UNVERIFIED",
         scope="install",
         default="0",
-        effect="Unblock the bcb100-s19jpro-passthrough-lab install route on the STM32MP15 BCB100 control board",
+        # 2026-08-02: no longer sufficient on its own. DCENT_OS registers
+        # bcb100-s19jpro with install_authorization=denied, so the typed policy
+        # withholds the route before this env gate is ever consulted. Kept
+        # (still consumed by the HAL scaffold + the planner gate) but described
+        # honestly so `dcent env-vars` does not advertise an unblock it cannot
+        # deliver.
+        effect="Acknowledge the unverified STM32MP15 BCB100 scaffold (lab). Does NOT publish an install route: DCENT_OS denies bcb100-s19jpro, so no toolbox install lane exists for it",
         safety="lab",
         referenced_in_file="src/dcent_toolbox/core/installer.py",
         since="Phase 1F",

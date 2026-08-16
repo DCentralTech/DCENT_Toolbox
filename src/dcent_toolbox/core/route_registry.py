@@ -44,6 +44,8 @@ __all__ = [
     "render_route_table",
     "find_route_by_id",
     "suggest_similar_route_ids",
+    "resolve_route_id",
+    "list_route_aliases",
     "route_table_columns",
     "route_cell",
     "ROUTE_TABLE_COLUMNS_FULL",
@@ -333,16 +335,36 @@ def list_routes() -> list[RouteInfo]:
     return rows
 
 
+def resolve_route_id(route_id: str) -> str:
+    """Resolve additive aliases to canonical route ids (pass-through otherwise).
+
+    S19k P0 aliases (do not rename existing ids):
+      braiins-ssh-tmp → braiinsos-amlogic-s19k-runtime
+      stock-bitmain-first-install → amlogic-s19k-stock-rootfs_window_lab
+    """
+    from dcent_toolbox.core.s19k_honesty import resolve_s19k_route_alias
+
+    return resolve_s19k_route_alias(route_id)
+
+
+def list_route_aliases() -> dict[str, str]:
+    """Return additive route aliases (alias → canonical)."""
+    from dcent_toolbox.core.s19k_honesty import S19K_ROUTE_ALIASES
+
+    return dict(S19K_ROUTE_ALIASES)
+
+
 def find_route_by_id(route_id: str) -> RouteInfo | None:
     """Return the route with ``route_id`` or ``None`` if not present.
 
     Match is exact + case-sensitive — install route_ids are canonical
-    identifiers, not free text.
+    identifiers, not free text. Additive aliases are resolved first.
     """
     if not route_id:
         return None
+    canonical = resolve_route_id(route_id)
     for row in list_routes():
-        if row.route_id == route_id:
+        if row.route_id == canonical:
             return row
     return None
 
@@ -357,6 +379,8 @@ def suggest_similar_route_ids(typo: str, limit: int = 3) -> list[str]:
     if not typo:
         return []
     all_ids = [r.route_id for r in list_routes()]
+    # Include additive aliases so did-you-mean can surface them.
+    all_ids.extend(list_route_aliases().keys())
     suggestions: list[str] = []
     seen: set[str] = set()
 

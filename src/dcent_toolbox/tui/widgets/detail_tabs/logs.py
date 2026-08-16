@@ -3,8 +3,8 @@
 
 """Tab 7 — Logs (kernel + miner daemon excerpts).
 
-Calls ``diagnose`` for log excerpts. Read-only. ``/`` opens a filter
-input that narrows the rendered lines.
+Calls ``diagnose`` for log excerpts. Tab refresh is plan-only (no
+live SSH). ``/`` opens a filter input that narrows the rendered lines.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Input, RichLog, Static
 
-from .base import DetailTab
+from .base import DetailTab, extract_diagnose_log_lines
 
 
 class LogsTab(DetailTab):
@@ -24,6 +24,7 @@ class LogsTab(DetailTab):
 
     BINDINGS = [
         Binding("slash", "open_search", "Search", show=False),
+        Binding("y", "fetch_live", "Fetch live logs", show=False),
     ]
 
     DEFAULT_CSS = ""
@@ -42,6 +43,7 @@ class LogsTab(DetailTab):
         self._search_input: Input | None = None
         self._all_lines: list[str] = []
         self._filter: str = ""
+        self._live_fetched: bool = False
 
     def compose_body(self) -> ComposeResult:
         self._summary = Static(
@@ -70,32 +72,58 @@ class LogsTab(DetailTab):
     async def _do_refresh(self) -> None:
         result = await self._invoke("diagnose")
         self.last_result = result
+        if getattr(result, "device_contact", None) == "none" or getattr(
+            result, "proof_ladder_state", ""
+        ) == "dry_run_ready":
+            if self._live_fetched and self._all_lines:
+                return
+            if self._summary is not None:
+                self._summary.update(
+                    "[yellow]Live diagnose is plan-gated on this tab.[/yellow] "
+                    "Press [bold]Y[/bold] to authorise a live fetch into this tab."
+                )
+            self._all_lines = []
+            self._render_lines()
+            return
         if not result.ok:
             if self._summary is not None:
                 self._summary.update(
                     f"[red]diagnose failed:[/red] {result.summary}"
                 )
             return
-        rows = result.rows or []
-        # diagnose may return rows[0]["log_excerpts"] or just raw_output
-        first = rows[0] if rows else {}
-        raw = (
-            first.get("log_excerpts")
-            or first.get("logs")
-            or result.raw_output
-            or ""
-        )
-        if isinstance(raw, list):
-            lines = [str(line) for line in raw]
-        else:
-            lines = str(raw).splitlines() or [
-                "(diagnose returned no log lines)"
-            ]
-        self._all_lines = lines
+        self._render_live_lines(extract_diagnose_log_lines(result))
+
+    def action_fetch_live(self) -> None:
+        """Y — ProofLadderConfirm then apply live diagnose into this tab."""
+        self.request_authorized_live("diagnose")
+
+    def _apply_authorized_live(self, name: str, result) -> None:
+        if name != "diagnose" or result is None:
+            return
+        self.last_result = result
+        lines = extract_diagnose_log_lines(result)
+        if not lines:
+            if self._live_fetched and self._all_lines:
+                return
+            if self._summary is not None:
+                self._summary.update(
+                    "[yellow]Live fetch did not return log lines "
+                    "(plan-only or cancelled).[/yellow]"
+                )
+            self._all_lines = []
+            self._render_lines()
+            return
+        self._live_fetched = True
+        self._render_live_lines(lines)
+
+    def _render_live_lines(self, lines: list[str]) -> None:
+        if not lines:
+            lines = ["(diagnose returned no log lines)"]
+        self._all_lines = list(lines)
         if self._summary is not None:
             self._summary.update(
                 "[bold]── LOGS ──[/bold]   "
-                f"{len(lines)} line(s)   "
+                f"{len(self._all_lines)} line(s)   "
                 "press [bold]/[/bold] to filter"
             )
         self._render_lines()

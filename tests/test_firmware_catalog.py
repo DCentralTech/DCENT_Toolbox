@@ -190,8 +190,7 @@ def test_inspect_dcentos_sysupgrade_am2_s17p_aliases_to_s17_family(tmp_path: Pat
     art = inspect_artifact(p)
     assert art is not None
     assert art.family == "am2-s17"
-    assert "am2-sysupgrade-ab" in art.supported_routes
-    assert "am2-braiins-bridge" in art.supported_routes
+    assert art.supported_routes == ("stock-am2-s17-evidence-gap",)
 
 
 def test_inspect_braiinsos_ssh_package(tmp_path: Path):

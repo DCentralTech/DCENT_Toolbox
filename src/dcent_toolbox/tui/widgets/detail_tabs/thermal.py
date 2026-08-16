@@ -22,7 +22,7 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, Static
 
-from .base import DetailTab
+from .base import DetailTab, result_is_plan_gated, unwrap_fan_row
 
 
 # Per the project docs memory rule.
@@ -76,6 +76,7 @@ class ThermalTab(DetailTab):
 
     BINDINGS = [
         Binding("e", "edit_fan", "Edit fan", show=False),
+        Binding("y", "fetch_live", "Fetch live fans", show=False),
     ]
 
     DEFAULT_CSS = ""
@@ -114,15 +115,34 @@ class ThermalTab(DetailTab):
 
     async def _do_refresh(self) -> None:
         result = await self._invoke("fan-get")
-        self.last_result = result
-        if not result.ok:
-            if self._summary is not None:
-                self._summary.update(
-                    f"[red]fan-get failed:[/red] {result.summary}"
-                )
+        if self._keep_authorized_live(result):
             return
-        rows = result.rows or []
-        first = rows[0] if rows else {}
+        self.last_result = result
+        if result_is_plan_gated(result):
+            if self._summary is not None:
+                self._summary.update(self._plan_gated_markup("fan-get"))
+            return
+        self._apply_fan_result(result)
+
+    def action_fetch_live(self) -> None:
+        self.request_authorized_live("fan-get")
+
+    def _apply_authorized_live(self, name: str, result) -> None:
+        if name != "fan-get" or result is None:
+            return
+        if result_is_plan_gated(result):
+            if self._live_fetched:
+                return
+            if self._summary is not None:
+                self._summary.update(self._plan_gated_markup("fan-get"))
+            return
+        self.last_result = result
+        self._apply_fan_result(result)
+
+    def _apply_fan_result(self, result) -> None:
+        self._mark_live_applied()
+        rows = getattr(result, "rows", None) or []
+        first = unwrap_fan_row(rows[0] if rows else {})
         mode = first.get("mode") or first.get("fan_mode") or "auto"
         target_temp = first.get("target_temp", first.get("target_c", "—"))
         current_max = first.get("max_temp", first.get("max_c", "—"))

@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from rich.console import Console
 from rich.live import Live
@@ -26,7 +26,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskPr
 from dcent_toolbox.core.firmware_validator import validate_dcentaxe_esp_flash
 from dcent_toolbox.transport.http import http_get_json, http_post
 from dcent_toolbox.utils.logging import log
-from dcent_toolbox.utils.network import parse_network, check_port
+from dcent_toolbox.utils.network import check_port
 
 
 # ---------------------------------------------------------------------------
@@ -145,13 +145,53 @@ async def discover_device(ip: str, timeout: float = 3.0) -> FleetDevice | None:
 
 
 async def discover_fleet(
-    network: str,
+    network: str | None = None,
     timeout: float = 2.0,
     concurrency: int = 50,
+    *,
+    arp_text: str | None = None,
+    read_arp: bool = True,
+    presence_hits: Iterable[str] | None = None,
+    probe: bool = True,
 ) -> list[FleetDevice]:
-    """Scan a network range for BitAxe / DCENT_axe devices."""
-    ips = parse_network(network)
-    log.info(f"Fleet scan: {len(ips)} addresses")
+    """Neighbour-first fleet probe. CIDR is optional presence fallback.
+
+    Never expands a /24 into a 6-port identify sweep. ARP first; empty
+    ARP plans a cheap port-80 probe, then HTTP-identify only responders.
+    """
+    from dcent_toolbox.core.fleet_discovery import (
+        candidate_ips_for_fleet,
+        is_neighbour_first_range,
+        presence_fallback_targets,
+    )
+    from dcent_toolbox.core.lan_discovery import probe_presence
+
+    candidates = candidate_ips_for_fleet(
+        range_spec=network,
+        arp_text=arp_text,
+        read_arp=read_arp,
+        presence_hits=presence_hits or (),
+    )
+    ips = list(candidates.ips)
+    if not ips and probe and presence_hits is None:
+        hits = await probe_presence(
+            list(presence_fallback_targets(network)),
+            timeout=min(timeout, 0.3),
+            concurrency=concurrency,
+        )
+        candidates = candidate_ips_for_fleet(
+            range_spec=network,
+            arp_text="",
+            read_arp=False,
+            presence_hits=hits,
+        )
+        ips = list(candidates.ips)
+    log.info(
+        "Fleet scan: %s addresses (mode=%s neighbour_first=%s)",
+        len(ips),
+        candidates.plan.mode,
+        is_neighbour_first_range(network),
+    )
 
     semaphore = asyncio.Semaphore(concurrency)
     devices: list[FleetDevice] = []
@@ -387,8 +427,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     # fleet status (default / main command)
     st = sub.add_parser("status", help="Discover and display fleet status")
     st.add_argument(
-        "--range", "-r", default="192.168.1.0/24",
-        help="Network range: CIDR, range, or single IP (default: 192.168.1.0/24)",
+        "--range", "-r", default="",
+        help="Optional CIDR presence-probe fallback. Empty = neighbour-first (ARP/UDP).",
     )
     st.add_argument(
         "--sort", "-s", default="hashrate",
@@ -404,8 +444,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     # fleet update — parallel OTA
     up = sub.add_parser("update", help="Parallel OTA firmware update to all fleet devices")
     up.add_argument(
-        "--range", "-r", default="192.168.1.0/24",
-        help="Network range: CIDR, range, or single IP (default: 192.168.1.0/24)",
+        "--range", "-r", default="",
+        help="Optional CIDR presence-probe fallback. Empty = neighbour-first (ARP/UDP).",
     )
     up.add_argument(
         "--firmware", "-f", required=True,
@@ -445,8 +485,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     mp.add_argument(
-        "--scan", default="192.168.1.0/24",
-        help="CIDR / range used when discovering miners (default: 192.168.1.0/24)",
+        "--scan", default="",
+        help="Optional CIDR presence-probe fallback. Empty = neighbour-first.",
     )
     mp.add_argument(
         "--targets", default="",
@@ -488,8 +528,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     mx.add_argument(
-        "--scan", default="192.168.1.0/24",
-        help="CIDR / range used when discovering miners (default: 192.168.1.0/24)",
+        "--scan", default="",
+        help="Optional CIDR presence-probe fallback. Empty = neighbour-first.",
     )
     mx.add_argument(
         "--targets", default="",
@@ -516,8 +556,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     # fleet export
     ex = sub.add_parser("export", help="Export fleet data to CSV or JSON file")
     ex.add_argument(
-        "--range", "-r", default="192.168.1.0/24",
-        help="Network range: CIDR, range, or single IP (default: 192.168.1.0/24)",
+        "--range", "-r", default="",
+        help="Optional CIDR presence-probe fallback. Empty = neighbour-first (ARP/UDP).",
     )
     ex.add_argument("--csv", dest="export_csv", default=None, metavar="FILE", help="Export to CSV file")
     ex.add_argument("--json", dest="export_json", default=None, metavar="FILE", help="Export to JSON file")
@@ -537,7 +577,7 @@ def run_status_default(args: argparse.Namespace) -> None:
     """When `dcent fleet` is run with no subcommand, show status."""
     # Set defaults for when called without subcommand
     if not hasattr(args, "range") or args.range is None:
-        args.range = "192.168.1.0/24"
+        args.range = ""
     if not hasattr(args, "sort"):
         args.sort = "hashrate"
     if not hasattr(args, "watch"):
@@ -553,7 +593,7 @@ def run_status_default(args: argparse.Namespace) -> None:
 
 def run_status(args: argparse.Namespace) -> None:
     console = Console()
-    network = getattr(args, "range", "192.168.1.0/24")
+    network = getattr(args, "range", "") or ""
     sort_by = getattr(args, "sort", "hashrate")
     watch = getattr(args, "watch", False)
     interval = getattr(args, "interval", 10)
@@ -764,7 +804,7 @@ def _emit_fleet_update_confirmation_required(
 
 def run_update(args: argparse.Namespace) -> None:
     console = Console()
-    network = getattr(args, "range", "192.168.1.0/24")
+    network = getattr(args, "range", "") or ""
     firmware_path = Path(args.firmware)
     max_concurrent = getattr(args, "max_concurrent", 5)
     filter_pattern = getattr(args, "filter", None)
@@ -1010,11 +1050,10 @@ def _build_fleet_map_data_source(args: argparse.Namespace):
         return MockDataSource(seed=seed), enable_fx, None
     # Live source — same construction as `dcent tui`.
     from dcent_toolbox.tui.sources.live import (
-        DEFAULT_CIDR,
         DEFAULT_POLL_INTERVAL_S,
         LiveMinerDataSource,
     )
-    scan_range = getattr(args, "scan", None) or DEFAULT_CIDR
+    scan_range = getattr(args, "scan", "") or ""
     targets_csv = getattr(args, "targets", "") or ""
     targets = tuple(t.strip() for t in targets_csv.split(",") if t.strip())
     auto_scan = bool(getattr(args, "auto_scan", False))
@@ -1262,7 +1301,7 @@ def run_matrix(args: argparse.Namespace) -> None:
 
 def run_export(args: argparse.Namespace) -> None:
     console = Console()
-    network = getattr(args, "range", "192.168.1.0/24")
+    network = getattr(args, "range", "") or ""
     timeout = getattr(args, "timeout", 2.0)
     concurrency = getattr(args, "concurrency", 50)
     csv_path = getattr(args, "export_csv", None)

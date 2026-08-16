@@ -2,28 +2,30 @@
 # SPDX-License-Identifier: GPL-3.0-only
 #
 # ---------------------------------------------------------------------------
-# Canaan K230 "KBURN" USB flash transport — Phase 1 (transport + read-only probe)
+# Canaan K230 "KBURN" USB flash transport — Phases 1-4 (transport + flash ops)
 #
 # The KBURN wire protocol (60-byte frame, EP0 vendor requests, opcode set,
 # KDIMG container) is Canaan's own OPEN protocol, published under the MIT
 # license as `kendryte/k230_flash_py` (© 2025 Canaan INC). The protocol
 # constants and framing logic below are a clean Python port of that MIT source
-# (verified byte-for-byte in the DCENT RE spec) and carry Canaan's MIT notice.
-# This D-Central implementation as a whole is distributed under GPL-3.0-only
-# (MIT is GPL-compatible; the MIT attribution above is preserved per the port).
+# and carry Canaan's MIT notice. This D-Central implementation as a whole is
+# distributed under GPL-3.0-only (MIT is GPL-compatible; the MIT attribution
+# above is preserved per the port).
 #
-# Spec: internal development notes
-# Plan: internal development notes (Phase 1)
+# Wire format: Canaan `k230_flash` MIT sources (usb_utils.py, burners.py);
+# cross-verified in D-Central's 2026-07-16 protocol RE (internal record).
 # ---------------------------------------------------------------------------
 
 """pyusb-based KBURN transport for the Canaan K230 (Avalon Nano 3s / Avalon Q).
 
-Phase 1 scope: the 60-byte frame codec, ``send_cmd`` with reply validation, the
-EP0 vendor control-transfer helpers, and the **read-only** device operations
-(``detect_mode`` / ``probe`` / ``get_info`` / ``get_capacity``). No erase, no
-write, and no loader upload happen here — those are Phase 2-4 and are left as
-clearly-marked ``NotImplementedError`` stubs, so a Phase-1 build performs no
-erase, write, or loader-upload operation against a device.
+Phases 1-4 of the port plan: the 60-byte frame codec, ``send_cmd`` with reply
+validation, the EP0 vendor control-transfer helpers, the read-only device
+operations (``detect_mode`` / ``probe`` / ``get_info``), the BROM loader
+upload (``upload_loader`` / ``wait_for_reenum``), and the destructive flash
+operations (``erase`` / ``write_image`` / ``reboot``). The write path follows
+the vendor anti-brick rules exactly: full-range UBI erase, block-aligned
+write offsets, terminating zero-length packet on chunk-multiple streams, and
+the WRITE-DONE completion packet always consumed.
 
 Design rules baked in (from the RE spec §5.1, §8):
 
@@ -48,6 +50,7 @@ exercisable against :class:`KBurnMockDevice` with no libusb present.
 from __future__ import annotations
 
 import struct
+import time
 from array import array
 from collections import deque
 from dataclasses import dataclass
@@ -120,7 +123,9 @@ LOADER_ADDRESS = 0x80360000
 BROM_PAGE_SIZE = 1000  # K230_SRAM_PAGE_SIZE
 REBOOT_MARK = 0x52626F74  # bytes LE: 74 6F 62 52 = 't''o''b''R'
 
-# TNA data-partition fallback (Phase 4 anti-brick).
+# Data-partition fallback (anti-brick): older images omit the data_ubi
+# partition; the flasher erases the persistent-data region explicitly so a
+# stale volume cannot corrupt a fresh install.
 DATA_PART_OFFSET = 0x0C800000
 DATA_PART_ERASE = 0x03800000
 
@@ -128,6 +133,13 @@ DATA_PART_ERASE = 0x03800000
 EP0_TIMEOUT_MS = 1000
 WRITE_TIMEOUT_MS = 1000
 DEFAULT_REPLY_TIMEOUT_MS = 8000
+# Long-budget operations: a full-range partition erase (up to 56 MiB) and the
+# post-stream on-device NAND commit ("WRITE DONE") are the two slow steps in a
+# flash — the vendor tool budgets 60 s for each.
+ERASE_ACK_TIMEOUT_MS = 60_000
+WRITE_DONE_TIMEOUT_MS = 60_000
+# Post-REBOOT settle before the caller closes the handle (vendor: sleep 2 s).
+REBOOT_SETTLE_S = 2.0
 
 # Endpoint descriptor bit helpers (avoid a hard usb.util dependency).
 _ENDPOINT_DIR_IN = 0x80
@@ -462,47 +474,150 @@ class K230Kburn:
         """Convenience: ``DEV_GET_INFO`` → capacity in bytes (read-only)."""
         return self.get_info().capacity
 
-    # ---- Phase 2-4 stubs (NOT in this phase — leave the device untouched) --
+    # ---- Phase 2: BROM loader upload + re-enumeration ------------------------
 
     def upload_loader(self, loader: bytes, address: int = LOADER_ADDRESS) -> None:
-        """Phase 2: stream the SPI-NAND loader to SRAM and PROG_START it.
+        """Stream the SPI-NAND stage loader to SRAM and PROG_START it.
 
-        Not implemented in Phase 1 (transport + read-only probe). See the
-        implementation plan P2 — SET_DATA_ADDRESS → 1000-byte bulk pages →
-        PROG_START at ``0x80360000``.
+        Sequence (RE spec §2.2): EP0 ``SET_DATA_ADDRESS`` → loader bytes over
+        bulk OUT in 1000-byte pages → EP0 ``PROG_START``. After PROG_START the
+        BROM handle dies: the loader re-enumerates as a NEW ``29F1:0230``
+        instance (bulk-OUT #2 instead of #1). The caller must discard this
+        transport, re-:meth:`find`, build a fresh :class:`K230Kburn`,
+        :meth:`open` it (endpoint re-discovery), and confirm
+        ``detect_mode() == DEV_UBOOT`` before any storage command.
         """
-        raise NotImplementedError(
-            "upload_loader is Phase 2 (loader upload + re-enum). Not implemented "
-            "in the Phase-1 read-only transport."
+        self._require_open()
+        self.set_data_address(address)
+        total = len(loader)
+        for off in range(0, total, BROM_PAGE_SIZE):
+            page = loader[off : off + BROM_PAGE_SIZE]
+            written = self.dev.write(self.ep_out, page, timeout=WRITE_TIMEOUT_MS)
+            if written != len(page):
+                raise K230ProtocolError(
+                    f"loader upload short write at {off:#x}: {written} != {len(page)}"
+                )
+        self.prog_start(address)
+
+    def wait_for_reenum(
+        self, timeout_s: float = 5.0, poll_s: float = 0.5
+    ) -> "K230Kburn":
+        """Poll until the loader re-enumerates; return a FRESH open transport.
+
+        pyusb-only (the mock path cannot re-enumerate — tests inject the new
+        device directly). The returned instance has re-discovered endpoints
+        and is verified to be in loader (``DEV_UBOOT``) mode.
+        """
+        if not HAVE_PYUSB:
+            raise K230DependencyError("wait_for_reenum requires pyusb ([k230] extra)")
+        deadline = time.monotonic() + timeout_s
+        last_error: Optional[str] = None
+        while time.monotonic() < deadline:
+            try:
+                dev = _usb_core.find(idVendor=K230_VID, idProduct=K230_PID)
+                if dev is not None:
+                    fresh = K230Kburn(dev)
+                    fresh.open()
+                    if fresh.detect_mode() == DEV_UBOOT:
+                        return fresh
+            except K230Error as exc:
+                last_error = str(exc)
+            time.sleep(poll_s)
+        detail = f" (last error: {last_error})" if last_error else ""
+        raise K230Error(
+            f"loader did not re-enumerate as {K230_VID:#06x}:{K230_PID:#06x} within "
+            f"{timeout_s:.1f} s{detail}"
         )
 
-    def wait_for_reenum(self, timeout_s: float = 5.0) -> None:
-        """Phase 2: wait for the loader to re-enumerate (same 29F1:0230)."""
-        raise NotImplementedError(
-            "wait_for_reenum is Phase 2 (re-enum dance). Not implemented in "
-            "the Phase-1 read-only transport."
-        )
+    # ---- Phase 4: destructive flash operations -------------------------------
 
     def erase(self, offset: int, size: int) -> None:
-        """Phase 4: ``ERASE_LBA`` full-range erase. NOT a Phase-1 operation."""
-        raise NotImplementedError(
-            "erase (CMD_ERASE_LBA) is Phase 4 (destructive). Not implemented in "
-            "the Phase-1 read-only transport."
+        """``ERASE_LBA`` — full-range erase of ``[offset, offset+size)``.
+
+        ANTI-BRICK: callers must always erase a partition's FULL declared
+        range; a tail-only or partial UBI erase corrupts the UBI volume. The
+        60 s ACK budget covers a 56 MiB erase block sequence.
+        """
+        self.nop()
+        self.send_cmd(
+            CMD_ERASE_LBA,
+            struct.pack("<QQ", offset, size),
+            expect=16,
+            timeout=ERASE_ACK_TIMEOUT_MS,
         )
 
-    def write_image(self, data: bytes, offset: int) -> None:
-        """Phase 4: ``WRITE_LBA`` + raw bulk stream. NOT a Phase-1 operation."""
-        raise NotImplementedError(
-            "write_image (CMD_WRITE_LBA) is Phase 4 (destructive). Not "
-            "implemented in the Phase-1 read-only transport."
+    def write_image(
+        self, data: bytes, offset: int, on_chunk=None
+    ) -> None:
+        """Stream one partition image to NAND at ``offset`` (WRITE_LBA).
+
+        Sequence (RE spec §4.3): offset must be ``block_size``-aligned → NOP →
+        ``CMD_WRITE_LBA <QQQQ> = (offset, size, size, 0)`` (8-byte ACK) → bulk
+        stream in ``out_chunk`` pieces → terminating zero-length packet exactly
+        when the total is a chunk multiple → consume the WRITE-DONE completion
+        packet so it cannot leak into the next command's reply.
+
+        ``on_chunk(sent, total)`` (optional) mirrors USB bytes streamed — the
+        honest progress metric: NAND commit happens after the stream (the
+        WRITE-DONE wait), so 100 % here means "streamed", not "committed".
+        """
+        self._require_open()
+        if offset % self.block_size:
+            raise K230ProtocolError(
+                f"write offset {offset:#x} not aligned to block_size {self.block_size}"
+            )
+        total = len(data)
+        if total == 0:
+            return
+        self.nop()
+        self.send_cmd(
+            CMD_WRITE_LBA,
+            struct.pack("<QQQQ", offset, total, total, 0),
+            expect=8,
+            timeout=ERASE_ACK_TIMEOUT_MS,
         )
+        chunk = self.out_chunk
+        sent = 0
+        for off in range(0, total, chunk):
+            piece = bytes(data[off : off + chunk])
+            self.dev.write(self.ep_out, piece, timeout=WRITE_TIMEOUT_MS)
+            sent += len(piece)
+            if on_chunk is not None:
+                on_chunk(sent, total)
+        if total % chunk == 0:
+            # Zero-length packet: tells the loader the bulk stream ended.
+            self.dev.write(self.ep_out, b"", timeout=WRITE_TIMEOUT_MS)
+        self._read_completion()
+
+    def _read_completion(self):
+        """Consume the post-stream WRITE-DONE packet (tolerant).
+
+        The completion packet MUST be read before the next command or it sits
+        in the IN buffer and gets picked up as a stray reply. A timeout is
+        logged-and-proceed (vendor posture): the NOP ahead of the next command
+        copes with a late/absent completion.
+        """
+        try:
+            raw = bytes(
+                self.dev.read(self.ep_in, PACKET_SIZE, timeout=WRITE_DONE_TIMEOUT_MS)
+            )
+            return decode_frame(raw)
+        except _USBError:
+            return None
 
     def reboot(self) -> None:
-        """Phase 4: ``REBOOT`` at the end of a flash. NOT a Phase-1 operation."""
-        raise NotImplementedError(
-            "reboot (CMD_REBOOT) is Phase 4 (part of the write/flash "
-            "orchestration). Not implemented in the Phase-1 read-only transport."
-        )
+        """``REBOOT`` — reboot the device at the end of a flash.
+
+        The device drops USB mid-command, so no reply is read (never-drain).
+        A best-effort NOP first clears latent error state.
+        """
+        try:
+            self.nop()
+        except K230Error:
+            pass
+        self._require_open()
+        self.send_cmd(CMD_REBOOT, struct.pack("<Q", REBOOT_MARK), expect=0)
+        time.sleep(REBOOT_SETTLE_S)
 
 
 # ---------------------------------------------------------------------------
@@ -623,6 +738,13 @@ class KBurnMockDevice:
         self.set_data_address_value: Optional[int] = None
         self.prog_start_value: Optional[int] = None
         self.configured = False
+        # Phase-4 observability: full-range erases, completed NAND writes
+        # (offset -> payload), and the REBOOT mark (None until reboot()).
+        self.erases: list[tuple[int, int]] = []
+        self.nand_writes: list[tuple[int, bytes]] = []
+        self.reboot_mark: Optional[int] = None
+        self._pending_write: Optional[tuple[int, int]] = None
+        self._write_buf = bytearray()
 
         self._reply_queue: deque[bytes] = deque()
 
@@ -681,11 +803,42 @@ class KBurnMockDevice:
             cmd, result, dsize, payload = decode_frame(data)
             self.written_frames.append((cmd, result, dsize, payload))
             self._handle_command(cmd, payload)
+        elif len(data) == 0:
+            # Zero-length packet: terminates a chunk-multiple bulk stream —
+            # finalize any pending WRITE_LBA stream (the real loader commits
+            # to NAND and emits WRITE DONE at this point).
+            self._finalize_pending_write()
         else:
-            # Raw bulk stream (Phase-4 write payload / loader pages) — recorded
-            # but not interpreted in the Phase-1 mock.
+            # Raw bulk stream (loader pages / WRITE_LBA payload chunks).
             self.raw_writes.append(data)
+            if self._pending_write is not None:
+                self._write_buf.extend(data)
+                self._maybe_finalize_pending_write()
         return len(data)
+
+    # ---- pending WRITE_LBA stream tracking ----------------------------------
+
+    def _maybe_finalize_pending_write(self) -> None:
+        offset, expected = self._pending_write
+        if len(self._write_buf) < expected:
+            return
+        # Exact-multiple totals end with a ZLP (handled in write()); a
+        # non-multiple total is complete as soon as all bytes arrived.
+        if expected % self.out_chunk != 0:
+            self._finalize_pending_write()
+
+    def _finalize_pending_write(self) -> None:
+        if self._pending_write is None:
+            return
+        offset, expected = self._pending_write
+        payload = bytes(self._write_buf[:expected])
+        self.nand_writes.append((offset, payload))
+        self._pending_write = None
+        self._write_buf = bytearray()
+        # WRITE DONE: the loader signals on-device NAND commit completion.
+        self._reply_queue.append(
+            encode_frame(CMD_WRITE_LBA | CMD_FLAG_DEV_TO_HOST, b"\x00" * 8)
+        )
 
     def read(self, ep: int, size: int, timeout: int | None = None):
         self.read_count += 1
@@ -725,7 +878,17 @@ class KBurnMockDevice:
                     struct.pack("<QQQQ", self.capacity, self.block_size, self.erase_size, bits),
                 )
             )
+        elif cmd == CMD_ERASE_LBA:
+            offset, size = struct.unpack("<QQ", payload)
+            self.erases.append((offset, size))
+            self._reply_queue.append(self._reply(cmd, b"\x00" * 16))
+        elif cmd == CMD_WRITE_LBA:
+            offset, size, _size2, _flags = struct.unpack("<QQQQ", payload)
+            self._pending_write = (offset, size)
+            self._write_buf = bytearray()
+            self._reply_queue.append(self._reply(cmd, b"\x00" * 8))
         elif cmd == CMD_REBOOT:
             # No reply — device reboots. Enqueue nothing so any read raises.
+            (mark,) = struct.unpack("<Q", payload)
+            self.reboot_mark = mark
             return
-        # Other opcodes intentionally unhandled in the Phase-1 mock.

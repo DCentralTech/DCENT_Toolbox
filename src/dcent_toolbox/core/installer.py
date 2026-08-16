@@ -24,9 +24,13 @@ import time
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
-from dcent_toolbox.core.dcentos_install_matrix import EnablementMatrixError, policy_for
+from dcent_toolbox.core.dcentos_install_matrix import (
+    EnablementMatrixError,
+    load_enablement_matrix,
+    policy_for,
+)
 from dcent_toolbox.core.install_intent import build_install_intent
 from dcent_toolbox.core.install_package import InstallPackage, UIMAGE_MAGIC
 from dcent_toolbox.core.miner import FirmwareType, Miner, platform_family_for_firmware
@@ -213,6 +217,16 @@ class InstallPlan:
     checks: list[PreflightCheck] = field(default_factory=list)
     blockers: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Fail-closed Identify profile (G1/G3). Never authorizes a write.
+    capability: dict[str, Any] | None = None
+    # Plan-only Prepare/Unlock stage (G4). Never authorizes a write.
+    prepare: dict[str, Any] | None = None
+    # Plan-only signed-package locator (G5). Never fetches or authorizes a write.
+    artifact: dict[str, Any] | None = None
+    # Fail-closed stock base-S19 first-install plan (G8). Never a write.
+    first_install: dict[str, Any] | None = None
+    # G54/G55 S19k AML DCENT_OS plan. Never a write.
+    s19k_aml_install: dict[str, Any] | None = None
     # Raw GATHER_STATE result + topol.conf text. Carried on the
     # plan so post-planner host-side gates (SKU x PSU compatibility) can
     # re-classify without a second SSH roundtrip. Both fields are
@@ -403,6 +417,11 @@ class InstallPlan:
             # Additive key; null until the host-side gate runs. Never
             # influences blockers / planner_outcome / proof-ladder state.
             "sig_bypass": _sig_bypass_decision_to_dict(self.sig_bypass_decision),
+            "capability": dict(self.capability) if self.capability else None,
+            "prepare": dict(self.prepare) if self.prepare else None,
+            "artifact": dict(self.artifact) if self.artifact else None,
+            "first_install": dict(self.first_install) if self.first_install else None,
+            "s19k_aml_install": dict(self.s19k_aml_install) if self.s19k_aml_install else None,
             "blockers": list(self.blockers),
             "warnings": list(self.warnings),
             "actions": {
@@ -493,6 +512,66 @@ class RuntimeServiceRecoveryPlan:
 
 XIL_AM2_S19JPRO_TARGET = "am2-s19jpro-zynq"
 XIL_AM2_S19JPRO_POLICY_TARGET = "am2-s19j"
+
+# Install-fact ``board_target`` strings that name the SAME physical control
+# board as a registered ``BoardDesc`` row under a different label.  Resolving
+# them here is a TIGHTENING, not an alias-for-convenience: without an entry the
+# fact has no typed policy at all, and (since 2026-08-02) an absent policy can
+# no longer confer install authority on an executable install claim.
+#
+#   ``am2-s19jpro-zynq``    -> ``am2-s19j``  (pre-existing; the XIL naming used
+#                                             by the classifier/planner)
+#   ``am1-s9-stock-nand``   -> ``am1-s9``    (the same AM1/S9 Zynq board; this
+#                                             pseudo-target only distinguishes
+#                                             the stock 3-partition NAND layout
+#                                             that reuses the stock_phase1
+#                                             adapter — see the fact comment
+#                                             above ``vnish-am1-s9-stock_phase1``)
+#
+# Do NOT add an entry to make a route pass.  An entry is only correct when the
+# two strings denote the same control board, so the registered row's policy is
+# genuinely the policy of this fact.
+_POLICY_TARGET_ALIASES = {
+    XIL_AM2_S19JPRO_TARGET: XIL_AM2_S19JPRO_POLICY_TARGET,
+    "am1-s9-stock-nand": "am1-s9",
+    # Toolbox classifier names predate the BoardDesc ``am3-*`` names. These
+    # are exact physical/product aliases, not family-wide conveniences.
+    "amlogic-s19j": "am3-s19jpro-aml",
+    "amlogic-s19jpro": "am3-s19jpro-aml",
+    "amlogic-s19k": "am3-s19k",
+    "amlogic-s19xp": "am3-s19xp",
+    "amlogic-s19jxp": "am3-s19jxp",
+    "amlogic-s19jproplus": "am3-s19jproplus",
+    "amlogic-s21": "am3-s21",
+    "amlogic-s21pro": "am3-s21pro",
+    "amlogic-s21xp": "am3-s21xp",
+    "amlogic-t21": "am3-t21",
+}
+
+# Generic ``amlogic-stock`` is intentionally NOT an alias: the same stock
+# layout spans multiple products. Only these route facts have enough product
+# identity and downstream gates to bind to exact BoardDesc policies.
+_POLICY_ROUTE_TARGETS: dict[str, tuple[str, ...]] = {
+    "stock-amlogic-stock-rootfs_window_lab": ("am3-s21", "am3-s19k"),
+    "amlogic-s19xp-stock-rootfs_window_lab": ("am3-s19xp",),
+    "amlogic-s19k-stock-rootfs_window_lab": ("am3-s19k",),
+    "amlogic-s21-stock-rootfs_window_lab": ("am3-s21",),
+    "amlogic-s21pro-stock-rootfs_window_lab": ("am3-s21pro",),
+    "amlogic-s21xp-stock-rootfs_window_lab": ("am3-s21xp",),
+    "amlogic-t21-stock-rootfs_window_lab": ("am3-t21",),
+    "amlogic-s19jpro-stock-rootfs_window_lab": ("am3-s19jpro-aml",),
+    "amlogic-s19jxp-stock-rootfs_window_lab": ("am3-s19jxp",),
+    "amlogic-s19jproplus-stock-rootfs_window_lab": ("am3-s19jproplus",),
+    "amlogic-vnish-rootfs_window_lab": ("am3-s19jpro-aml",),
+}
+
+# ``install_method`` values that name NO executable writer.  ``""`` is the
+# evidence-gap signpost shape (the planner never commits a flash method off an
+# evidence-gap fact) and ``"runtime"`` stages a candidate binary to ``/tmp``
+# with no persistent write.  Every other value selects a real writer in
+# ``stage1_builder.InstallMethod``.
+_NON_EXECUTABLE_INSTALL_METHODS = frozenset({"", "runtime"})
+
 XIL_QUIET_SCRIPT_NAMES = (
     "xil_fan_guard.sh",
     "xil_prepare_dcentos_quiet.sh",
@@ -581,45 +660,148 @@ def _xil_quiet_script_sources() -> dict[str, Path]:
     return {name: script_dir / name for name in XIL_QUIET_SCRIPT_NAMES}
 
 
+def _fact_claims_executable_install(fact: InstallSupportFact) -> bool:
+    """True when the fact names an executable installer writer.
+
+    This is the same test the ``vendor_first_install_claim`` gate below has
+    always applied to ``install_method``; it is named here because the
+    absent-policy branch needs the identical notion of "this fact claims a
+    real install" rather than a second, drifting definition.
+    """
+
+    return fact.install_method not in _NON_EXECUTABLE_INSTALL_METHODS
+
+
+def _fact_is_non_authorizing_signpost(fact: InstallSupportFact) -> bool:
+    """True only for a pure, non-executable evidence-gap catalog row.
+
+    A signpost preserves a detected board's route name and remediation text,
+    but grants no install authority: it has no writer method and the planner
+    outcome remains ``evidence-gap``. Keep this predicate deliberately
+    narrower than ``not _fact_claims_executable_install``. In particular,
+    ``runtime`` stages a binary on the target and is therefore not a signpost,
+    even though it does not persistently flash storage.
+    """
+
+    return fact.planner_outcome == "evidence-gap" and fact.install_method == ""
+
+
+def _dcentos_matrix_governs(policy_target: str, rows: Iterable[Any]) -> bool:
+    """True when ``policy_target`` sits in a namespace the matrix enumerates.
+
+    Derived from the generated matrix itself — never a hand-maintained list —
+    so registering a new ``BoardDesc`` family automatically extends the
+    matrix's jurisdiction.  Today the leading segments are ``am1``, ``am2``,
+    ``am3``, ``bcb100`` and ``cv1835``: those are DCENT_OS control-board
+    target namespaces, and a target inside one of them that has no row is an
+    unregistered board.
+
+    Platforms the matrix does not model at all — ESP32-S3 / DCENT_axe,
+    WhatsMiner, Avalon, Innosilicon — are governed by their own vendor
+    contracts, not by the Antminer ``BoardDesc`` spine.  See the residual
+    noted in internal development notes
+    deliverables/W5-FAILOPEN-FIX.md``: ``amlogic-*`` Toolbox labels are now
+    resolved to exact ``am3-*`` rows above, while ambiguous/unknown Amlogic
+    labels remain governed and fail closed.
+    """
+
+    namespace = policy_target.split("-", 1)[0]
+    return any(row.board_target.split("-", 1)[0] == namespace for row in rows)
+
+
+def _policy_targets_for_fact(fact: InstallSupportFact) -> tuple[str, ...]:
+    """Resolve a fact to exact BoardDesc policy targets, never a family guess."""
+    route_targets = _POLICY_ROUTE_TARGETS.get(fact.route_id)
+    if route_targets is not None:
+        return route_targets
+    return (_POLICY_TARGET_ALIASES.get(fact.board_target, fact.board_target),)
+
+
 def _install_fact_allowed_by_enablement(fact: InstallSupportFact) -> bool:
     """Apply the generated DCENT_OS artifact/maturity contract.
 
-    Non-DCENT targets that are absent from the matrix keep their existing
-    vendor facts. A known denied/non-installable target, or any unknown CV1835
-    target, can never enter the install-fact namespace. Public-tier update
-    authorization does not promote a non-DCENT_OS source fact to a supported
-    first-install route unless the narrower matrix facet explicitly permits it.
+    A known denied/non-installable target cannot publish a runtime lane or an
+    executable writer. It may retain a *pure evidence-gap signpost* (blank
+    install method) so detection still resolves to named, actionable guidance
+    without granting install authority. Unknown CV1835 targets remain fully
+    filtered. Public-tier update authorization does not promote a non-DCENT_OS
+    source fact to a supported first-install route unless the narrower matrix
+    facet explicitly permits it.
+
+    An absent policy no longer authorizes an install — see the fail-closed
+    branch below.
     """
 
-    policy_target = (
-        XIL_AM2_S19JPRO_POLICY_TARGET
-        if fact.board_target == XIL_AM2_S19JPRO_TARGET
-        else fact.board_target
-    )
+    policy_targets = _policy_targets_for_fact(fact)
     try:
-        policy = policy_for(policy_target)
+        rows = load_enablement_matrix()
     except EnablementMatrixError as exc:
         # The generated matrix is an authorization input. Corruption or
         # packaging drift invalidates every install fact; board-family guesses
         # must never reconstruct authority that the typed policy failed to load.
         log.critical("invalid bundled DCENT_OS enablement matrix: %s", exc)
         return False
-    if policy is None:
-        return fact.board_family != "cv1835"
+    policies = tuple(policy_for(target, rows) for target in policy_targets)
+    if any(policy is None for policy in policies):
+        # FAIL CLOSED (2026-08-02).  An unregistered board family/target has
+        # NO authorization and must never inherit one by default.  Absence
+        # from the generated matrix means DCENT_OS never wrote a ``BoardDesc``
+        # row for this control board, so there is no typed statement that
+        # installing onto it is permitted — and "no statement" is not
+        # "permitted".  This replaces a fail-OPEN default whose only exception
+        # was a hardcoded ``board_family != "cv1835"``.
+        #
+        # CV1835 keeps an explicit family-level refusal.  It is NOT redundant:
+        # the canonicaliser emits seven ``cv1835-*`` sub-SKUs
+        # (``cv1835-{s19jpro,s19kpro,s19xp,s19i,t19,t21,s21}``) and only
+        # ``cv1835-s19jpro`` has a registered row, so six of the seven have no
+        # typed policy of any kind.  Retiring this line would let a
+        # non-executable CV1835 signpost through on the strength of the
+        # matrix's silence.
+        if fact.board_family == "cv1835":
+            return False
+        # Unknown names in an Antminer-controlled family retain only pure
+        # evidence-gap signposts. Runtime staging still contacts and executes
+        # on a target, so naming drift cannot authorize it.
+        governed = any(
+            _dcentos_matrix_governs(target, rows) for target in policy_targets
+        ) or fact.board_family == "amlogic"
+        if governed:
+            return _fact_is_non_authorizing_signpost(fact)
+        # Platforms outside the Antminer BoardDesc spine keep their vendor
+        # facts (ESP32-S3 / WhatsMiner / Avalon / Innosilicon).  Widening this
+        # matrix to cover them is the correct fix; guessing on their behalf
+        # from an Antminer policy is not.
+        return True
+    typed_policies = tuple(policy for policy in policies if policy is not None)
     vendor_first_install_claim = (
         fact.source_firmware != "dcentos"
         and fact.planner_outcome == "supported"
-        and fact.install_method not in {"", "runtime"}
-        and policy.install_authorization in {"public_beta", "production"}
+        and _fact_claims_executable_install(fact)
+        and any(
+            policy.install_authorization in {"public_beta", "production"}
+            for policy in typed_policies
+        )
     )
-    if vendor_first_install_claim and not policy.public_beta_install:
+    if vendor_first_install_claim and not all(
+        policy.public_beta_install for policy in typed_policies
+    ):
         log.error(
             "install fact %s exceeds %s public_beta_install policy",
             fact.route_id,
-            policy_target,
+            ",".join(policy_targets),
         )
         return False
-    return policy.install_authorized and policy.installable_artifact
+    # A registered Denied row still owns hardware identity and is therefore a
+    # better place for an honest named signpost than a generic planner
+    # fall-through. This exception grants no runtime or write authority: the
+    # predicate requires planner_outcome=evidence-gap + install_method="".
+    if _fact_is_non_authorizing_signpost(fact):
+        return True
+    return all(
+        policy.install_authorized and policy.installable_artifact
+        for policy in typed_policies
+    )
 
 
 def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
@@ -671,19 +853,6 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             bundled_dependencies=("bundled-braiins-ssh-package",),
             notes="Validated AM1/S9 target. Requires SSH access, a local --firmware package, and the bundled Braiins SSH package for the stock transition path.",
             proof=("tests:test_build_support_matrix_structured_prerequisites_and_scope",),
-        ),
-        InstallSupportFact(
-            source_firmware="braiinsos",
-            board_family="am2",
-            board_target="am2-s17",
-            route_id="braiinsos-am2-s17-runtime",
-            planner_outcome="runtime-only",
-            install_method="runtime",
-            required_capabilities=("auth-ssh", "runtime-install"),
-            transports=("ssh",),
-            local_inputs=("--runtime-binary",),
-            notes="Runtime validation is test-backed when SSH access and a local --runtime-binary or DCENT_RUNTIME_BINARY are available. Persistent install remains blocked.",
-            proof=("tests:test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash",),
         ),
         # S19 Pro am2 (Zynq XC7Z020 + BM1398). Wave 17
         # landed share-acceptance work on the am2 share path; Wave 19 added
@@ -1178,10 +1347,16 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             transports=("ssh",),
             local_inputs=("--runtime-binary",),
             notes=(
-                "S19K Pro NoPic runtime route on am3-aml. Route is lab-only/runtime planning: "
-                "lab unit canonical evidence is stock Bitmain/non-root and no live flash has been attempted. "
-                "Persistent flash remains blocked until root SSH, restore-verified artifacts, cold-boot proof, "
-                "and explicit operator authorization exist."
+                "S19k Pro BM1366 NoPic runtime route on am3-aml (alias braiins-ssh-tmp). "
+                "Lab tryable beta — not customer install / not stock. "
+                "route_status=tryable_beta; "
+                "customer_writable=false; flash_allowed=false; mining_claimed=false. "
+                "Host-helper: scripts/dcentrald_s19k_tmp_trial.sh (host-key SSH, "
+                "scp -O, armhf /tmp). Never password dry-run ready. "
+                "lab unit canonical evidence is stock Bitmain/non-root and no live flash "
+                "has been attempted. Persistent flash remains blocked until root SSH, "
+                "restore-verified artifacts, cold-boot proof, and explicit operator "
+                "authorization exist. Do not equate with S21 routes."
             ),
             proof=("tests:test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash",),
         ),
@@ -1394,6 +1569,182 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             proof=(
                 "tests:test_install_support_fact_stock_amlogic_s19xp_evidence_gap",
             ),
+        ),
+        InstallSupportFact(
+            source_firmware="stock",
+            board_family="amlogic",
+            board_target="amlogic-stock",
+            route_id="amlogic-s19xp-stock-rootfs_window_lab",
+            planner_outcome="supported",
+            install_method="amlogic_rootfs_window",
+            required_capabilities=("auth-ssh", "root-ssh", "backup", "restore-verified", "persistent-install"),
+            transports=("ssh",),
+            local_inputs=("--firmware", "--artifact-dir"),
+            proof_scope="exact_target_lab_only",
+            product_family="s19xp",
+            notes=(
+                "Guarded stock-Amlogic S19 XP lab adapter. Requires exact "
+                "S19 XP model evidence, C76/C81/C83 A113D observation, "
+                "restore-verified Amlogic backup, root SSH, and an am3-s19xp "
+                "package rootfs that fits the 40 MiB mtd5 rootfs window. Uses "
+                "the shared Amlogic rootfs-window writer and remains lab-only "
+                "until boot/rollback witness."
+            ),
+            proof=("tests:test_create_install_plan_amlogic_s19xp_restore_verified_picks_s19xp_route",),
+        ),
+        InstallSupportFact(
+            source_firmware="stock",
+            board_family="amlogic",
+            board_target="amlogic-stock",
+            route_id="amlogic-s19jxp-stock-rootfs_window_lab",
+            planner_outcome="supported",
+            install_method="amlogic_rootfs_window",
+            required_capabilities=("auth-ssh", "root-ssh", "backup", "restore-verified", "persistent-install"),
+            transports=("ssh",),
+            local_inputs=("--firmware", "--artifact-dir"),
+            proof_scope="exact_target_lab_only",
+            product_family="s19jxp",
+            notes=(
+                "Guarded stock-Amlogic S19j XP lab adapter. Requires exact "
+                "S19j XP model evidence, C83/A113D observation, restore-verified "
+                "Amlogic backup, root SSH, and an am3-s19jxp package rootfs that "
+                "fits the 40 MiB mtd5 rootfs window. Uses the shared Amlogic "
+                "rootfs-window writer and remains lab-only until boot/rollback witness."
+            ),
+            proof=("tests:test_install_route_keys_distinct_for_s19j_vs_s21_with_same_method",),
+        ),
+        InstallSupportFact(
+            source_firmware="stock",
+            board_family="amlogic",
+            board_target="amlogic-stock",
+            route_id="amlogic-s19jproplus-stock-rootfs_window_lab",
+            planner_outcome="supported",
+            install_method="amlogic_rootfs_window",
+            required_capabilities=("auth-ssh", "root-ssh", "backup", "restore-verified", "persistent-install"),
+            transports=("ssh",),
+            local_inputs=("--firmware", "--artifact-dir"),
+            proof_scope="exact_target_lab_only",
+            product_family="s19jproplus",
+            notes=(
+                "Guarded stock-Amlogic S19j Pro+ lab adapter. Requires exact "
+                "S19j Pro+ model evidence, C76/C81 A113D observation, restore-verified "
+                "Amlogic backup, root SSH, and an am3-s19jproplus package rootfs that "
+                "fits the 40 MiB mtd5 rootfs window. Uses the shared Amlogic "
+                "rootfs-window writer and remains lab-only until boot/rollback witness."
+            ),
+            proof=("tests:test_install_route_keys_distinct_for_s19j_vs_s21_with_same_method",),
+        ),
+        InstallSupportFact(
+            source_firmware="stock",
+            board_family="amlogic",
+            board_target="amlogic-stock",
+            route_id="amlogic-s19k-stock-rootfs_window_lab",
+            planner_outcome="supported",
+            install_method="amlogic_rootfs_window",
+            required_capabilities=("auth-ssh", "root-ssh", "backup", "restore-verified", "persistent-install"),
+            transports=("ssh",),
+            local_inputs=("--firmware", "--artifact-dir"),
+            proof_scope="exact_target_lab_only",
+            product_family="s19k",
+            notes=(
+                "Guarded stock-Amlogic S19k Pro lab adapter (alias "
+                "stock-bitmain-first-install). Lab tryable beta — not customer install / not stock. "
+                "planner_outcome=supported means the LAB planner can select this "
+                "adapter; customer-facing route_status remains planner (never "
+                "stock_go). customer_writable=false; flash_allowed=false. "
+                "S19k Pro = BM1366 NoPic (not S21). Requires exact S19k Pro "
+                "model evidence, A113D observation, restore-verified Amlogic "
+                "backup, root SSH, and an am3-s19k package rootfs that fits the "
+                "40 MiB mtd5 rootfs window. Identity: /etc/dcentos/board_target "
+                "(am3-s19k) — never dcentrald.toml [platform]."
+            ),
+            proof=("tests:test_install_support_facts_register_exact_amlogic_package_ready_routes",),
+        ),
+        InstallSupportFact(
+            source_firmware="stock",
+            board_family="amlogic",
+            board_target="amlogic-stock",
+            route_id="amlogic-s21-stock-rootfs_window_lab",
+            planner_outcome="supported",
+            install_method="amlogic_rootfs_window",
+            required_capabilities=("auth-ssh", "root-ssh", "backup", "restore-verified", "persistent-install"),
+            transports=("ssh",),
+            local_inputs=("--firmware", "--artifact-dir"),
+            proof_scope="exact_target_lab_only",
+            product_family="s21",
+            notes=(
+                "Guarded stock-Amlogic S21 lab adapter. Requires exact S21 "
+                "model evidence, A113D observation, restore-verified Amlogic "
+                "backup, root SSH, and an am3-s21 package rootfs that fits the "
+                "40 MiB mtd5 rootfs window. Uses the shared Amlogic rootfs-window "
+                "writer and remains lab-only until boot/rollback witness."
+            ),
+            proof=("tests:test_create_install_plan_amlogic_s21_restore_verified_picks_s21_route",),
+        ),
+        InstallSupportFact(
+            source_firmware="stock",
+            board_family="amlogic",
+            board_target="amlogic-stock",
+            route_id="amlogic-s21pro-stock-rootfs_window_lab",
+            planner_outcome="supported",
+            install_method="amlogic_rootfs_window",
+            required_capabilities=("auth-ssh", "root-ssh", "backup", "restore-verified", "persistent-install"),
+            transports=("ssh",),
+            local_inputs=("--firmware", "--artifact-dir"),
+            proof_scope="exact_target_lab_only",
+            product_family="s21pro",
+            notes=(
+                "Guarded stock-Amlogic S21 Pro lab adapter. Requires exact "
+                "S21 Pro BM1370 model evidence, CBE/A113D observation, "
+                "restore-verified Amlogic backup, root SSH, and an am3-s21pro "
+                "package rootfs that fits the 40 MiB mtd5 rootfs window. Uses "
+                "the shared Amlogic rootfs-window writer and remains lab-only "
+                "until boot/rollback witness."
+            ),
+            proof=("tests:test_install_support_facts_register_exact_amlogic_package_ready_routes",),
+        ),
+        InstallSupportFact(
+            source_firmware="stock",
+            board_family="amlogic",
+            board_target="amlogic-stock",
+            route_id="amlogic-s21xp-stock-rootfs_window_lab",
+            planner_outcome="supported",
+            install_method="amlogic_rootfs_window",
+            required_capabilities=("auth-ssh", "root-ssh", "backup", "restore-verified", "persistent-install"),
+            transports=("ssh",),
+            local_inputs=("--firmware", "--artifact-dir"),
+            proof_scope="exact_target_lab_only",
+            product_family="s21xp",
+            notes=(
+                "Guarded stock-Amlogic S21 XP lab adapter. Requires exact "
+                "S21 XP BM1370 model evidence, CBE/A113D observation, "
+                "restore-verified Amlogic backup, root SSH, and an am3-s21xp "
+                "package rootfs that fits the 40 MiB mtd5 rootfs window. Uses "
+                "the shared Amlogic rootfs-window writer and remains lab-only "
+                "until boot/rollback witness."
+            ),
+            proof=("tests:test_install_route_keys_distinct_for_s19j_vs_s21_with_same_method",),
+        ),
+        InstallSupportFact(
+            source_firmware="stock",
+            board_family="amlogic",
+            board_target="amlogic-stock",
+            route_id="amlogic-t21-stock-rootfs_window_lab",
+            planner_outcome="supported",
+            install_method="amlogic_rootfs_window",
+            required_capabilities=("auth-ssh", "root-ssh", "backup", "restore-verified", "persistent-install"),
+            transports=("ssh",),
+            local_inputs=("--firmware", "--artifact-dir"),
+            proof_scope="exact_target_lab_only",
+            product_family="t21",
+            notes=(
+                "Guarded stock-Amlogic T21 lab adapter. Requires exact T21 "
+                "model evidence, C81/C83 A113D observation, restore-verified "
+                "Amlogic backup, root SSH, and an am3-t21 package rootfs that "
+                "fits the 40 MiB mtd5 rootfs window. Uses the shared Amlogic "
+                "rootfs-window writer and remains lab-only until boot/rollback witness."
+            ),
+            proof=("tests:test_install_support_facts_register_exact_amlogic_package_ready_routes",),
         ),
         InstallSupportFact(
             source_firmware="stock",
@@ -1721,6 +2072,176 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             ),
             proof=("tests:test_install_support_fact_luxos_am3_bb_uninstall_then_stock",),
         ),
+        # ─── Wave 4 (2026-08-14 S19j-Pro-all-boards session): the BB NAND
+        # OTA first-install typed lane. Network access on BB is fully solved
+        # (stock SSH miner:miner + the 22322 privesc lane) and the industry
+        # proves the lane shape — ePIC network-installs BeagleBone S19j Pro
+        # by writing the nvdata MTD (mtd11) window with the mtd8 factory
+        # recovery preserved, and VNish ships BB NAND installers — but
+        # DCENT_OS has never cold-booted on BB metal and the enablement
+        # matrix keeps persistent_update_allowed=false for am3-bb-s19jpro.
+        # These signposts make the lane visible + actionable (typed
+        # contract, offline capsule inspector, staged plan = `dcent
+        # bb-nand-first-install`) WITHOUT binding an install method — the
+        # same evidence-gap shape as the am2 vendor-source signposts.
+        InstallSupportFact(
+            source_firmware="stock",
+            board_family="am3-bb",
+            board_target="am3-bb-s19jpro",
+            route_id="stock-am3-bb-nand-first-install-lab",
+            planner_outcome="evidence-gap",
+            install_method="",
+            required_capabilities=(
+                "auth-ssh",
+                "root-ssh",
+                "backup",
+                "restore-verified",
+                "recovery-staged",
+                "bb-nand-first-install-capsule",
+                "persistent-install",
+            ),
+            transports=("ssh",),
+            local_inputs=("--firmware",),
+            proof_scope="exact_target_lab_only",
+            notes=(
+                "TYPED-GAP stock BB S19j Pro NAND OTA first-install "
+                "candidate. The lane shape is industry-proven (ePIC "
+                "writes the nvdata MTD window over the network and keeps "
+                "the mtd8 factory recovery as rollback; VNish ships BB "
+                "NAND installers) and stock access is solved (SSH "
+                "miner:miner + 22322 root), but no install method is "
+                "bound: DCENT_OS has never cold-booted on BB metal, the "
+                "signed transition capsule does not exist, and the "
+                "enablement matrix keeps persistent_update_allowed=false. "
+                "Staged plan: `dcent bb-nand-first-install plan "
+                "--board-target am3-bb-s19jpro --source stock-bbctrl-12part`. "
+                "No persistent write is reachable."
+            ),
+            proof=("tests:test_install_support_fact_stock_am3_bb_nand_first_install_lab",),
+        ),
+        InstallSupportFact(
+            source_firmware="luxos",
+            board_family="am3-bb",
+            board_target="am3-bb-s19jpro",
+            route_id="luxos-am3-bb-nand-first-install-lab",
+            planner_outcome="evidence-gap",
+            install_method="",
+            required_capabilities=(
+                "auth-ssh",
+                "root-ssh",
+                "backup",
+                "restore-verified",
+                "recovery-staged",
+                "bb-nand-first-install-capsule",
+                "persistent-install",
+            ),
+            transports=("ssh",),
+            local_inputs=("--firmware",),
+            proof_scope="exact_target_lab_only",
+            notes=(
+                "TYPED-GAP LuxOS BB S19j Pro NAND OTA first-install "
+                "candidate (lab unit-class: mtd7 kernel, mtd8 untouched factory "
+                "recovery, mtd11 nvdata carrying the ACTIVE LuxOS rootfs — "
+                "live-proven layout). Same typed lane as the stock "
+                "signpost: no method bound until the SD cold-boot witness, "
+                "the signed transition capsule, and the "
+                "persistent_update_allowed policy flip land. Staged plan: "
+                "`dcent bb-nand-first-install plan --board-target "
+                "am3-bb-s19jpro --source luxos-bb-nvdata-rootfs`. "
+                "No persistent write is reachable."
+            ),
+            proof=("tests:test_install_support_fact_luxos_am3_bb_nand_first_install_lab",),
+        ),
+        # ─── Zynq XIL am2 donor-splice research signposts ─────────────────
+        # Held VNish images prove that exact vendor boot chains exist, but the
+        # payload is per-SKU XOR/container wrapped and paired with an RSA
+        # signature. Replacing update.image.gz while leaving its signature
+        # stale is not evidence of bootable media. The SD planner may emit an
+        # explicit local analysis artifact, but refuses every device write.
+        InstallSupportFact(
+            source_firmware="stock",
+            board_family="am2",
+            board_target="am2-s19jpro-zynq",
+            route_id="dcentos-analysis-am2-s19jpro-zynq-vnish-splice",
+            planner_outcome="evidence-gap",
+            install_method="",
+            required_capabilities=(),
+            transports=(),
+            local_inputs=("--firmware", "--output"),
+            proof_scope="local_artifact_only",
+            product_family="s19jpro",
+            notes=(
+                "Zynq XIL S19j Pro (am2, BM1362) local donor-splice research "
+                "artifact. The held VNish `s19j-xil` donor is SHA256-pinned, "
+                "but payload XOR/container framing and detached-signature "
+                "semantics are unresolved. `dcent sdcard install` refuses "
+                "`--device`; an explicit `--output` may be used for offline "
+                "analysis only. This route is not installable or bootable "
+                "media and grants no NAND or removable-media write authority."
+            ),
+            proof=("tests:test_install_support_fact_am2_s19jpro_is_analysis_only",),
+        ),
+        InstallSupportFact(
+            source_firmware="stock",
+            board_family="am2",
+            board_target="am2-s19pro",
+            route_id="dcentos-analysis-am2-s19pro-vnish-splice",
+            planner_outcome="evidence-gap",
+            install_method="",
+            required_capabilities=(),
+            transports=(),
+            local_inputs=("--firmware", "--output"),
+            proof_scope="local_artifact_only",
+            product_family="s19pro",
+            notes=(
+                "Zynq XIL S19 Pro (am2, BM1398) local donor-splice research "
+                "artifact. The held VNish `s19-xil` donor is SHA256-pinned, "
+                "but payload XOR/container framing and detached-signature "
+                "semantics are unresolved. `dcent sdcard install` refuses "
+                "`--device`; an explicit `--output` may be used for offline "
+                "analysis only. This route is not installable or bootable "
+                "media and grants no NAND or removable-media write authority."
+            ),
+            proof=("tests:test_install_support_fact_am2_s19pro_is_analysis_only",),
+        ),
+        # S9 SD-first rides the NATIVE Xilinx Zynq BOOT.bin builder, NOT the
+        # VNish donor splice: the VNish `s9` donor is LEGACY (S9 v3.9 different
+        # boot model) and refused by vnish_sd_builder. am1-s9 is the most-proven
+        # public-beta board, so an honest S9 SD-first path is valuable. Same
+        # non-destructive `stock-am3-bb-sd_first_boot` shape; SD-first writes NO
+        # NAND and the planner commits no writer off this evidence-gap fact.
+        InstallSupportFact(
+            source_firmware="stock",
+            board_family="am1",
+            board_target="am1-s9",
+            route_id="dcentos-sd-am1-s9-sd_first_boot",
+            planner_outcome="evidence-gap",
+            install_method="",
+            required_capabilities=("physical-sd-card",),
+            transports=("sd-card",),
+            local_inputs=("--firmware",),
+            proof_scope="physical_media_required",
+            product_family="s9",
+            notes=(
+                "Zynq XIL S9 (am1, BM1387) SD-first DCENT_OS install. "
+                "EXECUTABLE given a DCENT_OS Zynq boot directory (BOOT.bin + "
+                "image.ub): the card is built by the NATIVE sd_card_builder "
+                "(Xilinx BOOT.bin FAT32) via "
+                "`core.sd_first_install.plan_sd_first_install`, NOT the VNish "
+                "donor splice — the VNish s9 donor is LEGACY (S9 v3.9 different "
+                "boot model) and refused. Run `dcent sdcard install "
+                "--board-target am1-s9 --firmware <dcentos-s9-boot-dir> --device "
+                "<dev>` (add --dry-run to plan). Set the JP4 boot-mode jumper to "
+                "SD boot (pins 3-4) on the S9 control board; SD-first boots "
+                "DCENT_OS from removable media and writes NO NAND — the stock "
+                "NAND is untouched and remains the rollback (JP4 back to pins "
+                "1-2 restores NAND boot). proof_scope is physical_media_required: "
+                "a written card is NOT a booted card; verify the S9 boots "
+                "DCENT_OS from the card. Operator must supply the DCENT_OS S9 "
+                "boot artifacts; none is bundled."
+            ),
+            proof=("tests:test_install_support_fact_dcentos_sd_am1_s9_sd_first_boot",),
+        ),
         # ─── Under-covered no-live-unit Antminer platforms ────────────────
         # Universal Deployment mission (2026-06-10). S11, S15, base-S19, and
         # stock-firmware S17 each classify to a NAMED board_target but had NO
@@ -1813,9 +2334,9 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             transports=(),
             notes=(
                 "Antminer S17 / S17 Pro (am2 Zynq, BM1397) on STOCK firmware. "
-                "The BraiinsOS source already has a test-backed "
-                "`braiinsos-am2-s17-runtime` route; this fact closes the stock-"
-                "source gap so a stock S17 resolves to a NAMED evidence-gap "
+                "The exact donor supports offline package-only artifact "
+                "construction, but grants no runtime or install authority. "
+                "This fact ensures a stock S17 resolves to a NAMED evidence-gap "
                 "route instead of the generic message. ZynqVariant::S17 is "
                 "scaffold/fail-closed (// XXX confirm against live S17) and no "
                 "live S17 unit exists. EVIDENCE-GAP: procure one BM1397 S17 + "
@@ -1852,8 +2373,9 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             transports=(),
             notes=(
                 "Antminer S19 Pro (am2 Zynq, BM1398) on STOCK firmware — a "
-                "single-slot 3-partition stock NAND that CANNOT host DCENT_OS "
-                "in place. BraiinsOS can provide a dual-slot research/runtime "
+                "single-slot stock NAND that CANNOT host DCENT_OS "
+                "in place (no S19 Pro stock corpus is held; do not assume "
+                "the decoded S19j Pro 7-partition layout matches). BraiinsOS can provide a dual-slot research/runtime "
                 "environment, but its DCENT_OS persistent first-install route "
                 "remains an evidence gap until the authenticated first-install "
                 "capsule and state migration exist. Use `dcent unlock` / the board's physical rail to "
@@ -1875,7 +2397,9 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             notes=(
                 "Antminer S19j Pro Zynq (am2, BM1362) on STOCK firmware — a "
                 "priority onboarding model. The stock NAND is single-slot "
-                "3-partition and CANNOT host DCENT_OS in place. BraiinsOS can "
+                "(held decode 2026-08-15: 7 partitions mtd0-mtd6, volatile "
+                "ramdisk root on mtd1) and CANNOT host DCENT_OS in place. "
+                "BraiinsOS can "
                 "provide a dual-slot research/runtime environment, but its "
                 "DCENT_OS persistent first-install route remains an evidence "
                 "gap until the authenticated first-install capsule and state "
@@ -2003,7 +2527,9 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
                 "passthrough lab route — Phase 1F scaffold. NO eMMC or "
                 "OTP writer in this phase; the route enables BM1362 "
                 "passthrough + native runtime via DevmemUart on "
-                "/dev/ttySTM0..3. Gated on DCENT_BCB100_ACCEPT_UNVERIFIED=1 "
+                "/dev/ttySTM1..4 (ttySTM0 is the debug console; corrected "
+                "2026-08-12 from Braiins' ii1-am2 device tree). "
+                "Gated on DCENT_BCB100_ACCEPT_UNVERIFIED=1 "
                 "env AND --accept-bcb100-passthrough-lab CLI flag AND "
                 "auth-ssh. NO Buildroot variant, NO install route, "
                 "exact-pilot manufacturing posture until a bench probe "
@@ -2298,6 +2824,18 @@ async def _try_ssh_connect(
                 except Exception:
                     continue
             continue
+    # Phase 3: host-key OpenSSH. Paramiko/Node use password and
+    # look_for_keys=False. Braiins Track1 on .88 authenticates with a
+    # host key (BatchMode). Password dry-run stays not-ready.
+    try:
+        from dcent_toolbox.core.s19k_track1_runtime import OpenSSHHostKeySession
+
+        os_sess = OpenSSHHostKeySession(ip, user="root")
+        await os_sess.connect()
+        log.debug(f"_try_ssh_connect: OpenSSH host-key session for {ip}")
+        return os_sess  # type: ignore[return-value]
+    except Exception:
+        log.debug(f"_try_ssh_connect: OpenSSH host-key fallback failed for {ip}")
     return None
 
 
@@ -2336,8 +2874,19 @@ def _looks_like_pre_handshake_throttle(exc: BaseException) -> bool:
     return any(marker in text for marker in _PRE_HANDSHAKE_THROTTLE_MARKERS)
 
 
-def _default_runtime_binary(board_family: str) -> str | None:
-    """Best-effort default runtime binary path for local workspace use."""
+def _default_runtime_binary(board_family: str, board_target: str = "") -> str | None:
+    """Best-effort default runtime binary path for local workspace use.
+
+    S19k Pro Braiins userspace is armhf even when the kernel reports
+    aarch64. Never default that lane to an aarch64 musl binary.
+    """
+    from dcent_toolbox.core.s19k_honesty import is_s19k_board_target
+    from dcent_toolbox.core.s19k_track1_runtime import locate_s19k_track1_runtime_binary
+
+    if is_s19k_board_target(board_target) or "s19k" in (board_target or "").lower():
+        found = locate_s19k_track1_runtime_binary()
+        return str(found) if found is not None else None
+
     env_path = os.environ.get("DCENT_RUNTIME_BINARY", "").strip()
     if env_path:
         path = Path(env_path).expanduser()
@@ -2629,6 +3178,12 @@ def _infer_board_family_from_detected_model(model: str) -> str:
     return "unknown"
 
 
+def _looks_like_s9se(value: str) -> bool:
+    """True for S9 SE / am1-s9se markers. Must win before the generic 's9' collapse."""
+    compact = (value or "").lower().replace(" ", "").replace("-", "").replace("_", "")
+    return "s9se" in compact
+
+
 def _canonical_board_target(value: str) -> str:
     lowered = (value or "").lower()
     if lowered in ("amlogic-stock", "am3-stock"):
@@ -2707,6 +3262,9 @@ def _canonical_board_target(value: str) -> str:
         if "max" in normalized:
             return "bitaxe-max"
         return "bitaxe-esp32-s3"
+    # S9 SE before generic S9: "am1-s9se" contains "am1-s9"; "s9 se" contains "s9".
+    if _looks_like_s9se(lowered):
+        return "am1-s9se"
     if "am1-s9" in lowered or "s9" in lowered:
         return "am1-s9"
     # S11 / S15 (am1-class Zynq, BM1390P/BM1391). Preserve the named target
@@ -2745,10 +3303,12 @@ def _canonical_board_target(value: str) -> str:
     # BM1366 chip with a distinct geometry (77 vs 108 chips).
     if "s19k" in lowered:
         return "amlogic-s19k"
-    if "s19xp" in lowered or "s19 xp" in lowered:
-        return "amlogic-s19xp"
+    if "s19jproplus" in lowered or "s19jpro+" in lowered or "s19j pro+" in lowered or "s19j pro plus" in lowered:
+        return "amlogic-s19jproplus"
     if "s19jxp" in lowered or "s19j xp" in lowered:
         return "amlogic-s19jxp"
+    if "s19xp" in lowered or "s19 xp" in lowered:
+        return "amlogic-s19xp"
     # Phase 2B (v2 sweep, 2026-05-15): S21 Pro / S21 XP carry BM1370,
     # NOT the BM1368 of the base S21. They must NOT silently fall
     # through to the `amlogic-s21` (BM1368) route. Match the more
@@ -2759,6 +3319,8 @@ def _canonical_board_target(value: str) -> str:
         return "amlogic-s21xp"
     if "s21pro" in lowered or "s21 pro" in lowered:
         return "amlogic-s21pro"
+    if "t21" in lowered:
+        return "amlogic-t21"
     if "s21" in lowered:
         return "amlogic-s21"
     if "s19j" in lowered:
@@ -2805,7 +3367,7 @@ def _package_target_matches_detected(manifest_target: str, detected_target: str)
 
 
 def _amlogic_product_hint(value: str) -> str:
-    lowered = (value or "").lower().replace(" ", "")
+    lowered = (value or "").lower().replace(" ", "").replace("-", "").replace("_", "")
     # Phase 2K (SE-F2, 2026-05-15): the coarse product hint is now
     # BM1370-aware. S21 Pro / S21 XP carry BM1370 silicon (NOT the
     # BM1368 of the base S21) — they MUST be distinguished from bare
@@ -2825,6 +3387,16 @@ def _amlogic_product_hint(value: str) -> str:
         return "s21pro"
     if "s21" in lowered:
         return "s21"
+    if "s19jproplus" in lowered or "s19jpro+" in lowered:
+        return "s19jproplus"
+    if "s19jxp" in lowered:
+        return "s19jxp"
+    if "s19xp" in lowered:
+        return "s19xp"
+    if "s19k" in lowered:
+        return "s19k"
+    if "s19jpro" in lowered or "s19j" in lowered:
+        return "s19j"
     if "s19" in lowered:
         return "s19"
     if "t21" in lowered:
@@ -2841,7 +3413,7 @@ def _amlogic_product_family_hint(value: str) -> str:
     pick the right route_id when multiple Amlogic facts share
     (source, board_target, install_method).
 
-    Returns: "s19j", "s19k", "s19xp", "s21pro", "s21xp", "s21", "" (unknown).
+    Returns: "s19j", "s19jproplus", "s19k", "s19xp", "s19jxp", "s21pro", "s21xp", "s21", "t21", "" (unknown).
 
     Phase 2B (v2 sweep, 2026-05-15): "s21pro" / "s21xp" are distinct
     from the base "s21" because S21 Pro / S21 XP carry BM1370 silicon
@@ -2853,8 +3425,12 @@ def _amlogic_product_family_hint(value: str) -> str:
     # Order matters: check the more-specific BHB / model substrings first.
     # TD-003: S19 XP / S19j XP are BM1366 NoPic carriers and must not be
     # swallowed by the S19j or generic stock-Amlogic route.
-    if "s19xp" in lowered or "s19jxp" in lowered:
+    if "s19jxp" in lowered or "bhb56804" in lowered:
+        return "s19jxp"
+    if "s19xp" in lowered:
         return "s19xp"
+    if "s19jproplus" in lowered or "s19jpro+" in lowered or "bhb42612" in lowered:
+        return "s19jproplus"
     # Match "s19j" / "antminers19jpro" / "am3-s19j" / "amlogic-s19j" / "bhb42xxx"
     # without false-matching "s19" or "s19k".
     if "s19j" in lowered or "bhb426" in lowered or "bhb425" in lowered:
@@ -2868,6 +3444,8 @@ def _amlogic_product_family_hint(value: str) -> str:
         return "s21pro"
     if "s21" in lowered or "bhbs21" in lowered:
         return "s21"
+    if "t21" in lowered:
+        return "t21"
     return ""
 
 
@@ -2923,15 +3501,24 @@ def _validate_amlogic_rootfs_window_route(plan: InstallPlan, package: InstallPac
             return "Amlogic rootfs-window install requires a stock source firmware plan."
         if _canonical_board_family(plan.board_family) != "amlogic":
             return "Amlogic rootfs-window install requires an Amlogic board-family plan."
-        if _canonical_board_target(plan.board_target) != "amlogic-stock":
-            return "Amlogic rootfs-window install requires board_target=amlogic-stock."
+        canonical_target = _canonical_board_target(plan.board_target)
+        if canonical_target != "amlogic-stock" and not canonical_target.startswith("amlogic-"):
+            return "Amlogic rootfs-window install requires an Amlogic stock-layout or exact Amlogic product board_target."
         # Wave 2B (B4, 2026-05-09): the S19j Pro Amlogic carrier has its own
         # route key (`amlogic-s19jpro-stock-rootfs_window_lab`) that is mechanically
         # identical to the legacy S21/S19k route. Both are accepted here; the
         # planner picks the correct one based on detected product family.
         if plan.route_id not in (
             "stock-amlogic-stock-rootfs_window_lab",
+            "amlogic-s19xp-stock-rootfs_window_lab",
+            "amlogic-s19k-stock-rootfs_window_lab",
+            "amlogic-s21-stock-rootfs_window_lab",
+            "amlogic-s21pro-stock-rootfs_window_lab",
+            "amlogic-s21xp-stock-rootfs_window_lab",
+            "amlogic-t21-stock-rootfs_window_lab",
             "amlogic-s19jpro-stock-rootfs_window_lab",
+            "amlogic-s19jxp-stock-rootfs_window_lab",
+            "amlogic-s19jproplus-stock-rootfs_window_lab",
         ):
             return "Amlogic rootfs-window install requires the restore-verified stock-Amlogic lab route."
     if plan.planner_outcome != "supported":
@@ -3028,6 +3615,26 @@ def _specific_sibling_for_product_family(
     return None
 
 
+def _install_fact_target_matches_detected(
+    fact: InstallSupportFact,
+    detected_target: str,
+) -> bool:
+    fact_target = _canonical_board_target(fact.board_target)
+    if fact_target == detected_target:
+        return True
+    # Stock Bitmain Amlogic probes can report either the exact product target
+    # (amlogic-s21pro, amlogic-s19xp, ...) or the shared canonical NAND-layout
+    # target (amlogic-stock). The rootfs-window writer is the only method where
+    # that layout/product split is valid, and it is still narrowed by
+    # product_family plus _POLICY_ROUTE_TARGETS.
+    return (
+        fact.install_method == InstallMethod.AMLOGIC_ROOTFS_WINDOW.value
+        and fact_target == "amlogic-stock"
+        and detected_target.startswith("amlogic-")
+        and detected_target != "amlogic-stock"
+    )
+
+
 def _fact_matches_product_family(plan: InstallPlan, fact: InstallSupportFact) -> bool:
     product_hint = _product_family_hint_for_plan(plan)
     if fact.product_family:
@@ -3052,7 +3659,7 @@ def _route_override_mismatch_detail(plan: InstallPlan, fact: InstallSupportFact)
         return f"board family is {board_family}, route expects {fact.board_family}"
     if board_target == "unknown":
         return "board target has not been detected"
-    if fact.board_target != board_target:
+    if not _install_fact_target_matches_detected(fact, board_target):
         return f"board target is {board_target}, route expects {fact.board_target}"
     if fact.product_family:
         if not product_hint:
@@ -3115,7 +3722,7 @@ def _matched_install_support_fact(plan: InstallPlan) -> InstallSupportFact | Non
     for fact in iter_install_support_facts():
         if route_id_filter and fact.route_id != route_id_filter:
             continue
-        if fact.source_firmware != source or fact.board_target != target:
+        if fact.source_firmware != source or not _install_fact_target_matches_detected(fact, target):
             continue
         if method:
             if not fact.install_method or fact.install_method != method:
@@ -3214,6 +3821,81 @@ def _deployment_state_from_detected_facts(board_family: str, board_target: str) 
     )
 
 
+def _attach_capability_profile(plan: InstallPlan) -> None:
+    """Stamp the fail-closed Identify profile onto the install plan.
+
+    Marketing names never become ``board_target``. The profile is report-only
+    for route selection after a real SSH gather; it *is* the identity source
+    when SSH is unavailable.
+    """
+    from dcent_toolbox.core.device_capabilities import (
+        build_capability_profile,
+        observations_from_miner,
+    )
+
+    miner = plan.miner
+    if plan.board_target not in ("", "unknown"):
+        miner.platform.board_target = plan.board_target
+    if plan.board_family not in ("", "unknown"):
+        miner.platform.board_family = plan.board_family
+    profile = build_capability_profile(observations_from_miner(miner))
+    plan.capability = profile.to_dict()
+    from dcent_toolbox.core.prepare_access import plan_access_preparation
+
+    prepare = plan_access_preparation(observations_from_miner(miner), profile=profile)
+    plan.prepare = prepare.to_dict()
+    from dcent_toolbox.core.artifact_fetch import build_artifact_stage
+
+    stage = build_artifact_stage(observations_from_miner(miner), profile=profile)
+    plan.artifact = stage.to_dict()
+    from dcent_toolbox.core.stock_s19_first_install import (
+        first_install_write_block,
+        plan_stock_s19_first_install,
+    )
+
+    first_install = plan_stock_s19_first_install(
+        observations_from_miner(miner), profile=profile
+    )
+    plan.first_install = first_install.to_dict()
+    write_block = first_install_write_block(
+        plan.first_install,
+        capability=plan.capability,
+        miner=plan.miner,
+        board_target=plan.board_target,
+    )
+    _add_unique(plan.planner_evidence, f"first_install:{first_install.status}")
+    if first_install.route_id:
+        _add_unique(plan.planner_evidence, f"first_install:{first_install.route_id}")
+    _add_unique(plan.available_capabilities, f"prepare:{prepare.strategy}")
+    _add_unique(plan.available_capabilities, f"artifact:{stage.locate.status}")
+    _add_unique(plan.available_capabilities, f"fetch:{stage.fetch.status}")
+    _add_unique(plan.planner_evidence, f"capability:{profile.status}")
+    _add_unique(plan.planner_evidence, f"prepare:{prepare.state}:{prepare.strategy}")
+    _add_unique(plan.planner_evidence, f"artifact:{stage.locate.status}")
+    _add_unique(plan.planner_evidence, f"fetch:{stage.fetch.status}")
+    if profile.board_target:
+        _add_unique(plan.planner_evidence, f"capability:target={profile.board_target}")
+    from dcent_toolbox.core.s19k_honesty import (
+        is_s19k_board_target,
+        plan_s19k_aml_dcentos_install,
+    )
+
+    if is_s19k_board_target(profile.board_target):
+        s19k_aml = plan_s19k_aml_dcentos_install(
+            observations_from_miner(miner), profile=profile
+        )
+        plan.s19k_aml_install = s19k_aml.to_dict()
+        _add_unique(plan.planner_evidence, f"s19k_aml:{s19k_aml.route_id or s19k_aml.status}")
+    if write_block:
+        if (plan.s19k_aml_install or {}).get("track") == "track1_braiins":
+            _add_unique(
+                plan.planner_evidence,
+                "first_install:refused-not-track1-blocker",
+            )
+        else:
+            _add_unique(plan.blockers, write_block)
+
+
 def _apply_detected_platform_facts(plan: InstallPlan) -> None:
     """Seed planner fields from prior detection when SSH facts are unavailable."""
     miner = plan.miner
@@ -3222,22 +3904,27 @@ def _apply_detected_platform_facts(plan: InstallPlan) -> None:
         plan.source_firmware = miner.firmware.value
         miner.platform.firmware_family = platform_family_for_firmware(miner.firmware)
 
-    detected_target = miner.platform.board_target
-    if detected_target in ("", "unknown") and miner.model:
-        detected_target = miner.model
+    _attach_capability_profile(plan)
+    profile = plan.capability or {}
+    identity = profile.get("identity") or {}
+    profile_target = str(identity.get("board_target") or "")
+    profile_family = str(identity.get("board_family") or "")
+    profile_status = str(profile.get("status") or "")
 
-    canonical_target = _canonical_board_target(detected_target)
-    if canonical_target != "unknown":
-        plan.board_target = canonical_target
+    if profile_target:
+        plan.board_target = profile_target
+        if profile_family:
+            plan.board_family = profile_family
     else:
-        plan.board_target = detected_target or plan.board_target
+        # Do not collapse "Antminer S19j Pro" into amlogic/am2.
+        _add_unique(
+            plan.planner_evidence,
+            f"capability:no-unique-board ({profile_status or 'incomplete'})",
+        )
+        plan.board_target = plan.board_target if plan.board_target not in ("",) else "unknown"
+        if profile_status in {"ambiguous", "incomplete"}:
+            plan.board_family = "unknown"
 
-    detected_family = miner.platform.board_family
-    if detected_family in ("", "unknown") and plan.board_target not in ("", "unknown"):
-        detected_family = _infer_board_family_from_detected_model(plan.board_target)
-
-    if detected_family not in ("", "unknown"):
-        plan.board_family = detected_family
     if plan.board_target not in ("", "unknown"):
         miner.platform.board_target = plan.board_target
     if plan.board_family not in ("", "unknown"):
@@ -3313,7 +4000,7 @@ def _handle_missing_ssh_access(plan: InstallPlan, *, issue: str) -> InstallPlan:
         if plan.source_firmware == "stock" and _is_known_ssh_gated_install_route(plan):
             plan.blockers.append(
                 "SSH port 22 is closed — stock install planning requires SSH after unlock.\n"
-                f"    Fix: Run 'dcent unlock {plan.miner.ip}' first to enable SSH,\n"
+                f"    Fix: Run 'dcent unlock {plan.miner.ip} --plan' first to enable SSH,\n"
                 "    then run 'dcent install' again."
             )
         elif _is_known_ssh_gated_install_route(plan):
@@ -3324,7 +4011,7 @@ def _handle_missing_ssh_access(plan: InstallPlan, *, issue: str) -> InstallPlan:
         elif not has_detected_facts:
             plan.blockers.append(
                 "SSH port 22 is closed — miner has SSH disabled.\n"
-                f"    Fix: Run 'dcent unlock {plan.miner.ip}' first to enable SSH,\n"
+                f"    Fix: Run 'dcent unlock {plan.miner.ip} --plan' first to enable SSH,\n"
                 "    then run 'dcent install' again."
             )
         else:
@@ -3712,7 +4399,132 @@ def _apply_install_rail_gate(plan: InstallPlan) -> None:
         ))
 
 
+def _plan_committed_guarded_amlogic_route(plan: InstallPlan) -> bool:
+    """True when the planner COMMITTED to the guarded Amlogic rootfs-window
+    route with restore-verified evidence for this exact unit.
+
+    This is the condition under which ``first_install_write_block`` skips
+    its unstamped S19-lane SKU heuristic (see that function's docstring):
+    the planner only sets ``method=AMLOGIC_ROOTFS_WINDOW`` AFTER the
+    product-family + restore-verified-artifact + root-SSH gates passed, and
+    ``execute_install`` re-validates every one of those gates (plus the
+    payload window + package-board contract) after the write-block point.
+    An ambiguous marketing-S21 unit never satisfies this (the planner
+    refuses to commit a method), so it stays write-blocked.
+    """
+
+    return (
+        plan.method == InstallMethod.AMLOGIC_ROOTFS_WINDOW
+        and plan.artifact_state == "restore_verified"
+    )
+
+
+def _s19k_track1_runtime_detected(plan: InstallPlan) -> bool:
+    """True when this plan is the Braiins S19k AML Track1 /tmp lane."""
+
+    from dcent_toolbox.core.s19k_honesty import (
+        TRACK1_ALIAS,
+        TRACK1_CANONICAL_ROUTE,
+        is_s19k_board_target,
+        s19k_track_for_firmware,
+    )
+
+    override = str(getattr(plan, "_route_id_override", "") or "")
+    if override in {TRACK1_CANONICAL_ROUTE, TRACK1_ALIAS}:
+        return True
+    if (plan.s19k_aml_install or {}).get("track") == "track1_braiins":
+        return True
+    firmware = plan.source_firmware or str(
+        getattr(plan.miner.firmware, "value", plan.miner.firmware) or ""
+    )
+    target = plan.board_target or str(
+        getattr(plan.miner.platform, "board_target", "") or ""
+    )
+    return is_s19k_board_target(target) and s19k_track_for_firmware(firmware) == "track1_braiins"
+
+
+def _detect_ssh_already_authenticated(plan: InstallPlan) -> bool:
+    miner = plan.miner
+    if miner.credentials:
+        return True
+    caps = getattr(miner.platform, "capabilities", ()) or ()
+    if "auth-ssh" in caps:
+        return True
+    evidence = getattr(miner.platform, "evidence", ()) or ()
+    return any(str(item).startswith("ssh:") and "@" in str(item) for item in evidence)
+
+
+def _apply_s19k_track1_runtime_honesty(plan: InstallPlan) -> None:
+    """Name Track1 as runtime-only. Do not treat stock first-install refuse
+    or a second planner SSH miss as an evidence-gap after detect already
+    authenticated. Never authorizes a write.
+    """
+
+    if not _s19k_track1_runtime_detected(plan):
+        return
+    plan.execution_mode = "runtime_only"
+    if plan.deployment_state != DeploymentState.RUNTIME_ONLY:
+        plan.deployment_state = DeploymentState.RUNTIME_ONLY
+        if not plan.deployment_guidance:
+            plan.deployment_guidance = (
+                "Persistent install is blocked. Track1 Braiins /tmp is "
+                "lab tryable_beta only."
+            )
+    _add_unique(plan.planner_evidence, "s19k:track1-runtime-honesty")
+    from dcent_toolbox.core.s19k_track1_runtime import (
+        locate_s19k_track1_runtime_binary,
+        locate_s19k_track1_runtime_config,
+    )
+
+    located_bin = locate_s19k_track1_runtime_binary(
+        Path(plan.runtime_binary_path) if plan.runtime_binary_path else None
+    )
+    located_cfg = locate_s19k_track1_runtime_config(
+        Path(plan.runtime_config_local) if plan.runtime_config_local else None
+    )
+    if located_bin is not None:
+        plan.runtime_binary_path = str(located_bin)
+        _add_unique(plan.available_capabilities, "runtime-install")
+        _add_unique(plan.planner_evidence, "s19k:track1-armhf-binary")
+    if located_cfg is not None:
+        plan.runtime_config_local = str(located_cfg)
+        _add_unique(plan.planner_evidence, "s19k:track1-mining-off-config")
+    plan.runtime_profile = "amlogic-s19k-track1"
+    detect_authed = _detect_ssh_already_authenticated(plan)
+    if detect_authed:
+        _add_unique(plan.available_capabilities, "auth-ssh")
+        _add_unique(plan.planner_evidence, "ssh:detect-authenticated")
+    kept: list[str] = []
+    for blocker in plan.blockers:
+        low = blocker.lower()
+        if "first_install status=" in low:
+            _add_unique(plan.planner_evidence, "first_install:refused-not-track1-blocker")
+            continue
+        if "customer_writable=false refuses" in low:
+            continue
+        if "credentials were rejected" in low and detect_authed:
+            _add_unique(plan.planner_evidence, "ssh:planner-session-unavailable")
+            plan.planner_evidence = [
+                item
+                for item in plan.planner_evidence
+                if item not in {"ssh:auth-rejected", "route:ssh-evidence-gap"}
+            ]
+            continue
+        # Persistent-flash / empty-slot EEPROM gates do not apply to a
+        # mining-off /tmp dashboard. 0x51/0x52 on .88 are BHB56 headers;
+        # 0x50 XX is an empty slot, not a reason to refuse Track1 stage.
+        if "eeprom" in low and "untrusted header" in low:
+            _add_unique(plan.planner_evidence, "preflight:eeprom-ignored-track1-tmp")
+            continue
+        if "missing nand tools" in low or "persistent install blocked" in low:
+            _add_unique(plan.planner_evidence, "preflight:nand-ignored-track1-tmp")
+            continue
+        kept.append(blocker)
+    plan.blockers = kept
+
+
 def _finalize_plan(plan: InstallPlan) -> InstallPlan:
+    _apply_s19k_track1_runtime_honesty(plan)
     _apply_package_signature_gate(plan)
     _apply_package_board_mismatch_override_gate(plan)
     _apply_install_rail_gate(plan)
@@ -4093,7 +4905,24 @@ async def create_install_plan(
     # Explicit route pin from `dcent install --route <key>`. Validated
     # up-front against the registry; an unknown key short-circuits the
     # plan with a `route_override:unknown` blocker before any SSH contact.
-    plan._route_id_override = (route_id_override or "").strip() or None
+    # P0 S19k: resolve additive aliases (braiins-ssh-tmp /
+    # stock-bitmain-first-install) without renaming canonical route ids.
+    raw_override = (route_id_override or "").strip() or None
+    if raw_override:
+        try:
+            from dcent_toolbox.core.s19k_honesty import resolve_s19k_route_alias
+
+            resolved = resolve_s19k_route_alias(raw_override)
+        except Exception:  # noqa: BLE001
+            resolved = raw_override
+        if resolved != raw_override:
+            _add_unique(
+                plan.planner_evidence,
+                f"route_alias:{raw_override}->{resolved}",
+            )
+        plan._route_id_override = resolved
+    else:
+        plan._route_id_override = None
     if plan._route_id_override:
         valid_ids = {f.route_id for f in iter_install_support_facts()}
         if plan._route_id_override not in valid_ids:
@@ -4252,6 +5081,9 @@ async def create_install_plan(
 
     plan.board_family = detect_board_family(state)
     plan.board_target = detect_board_target(state)
+    miner.platform.board_family = plan.board_family
+    miner.platform.board_target = plan.board_target
+    _attach_capability_profile(plan)
     plan.deployment_state, plan.deployment_guidance = deployment_state_for_target(state)
     _apply_stock_updater_facts(plan, state)
 
@@ -4293,7 +5125,7 @@ async def create_install_plan(
             if runtime_path.is_file():
                 resolved_runtime_binary = str(runtime_path)
         else:
-            auto_binary = _default_runtime_binary(plan.board_family)
+            auto_binary = _default_runtime_binary(plan.board_family, plan.board_target)
             if auto_binary:
                 resolved_runtime_binary = auto_binary
 
@@ -4767,7 +5599,7 @@ async def create_install_plan(
     if (
         state.firmware_type == "stock"
         and plan.board_family == "amlogic"
-        and plan.board_target == "amlogic-stock"
+        and _canonical_board_target(plan.board_target).startswith("amlogic-")
         and plan.artifact_state == "restore_verified"
         and "root-ssh" in plan.available_capabilities
     ):
@@ -4789,24 +5621,32 @@ async def create_install_plan(
             _amlogic_model = plan.identity.model
         elif getattr(plan.miner, "model", ""):
             _amlogic_model = plan.miner.model
-        if _amlogic_product_family_hint(_amlogic_model) in ("s21pro", "s21xp"):
+        _amlogic_product = _amlogic_product_family_hint(_amlogic_model)
+        if (
+            plan.route_id == "stock-amlogic-stock-rootfs_window_lab"
+            and _amlogic_product not in ("s21", "s19k")
+        ):
             plan.blockers.append(
-                "BM1370 product hint detected (S21 Pro / S21 XP): the "
-                "BM1368-tuned stock-Amlogic rootfs-window route is NOT "
-                "offered. BM1370 carriers use distinct PLL search + "
-                "frequency/voltage tables; a restore-verified BM1370 "
-                "backup + BM1370 cold-boot proof on a bench unit are "
-                "required (stock-amlogic-s21pro/xp-evidence-gap)."
+                "Generic stock-Amlogic naming is not install authority: this "
+                "route requires an exact S21 or S19k product identity before "
+                "the am3-s21/am3-s19k policies and rootfs-window writer apply."
             )
             return _finalize_plan(plan)
-        if _amlogic_product_family_hint(_amlogic_model) == "s19xp":
+        if _amlogic_product not in (
+            "s19j",
+            "s19jproplus",
+            "s19jxp",
+            "s19xp",
+            "s19k",
+            "s21",
+            "s21pro",
+            "s21xp",
+            "t21",
+        ):
             plan.blockers.append(
-                "S19 XP product hint detected: this platform is an "
-                "Experimental feature / In development. The generic "
-                "stock-Amlogic rootfs-window writer is not used for this "
-                "carrier; use the stock-amlogic-s19xp-evidence-gap route "
-                "until exact-target restore evidence, cold-boot evidence, "
-                "and the TD-003 promotion procedure are complete."
+                "Amlogic rootfs-window route requires an exact supported "
+                "product identity (S19j Pro, S19j Pro+, S19j XP, S19 XP, "
+                "S19k Pro, S21, S21 Pro, S21 XP, or T21)."
             )
             return _finalize_plan(plan)
         payload_error = _validate_amlogic_rootfs_window_payload(package)
@@ -5381,6 +6221,68 @@ def _target_sysupgrade_source_error(plan: InstallPlan) -> str:
     return ""
 
 
+async def _execute_s19k_track1_tmp(
+    miner: Miner,
+    plan: InstallPlan,
+    progress: Callable[[int, str], None],
+    start_time: float,
+) -> InstallResult:
+    """Track1 /tmp stage. Never flashes. Never stops bosminer."""
+
+    from dcent_toolbox.core.s19k_track1_runtime import (
+        locate_s19k_track1_runtime_binary,
+        locate_s19k_track1_runtime_config,
+        stage_s19k_track1_tmp,
+    )
+
+    binary = locate_s19k_track1_runtime_binary(
+        Path(plan.runtime_binary_path) if plan.runtime_binary_path else None
+    )
+    config = locate_s19k_track1_runtime_config(
+        Path(plan.runtime_config_local) if plan.runtime_config_local else None
+    )
+    if binary is None:
+        return InstallResult(
+            success=False,
+            plan=plan,
+            error=(
+                "Track1 needs an ELF32 ARM hard-float dcentrald "
+                "(armv7-unknown-linux-musleabihf). aarch64 is refused. "
+                "Set DCENT_S19K_RUNTIME_BINARY. No NAND write was attempted."
+            ),
+            duration_seconds=time.time() - start_time,
+        )
+    if config is None:
+        return InstallResult(
+            success=False,
+            plan=plan,
+            error=(
+                "Track1 needs a mining-off am3-s19k config "
+                "(dcentrald_s19k_braiins_http8080.toml). "
+                "Set DCENT_S19K_RUNTIME_CONFIG. No NAND write was attempted."
+            ),
+            duration_seconds=time.time() - start_time,
+        )
+    progress(10, "Track1 host-key /tmp stage (bosminer left running)")
+    staged = await stage_s19k_track1_tmp(
+        miner.ip, binary=binary, config=config, start=True
+    )
+    progress(90, staged.get("reason") or "track1-stage")
+    return InstallResult(
+        success=bool(staged.get("success")),
+        plan=plan,
+        error="" if staged.get("success") else str(staged.get("reason") or "track1-stage-failed"),
+        post_verify=(
+            f"track1 tmp {staged.get('remote_dir')} pid={staged.get('pid')} "
+            f"admission={staged.get('admission') or 'unknown'} "
+            f"flash_allowed=false mining_claimed=false bosminer_touched=false"
+        ),
+        runtime_pid=str(staged.get("pid") or ""),
+        stage1_log=str(staged.get("log_tail") or ""),
+        duration_seconds=time.time() - start_time,
+    )
+
+
 async def execute_install(
     miner: Miner,
     plan: InstallPlan,
@@ -5410,6 +6312,26 @@ async def execute_install(
     def _progress(pct: int, msg: str):
         if on_progress:
             on_progress(pct, msg)
+
+    from dcent_toolbox.core.stock_s19_first_install import first_install_write_block
+
+    write_block = first_install_write_block(
+        plan.first_install,
+        capability=plan.capability,
+        miner=plan.miner,
+        board_target=plan.board_target,
+        guarded_amlogic_route=_plan_committed_guarded_amlogic_route(plan),
+    )
+    if write_block and not _s19k_track1_runtime_detected(plan):
+        return InstallResult(
+            success=False,
+            plan=plan,
+            error=write_block,
+            duration_seconds=time.time() - start_time,
+        )
+
+    if _s19k_track1_runtime_detected(plan):
+        return await _execute_s19k_track1_tmp(miner, plan, _progress, start_time)
 
     if plan.is_blocked:
         return InstallResult(
@@ -7422,6 +8344,22 @@ async def resume_install(
 
     # Inherit the same up-front gates the fresh executor enforces — a
     # blocked or non-executable plan must never resume.
+    from dcent_toolbox.core.stock_s19_first_install import first_install_write_block
+
+    write_block = first_install_write_block(
+        plan.first_install,
+        capability=plan.capability,
+        miner=plan.miner,
+        board_target=plan.board_target,
+        guarded_amlogic_route=_plan_committed_guarded_amlogic_route(plan),
+    )
+    if write_block and not _s19k_track1_runtime_detected(plan):
+        return InstallResult(
+            success=False,
+            plan=plan,
+            error=write_block,
+            duration_seconds=time.time() - start_time,
+        )
     if plan.is_blocked:
         return InstallResult(
             success=False,

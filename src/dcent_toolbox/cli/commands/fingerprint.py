@@ -112,7 +112,7 @@ _RUNNABLE_EXPLOITS: dict[str, dict[str, object]] = {
     },
     # ----- BBB -----
     "NAND Write": {
-        "command": "dcent backup nand {ip}",
+        "command": "dcent backup nand {ip} --plan",
         "destructive": True,
     },
     "U-Boot Serial Console": {

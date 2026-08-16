@@ -1,0 +1,12 @@
+{
+  "ip": "192.168.1.52",
+  "model": "Antminer S19j Pro",
+  "firmware": "stock",
+  "soc": "zynq",
+  "ssh_authenticated": false,
+  "ssh_port_open": true,
+  "ports": [80, 22, 4028],
+  "network_reachable": true,
+  "detection_methods": ["http", "ssh-port", "ssh-soc"],
+  "evidence": ["ssh:soc=zynq", "fixture:capability_s19jpro_soc_zynq"]
+}

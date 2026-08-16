@@ -29,6 +29,18 @@ class FirmwareType(str, Enum):
     STOCK_WHATSMINER = "stock_whatsminer"
     STOCK_CANAAN = "stock_canaan"
     BITAXE = "bitaxe"
+    # ePIC UMC OS — third-party firmware on Bitmain (Antminer) control boards,
+    # same three carriers we support (Xilinx / BeagleBone / Amlogic).
+    #
+    # DETECT_ONLY. This label exists so an ePIC unit is *identified* instead of
+    # falling through to UNKNOWN; it deliberately has NO install route. Their
+    # NAND geometry is their own (a RAM initramfs FIT on Xilinx, one rewritten
+    # region, no A/B) and no ePIC unit's `/proc/mtd` has ever been read, so a
+    # migration route would be a brick vector. Install authority comes from an
+    # explicit `InstallSupportFact` allowlist keyed on `source_firmware`; with
+    # no fact for this value the planner finds no route and refuses. Do not add
+    # one without a real partition map read off a live unit.
+    EPIC_UMCOS = "epic_umcos"
     UNKNOWN = "unknown"
 
 
@@ -48,6 +60,7 @@ def platform_family_for_firmware(firmware: FirmwareType | str) -> str:
         "stock_whatsminer": "stock-whatsminer",
         "stock_canaan": "stock-canaan",
         "bitaxe": "bitaxe",
+        "epic_umcos": "epic-umcos",
         "unknown": "unknown",
     }
     return family_map.get(key, key)
@@ -176,8 +189,7 @@ class Miner:
             platform["firmware_variant"] = self.firmware_version
         if platform["board_family"] == "unknown" and self.firmware == FirmwareType.BITAXE:
             platform["board_family"] = "esp32-bitaxe"
-        if platform["board_target"] == "unknown" and self.model:
-            platform["board_target"] = self.model
+        # Marketing model is not a control board. Leave unknown/empty.
 
         return {
             "ip": self.ip,

@@ -3,11 +3,12 @@
 
 """NVS-preserving ESP flash orchestrator (read -> flash -> restore -> verify).
 
-Milestone 1 of PLAN-A. Tech Nerd Army's "keep existing configuration" checkbox
-is a coarse chip-erase toggle (``eraseAll: !keepConfig``). Because the Bitaxe
+Milestone 1 of PLAN-A. The "keep existing configuration" checkbox in common
+browser flashers is only a coarse chip-erase toggle (``eraseAll: !keepConfig``).
+Because the Bitaxe
 NVS partition lives at ``0x9000`` **inside** the ``0x0..app_end`` span of a
 merged factory image, writing that merged image at ``0x0`` reprograms ``0x9000``
-regardless — so config is clobbered even with ``keepConfig=true``. This module
+regardless — so config is clobbered even with the checkbox ticked. This module
 does the correct thing: it dumps the NVS partition **before** flashing, flashes
 the firmware, writes the NVS blob back **last**, and read-back-verifies that the
 preserved bytes landed intact.

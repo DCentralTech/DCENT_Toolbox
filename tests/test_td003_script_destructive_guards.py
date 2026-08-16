@@ -46,10 +46,42 @@ def test_amlogic_lab_rootfs_checks_exact_target_before_flash_commands():
 )
 def test_install_amlogic_persistent_checks_variant_identity_before_flash():
     text = _script("install_amlogic_persistent.sh")
+    sibling_guard = _script("lib/amlogic_identity_guard.sh")
 
     assert "require_exact_amlogic_variant()" in text
-    assert "*s19xp*|*s19jxp*|*t19*|*s17*|*t17*" in text
-    assert "S21 Pro / S21 XP are distinct In development carriers" in text
+    assert '. "$SCRIPT_DIR/lib/amlogic_identity_guard.sh"' in text
+    assert "dcent_amlogic_sibling_rejection" in text
+    assert "*t19*|*s17*|*t17*" in text
+    assert "--variant s19jpro-aml|s19jproplus|s19xp|s19jxp|s19kpro|s21|s21pro|s21xp|t21" in text
+    assert 'BOARD_PKG_NAME="am3-s19jpro-aml"' in text
+    assert 'BOARD_PKG_NAME="am3-s19jproplus"' in text
+    assert 'BOARD_PKG_NAME="am3-s19xp"' in text
+    assert 'BOARD_PKG_NAME="am3-s19jxp"' in text
+    assert 'BOARD_PKG_NAME="am3-s21pro"' in text
+    assert 'BOARD_PKG_NAME="am3-s21xp"' in text
+    assert 'BOARD_PKG_NAME="am3-t21"' in text
+    assert "--variant s19jpro-aml requires exact S19j Pro Amlogic target identity before flash" in text
+    assert "--variant s19jproplus requires exact S19j Pro+ Amlogic target identity before flash" in text
+    assert "refusing S19 XP / S19j XP / Hydro variants" in text
+    assert "--variant s19xp requires exact S19 XP Amlogic target identity before flash" in text
+    assert "refusing S19j XP / XP+ / Hydro variants" in text
+    assert "--variant s19jxp requires exact S19j XP Amlogic target identity before flash" in text
+    assert "--variant s19jxp refuses plain S19 XP identity" in text
+    assert "--variant s19jxp refuses Hydro variants" in text
+    assert "base-S21 only; use --variant s21pro or --variant s21xp" in text
+    assert "--variant s21pro requires exact S21 Pro target identity before flash" in text
+    assert "--variant s21xp requires exact S21 XP target identity before flash" in text
+    assert "--variant t21 requires exact T21 target identity before flash" in text
+    for held_sibling in (
+        "s19jproa",
+        "s21plus",
+        "s21imm",
+        "s21hydro",
+        "s21proplus",
+        "s21xpimm",
+        "s21xphydro",
+    ):
+        assert held_sibling in sibling_guard
 
     guard = text.index('require_exact_amlogic_variant "$VARIANT" "$PLATFORM"')
     flash = text.index('ssh_run "flash_erase $ROOTFS_MTD')

@@ -3,11 +3,9 @@
 
 """Step 3 — Artifact.
 
-Renders the firmware artifact catalog filtered to the chosen route's
-expected family + kind. The right-hand side shows the metadata
-(version, sha256, size, signed/unsigned) for the currently-highlighted
-artifact so the operator can sanity-check what they're flashing
-before they commit.
+Renders catalog files admitted by the shared locator expected
+filenames. Filename match is not Ed25519. Ambiguous identity admits
+nothing. Toolbox does not invent a download URL.
 """
 
 from __future__ import annotations
@@ -22,19 +20,45 @@ class ArtifactStep:
     @staticmethod
     def render(state: dict[str, Any]) -> str:
         artifacts = state.get("filtered_artifacts") or []
+        shared = {}
+        targets = state.get("targets") or []
+        if targets:
+            shared = (state.get("shared_profiles") or {}).get(targets[0]) or {}
+        expected = ((shared.get("artifact") or {}).get("expected_filenames")) or []
+        fetch = (shared.get("artifact") or {}).get("fetch_plan") or {}
+        header: list[str] = []
+        if shared.get("status") in {"ambiguous", "incomplete"}:
+            header.append(
+                "[yellow]Control board is not unique — refusing to pick a package.[/yellow]"
+            )
+        if expected:
+            header.append("[bold]Expected signed package (shared locator):[/bold]")
+            for name in expected:
+                header.append(f"  · {name}")
+        if fetch:
+            header.append(
+                f"Fetch: {fetch.get('status') or 'unknown'} · "
+                f"url={fetch.get('url') or '(none)'} · download=false"
+            )
+            header.append("[dim]Filename match is not a signature. Plan-only.[/dim]")
         if not artifacts:
+            missing = "\n".join(header) + ("\n\n" if header else "")
+            reason = ((state.get("artifact_admission") or {}).get("reason")) or ""
+            extra = f"{reason}\n" if reason else ""
             return (
-                "[red]No firmware artifact matches the chosen route.[/red]\n"
-                "Drop a sysupgrade tarball under dcentos/output/\n"
-                "or ~/.dcent/firmware/ and reopen the wizard.\n\n"
+                missing
+                + extra
+                + "[red]No local firmware artifact matches the named package.[/red]\n"
+                "Drop the named signed package in a search dir and reopen.\n"
+                "Toolbox does not invent a download URL.\n\n"
                 "Press Backspace to pick a different route."
             )
         chosen = state.get("chosen_artifact_path")
         if chosen is None:
             chosen = str(artifacts[0].path)
             state["chosen_artifact_path"] = chosen
-        lines: list[str] = [
-            "[bold]Artifact must match the selected route family and package kind.[/bold]",
+        lines: list[str] = header + ([""] if header else []) + [
+            "[bold]Artifact must match the named signed package (filename match is not a signature).[/bold]",
             "Plan step rechecks signatures, restore_verified evidence, and route-specific size gates.",
             "",
         ]
@@ -66,7 +90,9 @@ class ArtifactStep:
 
     @staticmethod
     def can_advance(state: dict[str, Any]) -> bool:
-        return bool(state.get("chosen_artifact_path"))
+        from dcent_toolbox.core.wizard_identity import wizard_artifact_can_advance
+
+        return wizard_artifact_can_advance(state)
 
     @staticmethod
     def hint() -> str:

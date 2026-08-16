@@ -9,19 +9,32 @@ when one arrives:
   2. `preflight.detect_board_family` returns "bcb100" on STM32MP.
   3. `preflight.detect_board_target` returns "bcb100-s19jpro" for
      the S19j Pro carrier.
-  4. `iter_install_support_facts()` registers
-     `bcb100-s19jpro-passthrough-lab`.
+  4. `iter_install_support_facts()` publishes NO install lane for
+     `bcb100-s19jpro` (see below).
   5. CLI flag `--accept-bcb100-passthrough-lab` plumbs through.
+
+UPDATED 2026-08-02 — item 4 inverted, deliberately.  DCENT_OS now carries a
+registered all-`Denied` `bcb100-s19jpro` `BoardDesc` row
+(`install_authorization=denied`, `artifact_kind=none`), so
+`_install_fact_allowed_by_enablement` correctly filters the
+`bcb100-s19jpro-passthrough-lab` fact out of the install-fact namespace.
+The two tests that asserted the route was registered now assert it is
+**correctly absent**, and that the absence comes from the typed policy rather
+than from the fact having been deleted.  Detection (items 1-3) and CLI
+plumbing (item 5) are unchanged: identifying a BCB100 was never the same
+thing as being authorized to install onto one.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+from unittest import mock
 
 import pytest
 
 from dcent_toolbox.core import installer
+from dcent_toolbox.core.dcentos_install_matrix import policy_for
 from dcent_toolbox.core.installer import create_install_plan
 from dcent_toolbox.core.miner import Miner
 from dcent_toolbox.core.preflight import (
@@ -92,25 +105,49 @@ def test_detect_board_target_bcb100_generic_s19():
 # ---------------------------------------------------------------------------
 
 
-def test_phase1f_bcb100_install_support_fact_registered():
-    facts = installer.iter_install_support_facts()
-    route_ids = [f.route_id for f in facts]
-    assert "bcb100-s19jpro-passthrough-lab" in route_ids
+def test_phase1f_bcb100_install_lane_is_denied_by_typed_policy():
+    """BCB100 publishes NO install lane, because DCENT_OS denies the target.
+
+    Was ``test_phase1f_bcb100_install_support_fact_registered``, which asserted
+    the opposite. The route used to survive only because
+    ``_install_fact_allowed_by_enablement`` had no ``bcb100-s19jpro`` policy to
+    consult and defaulted to *allow*. DCENT_OS registered the row as
+    all-``Denied``, so the typed policy now answers and the answer is no.
+    """
+    route_ids = [f.route_id for f in installer.iter_install_support_facts()]
+    assert "bcb100-s19jpro-passthrough-lab" not in route_ids
+
+    policy = policy_for("bcb100-s19jpro")
+    assert policy is not None, (
+        "the absence must come from a registered denial, not from a missing row "
+        "— an absent row is exactly the fail-open state this replaced"
+    )
+    assert policy.install_authorization == "denied"
+    assert policy.installable_artifact is False
+    assert policy.install_authorized is False
+
+
+def test_phase1f_bcb100_fact_definition_is_retained_and_still_evidence_gap():
+    """The fact is FILTERED, not deleted — deleting it would lose the record.
+
+    ``iter_install_support_facts`` applies the enablement filter last, so the
+    underlying declaration is still there (still ``evidence-gap``, still
+    ``passthrough_only``, still double-gated) and would return the moment the
+    ``BoardDesc`` row is promoted off ``Denied``. This pins that we suppressed
+    an authorization, not erased the engineering.
+    """
+    with mock.patch.object(
+        installer, "_install_fact_allowed_by_enablement", return_value=True
+    ):
+        facts = installer.iter_install_support_facts()
     fact = next(f for f in facts if f.route_id == "bcb100-s19jpro-passthrough-lab")
     assert fact.board_family == "bcb100"
     assert fact.board_target == "bcb100-s19jpro"
     assert fact.install_method == "runtime"
+    assert fact.planner_outcome == "evidence-gap"
+    assert fact.proof_scope == "passthrough_only"
     assert "auth-ssh" in fact.required_capabilities
     assert "bcb100-accept-unverified" in fact.required_capabilities
-    assert fact.proof_scope == "passthrough_only"
-
-
-def test_phase1f_bcb100_route_is_evidence_gap_by_default():
-    """No live BCB100 on bench → planner_outcome stays evidence-gap until
-    hardware acquisition lets us promote it."""
-    facts = installer.iter_install_support_facts()
-    fact = next(f for f in facts if f.route_id == "bcb100-s19jpro-passthrough-lab")
-    assert fact.planner_outcome == "evidence-gap"
 
 
 # ---------------------------------------------------------------------------

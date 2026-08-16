@@ -54,7 +54,7 @@ _FLEET_STATUS_SPEC = ToolSpec(
             "range",
             "cidr",
             required=False,
-            default="192.168.1.0/24",
+            default="",
             description="Network range: CIDR, range, or single IP",
         ),
         ArgSpec(
@@ -111,7 +111,7 @@ async def _run_fleet_status(
     plan_only: bool,
     on_log: Optional[Callable[[str], None]],
 ) -> ToolResult:
-    range_spec = args.get("range") or "192.168.1.0/24"
+    range_spec = args.get("range", "")
     # The CLI's `--watch` mode is interactive (clears the screen). The
     # bridge always runs the non-watch path so JSON capture works; the
     # operator gets a snapshot per call.
@@ -171,7 +171,7 @@ _FLEET_UPDATE_SPEC = ToolSpec(
             "range",
             "cidr",
             required=False,
-            default="192.168.1.0/24",
+            default="",
             description="Network range to scan first",
         ),
         ArgSpec(
@@ -223,7 +223,7 @@ async def _run_fleet_update(
     plan_only: bool,
     on_log: Optional[Callable[[str], None]],
 ) -> ToolResult:
-    range_spec = args.get("range") or "192.168.1.0/24"
+    range_spec = args.get("range", "")
     firmware = args.get("firmware")
     safeguard_targets = list(targets) or [range_spec]
     emit_safeguard_warning(safeguard_targets, "destructive", on_log)
@@ -321,7 +321,7 @@ _FLEET_EXPORT_SPEC = ToolSpec(
         ArgSpec(
             "range",
             "cidr",
-            default="192.168.1.0/24",
+            default="",
             description="Network range",
         ),
         ArgSpec(
@@ -353,7 +353,7 @@ async def _run_fleet_export(
     plan_only: bool,
     on_log: Optional[Callable[[str], None]],
 ) -> ToolResult:
-    range_spec = args.get("range") or "192.168.1.0/24"
+    range_spec = args.get("range", "")
     ns = build_namespace(
         range=range_spec,
         export_csv=args.get("csv"),
@@ -397,7 +397,7 @@ _LEADERBOARD_SPEC = ToolSpec(
         ArgSpec(
             "range",
             "cidr",
-            default="192.168.1.0/24",
+            default="",
             description="Network range",
         ),
         ArgSpec(
@@ -450,7 +450,7 @@ async def _run_leaderboard(
     plan_only: bool,
     on_log: Optional[Callable[[str], None]],
 ) -> ToolResult:
-    range_spec = args.get("range") or "192.168.1.0/24"
+    range_spec = args.get("range", "")
     category = args.get("category") or None
     ns = build_namespace(
         range=range_spec,

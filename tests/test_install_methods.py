@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from dcent_toolbox.core import board_catalog
+from dcent_toolbox.core.dcentos_install_matrix import load_enablement_matrix
 from dcent_toolbox.core.install_methods import (
     FORBIDDEN_GENERIC_CLAIMS,
     InstallMethod,
@@ -42,9 +43,41 @@ def test_s19jpro_zynq_network_is_experimental_not_recommended():
     assert c.confidence_label == "Experimental"
 
 
-def test_s19jpro_zynq_sd_is_experimental():
+def test_s19jpro_zynq_sd_is_guarded_lab_media_not_recommended():
     c = classify("am2-s19jpro-zynq", InstallMethod.SD_CARD)
-    assert c.klass is MethodClass.PUBLIC_BETA_EXPERIMENTAL
+    assert c.klass is MethodClass.DEVELOPER_PREVIEW
+    assert "cold boot remain unwitnessed" in c.reason
+    assert c.recommended is False
+
+
+def test_s17pro_policy_is_narrowed_by_missing_network_package():
+    network = classify("am2-s17p", InstallMethod.NETWORK_OTA)
+    sd_card = classify("am2-s17p", InstallMethod.SD_CARD)
+
+    assert network.klass is MethodClass.DRY_RUN_ONLY
+    assert sd_card.klass is MethodClass.DEVELOPER_PREVIEW
+    assert "sysupgrade package are absent" in network.reason
+    assert network.recommended is False
+    assert sd_card.recommended is False
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["am1-s9i", "am1-s9j", "am1-s9d", "am1-t9plus", "am1-s11", "am1-s15", "am1-t15"],
+)
+def test_am1_sibling_host_artifacts_are_visible_but_never_boot_recommended(target):
+    cell = classify(target, InstallMethod.SD_CARD)
+    assert cell.klass is MethodClass.DRY_RUN_ONLY
+    assert cell.recommended is False
+
+
+def test_am1_s9se_is_detect_only_never_flashable():
+    network = classify("am1-s9se", InstallMethod.NETWORK_OTA)
+    sd_card = classify("am1-s9se", InstallMethod.SD_CARD)
+    assert network.klass is MethodClass.DETECT_ONLY
+    assert sd_card.klass is MethodClass.DETECT_ONLY
+    assert network.recommended is False
+    assert sd_card.recommended is False
 
 
 def test_uart_is_never_supported_for_any_board():
@@ -68,6 +101,18 @@ def test_base_s19_is_detect_only_not_flashable():
 def test_amlogic_cv1835_sd_is_not_applicable(target):
     c = classify(target, InstallMethod.SD_CARD)
     assert c.klass is MethodClass.NOT_APPLICABLE
+
+
+def test_amlogic_usb_otg_is_advanced_exact_recovery_not_generic_install():
+    recovery = classify("am3-s21pro", InstallMethod.USB_OTG)
+    assert recovery.klass is MethodClass.DEVELOPER_PREVIEW
+    assert "genuine signed pre-lock image" in recovery.reason
+    assert recovery.recommended is False
+
+    assert (
+        classify("am2-s19pro", InstallMethod.USB_OTG).klass
+        is MethodClass.NOT_APPLICABLE
+    )
 
 
 # ── S23 must never look installable ──────────────────────────────────────────
@@ -116,10 +161,13 @@ def test_recommended_method_s9_unreachable_falls_back_to_sd():
     assert recommended_method("am1-s9", network_reachable=False) is InstallMethod.SD_CARD
 
 
-def test_recommended_method_s19jpro_prefers_sd_over_experimental_network():
-    # Both network + SD are Experimental for AM2 s19jpro; the fallback order
-    # prefers a usable SD image over the recovery-gear-gated network path.
-    assert recommended_method("am2-s19jpro-zynq", network_reachable=True) is InstallMethod.SD_CARD
+def test_recommended_method_s19jpro_never_steers_to_unproven_sd_boot():
+    # The network route is Experimental, but the SD result is artifact-only:
+    # never steer an operator toward booting it as a fallback.
+    assert (
+        recommended_method("am2-s19jpro-zynq", network_reachable=True)
+        is InstallMethod.NETWORK_OTA
+    )
 
 
 def test_recommended_method_unknown_is_none():
@@ -156,10 +204,49 @@ def test_uart_class_tokens_are_real_uartboardclass_values():
         assert uart_board_class_token(target) in valid
 
 
+def test_held_xilinx_archive_profiles_never_inherit_generic_uart_wiring():
+    from dcent_toolbox.core.am2_xilinx_held_media_census import (
+        held_xilinx_media_profiles,
+    )
+
+    for profile in held_xilinx_media_profiles():
+        assert uart_board_class_token(profile.board_target) is None
+
+
 # ── classifications_for + vocabulary coverage ────────────────────────────────
 def test_classifications_for_returns_all_three_methods():
     d = classifications_for("am1-s9")
     assert set(d.keys()) == set(InstallMethod)
+
+
+def test_every_boarddesc_target_has_exactly_one_cell_per_method():
+    rows = iter_classifications()
+    keys = [(row.board_target, row.method) for row in rows]
+    assert len(keys) == len(set(keys))
+
+    for policy in load_enablement_matrix():
+        cells = [row for row in rows if row.board_target == policy.board_target]
+        assert {row.method for row in cells} == set(InstallMethod)
+        assert len(cells) == len(InstallMethod)
+
+
+def test_exact_amlogic_tui_aliases_consume_canonical_lab_policy():
+    for target in (
+        "am3-aml-s19jpro",
+        "am3-aml-s19jproplus",
+        "am3-aml-s19jxp",
+        "am3-aml-s19xp",
+        "am3-aml-s19kpro",
+        "am3-aml-s21",
+        "am3-aml-s21pro",
+        "am3-aml-s21xp",
+        "am3-aml-t21",
+    ):
+        network = classify(target, InstallMethod.NETWORK_OTA)
+        sd_card = classify(target, InstallMethod.SD_CARD)
+        assert network.klass is MethodClass.HIDDEN_BEHIND_FLAG
+        assert sd_card.klass is MethodClass.NOT_APPLICABLE
+        assert not network.recommended
 
 
 def test_every_class_has_a_confidence_label():

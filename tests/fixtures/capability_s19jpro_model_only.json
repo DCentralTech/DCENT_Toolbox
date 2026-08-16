@@ -1,0 +1,8 @@
+{
+  "ip": "192.168.1.51",
+  "model": "Antminer S19j Pro",
+  "firmware": "stock",
+  "network_reachable": true,
+  "detection_methods": ["http"],
+  "evidence": ["fixture:capability_s19jpro_model_only"]
+}

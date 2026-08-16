@@ -1,0 +1,1158 @@
+# SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
+# SPDX-License-Identifier: GPL-3.0-only
+
+"""Offline access+install playbook for every Antminer control-board family.
+
+North Star Prepare/Install step: one honest answer per control-board family
+(XIL/Zynq, BB/BeagleBone, AML/Amlogic, CV/CVitek) to the question
+"how do I get root access and DCENT_OS onto THIS board?".
+
+Composition rules (do not regress):
+
+* **Read-only and offline.** This module never contacts a miner, never
+  opens SSH, never writes a block device, and never authorizes execution.
+  Every emitted ``plan_command`` is the plan/dry-run form of a real
+  command; execution gates (``--yes``, ``--live-burn``, ...) are described
+  in prose, never baked into a copy-paste command.
+* **No second truth.** Install routes come from
+  :mod:`dcent_toolbox.core.route_registry` (the planner registry view),
+  DCENT_OS readiness comes from the bundled hardware-enablement matrix,
+  and flash readiness comes from :func:`build_flash_readiness`. The only
+  static data here is the access ladder, the control-board swap table,
+  and per-family narrative that has no other home.
+* **Fail-closed family honesty.** CVitek stays structurally denied (no
+  software SSH-enable or install path exists for anyone); Amlogic
+  Sept-2025+ stock stays hardware-only; Zynq post-July-2019 web stays
+  SD-rail. A board never becomes "installable" here without a matrix row
+  whose ``install_authorization`` admits it.
+* **Model names never unique-pick a board.** The swap table maps a miner
+  model to ALL control boards that model shipped on; callers must treat
+  multi-board models as ambiguous until the family is observed.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Iterable, Sequence
+
+from dcent_toolbox.core.dcentos_install_matrix import (
+    HardwareEnablementRow,
+    load_enablement_matrix,
+)
+from dcent_toolbox.core.flash_readiness import FlashReadinessRow, build_flash_readiness
+from dcent_toolbox.core.route_registry import RouteInfo, list_routes
+
+
+ADVISOR_SCHEMA_VERSION = 1
+
+# Advisor family keys (operator vocabulary) → canonical join keys.
+FAMILY_XIL = "xil"
+FAMILY_BB = "bb"
+FAMILY_AML = "aml"
+FAMILY_CV = "cv"
+ADVISOR_FAMILIES: tuple[str, ...] = (FAMILY_XIL, FAMILY_BB, FAMILY_AML, FAMILY_CV)
+
+# board_family vocabulary used by install facts (installer.py) and flash
+# readiness rows, joined to each advisor family.
+_FACT_FAMILIES: dict[str, frozenset[str]] = {
+    FAMILY_XIL: frozenset({"am1", "am2", "zynq"}),
+    FAMILY_BB: frozenset({"am3-bb", "beaglebone"}),
+    FAMILY_AML: frozenset({"amlogic", "am3"}),
+    FAMILY_CV: frozenset({"cv1835", "cvitek"}),
+}
+
+# family field of the hardware-enablement matrix rows.
+_MATRIX_FAMILIES: dict[str, str] = {
+    FAMILY_XIL: "zynq",
+    FAMILY_BB: "beaglebone",
+    FAMILY_AML: "amlogic",
+    FAMILY_CV: "cvitek",
+}
+
+# Access-ladder step kinds, ordered by how much operator physical work
+# they need. Software steps are pure network; assisted-physical need a
+# card/cable the operator holds; physical need bench/UART access.
+KIND_SOFTWARE = "software"
+KIND_ASSISTED_PHYSICAL = "assisted-physical"
+KIND_PHYSICAL = "physical"
+KIND_NOT_AVAILABLE = "not-available"
+
+# Honest step states (proof vocabulary; do not inflate).
+STATE_IMPLEMENTED = "implemented"
+STATE_PROVEN = "proven-live"
+STATE_OPERATOR_GATED = "implemented-operator-gated"
+STATE_PLAN_ONLY = "plan-only"
+STATE_BENCHED = "bench-gated"
+STATE_BLOCKED_ANYONE = "blocked-for-anyone"
+# A lane a third party publishes as working (primary-source verified) but
+# DCENT has not confirmed or replicated. Never presented as a DCENT
+# capability; always paired with the evidence citation.
+STATE_THIRD_PARTY_PUBLISHED = "published-third-party-dcent-unconfirmed"
+
+
+@dataclass(frozen=True)
+class AccessStep:
+    """One rung of the SSH/root access ladder for a board family."""
+
+    step: int
+    kind: str
+    name: str
+    plan_command: str
+    state: str
+    applies_to: str
+    gates: str = ""
+    notes: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "step": self.step,
+            "kind": self.kind,
+            "name": self.name,
+            "plan_command": self.plan_command,
+            "execution_gates": self.gates,
+            "state": self.state,
+            "applies_to": self.applies_to,
+            "notes": self.notes,
+        }
+
+
+@dataclass(frozen=True)
+class BlockedLane:
+    """A lane that cannot execute today, and the honest workaround."""
+
+    lane: str
+    reason: str
+    workaround: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "lane": self.lane,
+            "reason": self.reason,
+            "workaround": self.workaround,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Static access ladders
+# ---------------------------------------------------------------------------
+
+
+def _xil_ladder() -> tuple[AccessStep, ...]:
+    return (
+        AccessStep(
+            step=1,
+            kind=KIND_SOFTWARE,
+            name="Credential walk (read-only)",
+            plan_command="dcent password <ip>",
+            state=STATE_IMPLEMENTED,
+            applies_to="all stock/vendor sources",
+            notes=(
+                "Recovers the web/SSH credential (stock HTTP digest default "
+                "root:root; SSH comes up root:admin after the enabler)."
+            ),
+        ),
+        AccessStep(
+            step=2,
+            kind=KIND_SOFTWARE,
+            name="Web signature-bypass cascade + SSH enabler",
+            plan_command="dcent unlock <ip> --plan",
+            state=STATE_PROVEN,
+            applies_to=(
+                "stock Zynq pre-Jul-2019 (CGI overwrite) and the exact "
+                "Jul-31-2019 build (runme.sh patcher); other Jul-2019 "
+                "builds are UNKNOWN_NEEDS_HARDWARE"
+            ),
+            gates=(
+                "Execution needs an explicit --method plus --yes; "
+                "`--method auto` stays plan-only by design."
+            ),
+            notes=(
+                "POST_JUL_2019 stock is NOT web-bypassable; the cascade "
+                "shifts to the SD rail (next step). Investigation: "
+                "internal development notes"
+            ),
+        ),
+        AccessStep(
+            step=3,
+            kind=KIND_ASSISTED_PHYSICAL,
+            name="SD-card boot rail (any firmware date)",
+            plan_command="dcent sdcard matrix",
+            state=STATE_IMPLEMENTED,
+            applies_to="am1-s9 public-beta boot; am2 lab recovery images",
+            gates=(
+                "dcent sdcard write --dry-run first; writing the card is "
+                "operator-authorized and refuses OS disks."
+            ),
+            notes=(
+                "S9-class Zynq RSA eFuse is NOT burned, so SD boot bypasses "
+                "every signature check — this is the workaround rail when "
+                "the web cascade is refused (post-Jul-2019 stock) or the "
+                "unit is bricked. JP4 jumper selects SD boot."
+            ),
+        ),
+        AccessStep(
+            step=4,
+            kind=KIND_PHYSICAL,
+            name="U-Boot UART console rescue",
+            plan_command="dcent uart uboot-console --plan",
+            state=STATE_OPERATOR_GATED,
+            applies_to="any Zynq unit with the UART header exposed",
+            gates=(
+                "Live driver needs confirm/--yes; saveenv is separately "
+                "destructive-gated."
+            ),
+            notes="Root shell, env flip via fw_setenv only, or TFTP boot without flash.",
+        ),
+        AccessStep(
+            step=5,
+            kind=KIND_SOFTWARE,
+            name="Already on a vendor OS (BraiinsOS/VNish/LuxOS)",
+            plan_command="dcent install <ip> --plan",
+            state=STATE_IMPLEMENTED,
+            applies_to="am1-s9 from BraiinsOS/VNish (UBI replace); am2 XIL only as DCENT_OS self-update today",
+            notes=(
+                "Vendor SSH already works on these sources; the am2 "
+                "vendor-source first install is typed but not published: "
+                "the capsule contract + staged plan exist "
+                "(`dcent am2-first-install plan`), the signed capsule is "
+                "still a firmware-side deliverable."
+            ),
+        ),
+    )
+
+
+def _bb_ladder() -> tuple[AccessStep, ...]:
+    return (
+        AccessStep(
+            step=1,
+            kind=KIND_SOFTWARE,
+            name="Stock SSH is already on (miner:miner, uid 1000)",
+            plan_command="dcent password <ip>",
+            state=STATE_IMPLEMENTED,
+            applies_to="stock Bitmain BB (S19j / S19j Pro BB18 boards)",
+            notes=(
+                "Root SSH is blocked by stock (/bin/false + dropbear -w); "
+                "HTTP digest is root:root. If port 22 is closed the toolbox "
+                "reports needs_manual_unlock — re-enable via the web UI or "
+                "the UART header first."
+            ),
+        ),
+        AccessStep(
+            step=2,
+            kind=KIND_SOFTWARE,
+            name="tcp/22322 root privilege escalation",
+            plan_command="dcent install <ip> --auto-unlock --dry-run",
+            state=STATE_OPERATOR_GATED,
+            applies_to="stock BB with SSH up (miner:miner) and the 22322 listener reachable",
+            gates=(
+                "Escalation runs only under --yes with confirm; install "
+                "NEVER proceeds against a unit that stayed non-root."
+            ),
+            notes=(
+                "Unauthenticated stock listener (IOC DCENT-2026-012) mints "
+                "a durable root foothold verified by nonce + id readback "
+                "over the existing SSH session. DirtyCow stays a vetted "
+                "plan-only fallback and is never auto-fired."
+            ),
+        ),
+        AccessStep(
+            step=3,
+            kind=KIND_PHYSICAL,
+            name="UART J1 U-Boot/console access",
+            plan_command="dcent uart uboot-console --plan",
+            state=STATE_OPERATOR_GATED,
+            applies_to="any BB18 board (J1 header, 115200, 3.3 V)",
+            gates="Live pyserial driver needs confirm_live/--yes.",
+            notes=(
+                "Also the manual path when port 22 is closed: root shell "
+                "or boot-without-flash without touching NAND."
+            ),
+        ),
+        AccessStep(
+            step=4,
+            kind=KIND_SOFTWARE,
+            name="LuxOS source: vendor uninstall back to stock",
+            plan_command="dcent install <ip> --auto-unlock --plan",
+            state=STATE_PLAN_ONLY,
+            applies_to="LuxOS BB units (the lab unit lane)",
+            notes=(
+                "Route luxos-am3-bb-uninstall-then-stock-sd_first_boot: "
+                "revert to stock first, confirm stock behaviour, then boot "
+                "the DCENT_OS SD payload."
+            ),
+        ),
+        AccessStep(
+            step=5,
+            kind=KIND_SOFTWARE,
+            name="NAND OTA lane (typed gap — the BB install endgame)",
+            plan_command=(
+                "dcent bb-nand-first-install plan --board-target "
+                "am3-bb-s19jpro --source <stock-bbctrl-12part|luxos-bb-nvdata-rootfs>"
+            ),
+            state=STATE_PLAN_ONLY,
+            applies_to=(
+                "any rooted BB S19j Pro (stock after step 2, or LuxOS "
+                "directly — both dialects are typed)"
+            ),
+            notes=(
+                "Network access is already solved on BB, so once DCENT_OS "
+                "proves itself on metal the OTA lane needs no new access "
+                "work. The lane shape is industry-proven (a production "
+                "competitor network-installer writes the nvdata MTD window "
+                "on this exact board class and keeps the mtd8 factory "
+                "recovery as rollback). Gated on: SD cold-boot witness first, then "
+                "the signed transition capsule, live layout capture, "
+                "full-NAND backup + restore proof, and the "
+                "persistent_update_allowed policy flip."
+            ),
+        ),
+    )
+
+
+def _aml_ladder() -> tuple[AccessStep, ...]:
+    return (
+        AccessStep(
+            step=1,
+            kind=KIND_SOFTWARE,
+            name="Lock-window classification (read-only)",
+            plan_command="dcent amlogic-unlock <ip> --plan",
+            state=STATE_IMPLEMENTED,
+            applies_to="all Amlogic stock/custom sources",
+            notes=(
+                "Verdicts: not_locked (pre-Mar-2024), unlockable_otg "
+                "(Mar-2024..Aug-2025), blocked_usb_fused (Sept-2025+, "
+                "card-recovery handler disabled). Locked stock usually "
+                "ships with NO SSH, so operator overrides (--fw-date, "
+                "--model, --board-type) are first-class."
+            ),
+        ),
+        AccessStep(
+            step=2,
+            kind=KIND_SOFTWARE,
+            name="Pre-Mar-2024 stock: not locked",
+            plan_command="dcent install <ip> --plan",
+            state=STATE_IMPLEMENTED,
+            applies_to="stock firmware dated before 2024-03-01",
+            notes=(
+                "Unsigned firmware is still accepted; no unlock needed. "
+                "Proceed on the rootfs-window install routes once root SSH "
+                "exists (web flash of a bridge firmware is the classic path)."
+            ),
+        ),
+        AccessStep(
+            step=3,
+            kind=KIND_ASSISTED_PHYSICAL,
+            name="USB-OTG downgrade unlock (Mar-2024..Aug-2025)",
+            plan_command="dcent amlogic-unlock <ip> --plan",
+            state=STATE_OPERATOR_GATED,
+            applies_to="locked stock in the OTG window (two valid downgrade windows: pre-Mar-2024 and Jul-2024..Feb-2025 images)",
+            gates=(
+                "--live-burn plus --yes; model-matched pre-lock recovery "
+                "image is a HARD anti-brick gate; slot-less CBE variants "
+                "route to host-driven burn-tool world mode."
+            ),
+            notes=(
+                "Flashes a genuine older SIGNED Bitmain image over the "
+                "micro-USB OTG port to drop below the lock cutover, then "
+                "chains into the rootfs-window lab routes. The operator "
+                "performs the physical card/cable steps; the toolbox plans, "
+                "drives the burn tool, and fail-closed verifies."
+            ),
+        ),
+        AccessStep(
+            step=4,
+            kind=KIND_SOFTWARE,
+            name="Bridge firmware with root SSH (BraiinsOS+/LuxOS)",
+            plan_command="dcent install <ip> --plan",
+            state=STATE_IMPLEMENTED,
+            applies_to="units already running BraiinsOS+/LuxOS with root SSH",
+            notes=(
+                "Host-driven rootfs-window writer (write + readback + NO "
+                "auto-reboot) behind the rootfs_window_lab routes; requires "
+                "a restore-verified backup of THIS unit first "
+                "(dcent backup prepare-lab). 2026-08-15: the same guarded "
+                "route is also drivable as fleet OTA — `dcent ota "
+                "update-fleet <ip> -f dcentos-sysupgrade-am3-<model>.tar "
+                "--artifact-dir <restore_verified_dir>`."
+            ),
+        ),
+        AccessStep(
+            step=5,
+            kind=KIND_SOFTWARE,
+            name="Post-Sept-2025 stock (2025-late/2026 generation): direct network install",
+            plan_command="dcent fingerprint <ip>",
+            state=STATE_THIRD_PARTY_PUBLISHED,
+            applies_to=(
+                "stock firmware NEWER than September 2025 (third-party the reference installer "
+                "covers up to March 2026; S19k Pro FR-1.28 excluded, S21 "
+                "Pro+/Pro FR-1.96 by request)"
+            ),
+            gates=(
+                "Mechanism CONFIRMED by RE 2026-08-14 of the held "
+                "third-party installer corpus: per-stock-label web exploits "
+                "(FR-1.12/1.76/1.104 + FR-1.28 race) -> confused-deputy "
+                "sudoers root -> bundled dropbear+SFTP -> board-specific "
+                "NAND write. Building DCENT's own per-label strategy "
+                "modules is the engineering lane; never copy foreign "
+                "payloads (analysis only)."
+            ),
+            notes=(
+                "CORRECTION 2026-08-14 of the earlier industry-wide-block "
+                "claim: the reference vendor's published compatibility table "
+                "states verbatim 'Compatible: February 2024 or prior, and "
+                "newer than September 2025' and the reference installer's "
+                "Apr-May 2026 releases added install support over the latest "
+                "stock firmwares. Only the microSD/OTG RECOVERY rail is "
+                "still blocked on Sept-2025+ stock (the vendor's 2026-03 "
+                "recovery guide, unchanged). Evidence: held RE corpus + the "
+                "vendor's published FAQ/release notes (recorded in the "
+                "board-install-advisor deliverable doc)."
+            ),
+        ),
+        AccessStep(
+            step=6,
+            kind=KIND_SOFTWARE,
+            name="Locked middle window (Mar-2024..Sept-2025): official-upgrade escape",
+            plan_command="dcent stock-unlock probe <ip>",
+            state=STATE_THIRD_PARTY_PUBLISHED,
+            applies_to=(
+                "units that can still take Bitmain-official signed stock "
+                "upgrades through the vendor web UI"
+            ),
+            gates=(
+                "vendor-documented for the incompatible set ('upgrade to a "
+                "later stock firmware version first'); the DCENT USB-OTG "
+                "downgrade rail (step 3) stays the alternative that does "
+                "not depend on Bitmain's upgrade chain."
+            ),
+            notes=(
+                "The lock only ever blocked THIRD-PARTY firmware; official "
+                "signed Bitmain upgrades always install. Upgrading a "
+                "locked-era unit to a post-Sept-2025 (2026) stock build "
+                "lands it in the directly-installable generation — a "
+                "software-only path with no OTG and no SD card. [DCENT "
+                "synthesis of the vendor-documented flow; per-model exceptions "
+                "FR-1.28/FR-1.39 apply.]"
+            ),
+        ),
+        AccessStep(
+            step=7,
+            kind=KIND_PHYSICAL,
+            name="Recovery on Sept-2025+ stock (microSD/OTG rail)",
+            plan_command="dcent controlboard-route --list-targets",
+            state=STATE_BLOCKED_ANYONE,
+            applies_to="units already on Sept-2025-era stock that cannot take a network install",
+            notes=(
+                "The recovery rail specifically stays hardware-only: "
+                "Sept-2025+ stock disables the microSD/card-recovery handler "
+                "(the vendor's still-current 2026-03 recovery guide). Fallbacks: "
+                "control-board swap (see swap options) or bench external-"
+                "eMMC reflash with a genuine older signed image "
+                "(anti-rollback risk)."
+            ),
+        ),
+    )
+
+
+def _cv_ladder() -> tuple[AccessStep, ...]:
+    return (
+        AccessStep(
+            step=1,
+            kind=KIND_SOFTWARE,
+            name="Userspace update rail (daemons listener + upgrade.cgi→daemonc)",
+            plan_command="dcent stock-unlock plan --board-family cv",
+            state=STATE_THIRD_PARTY_PUBLISHED,
+            applies_to=(
+                "CV1835 stock S19j Pro (desk-proven on the held 20221226 "
+                "merge rootfs; challenge session 2026-08-14)"
+            ),
+            gates=(
+                "DCENT payloads NOT built (re_pending engineering target): "
+                "needs the CV daemons protocol/port (binary absent from "
+                "the partial held extraction) or the CV daemonc BMU "
+                "parser generation, plus our own root chain. Never copy "
+                "foreign payloads (analysis-only corpus)."
+            ),
+            notes=(
+                "CHALLENGE CORRECTION 2026-08-14 (desk-proven on held "
+                "stock): S67update-daemon starts /usr/sbin/daemons — the "
+                "same update-daemon.c system()-listener family as the BB "
+                "tcp/22322 root lane this toolbox already exploits; and "
+                "the web upgrade.cgi hands update.bmu to /usr/sbin/daemonc "
+                "with the verification key at etc/bitmain.pub, a "
+                "FILESYSTEM file. VNish 1.2.7 (build 2025-12-22) ships a "
+                "CV S19j Pro installer whose bootos.sh runs ON the stock "
+                "rootfs as a userspace overlay (stock kernel/boot chain "
+                "untouched — the FIP lock is irrelevant to this rail); "
+                "ePIC's roster includes CVITek the same way. The FIP "
+                "block applies ONLY to the SD/boot rail (step 2's "
+                "gates), never to this userspace OTA rail."
+            ),
+        ),
+        AccessStep(
+            step=2,
+            kind=KIND_ASSISTED_PHYSICAL,
+            name="Bitmain-signed sd2nand SD recovery (stock restore/downgrade)",
+            plan_command="dcent sdcard matrix",
+            state=STATE_THIRD_PARTY_PUBLISHED,
+            applies_to=(
+                "CVITEK boards with a Bitmain sd2nand-cvctrl recovery image "
+                "published for the model (S19k Pro documented; VNish's "
+                "unlock matrix lists Cvitek; video evidence covers T21, "
+                "S19k Pro, S19j XP, S19 XP)"
+            ),
+            gates=(
+                "Bitmain-signed images only (passes BMU validation; the "
+                "FIP lock is exactly why a DCENT-built SD image cannot "
+                "exist). Downgrades/restores STOCK — it does not install "
+                "DCENT_OS. Whether newest stock still probes SD is "
+                "unverified."
+            ),
+            notes=(
+                "Luxor's KB documents the flow verbatim: FAT32 SD with the "
+                "sd2nand-cvctrl zip, power on, 'The SD card will flash the "
+                "NAND device... LED will turn green... less than one "
+                "minute', then Commander installs LuxOS over the network "
+                "onto the pre-Mar-2024 stock. VNish ships CV NAND overlay "
+                "installers that run from stock the same way. This is the "
+                "vendor-proven lane SHAPE a future DCENT CV build would "
+                "follow (SD downgrade -> overlay/sysupgrade install from "
+                "running stock) — no DCENT build exists today."
+            ),
+        ),
+        AccessStep(
+            step=3,
+            kind=KIND_SOFTWARE,
+            name="Runtime candidate under vnish-anthillos (never auto-starts)",
+            plan_command="dcent cv1835-runtime plan",
+            state=STATE_PLAN_ONLY,
+            applies_to="cv1835-s19jpro running vnish-anthillos-1.2.6",
+            notes=(
+                "Stages /nvdata/anthillos/dcentos-runtime-candidate and "
+                "re-injects via the hash-pinned vendor helper; never "
+                "writes GPT/FIP/boot and never boots the candidate "
+                "unattended. Bench-gated."
+            ),
+        ),
+        AccessStep(
+            step=4,
+            kind=KIND_PHYSICAL,
+            name="Control-board swap to XIL/BB/AML (the working DCENT workaround)",
+            plan_command="dcent board-advisor --family xil",
+            state=STATE_IMPLEMENTED,
+            applies_to="S19j Pro exists on all four board families; several SKUs exist on AML",
+            notes=(
+                "Swap the CV1835 control board for a XIL/BB/AML board of "
+                "the SAME miner model and install DCENT_OS there; see the "
+                "swap_options block for per-model targets and their "
+                "authorization. Unchanged by the step-1 correction: this "
+                "is the TODAY path while the DCENT CV userspace lane is "
+                "unbuilt (no CV build target)."
+            ),
+        ),
+    )
+
+
+_LADDERS = {
+    FAMILY_XIL: _xil_ladder,
+    FAMILY_BB: _bb_ladder,
+    FAMILY_AML: _aml_ladder,
+    FAMILY_CV: _cv_ladder,
+}
+
+
+# ---------------------------------------------------------------------------
+# Static narrative: stock SSH state + DCENT_OS build-side readiness
+# ---------------------------------------------------------------------------
+
+
+_STOCK_SSH_STATE = {
+    FAMILY_XIL: (
+        "Locked stock ships SSH disabled; the web cascade starts it as "
+        "root:admin. Vendor OSes (BraiinsOS/VNish/LuxOS) ship SSH on."
+    ),
+    FAMILY_BB: (
+        "Stock ships SSH on as miner:miner (uid 1000); root SSH blocked "
+        "until the 22322 privesc or UART console."
+    ),
+    FAMILY_AML: (
+        "Locked stock (Mar-2024+) usually ships with NO SSH; pre-Mar-2024 "
+        "stock and bridge firmwares have SSH."
+    ),
+    FAMILY_CV: (
+        "Stock ships SSH disabled — but the enable surface is not "
+        "hardware-blocked (challenge correction 2026-08-14): stock runs "
+        "the daemons system()-listener (S67update-daemon) and the "
+        "upgrade.cgi→daemonc BMU rail, the same userspace class the "
+        "vendors exploit to install on CV stock today. DCENT payloads "
+        "re_pending; the FIP lock applies to the SD/boot rail only."
+    ),
+}
+
+# DCENT_OS build-side readiness per family. Static because the firmware
+# repo is the source of truth and the toolbox only mirrors it here as
+# guidance (the binding gates stay in the enablement matrix).
+_DCENTOS_SIDE = {
+    FAMILY_XIL: {
+        "build_targets": ["am1-s9", "am2-s19jpro", "am2-s19pro"],
+        "artifact": (
+            "OpenWrt-style sysupgrade tar (kernel FIT + squashfs root + "
+            "MANIFEST.json, Ed25519-signed for releases)."
+        ),
+        "signed_beta_artifacts": [
+            "DCENTOS_XIL1_S9_beta20260617.tar",
+            "DCENTOS_XIL3_S19jPro_beta20260617.tar",
+        ],
+        "gaps": [
+            "am2 vendor-source first install: the capsule CONTRACT now "
+            "exists (`dcent am2-first-install contract` + offline "
+            "inspector + staged plan); the signed capsule itself is still "
+            "unpublished (firmware-side build against the contract).",
+            "recovery_maturity=not_implemented for all zynq rows.",
+        ],
+    },
+    FAMILY_BB: {
+        "build_targets": ["am3-bb-s19jpro"],
+        "artifact": (
+            "SD payload tar + VNish-bootbin flashable .img (NOT a NAND "
+            "package; persistent_update_allowed=false by policy)."
+        ),
+        "signed_beta_artifacts": [],
+        "gaps": [
+            "cold-boot witness of the SD image still pending; boot chain "
+            "artifacts are operator-supplied under the s19j-io-v2 policy.",
+            "no NAND writer until physical SD recovery + full backup + "
+            "restore proof exist.",
+        ],
+    },
+    FAMILY_AML: {
+        "build_targets": [
+            "am3-s21", "am3-s21pro", "am3-s21xp", "am3-t21", "am3-s19k",
+            "am3-s19xp", "am3-s19jxp", "am3-s19jproplus", "am3-s19jpro-aml",
+        ],
+        "artifact": (
+            "sysupgrade-shaped tar whose root is a uImage-wrapped gzip CPIO "
+            "for the 40 MiB host-driven rootfs window at mtd5+0x5100000."
+        ),
+        "signed_beta_artifacts": [],
+        "gaps": [
+            "host-driven install contract: target-side sysupgrade is "
+            "unsupported; every write needs root SSH + restore-verified "
+            "backup of the exact unit.",
+            "revert scripts exist but live restore proofs are pending "
+            "(recovery_maturity=not_implemented).",
+        ],
+    },
+    FAMILY_CV: {
+        "build_targets": [],
+        "artifact": (
+            "None. The CV1835 build lane is intentionally fail-closed "
+            "(no firmware, sysupgrade, or supported analysis-artifact lane)."
+        ),
+        "signed_beta_artifacts": [],
+        "gaps": [
+            "no DCENT_OS CV1835 build target, no eMMC writer, no bootstrap "
+            "transport proof; a bench unit is required to even start RE.",
+            "structural: U-Boot has no MMC env save backend and the only "
+            "observed selector is the p2 content selector at LBA 40960 "
+            "with no safe marker-write transaction.",
+        ],
+    },
+}
+
+_BLOCKED_LANES = {
+    FAMILY_XIL: (
+        BlockedLane(
+            lane="am2 XIL vendor-source first install (stock/BraiinsOS/VNish/LuxOS → DCENT_OS)",
+            reason=(
+                "Typed evidence gap: no authenticated, versioned "
+                "first-install capsule is PUBLISHED yet; stock single-slot "
+                "NAND (held S19j Pro decode 2026-08-15: 7 partitions "
+                "mtd0-mtd6, volatile ramdisk root) cannot host DCENT_OS "
+                "in place. The typed "
+                "capsule contract + offline inspector + staged plan now "
+                "exist (2026-08-14): `dcent am2-first-install "
+                "contract|inspect|plan`; the decoded maps + /proc/mtd "
+                "matcher + stage1 writer contract are `dcent "
+                "stock-nand-writer contract|match|plan`."
+            ),
+            workaround=(
+                "Only the DCENT_OS→DCENT_OS self-update persistent-lab "
+                "route executes today; the AM2 SD recovery image is the "
+                "lab fallback. S9 (am1) remains the public-beta first "
+                "install anchor. The first-install lane is staged behind "
+                "the capsule contract: firmware publishes the signed "
+                "transition capsule, then `dcent am2-first-install plan "
+                "--board-target <t> --source <layout> --capsule <path>` "
+                "walks recovery media → backup → dry-run → witnessed "
+                "capstone."
+            ),
+        ),
+        BlockedLane(
+            lane="post-July-2019 stock web unlock",
+            reason="NOT_BYPASSABLE: RSA wall in stock web CGI.",
+            workaround=(
+                "Rail shift to SD boot (RSA eFuse not burned on S9-class) "
+                "or the U-Boot UART console."
+            ),
+        ),
+    ),
+    FAMILY_BB: (
+        BlockedLane(
+            lane="NAND persistent install",
+            reason=(
+                "Policy: external_media_only topology; no NAND writer "
+                "until physical SD recovery, full backup, and restore "
+                "proof exist."
+            ),
+            workaround=(
+                "SD-first boot (dcentos-am3-bb-s19jpro-vnish-bootbin.img); "
+                "pulling the card reverts to the on-board firmware."
+            ),
+        ),
+        BlockedLane(
+            lane="root access with port 22 closed",
+            reason=(
+                "The 22322 privesc needs an existing SSH session to prove "
+                "root; closed SSH is needs_manual_unlock."
+            ),
+            workaround=(
+                "Re-enable SSH out-of-band (web UI) or use the UART J1 "
+                "U-Boot console (dcent uart uboot-console --plan)."
+            ),
+        ),
+    ),
+    FAMILY_AML: (
+        BlockedLane(
+            lane="microSD/OTG recovery on Sept-2025+ stock",
+            reason=(
+                "CORRECTED 2026-08-14: this wall is now scoped to the "
+                "RECOVERY rail only — Sept-2025+ stock disables the "
+                "microSD/card-recovery handler (the vendor's still-current "
+                "recovery guide). The old 'no software path for anyone, "
+                "industry-wide' claim is retired: the reference vendor's FAQ lists stock "
+                "'newer than September 2025' as directly installable and "
+                "the reference installer's v0.11-0.13 added that support (up to March 2026 "
+                "stock, per-build exceptions FR-1.28/FR-1.96). DCENT has "
+                "not confirmed the mechanism (binaries-only installer)."
+            ),
+            workaround=(
+                "Installable generation: direct network install "
+                "(third-party-published; RE the mechanism for a DCENT rail). Locked-era "
+                "units: official Bitmain upgrade to a later stock version "
+                "first (vendor-documented escape), or the DCENT USB-OTG "
+                "downgrade. Recovery-only cases: control-board swap or "
+                "bench external-eMMC reflash (anti-rollback risk)."
+            ),
+        ),
+        BlockedLane(
+            lane="target-side sysupgrade",
+            reason=(
+                "Unsupported by contract: Amlogic installs are host-driven "
+                "rootfs-window writes only."
+            ),
+            workaround=(
+                "Use the host writer behind the rootfs_window_lab routes "
+                "(root SSH + restore-verified artifact dir + operator "
+                "flags)."
+            ),
+        ),
+    ),
+    FAMILY_CV: (
+        BlockedLane(
+            lane="every DCENT_OS install lane on CV1835",
+            reason=(
+                "CORRECTED 2026-08-14 (VNish/Luxor check): the old 'no "
+                "software path for anyone / no SD lane ever' framing was "
+                "over-broad. Precisely: the BootROM never boots an "
+                "unsigned SD image (FIP RSA+AES eFuse lock), DCENT_OS has "
+                "no CV1835 build target (matrix row denied), and no safe "
+                "env/selector write path exists — so no DCENT lane exists "
+                "today. BUT Bitmain publishes signed sd2nand-cvctrl SD "
+                "recovery images (CVITEK NAND reflash; Luxor KB + VNish "
+                "unlock matrix), and vendor firmware DOES install over "
+                "the network onto pre-Mar-2024 CVitek stock (Luxor "
+                "Commander flow; VNish CV NAND overlay installers)."
+            ),
+            workaround=(
+                "Today: swap the control board for a same-model XIL/BB/AML "
+                "board (S19j Pro exists on all four families) and install "
+                "DCENT_OS there. Future DCENT CV lane (vendor-proven "
+                "shape): optional Bitmain sd2nand SD downgrade -> "
+                "overlay/sysupgrade install from running stock — requires "
+                "a DCENT_OS CV1835 build target first. Runtime candidate "
+                "staging under vnish-anthillos remains bench-gated."
+            ),
+        ),
+    ),
+}
+
+
+# ---------------------------------------------------------------------------
+# Control-board swap table
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BoardVariant:
+    """One control board a miner model shipped on."""
+
+    model: str
+    board_target: str
+    advisor_family: str
+    notes: str = ""
+    # True for CV1835 classifier SKUs that have no enablement-matrix row
+    # (the family-level refusal covers them).
+    classifier_sku_only: bool = False
+
+
+_SWAP_TABLE: tuple[BoardVariant, ...] = (
+    BoardVariant("S9", "am1-s9", FAMILY_XIL, "the public-beta first-install anchor"),
+    BoardVariant("S19j Pro", "am2-s19j", FAMILY_XIL, "self-update persistent lab; install facts alias this target as am2-s19jpro-zynq"),
+    BoardVariant("S19j Pro", "am3-bb-s19jpro", FAMILY_BB, "SD-first lab"),
+    BoardVariant("S19j Pro", "am3-s19jpro-aml", FAMILY_AML, "rootfs-window lab"),
+    BoardVariant("S19j Pro", "cv1835-s19jpro", FAMILY_CV, "denied; swap source, not target"),
+    BoardVariant("S19 Pro", "am2-s19pro", FAMILY_XIL, "lab-only"),
+    BoardVariant("S17 Pro", "am2-s17p", FAMILY_XIL, "artifact exists but installable=false"),
+    BoardVariant("T19", "am2-t19", FAMILY_XIL, "denied"),
+    BoardVariant("S19k Pro", "am3-s19k", FAMILY_AML, "rootfs-window lab; customer-writable=false while P0 open"),
+    BoardVariant("S19k Pro", "cv1835-s19kpro", FAMILY_CV, "classifier SKU; no matrix row", classifier_sku_only=True),
+    BoardVariant("S19 XP", "am3-s19xp", FAMILY_AML, "rootfs-window lab"),
+    BoardVariant("S19 XP", "cv1835-s19xp", FAMILY_CV, "classifier SKU; no matrix row", classifier_sku_only=True),
+    BoardVariant("S19j XP", "am3-s19jxp", FAMILY_AML, "rootfs-window lab (exact route target amlogic-s19jxp)"),
+    BoardVariant("S19j Pro+", "am3-s19jproplus", FAMILY_AML, "rootfs-window lab"),
+    BoardVariant("S21", "am3-s21", FAMILY_AML, "rootfs-window lab"),
+    BoardVariant("S21", "cv1835-s21", FAMILY_CV, "classifier SKU; no matrix row", classifier_sku_only=True),
+    BoardVariant("S21 Pro", "am3-s21pro", FAMILY_AML, "rootfs-window lab"),
+    BoardVariant("S21 XP", "am3-s21xp", FAMILY_AML, "rootfs-window lab"),
+    BoardVariant("T21", "am3-t21", FAMILY_AML, "rootfs-window lab"),
+    BoardVariant("T21", "cv1835-t21", FAMILY_CV, "classifier SKU; no matrix row", classifier_sku_only=True),
+)
+
+
+def validate_swap_table(
+    matrix_rows: Sequence[HardwareEnablementRow] | None = None,
+) -> list[str]:
+    """Return swap-table consistency problems (empty list = consistent).
+
+    Every non-classifier entry must have an enablement-matrix row whose
+    family matches the advisor family join; classifier-only entries must
+    be CVitek. Fail-closed: callers should refuse to render a playbook
+    built from an inconsistent table.
+    """
+
+    rows = tuple(matrix_rows) if matrix_rows is not None else load_enablement_matrix()
+    by_target = {row.board_target: row for row in rows}
+    problems: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    for variant in _SWAP_TABLE:
+        key = (variant.model, variant.board_target)
+        if key in seen:
+            problems.append(f"duplicate swap entry {key}")
+        seen.add(key)
+        if variant.classifier_sku_only:
+            if variant.advisor_family != FAMILY_CV:
+                problems.append(
+                    f"classifier-only entry {variant.board_target} is not CVitek"
+                )
+            if variant.board_target in by_target:
+                problems.append(
+                    f"classifier-only entry {variant.board_target} unexpectedly has a matrix row"
+                )
+            continue
+        row = by_target.get(variant.board_target)
+        if row is None:
+            problems.append(f"swap entry {variant.board_target} missing from enablement matrix")
+        elif row.family != _MATRIX_FAMILIES.get(variant.advisor_family):
+            problems.append(
+                f"swap entry {variant.board_target} family mismatch: "
+                f"advisor={variant.advisor_family} matrix={row.family}"
+            )
+    return problems
+
+
+def control_board_swap_options(
+    board_target: str,
+    matrix_rows: Sequence[HardwareEnablementRow] | None = None,
+) -> list[dict[str, Any]]:
+    """Same-model control boards and whether DCENT_OS may install on them.
+
+    Never unique-picks: all variants of the model are returned, including
+    the queried one, each with its honest authorization.
+    """
+
+    rows = tuple(matrix_rows) if matrix_rows is not None else load_enablement_matrix()
+    by_target = {row.board_target: row for row in rows}
+    matches = [v for v in _SWAP_TABLE if v.board_target == board_target]
+    if not matches:
+        return []
+    model = matches[0].model
+    options: list[dict[str, Any]] = []
+    for variant in _SWAP_TABLE:
+        if variant.model != model:
+            continue
+        row = by_target.get(variant.board_target)
+        if row is not None:
+            authorization = row.install_authorization
+            installable = row.install_authorized
+            matrix_backed = True
+        else:
+            authorization = "family_denied"
+            installable = False
+            matrix_backed = False
+        options.append(
+            {
+                "model": model,
+                "board_target": variant.board_target,
+                "family": variant.advisor_family,
+                "install_authorization": authorization,
+                "dcentos_installable": installable,
+                "matrix_backed": matrix_backed,
+                "notes": variant.notes,
+            }
+        )
+    options.sort(key=lambda item: (not item["dcentos_installable"], item["family"]))
+    return options
+
+
+# ---------------------------------------------------------------------------
+# Playbook assembly
+# ---------------------------------------------------------------------------
+
+
+def _routes_for_family(family: str, routes: Iterable[RouteInfo]) -> list[RouteInfo]:
+    fact_families = _FACT_FAMILIES[family]
+    rows = [r for r in routes if r.board_family in fact_families]
+    rows.sort(key=lambda r: r.route_id)
+    return rows
+
+
+def _matrix_targets_for_family(
+    family: str, matrix_rows: Sequence[HardwareEnablementRow]
+) -> list[HardwareEnablementRow]:
+    matrix_family = _MATRIX_FAMILIES[family]
+    rows = [row for row in matrix_rows if row.family == matrix_family]
+    rows.sort(key=lambda r: r.board_target)
+    return rows
+
+
+def _readiness_for_family(family: str) -> list[FlashReadinessRow]:
+    fact_families = _FACT_FAMILIES[family]
+    rows = [
+        row
+        for row in build_flash_readiness()
+        if row.board_family in fact_families
+        and row.model.lower().startswith("antminer")
+    ]
+    rows.sort(key=lambda r: r.board_target)
+    return rows
+
+
+def _expected_artifacts(row: FlashReadinessRow) -> list[str]:
+    return [name for name in row.artifacts if name]
+
+
+def _install_path_row(route: RouteInfo) -> dict[str, Any]:
+    return {
+        "route_id": route.route_id,
+        "route_class": route.route_class,
+        "source_firmware": route.source_firmware,
+        "board_target": route.board_target,
+        "planner_outcome": route.planner_outcome,
+        "install_method": route.install_method or "",
+        "proof_scope": route.proof_scope,
+        "guidance": route.route_choice_guidance,
+        "first_step": route.recovery_first_step,
+    }
+
+
+def _install_authorized_matrix_targets(
+    family: str, matrix_rows: Sequence[HardwareEnablementRow]
+) -> list[str]:
+    return [
+        row.board_target
+        for row in _matrix_targets_for_family(family, matrix_rows)
+        if row.install_authorized
+    ]
+
+
+def build_family_playbook(
+    family: str,
+    *,
+    matrix_rows: Sequence[HardwareEnablementRow] | None = None,
+    routes: Iterable[RouteInfo] | None = None,
+) -> dict[str, Any]:
+    """Build the offline access+install playbook for one board family."""
+
+    if family not in ADVISOR_FAMILIES:
+        raise ValueError(
+            f"unknown board family {family!r}; expected one of {', '.join(ADVISOR_FAMILIES)}"
+        )
+    matrix = tuple(matrix_rows) if matrix_rows is not None else load_enablement_matrix()
+    route_rows = list(routes) if routes is not None else list_routes()
+
+    readiness = _readiness_for_family(family)
+    playbook: dict[str, Any] = {
+        "family": family,
+        "label": {
+            FAMILY_XIL: "XIL — Xilinx Zynq (AM1 S9-class / AM2 S17-S19-class)",
+            FAMILY_BB: "BB — BeagleBone Black AM335x (BB18 S19j/S19j Pro)",
+            FAMILY_AML: "AML — Amlogic A113D (S19j/S19k/S19XP/S21/T21-class)",
+            FAMILY_CV: "CV — CVitek CV1835 (C88/CB8/CB4 S19k Pro/S21/S19XP-class)",
+        }[family],
+        "stock_ssh_state": _STOCK_SSH_STATE[family],
+        "ssh_access_ladder": [step.to_dict() for step in _LADDERS[family]()],
+        "install_paths": [
+            _install_path_row(route) for route in _routes_for_family(family, route_rows)
+        ],
+        "dcentos_package_targets": [
+            {
+                "board_target": row.board_target,
+                "install_authorization": row.install_authorization,
+                "artifact_kind": row.artifact_kind,
+                "update_mechanism": row.update_mechanism,
+                "public_beta_install": row.public_beta_install,
+                "persistent_update_allowed": row.persistent_update_allowed,
+                "external_media_write_allowed": row.external_media_write_allowed,
+            }
+            for row in _matrix_targets_for_family(family, matrix)
+        ],
+        "install_authorized_targets": _install_authorized_matrix_targets(family, matrix),
+        "flash_readiness": [
+            {
+                "model": row.model,
+                "board_target": row.board_target,
+                "verdict": row.verdict,
+                "toolbox_state": row.toolbox_state,
+                "expected_artifacts": _expected_artifacts(row),
+                "blockers": list(row.blockers),
+            }
+            for row in readiness
+        ],
+        "blocked_lanes": [lane.to_dict() for lane in _BLOCKED_LANES[family]],
+        "dcentos_side": dict(_DCENTOS_SIDE[family]),
+    }
+    if family == FAMILY_CV:
+        playbook["swap_options"] = control_board_swap_options("cv1835-s19jpro", matrix)
+    return playbook
+
+
+def build_advisor_report(
+    families: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Full offline advisor envelope (one playbook per family)."""
+
+    swap_problems = validate_swap_table()
+    requested = list(families) if families else list(ADVISOR_FAMILIES)
+    for family in requested:
+        if family not in ADVISOR_FAMILIES:
+            raise ValueError(
+                f"unknown board family {family!r}; expected one of {', '.join(ADVISOR_FAMILIES)}"
+            )
+    matrix = load_enablement_matrix()
+    routes = list_routes()
+    playbooks = [
+        build_family_playbook(family, matrix_rows=matrix, routes=routes)
+        for family in requested
+    ]
+    return {
+        "schema_version": ADVISOR_SCHEMA_VERSION,
+        "kind": "board_install_advisor",
+        "device_contact": "none",
+        "advisor_authorizes_execution": False,
+        "advisor_emits_execution_commands": False,
+        "plan_only": True,
+        "families": playbooks,
+        "swap_table_consistent": not swap_problems,
+        "swap_table_problems": swap_problems,
+        "next_steps": [
+            "dcent doctor <ip>  # canonical read-only first step",
+            "dcent fingerprint <ip>  # observe the control-board family (model alone is ambiguous)",
+            "dcent install <ip> --plan  # proof-ladder install plan for the observed board",
+        ],
+    }
+
+
+def advisor_report_for_board_target(board_target: str) -> dict[str, Any]:
+    """Advisor envelope scoped to one exact board target."""
+
+    matrix = load_enablement_matrix()
+    row = next((r for r in matrix if r.board_target == board_target), None)
+    if row is None:
+        raise ValueError(
+            f"unknown board target {board_target!r}; run `dcent board-advisor --list-families` "
+            "and select by family, or use `dcent controlboard-route --list-targets`"
+        )
+    family = next(
+        (key for key, value in _MATRIX_FAMILIES.items() if value == row.family),
+        None,
+    )
+    if family is None:
+        raise ValueError(
+            f"board target {board_target!r} family {row.family!r} has no advisor playbook"
+        )
+    playbook = build_family_playbook(family, matrix_rows=matrix)
+    playbook["board_target"] = board_target
+    playbook["swap_options"] = control_board_swap_options(board_target, matrix)
+    swap_problems = validate_swap_table(matrix)
+    return {
+        "schema_version": ADVISOR_SCHEMA_VERSION,
+        "kind": "board_install_advisor",
+        "device_contact": "none",
+        "advisor_authorizes_execution": False,
+        "advisor_emits_execution_commands": False,
+        "plan_only": True,
+        "families": [playbook],
+        "swap_table_consistent": not swap_problems,
+        "swap_table_problems": swap_problems,
+        "next_steps": [
+            "dcent doctor <ip>  # canonical read-only first step",
+            "dcent install <ip> --plan  # proof-ladder install plan",
+        ],
+    }
+
+
+def advisor_families_for_model(model: str) -> list[dict[str, Any]]:
+    """All control boards a miner model shipped on (never unique-picks)."""
+
+    token = (model or "").strip().lower()
+    variants = [v for v in _SWAP_TABLE if v.model.lower() == token]
+    if not variants:
+        raise ValueError(
+            f"model {model!r} is not in the control-board swap table; run "
+            "`dcent controlboard-route --list-targets` for the full roster"
+        )
+    matrix = load_enablement_matrix()
+    by_target = {row.board_target: row for row in matrix}
+    out: list[dict[str, Any]] = []
+    for variant in sorted(variants, key=lambda v: (v.advisor_family, v.board_target)):
+        row = by_target.get(variant.board_target)
+        out.append(
+            {
+                "model": variant.model,
+                "board_target": variant.board_target,
+                "family": variant.advisor_family,
+                "ambiguous_model": len({v.advisor_family for v in variants}) > 1,
+                "install_authorization": (
+                    row.install_authorization if row else "family_denied"
+                ),
+                "dcentos_installable": bool(row and row.install_authorized),
+                "notes": variant.notes,
+            }
+        )
+    return out
+
+
+__all__ = [
+    "ADVISOR_FAMILIES",
+    "ADVISOR_SCHEMA_VERSION",
+    "AccessStep",
+    "BlockedLane",
+    "BoardVariant",
+    "advisor_families_for_model",
+    "advisor_report_for_board_target",
+    "build_advisor_report",
+    "build_family_playbook",
+    "control_board_swap_options",
+    "validate_swap_table",
+]

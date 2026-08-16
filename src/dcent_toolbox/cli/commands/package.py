@@ -29,6 +29,32 @@ from dcent_toolbox.core.artifact_contract import (
     install_rejection,
     parse_manifest_json,
 )
+from dcent_toolbox.core.am2_vendor_capsule import (
+    Am2CapsuleError,
+    analyze_am2_vendor_capsule,
+)
+from dcent_toolbox.core.am1_sibling_sd_evidence import (
+    AM1_SIBLING_TARGETS,
+    Am1SiblingEvidenceError,
+    analyze_am1_sibling_sd_bundle,
+)
+from dcent_toolbox.core.bcb100_external_media_evidence import (
+    Bcb100EvidenceError,
+    analyze_bcb100_held_corpus,
+    write_bcb100_evidence_report,
+)
+from dcent_toolbox.core.cv1835_bcb100_variant_evidence import (
+    Cv1835VariantEvidenceError,
+    analyze_cv1835_bcb100_variant_evidence,
+)
+from dcent_toolbox.core.am3_bb_install_evidence import (
+    AM3_BB_EVIDENCE_TARGETS,
+    Am3BbEvidenceError,
+    analyze_am3_bb_install_evidence,
+    list_am3_bb_install_evidence_profiles,
+    materialize_am3_bb_vendor_sd_image,
+    write_am3_bb_install_evidence_report,
+)
 from dcent_toolbox.core.firmware_validator import (
     SHA256_HEX_RE,
     candidate_dcentaxe_manifest_path,
@@ -68,7 +94,205 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     inspect_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
     inspect_p.set_defaults(func=run_inspect)
 
+    ready_p = sub.add_parser(
+        "readiness",
+        help="Report one-file packaging readiness; never invents a download URL",
+        description=(
+            "Inspect the one-file PyInstaller spec, fund link, and advertised "
+            "download claims. Never fetches, never contacts a miner, and never "
+            "accepts --yes. No published Windows/macOS/Linux download exists."
+        ),
+    )
+    ready_p.add_argument(
+        "--binary",
+        metavar="PATH",
+        default=None,
+        help="Optional local one-file candidate to size-check (not a publication proof)",
+    )
+    ready_p.add_argument(
+        "--url",
+        default=None,
+        help="Optional operator download URL. Recorded and refused; never fetched.",
+    )
+    ready_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS, help="Output as JSON")
+    ready_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
+    ready_p.set_defaults(func=run_readiness)
+
+    am2_p = sub.add_parser(
+        "am2-capsule",
+        help="Verify and describe a local AM2/Xilinx vendor capsule; never execute it",
+        description=(
+            "Analyze a local S17/T17/S19-family AM2 vendor update envelope, "
+            "signature chain, checksums, and exact evidence-backed writer semantics. "
+            "The command is read-only and never authorizes DCENT_OS installation."
+        ),
+    )
+    am2_p.add_argument("path", help="Local vendor capsule tar or tar.gz")
+    am2_p.add_argument(
+        "--trusted-root",
+        metavar="PEM",
+        help="Explicit vendor RSA trust-root PEM; never auto-discovered",
+    )
+    am2_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS, help="Output as JSON")
+    am2_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
+    am2_p.set_defaults(func=run_am2_capsule)
+
+    am1_p = sub.add_parser(
+        "am1-sibling-evidence",
+        help="Inventory S11/S15/T15 SD evidence without granting build/write authority",
+        description=(
+            "Report held gaps or validate one local, manifest-bound AM1 sibling boot "
+            "bundle. This is a read-only evidence preflight: even a complete candidate "
+            "does not authorize an SD builder or block-device write."
+        ),
+    )
+    am1_p.add_argument("target", choices=sorted(AM1_SIBLING_TARGETS))
+    am1_p.add_argument("--bundle", type=Path, help="Local directory containing am1-sd-evidence.json")
+    am1_p.add_argument(
+        "--control-board-id",
+        help="Exact observed controller variant (required to distinguish S11 variants)",
+    )
+    am1_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS, help="Output as JSON")
+    am1_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
+    am1_p.set_defaults(func=run_am1_sibling_evidence)
+
+    bcb100_p = sub.add_parser(
+        "bcb100-evidence",
+        help="Inventory held BCB100 SD/eMMC boot evidence; never build or write media",
+        description=(
+            "Validate the already-held BCB100 open-hardware and BOS build-selector "
+            "sources, report the exact missing boot-chain/layout inputs, and consume "
+            "the independent external-media policy. No device or network contact is made."
+        ),
+    )
+    bcb100_p.add_argument(
+        "--corpus-root",
+        type=Path,
+        required=True,
+        help="Local DCENT Projects workspace containing research/repos",
+    )
+    bcb100_p.add_argument(
+        "--output",
+        type=Path,
+        help="Create a new local JSON report; existing, linked, or aliased paths are refused",
+    )
+    bcb100_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS, help="Output as JSON")
+    bcb100_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
+    bcb100_p.set_defaults(func=run_bcb100_evidence)
+
+    cv_variants_p = sub.add_parser(
+        "cv1835-variant-evidence",
+        help="Inventory held S19k Pro/S19 XP/T19/T21/S21 CV1835 evidence",
+        description=(
+            "Verify exact held CV1835 runtime overlays and eMMC recovery components, "
+            "plus BCB100's declared hardware scope. This is host-only evidence "
+            "analysis and never authorizes installation, recovery writes, or raw eMMC."
+        ),
+    )
+    cv_variants_p.add_argument(
+        "--corpus-root",
+        type=Path,
+        default=Path(__file__).resolve().parents[6],
+        help="DCENT Projects workspace containing the held firmware corpus (default: current checkout)",
+    )
+    cv_variants_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS, help="Output as JSON")
+    cv_variants_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
+    cv_variants_p.set_defaults(func=run_cv1835_variant_evidence)
+
+    am3_bb_p = sub.add_parser(
+        "am3-bb-evidence",
+        help="Verify exact held BeagleBone vendor SD/recovery evidence; never install",
+        description=(
+            "List or verify exact held S19-88, S19j, and S19j Pro BeagleBone "
+            "vendor SD/recovery artifacts. An explicitly acknowledged output may "
+            "materialize one exact vendor image as a new regular host file. The "
+            "command never contacts a miner, opens a block device, or grants "
+            "DCENT_OS external-media or persistent-install authority."
+        ),
+    )
+    am3_bb_p.add_argument(
+        "target",
+        nargs="?",
+        choices=AM3_BB_EVIDENCE_TARGETS,
+        help="Exact BeagleBone evidence target; required unless --list is used",
+    )
+    am3_bb_p.add_argument(
+        "--list",
+        dest="list_profiles",
+        action="store_true",
+        help="List pinned profiles only; do not open the corpus",
+    )
+    am3_bb_p.add_argument(
+        "--corpus-root",
+        type=Path,
+        default=Path(__file__).resolve().parents[6],
+        help="DCENT Projects workspace containing the held firmware corpus",
+    )
+    am3_output = am3_bb_p.add_mutually_exclusive_group()
+    am3_output.add_argument(
+        "--output",
+        type=Path,
+        help="Create one new evidence-report JSON; existing paths are refused",
+    )
+    am3_output.add_argument(
+        "--vendor-image-output",
+        type=Path,
+        help="Create one exact vendor SD image as a regular host file only",
+    )
+    am3_bb_p.add_argument(
+        "--accept-vendor-artifact",
+        action="store_true",
+        help=(
+            "Acknowledge that --vendor-image-output contains vendor firmware, "
+            "not DCENT_OS, and carries no device-write/install authority"
+        ),
+    )
+    am3_bb_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS, help="Output as JSON")
+    am3_bb_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
+    am3_bb_p.set_defaults(func=run_am3_bb_evidence)
+
     p.set_defaults(func=lambda args: p.print_help())
+
+
+def run_readiness(args: argparse.Namespace) -> int:
+    """Plan-only one-file packaging status. No download, no --yes."""
+
+    from dcent_toolbox.core.packaging_readiness import assess_packaging_readiness
+
+    console = Console()
+    fmt = getattr(args, "output_format", "table")
+    binary = getattr(args, "binary", None)
+    result = assess_packaging_readiness(
+        advertised_download_url=getattr(args, "url", None),
+        local_binary=Path(binary) if binary else None,
+    )
+    payload = result.to_dict()
+    if fmt == "json":
+        sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+        return 0
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["field", "value"])
+        for key, value in payload.items():
+            writer.writerow([key, value])
+        sys.stdout.write(buf.getvalue())
+        return 0
+    console.print(f"Status: {result.status}")
+    console.print(result.reason)
+    console.print(
+        f"Python required: {result.python_runtime_required} · "
+        f"customer downloadable: {result.customer_downloadable} · "
+        f"url: {result.published_url or '(none)'}"
+    )
+    console.print(
+        f"Spec ok: {result.spec_ok} · entry={result.entry_ok} "
+        f"onefile={result.onefile_ok} hiddenimports={result.hiddenimports_ok} "
+        f"fund={result.fund_link_ok}"
+    )
+    if result.next_action:
+        console.print(f"Next: {result.next_action}")
+    return 0
 
 
 def run_inspect(args: argparse.Namespace) -> None:
@@ -85,6 +309,381 @@ def run_inspect(args: argparse.Namespace) -> None:
         return
 
     _print_table(console, result)
+
+
+def run_am2_capsule(args: argparse.Namespace) -> int:
+    """Render read-only AM2 vendor-capsule evidence."""
+
+    try:
+        result = analyze_am2_vendor_capsule(
+            Path(args.path),
+            trusted_root_pem=(
+                Path(args.trusted_root) if getattr(args, "trusted_root", None) else None
+            ),
+        ).to_dict()
+    except Am2CapsuleError as exc:
+        result = {
+            "vendor_capsule_contract_proven": False,
+            "dcent_persistent_install_authorized": False,
+            "execution_state": "not_started",
+            "device_contact": "none",
+            "proof_scope": "local-vendor-capsule-analysis",
+            "blockers": [str(exc)],
+        }
+
+    fmt = getattr(args, "output_format", "table")
+    if fmt == "json":
+        sys.stdout.write(json.dumps(result, indent=2, default=str) + "\n")
+    elif fmt == "csv":
+        output = io.StringIO()
+        fields = (
+            "capsule_path",
+            "envelope",
+            "vendor_capsule_contract_proven",
+            "dcent_persistent_install_authorized",
+            "signer_chain_state",
+            "payload_signature_state",
+            "bootstrap_signature_state",
+            "writer_profile",
+            "device_contact",
+            "execution_state",
+            "blockers",
+        )
+        writer = csv.DictWriter(output, fieldnames=fields)
+        writer.writeheader()
+        writer.writerow(
+            {
+                **{name: result.get(name, "") for name in fields},
+                "blockers": "; ".join(result.get("blockers", [])),
+            }
+        )
+        sys.stdout.write(output.getvalue())
+    else:
+        console = Console()
+        proven = bool(result.get("vendor_capsule_contract_proven"))
+        state = "verified" if proven else "refused"
+        color = "green" if proven else "red"
+        console.print(f"[{color}]AM2 vendor capsule: {state}[/{color}]")
+        console.print(f"  envelope: {result.get('envelope', 'unknown')}")
+        console.print(f"  writer: {result.get('writer_profile', 'unknown')}")
+        console.print("  device contact: none")
+        console.print("  DCENT persistent install authorized: false")
+        for blocker in result.get("blockers", []):
+            console.print(f"  [red]blocked:[/red] {blocker}")
+
+    return 0 if result.get("vendor_capsule_contract_proven") else 2
+
+
+def run_am1_sibling_evidence(args: argparse.Namespace) -> int:
+    """Render a host-only AM1 sibling evidence inventory."""
+
+    try:
+        result = analyze_am1_sibling_sd_bundle(
+            args.target,
+            getattr(args, "bundle", None),
+            control_board_id=getattr(args, "control_board_id", None),
+        ).to_dict()
+    except Am1SiblingEvidenceError as exc:
+        result = {
+            "board_target": args.target,
+            "state": "evidence-refused",
+            "builder_authorized": False,
+            "block_device_write_authorized": False,
+            "persistent_storage_write_authorized": False,
+            "execution_state": "not_started",
+            "device_contact": "none",
+            "network_contact": "none",
+            "proof_scope": "local-am1-sibling-evidence-preflight-only",
+            "blockers": [str(exc)],
+        }
+
+    fmt = getattr(args, "output_format", "table")
+    if fmt == "json":
+        sys.stdout.write(json.dumps(result, indent=2, default=str) + "\n")
+    elif fmt == "csv":
+        sys.stdout.write(_format_csv(result))
+    else:
+        console = Console()
+        console.print(f"AM1 sibling evidence: {result.get('state', 'unknown')}")
+        console.print(f"  target: {result.get('board_target', args.target)}")
+        console.print(f"  controller: {result.get('control_board_id', 'unresolved') or 'unresolved'}")
+        console.print("  builder authorized: false")
+        console.print("  block-device write authorized: false")
+        for blocker in result.get("blockers", []):
+            console.print(f"  [red]blocked:[/red] {blocker}")
+        for gap in result.get("missing_evidence", []):
+            console.print(f"  [yellow]gap:[/yellow] {gap}")
+    return 2 if result.get("state") == "evidence-refused" else 0
+
+
+def run_bcb100_evidence(args: argparse.Namespace) -> int:
+    """Render the exact-target, host-only BCB100 evidence plan."""
+
+    try:
+        analysis = analyze_bcb100_held_corpus(args.corpus_root)
+        if getattr(args, "output", None) is not None:
+            write_bcb100_evidence_report(analysis, args.output)
+        result = analysis.to_dict()
+    except Bcb100EvidenceError as exc:
+        result = {
+            "board_target": "bcb100-s19jpro",
+            "state": "evidence-refused",
+            "proof_scope": "local-held-bcb100-source-inventory-only",
+            "artifact_generation_authorized": False,
+            "external_media_write_authorized": False,
+            "persistent_storage_write_authorized": False,
+            "raw_device_reachable": False,
+            "execution_state": "not_started",
+            "device_contact": "none",
+            "network_contact": "none",
+            "blockers": [str(exc)],
+        }
+
+    fmt = getattr(args, "output_format", "table")
+    if fmt == "json":
+        sys.stdout.write(json.dumps(result, indent=2, default=str) + "\n")
+    elif fmt == "csv":
+        sys.stdout.write(_format_csv(result))
+    else:
+        console = Console()
+        console.print(f"BCB100 evidence: {result.get('state', 'unknown')}")
+        console.print(f"  target: {result.get('board_target', 'bcb100-s19jpro')}")
+        console.print("  artifact generation authorized: false")
+        console.print("  external-media write authorized: false")
+        console.print("  device contact: none")
+        for blocker in result.get("blockers", []):
+            console.print(f"  [red]blocked:[/red] {blocker}")
+        for gap in result.get("missing_evidence", []):
+            console.print(f"  [yellow]gap:[/yellow] {gap}")
+    return 2 if result.get("state") == "evidence-refused" else 0
+
+
+def run_cv1835_variant_evidence(args: argparse.Namespace) -> int:
+    """Render exact, host-only CV1835/BCB100 variant evidence."""
+
+    try:
+        result = analyze_cv1835_bcb100_variant_evidence(args.corpus_root).to_dict()
+    except Cv1835VariantEvidenceError as exc:
+        result = {
+            "state": "evidence-refused",
+            "proof_scope": "local-cv1835-bcb100-variant-evidence-only",
+            "proof_ceiling": "no artifact identity established",
+            "install_authorized": False,
+            "recovery_write_authorized": False,
+            "raw_device_reachable": False,
+            "execution_state": "not_started",
+            "device_contact": "none",
+            "network_contact": "none",
+            "blockers": [str(exc)],
+        }
+
+    fmt = getattr(args, "output_format", "table")
+    if fmt == "json":
+        sys.stdout.write(json.dumps(result, indent=2, default=str) + "\n")
+    elif fmt == "csv":
+        sys.stdout.write(_format_csv(result))
+    else:
+        console = Console()
+        console.print(f"CV1835/BCB100 variant evidence: {result.get('state', 'unknown')}")
+        console.print("  device contact: none")
+        console.print("  install authorized: false")
+        console.print("  recovery write authorized: false")
+        for row in result.get("model_coverage", []):
+            console.print(
+                f"  {row.get('model', 'unknown')}: "
+                f"{row.get('cv1835_artifact_state', 'unknown')}"
+            )
+        for gap in result.get("global_gaps", []):
+            console.print(f"  [yellow]gap:[/yellow] {gap}")
+        for blocker in result.get("blockers", []):
+            console.print(f"  [red]blocked:[/red] {blocker}")
+    return 2 if result.get("state") == "evidence-refused" else 0
+
+
+def run_am3_bb_evidence(args: argparse.Namespace) -> int:
+    """Render exact AM3-BB evidence or materialize one host-only vendor image."""
+
+    target = getattr(args, "target", None)
+    list_profiles = bool(getattr(args, "list_profiles", False))
+    if list_profiles:
+        if (
+            getattr(args, "output", None) is not None
+            or getattr(args, "vendor_image_output", None) is not None
+            or getattr(args, "accept_vendor_artifact", False)
+        ):
+            result = {
+                "state": "evidence-refused",
+                "route_kind": "evidence-analysis",
+                "proof_ceiling": "profile inventory only",
+                "device_contact_authorized": False,
+                "network_contact_authorized": False,
+                "block_device_write_authorized": False,
+                "persistent_install_authorized": False,
+                "device_contact": "none",
+                "network_contact": "none",
+                "blockers": [
+                    "--list cannot be combined with output or acknowledgement options"
+                ],
+            }
+            return _render_am3_bb_evidence(args, result, success=False)
+        profiles = list(list_am3_bb_install_evidence_profiles())
+        if target:
+            profiles = [row for row in profiles if row["board_target"] == target]
+        result: dict[str, Any] = {
+            "kind": "am3_bb_evidence_profile_list",
+            "state": "profile-inventory-only",
+            "route_kind": "evidence-analysis",
+            "profiles": profiles,
+            "proof_ceiling": (
+                "Pinned profile declarations only; no held source was opened and "
+                "no vendor or DCENT_OS boot was proved."
+            ),
+            "device_contact_authorized": False,
+            "network_contact_authorized": False,
+            "block_device_write_authorized": False,
+            "persistent_install_authorized": False,
+            "device_contact": "none",
+            "network_contact": "none",
+        }
+        return _render_am3_bb_evidence(args, result, success=True)
+
+    if not target:
+        result = {
+            "state": "evidence-refused",
+            "route_kind": "evidence-analysis",
+            "proof_ceiling": "no exact target selected",
+            "device_contact_authorized": False,
+            "network_contact_authorized": False,
+            "block_device_write_authorized": False,
+            "persistent_install_authorized": False,
+            "device_contact": "none",
+            "network_contact": "none",
+            "blockers": ["exact target is required unless --list is used"],
+        }
+        return _render_am3_bb_evidence(args, result, success=False)
+
+    try:
+        analysis = analyze_am3_bb_install_evidence(
+            args.corpus_root,
+            board_target=target,
+        )
+        materialized = None
+        if getattr(args, "vendor_image_output", None) is not None:
+            materialized = materialize_am3_bb_vendor_sd_image(
+                args.corpus_root,
+                args.vendor_image_output,
+                board_target=target,
+                accept_vendor_artifact=bool(
+                    getattr(args, "accept_vendor_artifact", False)
+                ),
+            )
+        elif getattr(args, "accept_vendor_artifact", False):
+            raise Am3BbEvidenceError(
+                "--accept-vendor-artifact requires --vendor-image-output"
+            )
+        if getattr(args, "output", None) is not None:
+            write_am3_bb_install_evidence_report(analysis, args.output)
+        result = analysis.to_dict()
+        result.update(
+            {
+                "route_kind": (
+                    "vendor-host-artifact"
+                    if materialized is not None
+                    else "evidence-analysis"
+                ),
+                "dcent_route_kind": (
+                    "external-removable-media"
+                    if target == "am3-bb-s19jpro"
+                    else "none"
+                ),
+                "vendor_host_artifact": materialized,
+                "vendor_host_artifact_is_dcentos": False,
+                "host_file_materialization_available": True,
+                "device_contact_authorized": False,
+                "network_contact_authorized": False,
+                "block_device_write_authorized": False,
+                "analysis_is_not_dcent_install_authority": True,
+            }
+        )
+    except Am3BbEvidenceError as exc:
+        result = {
+            "board_target": target,
+            "state": "evidence-refused",
+            "route_kind": (
+                "vendor-host-artifact"
+                if getattr(args, "vendor_image_output", None) is not None
+                else "evidence-analysis"
+            ),
+            "dcent_route_kind": (
+                "external-removable-media"
+                if target == "am3-bb-s19jpro"
+                else "none"
+            ),
+            "proof_ceiling": "no exact held artifact identity established",
+            "host_file_materialization_available": True,
+            "device_contact_authorized": False,
+            "network_contact_authorized": False,
+            "block_device_write_authorized": False,
+            "persistent_install_authorized": False,
+            "device_contact": "none",
+            "network_contact": "none",
+            "blockers": [str(exc)],
+        }
+        return _render_am3_bb_evidence(args, result, success=False)
+    return _render_am3_bb_evidence(args, result, success=True)
+
+
+def _render_am3_bb_evidence(
+    args: argparse.Namespace,
+    result: dict[str, Any],
+    *,
+    success: bool,
+) -> int:
+    fmt = getattr(args, "output_format", "table")
+    if fmt == "json":
+        sys.stdout.write(json.dumps(result, indent=2, default=str) + "\n")
+    elif fmt == "csv":
+        output = io.StringIO()
+        fields = (
+            "board_target",
+            "state",
+            "route_kind",
+            "dcent_route_kind",
+            "proof_ceiling",
+            "device_contact_authorized",
+            "network_contact_authorized",
+            "block_device_write_authorized",
+            "persistent_install_authorized",
+            "device_contact",
+            "network_contact",
+            "blockers",
+        )
+        writer = csv.DictWriter(output, fieldnames=fields)
+        writer.writeheader()
+        writer.writerow(
+            {
+                **{name: result.get(name, "") for name in fields},
+                "blockers": "; ".join(result.get("blockers", [])),
+            }
+        )
+        sys.stdout.write(output.getvalue())
+    else:
+        console = Console()
+        console.print(f"AM3-BB evidence: {result.get('state', 'unknown')}")
+        console.print(f"  target: {result.get('board_target', 'profile-list')}")
+        console.print(f"  route kind: {result.get('route_kind', 'evidence-analysis')}")
+        console.print(f"  proof ceiling: {result.get('proof_ceiling', 'unknown')}")
+        console.print("  device contact authorized: false")
+        console.print("  block-device write authorized: false")
+        console.print("  persistent install authorized: false")
+        for row in result.get("profiles", []):
+            console.print(
+                f"  {row.get('board_target')}: {row.get('route_kind')} "
+                f"(DCENT route: {row.get('dcent_route_kind')})"
+            )
+        for blocker in result.get("blockers", []):
+            console.print(f"  [red]blocked:[/red] {blocker}")
+    return 0 if success else 2
 
 
 def inspect_package(input_path: Path) -> dict[str, Any]:

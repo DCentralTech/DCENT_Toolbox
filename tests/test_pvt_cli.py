@@ -80,9 +80,31 @@ def test_pvt_show_bhb42803_marks_voltage_fixed(capsys):
     # BHB42803 is the only 3-chain SKU; 84 ASICs/chain.
     assert env["chain_count"] == 3
     assert env["asics_per_chain"] == 84
+    assert env["requires_apw12_plus"] is None
     # Every level row holds 1530 mV.
     for freq, volt in env["levels"]:
         assert volt == 1530
+
+
+def test_identity_only_bhb427_bhb428_rows_keep_psu_binding_unresolved():
+    for sku in (
+        "BHB42701",
+        "BHB42801",
+        "BHB42803",
+        "BHB42811",
+        "BHB42821",
+        "BHB42831",
+        "BHB42841",
+    ):
+        assert get_envelope(sku).requires_apw12_plus is None
+
+
+def test_pvt_show_table_labels_unresolved_psu_binding_as_blocked(capsys):
+    pvt_cmd.run_show(_make_show_args("BHB42801", fmt="table"))
+    rendered = capsys.readouterr().out
+    assert "unresolved (install blocked)" in rendered
+    assert "yes (exact binding)" not in rendered
+    assert "no (exact binding)" not in rendered
 
 
 def test_pvt_show_unknown_sku_returns_default_bhb42601(capsys):

@@ -215,7 +215,10 @@ async def _run_tune_get(*, targets, args, plan_only, on_log):
         ok=ok,
         proof_ladder_state=state,
         proof_scope=scope,
-        summary="Tune status read",
+        summary=(
+            "Plan: would read frequency/voltage" if plan_only
+            else "Tune status read"
+        ),
         rows=rows,
         raw_output=captured,
         device_contact="none" if plan_only else "read",

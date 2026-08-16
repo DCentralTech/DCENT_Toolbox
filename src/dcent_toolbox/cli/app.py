@@ -113,15 +113,17 @@ Target specs (any command accepting <targets>):
 Quick examples:
   dcent doctor 192.168.1.100                   # CANONICAL FIRST STEP — full triage of any miner
   dcent help recovery                          # narrative for bricked-miner workflow
-  dcent scan --range 192.168.1.0/24            # discover miners
+  dcent scan                                   # neighbour-first discover
   dcent unlock 192.168.1.100 --plan            # dry-run unlock
   dcent install 192.168.1.100 --plan --json    # proof-ladder JSON install plan
-  dcent tui --scan 192.168.1.0/24              # keygen-aesthetic dashboard
+  dcent tui                                    # keygen-aesthetic dashboard (R to scan)
   dcent nfo                                    # the scene NFO — greets, install notes, crew
 
 New here? Run `dcent doctor <ip>` first — it is the canonical first step
 for every miner (8 read-only checks, never destructive, tells you what
 to run next).
+
+Support: https://d-central.tech/fund/
         """,
     )
 

@@ -63,9 +63,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     run_p.add_argument(
         "--scan",
-        default="192.168.1.0/24",
+        default="",
         metavar="CIDR",
-        help="Discovery range when no --targets given (default: 192.168.1.0/24)",
+        help="Optional CIDR presence-probe fallback when no --targets. Empty = neighbour-first.",
     )
     run_p.add_argument(
         "--poll-concurrency",
@@ -227,7 +227,7 @@ def _build_serve_daemon(args: argparse.Namespace):
     from dcent_toolbox.core.serve.daemon import ServeConfig, ServeDaemon
 
     cfg = ServeConfig(
-        scan_network=getattr(args, "scan", "192.168.1.0/24"),
+        scan_network=getattr(args, "scan", "") or "",
         targets=_parse_targets(getattr(args, "targets", "")),
         backend_concurrency=int(getattr(args, "poll_concurrency", 4)),
         # The bot never needs the HTTP exporter or the rules scheduler — it

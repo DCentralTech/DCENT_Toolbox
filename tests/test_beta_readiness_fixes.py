@@ -127,6 +127,19 @@ def test_a1b_s9_1_am1_eeprom_preamble_skipped():
     assert not blockers, f"am1/S9 must not be EEPROM-preamble-blocked: {[c.label for c in blockers]}"
 
 
+def test_a1b_s9_1_model_only_s19_never_inherits_legacy_eeprom_bypass():
+    from dcent_toolbox.core.preflight import MinerState, check_hardware_identity
+
+    st = MinerState(model="Antminer S19", eeprom_probe={"0x50": "a1 b2 c3 d4"})
+    checks = check_hardware_identity(st)
+
+    assert any(
+        c.severity.name == "BLOCKER"
+        and c.label == "EEPROM at 0x50 untrusted header"
+        for c in checks
+    )
+
+
 def test_a1b_s9_1_non_am1_untrusted_eeprom_still_blocks():
     from dcent_toolbox.core.preflight import (
         MinerState,

@@ -1,0 +1,12 @@
+{
+  "ip": "192.168.1.78",
+  "model": "Antminer S19k Pro",
+  "firmware": "stock",
+  "soc": "amlogic",
+  "ssh_authenticated": false,
+  "ssh_port_open": true,
+  "ports": [80, 22, 4028],
+  "network_reachable": true,
+  "detection_methods": ["http", "ssh-port", "ssh-soc"],
+  "evidence": ["ssh:soc=amlogic", "fixture:capability_s19k_soc_amlogic"]
+}

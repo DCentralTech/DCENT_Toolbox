@@ -292,6 +292,7 @@ def _routes_am1_s9(ctx: RouteContext) -> list[RoutePlan]:
 # at the planner level (it disambiguates from am3-bb-s19jpro / amlogic).
 _AM2_FAMILY_TO_TARGET = {
     "am2-s17": "am2-s17",
+    "am2-s17p": "am2-s17",
     "am2-s19": "am2-s19",
     "am2-s19pro": "am2-s19pro",
     "am2-s19jpro": "am2-s19jpro-zynq",
@@ -308,7 +309,7 @@ def _am2_runtime_route_id(family: str, source: str) -> str:
     auto-recommending it.
     """
     target = _AM2_FAMILY_TO_TARGET.get(family, "")
-    if not target:
+    if not target or target == "am2-s17":
         return ""
     if source == "dcentos":
         return "dcentos-am2-s19jpro-zynq-runtime" if target == "am2-s19jpro-zynq" else ""
@@ -378,6 +379,32 @@ def _routes_am2(ctx: RouteContext, family: str) -> list[RoutePlan]:
         "Runtime-only: stages DCENT_OS validation to /tmp and does NOT "
         "persistently install; the unit returns to its current firmware on reboot."
     )
+
+    # The exact S17 donor now authorizes a host-built package-only artifact,
+    # not execution on a miner.  The former S17 SSH runtime fact was scoped
+    # through the S17 Pro BoardDesc and is intentionally gone.  Retain only
+    # the stock-source evidence signpost; S17 Pro has no install route.
+    if family == "am2-s17p":
+        return []
+    if family == "am2-s17":
+        if fw != "stock":
+            return []
+        return [RoutePlan(
+            route_key="stock-am2-s17-evidence-gap",
+            family=family,
+            label="Stock S17 AM2 evidence-gap signpost (no execution path)",
+            risk="lab",
+            prerequisites=(
+                "Exact held recovery analysis is available without device contact",
+                "Live runtime, cold-boot, rollback, and mining proof remain missing",
+            ),
+            contraindications=(
+                "Evidence-gap only - the package-only S17 artifact grants no SSH, update, or install authority",
+            ),
+            recommended=False,
+            install_args={"source": "stock"},
+            executor_route_id="stock-am2-s17-evidence-gap",
+        )]
 
     if family == "am2-s19":
         return [RoutePlan(
@@ -467,9 +494,18 @@ def _routes_am2(ctx: RouteContext, family: str) -> list[RoutePlan]:
 
 
 def _amlogic_rootfs_window_route_id(family: str) -> str:
-    if "s19j" in (family or "").lower():
-        return "amlogic-s19jpro-stock-rootfs_window_lab"
-    return "stock-amlogic-stock-rootfs_window_lab"
+    route_ids = {
+        "am3-aml-s19jpro": "amlogic-s19jpro-stock-rootfs_window_lab",
+        "am3-aml-s19jproplus": "amlogic-s19jproplus-stock-rootfs_window_lab",
+        "am3-aml-s19jxp": "amlogic-s19jxp-stock-rootfs_window_lab",
+        "am3-aml-s19xp": "amlogic-s19xp-stock-rootfs_window_lab",
+        "am3-aml-s19kpro": "amlogic-s19k-stock-rootfs_window_lab",
+        "am3-aml-s21": "amlogic-s21-stock-rootfs_window_lab",
+        "am3-aml-s21pro": "amlogic-s21pro-stock-rootfs_window_lab",
+        "am3-aml-s21xp": "amlogic-s21xp-stock-rootfs_window_lab",
+        "am3-aml-t21": "amlogic-t21-stock-rootfs_window_lab",
+    }
+    return route_ids.get((family or "").lower(), "")
 
 
 def _routes_am3_aml(ctx: RouteContext, family: str) -> list[RoutePlan]:
@@ -536,6 +572,8 @@ def _routes_am3_aml(ctx: RouteContext, family: str) -> list[RoutePlan]:
         )
 
     route_id = _amlogic_rootfs_window_route_id(family)
+    if not route_id:
+        return out
     out.append(RoutePlan(
         route_key=route_id,
         family=family,
@@ -675,9 +713,19 @@ def classify_routes(ctx: RouteContext) -> list[RoutePlan]:
     family = (ctx.family or "").strip().lower()
     if family == "am1-s9":
         plans = _routes_am1_s9(ctx)
-    elif family in {"am2-s17", "am2-s19", "am2-s19pro", "am2-s19jpro"}:
+    elif family in {"am2-s17", "am2-s17p", "am2-s19", "am2-s19pro", "am2-s19jpro"}:
         plans = _routes_am2(ctx, family)
-    elif family in {"am3-aml-s19jpro", "am3-aml-s21", "am3-aml-s19kpro"}:
+    elif family in {
+        "am3-aml-s19jpro",
+        "am3-aml-s19jproplus",
+        "am3-aml-s19jxp",
+        "am3-aml-s19xp",
+        "am3-aml-s19kpro",
+        "am3-aml-s21",
+        "am3-aml-s21pro",
+        "am3-aml-s21xp",
+        "am3-aml-t21",
+    }:
         plans = _routes_am3_aml(ctx, family)
     elif family == "am3-bb-s19jpro":
         plans = _routes_am3_bb(ctx)

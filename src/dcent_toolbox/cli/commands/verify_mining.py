@@ -30,7 +30,17 @@ from rich.console import Console
 from rich.table import Table
 
 from dcent_toolbox.core.credentials import get_credentials
-from dcent_toolbox.core.miner import FirmwareType, Miner
+from dcent_toolbox.core.miner import Miner
+from dcent_toolbox.core.device_capabilities import (
+    DeviceObservation,
+    observations_from_mapping,
+    observations_from_miner,
+)
+from dcent_toolbox.core.verify_admission import (
+    VERIFY_STATUS_BLOCKED,
+    VerifyAdmission,
+    plan_verify_admission,
+)
 from dcent_toolbox.core.verifier import (
     DEFAULT_CHAIN_ENUM_BUDGET_S,
     DEFAULT_FIRST_NONCE_BUDGET_S,
@@ -48,6 +58,76 @@ from dcent_toolbox.transport.ssh import ssh_command
 STATE_JSON_PATH = "/var/lib/dcentrald/state.json"
 S99VERIFY_JSON_PATH = "/tmp/s99verify.json"
 
+# Tests replace this to avoid live detect. Production uses detect_firmware.
+_observe_live_target = None
+
+
+def _is_live_verify_target(args: argparse.Namespace) -> bool:
+    """True for `dcent verify-mining <ip>` with no local facts/fixtures."""
+
+    ip = str(getattr(args, "target", None) or "").strip()
+    if not ip:
+        return False
+    if str(getattr(args, "from_facts", None) or "").strip():
+        return False
+    if getattr(args, "state_json", None) or getattr(args, "s99verify_json", None):
+        return False
+    return True
+
+
+async def observe_live_verify_target(ip: str) -> DeviceObservation:
+    """Read-only identity for live verify-mining. Never invents a board."""
+
+    target = (ip or "").strip()
+    hook = _observe_live_target
+    if hook is not None:
+        got = hook(target)
+        if asyncio.iscoroutine(got):
+            got = await got
+        if isinstance(got, DeviceObservation):
+            return got
+        if got is None:
+            return observations_from_mapping({"ip": target})
+        return observations_from_miner(got)
+    try:
+        from dcent_toolbox.core.detector import detect_firmware
+
+        miner = await detect_firmware(Miner(ip=target))
+        return observations_from_miner(miner)
+    except Exception:
+        return observations_from_mapping({"ip": target})
+
+
+def _emit_admission(admit: VerifyAdmission, console: Console, fmt: str) -> None:
+    payload = admit.to_dict()
+    if fmt == "json":
+        print(json.dumps(payload, indent=2))
+        return
+    console.print(f"Verify: {admit.status}")
+    console.print(admit.reason)
+
+
+def _verification_from_admission(admit: VerifyAdmission) -> MiningProofVerification:
+    return MiningProofVerification(
+        status=MiningProofStatus.UNVERIFIABLE,
+        board_target=admit.board_target,
+        parse_errors=[admit.reason],
+    )
+
+
+async def admit_live_verify_args(args: argparse.Namespace) -> VerifyAdmission | None:
+    """Admission for the live IP path. None when this is not a live target."""
+
+    cached = getattr(args, "_verify_admission", None)
+    if isinstance(cached, VerifyAdmission):
+        return cached
+    if not _is_live_verify_target(args):
+        return None
+    obs = await observe_live_verify_target(str(args.target))
+    admit = plan_verify_admission(obs)
+    args._verify_admission = admit
+    return admit
+
 
 def register(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
@@ -62,7 +142,13 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "socket)."
         ),
     )
-    p.add_argument("target", help="Target miner IP (single host).")
+    p.add_argument("target", nargs="?", default=None, help="Target miner IP (single host).")
+    p.add_argument(
+        "--from-facts",
+        metavar="PATH",
+        default=None,
+        help="Local identity facts JSON. Admission-only; no SSH when blocked.",
+    )
     p.add_argument(
         "--wait",
         type=int,
@@ -263,6 +349,12 @@ def _exit_code(verification: MiningProofVerification) -> int:
 async def _verify_once(
     args: argparse.Namespace,
 ) -> MiningProofVerification:
+    admit = await admit_live_verify_args(args)
+    if admit is not None and (
+        admit.status == VERIFY_STATUS_BLOCKED or not admit.mining_proof_allowed
+    ):
+        return _verification_from_admission(admit)
+
     state_text: Optional[str] = None
     s99verify_text: Optional[str] = None
     parse_errors: list[str] = []
@@ -310,6 +402,12 @@ async def _verify_with_wait(args: argparse.Namespace) -> MiningProofVerification
         last = verification
         if verification.status == MiningProofStatus.PROVEN:
             return verification
+        admit = getattr(args, "_verify_admission", None)
+        if (
+            isinstance(admit, VerifyAdmission)
+            and (admit.status == VERIFY_STATUS_BLOCKED or not admit.mining_proof_allowed)
+        ):
+            return verification
         if time.monotonic() >= deadline:
             return verification
         await asyncio.sleep(5.0)
@@ -318,18 +416,41 @@ async def _verify_with_wait(args: argparse.Namespace) -> MiningProofVerification
 def run(args: argparse.Namespace) -> None:
     console = Console()
     fmt = getattr(args, "output_format", "table")
-
     if fmt == "csv":
-        # verify-mining emits a single-host structured proof report (nested
-        # per-check outcomes + parse errors + S99verify V1..V14 failures), not
-        # a flat row set. Rather than silently masquerade as JSON (the PB-10
-        # footgun on a proof-bearing command), refuse with a documented message
-        # to stderr and a nonzero exit so `--csv` automation fails loudly.
+        # Refuse before live detect/admission so `--csv` stays a documented
+        # error and tests never port-scan a dummy IP.
         print(
             "csv unsupported for a single-host mining-proof report — use --json",
             file=sys.stderr,
         )
         sys.exit(2)
+    facts = (getattr(args, "from_facts", None) or "").strip()
+    if facts:
+        from dcent_toolbox.core.device_capabilities import load_observations_from_path
+
+        obs = load_observations_from_path(facts)
+        admit = plan_verify_admission(obs)
+        if admit.status == VERIFY_STATUS_BLOCKED or not admit.mining_proof_allowed:
+            _emit_admission(admit, console, fmt)
+            return
+
+    if _is_live_verify_target(args):
+        admit = asyncio.run(admit_live_verify_args(args))
+        if admit is not None and (
+            admit.status == VERIFY_STATUS_BLOCKED or not admit.mining_proof_allowed
+        ):
+            _emit_admission(admit, console, fmt)
+            return
+
+    if not facts and not getattr(args, "target", None) and not getattr(
+        args, "state_json", None
+    ):
+        msg = "Add a target IP or --from-facts <file.json>."
+        if fmt == "json":
+            print(json.dumps({"error": "missing_identity", "message": msg}, indent=2))
+        else:
+            console.print(f"[red]{msg}[/red]")
+        return
 
     try:
         verification = asyncio.run(_verify_with_wait(args))

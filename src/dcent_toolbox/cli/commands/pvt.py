@@ -231,10 +231,14 @@ def run_show(args: argparse.Namespace) -> None:
         "Mix levels",
         "yes (per-chain freq targets)" if env_dict["mix_levels_supported"] else "no",
     )
-    summary.add_row(
-        "Requires APW12+",
-        "yes (4000 W envelope)" if env_dict["requires_apw12_plus"] else "no",
-    )
+    psu_binding = env_dict["requires_apw12_plus"]
+    if psu_binding is None:
+        psu_binding_label = "unresolved (install blocked)"
+    elif psu_binding:
+        psu_binding_label = "yes (exact binding)"
+    else:
+        psu_binding_label = "no (exact binding)"
+    summary.add_row("Requires APW12+", psu_binding_label)
     summary.add_row(
         "Inverted curve",
         "yes (freq down -> volt up)" if env_dict["inverted_curve"] else "no",

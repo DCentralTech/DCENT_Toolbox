@@ -171,8 +171,8 @@ def build_category_panel(
 def register(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser("leaderboard", help="Fleet leaderboard — rank your miners")
     p.add_argument(
-        "--range", "-r", default="192.168.1.0/24",
-        help="Network range: CIDR, range, or single IP (default: 192.168.1.0/24)",
+        "--range", "-r", default="",
+        help="Optional CIDR presence-probe fallback. Empty = neighbour-first (ARP/UDP).",
     )
     p.add_argument(
         "--category", "-c", default=None,
@@ -186,7 +186,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
 
 def run(args: argparse.Namespace) -> None:
     console = Console()
-    network = getattr(args, "range", "192.168.1.0/24")
+    network = getattr(args, "range", "") or ""
     category = getattr(args, "category", None)
     timeout = getattr(args, "timeout", 2.0)
     concurrency = getattr(args, "concurrency", 50)

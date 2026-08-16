@@ -38,6 +38,12 @@ def _scan_args(**overrides: Any) -> argparse.Namespace:
         no_identify=False,
         dry_run=False,
         output_format="json",
+        no_arp=False,
+        neighbors=False,
+        from_arp=None,
+        listen=0.0,
+        capabilities=False,
+        use_asic_rs=False,
     )
     base.update(overrides)
     return argparse.Namespace(**base)
@@ -103,6 +109,38 @@ def test_run_dry_run_with_no_identify_says_without_firmware_identification(capsy
 
     payload = json.loads(capsys.readouterr().out)
     assert "WITHOUT HTTP firmware identification" in payload["detail"]
+
+
+def test_run_plan_from_arp_emits_vendor_hints_not_identity(capsys, monkeypatch):
+    from pathlib import Path
+
+    def fail_scan(*args, **kwargs):
+        raise AssertionError("scan_network must not run during --plan --from-arp")
+
+    monkeypatch.setattr(scan, "scan_network", fail_scan)
+    monkeypatch.setattr(scan, "scan_hosts", fail_scan)
+    arp = Path(__file__).resolve().parent / "fixtures" / "arp_neighbors.txt"
+    scan.run(
+        _scan_args(
+            dry_run=True,
+            range=None,
+            neighbors=True,
+            from_arp=str(arp),
+        )
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["scan_state"] == "dry_run_ready"
+    assert payload["proof_scope"] == "not_target_contacted"
+    disc = payload["discovery"]
+    by_ip = {row["ip"]: row for row in disc["candidates"]}
+    assert by_ip["10.0.0.25"]["vendor_hint"] == "bitmain"
+    assert by_ip["10.0.0.25"]["board_target"] == ""
+    assert by_ip["10.0.0.36"]["vendor_hint"] == "xilinx"
+    assert by_ip["10.0.0.36"]["board_target"] == ""
+    assert by_ip["10.0.0.1"]["vendor_hint"] == ""
+    dumped = json.dumps(payload)
+    assert "--yes" not in dumped
+    assert "https://github.com" not in dumped
 
 
 def test_run_scan_completed_with_miners_found(capsys, monkeypatch):
@@ -232,7 +270,61 @@ def test_run_csv_mode_with_no_miners_emits_header_only(capsys, monkeypatch):
     lines = [line for line in out.splitlines() if line.strip()]
     assert len(lines) == 1
     assert "ip" in lines[0]
-    assert "proof_scope" in lines[0]
+
+
+def test_resolve_scan_range_uses_explicit_range():
+    assert scan.resolve_scan_range("10.0.0.0/24") == "10.0.0.0/24"
+    assert scan.resolve_scan_range("  10.0.0.0/24  ") == "10.0.0.0/24"
+
+
+def test_resolve_scan_range_empty_uses_local_default_cidr(monkeypatch):
+    from dcent_toolbox.cli.commands import scan as scan_mod
+
+    monkeypatch.setattr(scan_mod, "local_default_cidr", lambda: "10.61.168.0/24")
+    assert scan.resolve_scan_range(None) == "10.61.168.0/24"
+    assert scan.resolve_scan_range("") == "10.61.168.0/24"
+    assert scan.resolve_scan_range("   ") == "10.61.168.0/24"
+
+
+def test_run_default_range_is_local_cidr_not_hardcoded_home_lan(capsys, monkeypatch):
+    from dcent_toolbox.cli.commands import scan as scan_mod
+
+    monkeypatch.setattr(scan_mod, "local_default_cidr", lambda: "10.0.0.0/24")
+
+    def fail_scan(*args, **kwargs):
+        raise AssertionError("scan_network must not run during --dry-run")
+
+    monkeypatch.setattr(scan, "scan_network", fail_scan)
+    scan.run(_scan_args(dry_run=True, range=None, no_arp=True))
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["range"] == "10.0.0.0/24"
+    assert payload["range"] != "192.168.1.0/24"
+
+
+def test_run_capabilities_does_not_guess_s19j_pro_control_board(capsys, monkeypatch):
+    from dcent_toolbox.core.detector import _sync_platform_basics
+    from dcent_toolbox.core.miner import MinerMake, PlatformProfile
+
+    miner = Miner(
+        ip="10.0.0.25",
+        make=MinerMake.BITMAIN,
+        model="Antminer S19j Pro",
+        firmware=FirmwareType.STOCK_BITMAIN,
+        ports_open=[80, 4028],
+        platform=PlatformProfile(),
+    )
+    _sync_platform_basics(miner)
+
+    async def fake_scan(*args, **kwargs):
+        return [miner]
+
+    monkeypatch.setattr(scan, "scan_network", fake_scan)
+    scan.run(_scan_args(capabilities=True))
+    payload = json.loads(capsys.readouterr().out)
+    cap = payload["results"][0]["capability"]
+    assert cap["status"] == "ambiguous"
+    assert cap["identity"]["board_target"] == ""
+    assert "--yes" not in (cap.get("next_action") or {}).get("command", "")
 
 
 def test_run_table_mode_keeps_legacy_table_output_for_found_miners(capsys, monkeypatch):

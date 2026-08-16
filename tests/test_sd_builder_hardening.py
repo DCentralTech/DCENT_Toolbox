@@ -21,6 +21,7 @@ that remains an operator-driven live bring-up step outside this module.
 
 from __future__ import annotations
 
+import hashlib
 import struct
 from pathlib import Path
 
@@ -48,14 +49,98 @@ from dcent_toolbox.exploits.sd_card_builder import (
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _allow_synthetic_s9_chain(monkeypatch):
+    boot_bin = bytearray(b"\xAA" * 9000)
+    boot_bin[0x20:0x28] = b"\x66\x55\x99\xaa\x58\x4e\x4c\x58"
+    monkeypatch.setattr(
+        b,
+        "S9_BOOT_CHAIN_SHA256",
+        b.S9_BOOT_CHAIN_SHA256
+        | {hashlib.sha256(bytes(boot_bin)).hexdigest()},
+    )
+
+
 def _boot_dir(tmp_path: Path, *, with_kernel: bool = True) -> Path:
     boot = tmp_path / "boot"
-    boot.mkdir()
+    boot.mkdir(parents=True)
     # Sizes that span >1 cluster so multi-cluster FAT chains are exercised.
-    (boot / "BOOT.bin").write_bytes(b"\xAA" * 9000)
+    boot_bin = bytearray(b"\xAA" * 9000)
+    boot_bin[0x20:0x28] = b"\x66\x55\x99\xaa\x58\x4e\x4c\x58"
+    (boot / "BOOT.bin").write_bytes(boot_bin)
     if with_kernel:
-        (boot / "image.ub").write_bytes(b"\xBB" * 13000)
+        (boot / "image.ub").write_bytes(b"\xd0\x0d\xfe\xed" + b"\xBB" * 12996)
     return boot
+
+
+def test_boot_validation_refuses_directory_empty_and_missing_kernel(tmp_path):
+    directory_bundle = tmp_path / "directory"
+    directory_bundle.mkdir()
+    (directory_bundle / "BOOT.bin").mkdir()
+    (directory_bundle / "image.ub").write_bytes(b"\xd0\x0d\xfe\xedpayload")
+    assert b.validate_boot_files(directory_bundle)[0] is False
+
+    empty_bundle = tmp_path / "empty"
+    empty_bundle.mkdir()
+    (empty_bundle / "BOOT.bin").write_bytes(b"")
+    (empty_bundle / "image.ub").write_bytes(b"\xd0\x0d\xfe\xedpayload")
+    assert b.validate_boot_files(empty_bundle)[0] is False
+
+    no_kernel = _boot_dir(tmp_path / "no-kernel", with_kernel=False)
+    valid, _, missing = b.validate_boot_files(no_kernel)
+    assert valid is False
+    assert any("complete" in item for item in missing)
+
+
+def test_boot_validation_refuses_invalid_headers_and_incomplete_alt_layout(tmp_path):
+    invalid = tmp_path / "invalid"
+    invalid.mkdir()
+    (invalid / "BOOT.bin").write_bytes(b"not a zynq boot image")
+    (invalid / "image.ub").write_bytes(b"not a fit")
+    assert b.validate_boot_files(invalid)[0] is False
+
+    incomplete = _boot_dir(tmp_path / "incomplete", with_kernel=False)
+    (incomplete / "uImage").write_bytes(b"\x27\x05\x19\x56payload")
+    (incomplete / "devicetree.dtb").write_bytes(b"\xd0\x0d\xfe\xedpayload")
+    assert b.validate_boot_files(incomplete)[0] is False
+
+
+def test_boot_control_artifacts_are_validated_and_preserved(tmp_path):
+    boot = _boot_dir(tmp_path)
+    (boot / "uEnv.txt").write_text("bootargs=console=ttyPS0,115200\n", encoding="ascii")
+    (boot / "system.bit").write_bytes(b"model-bound-fpga-bitstream")
+
+    valid, found, missing = b.validate_boot_files(boot)
+
+    assert valid is True
+    assert missing == []
+    assert set(found) == {"BOOT.bin", "image.ub", "uEnv.txt", "system.bit"}
+
+
+def test_present_unsafe_boot_control_artifact_is_refused(tmp_path):
+    boot = _boot_dir(tmp_path)
+    (boot / "uEnv.txt").mkdir()
+
+    valid, _, missing = b.validate_boot_files(boot)
+
+    assert valid is False
+    assert any("uEnv.txt" in item for item in missing)
+
+
+@pytest.mark.parametrize("target", ["S9D", "T9+", "am1-s9i", "am1-t9plus"])
+def test_am1_sibling_target_names_cannot_bypass_boot_hash_gate(tmp_path, target):
+    boot = _boot_dir(tmp_path)
+    changed = bytearray((boot / "BOOT.bin").read_bytes())
+    changed[-1] ^= 0x01
+    (boot / "BOOT.bin").write_bytes(changed)
+
+    with pytest.raises(ValueError, match="boot-chain identity refused"):
+        build_sd_image(
+            boot,
+            tmp_path / "should-not-exist.img",
+            target_model=target,
+            backend=BACKEND_HANDROLLED,
+        )
 
 
 def _format_standalone_fat(part_path: Path) -> None:
@@ -294,14 +379,14 @@ def test_verify_sd_image_passes_for_good_handrolled_image(tmp_path):
 def test_verify_sd_image_reports_missing_boot_file(tmp_path):
     out = tmp_path / "good.img"
     build_sd_image(
-        _boot_dir(tmp_path, with_kernel=False), out, image_size_mb=32,
+        _boot_dir(tmp_path), out, image_size_mb=32,
         backend=BACKEND_HANDROLLED, verify=False,
     )
     # Expect a file we never wrote ⇒ it is reported missing, not crash.
-    result = verify_sd_image(out, ["BOOT.bin", "image.ub"])
+    result = verify_sd_image(out, ["BOOT.bin", "image.ub", "missing.bin"])
     assert result.ok is False
-    assert result.files_found == ["BOOT.bin"]
-    assert result.files_missing == ["image.ub"]
+    assert result.files_found == ["BOOT.bin", "image.ub"]
+    assert result.files_missing == ["missing.bin"]
 
 
 def test_verify_sd_image_fails_closed_on_bad_layout(tmp_path):
@@ -537,7 +622,70 @@ def test_handrolled_and_mtools_produce_equivalent_verifiable_layout(tmp_path, mo
 def test_build_floors_image_size_to_minimum(tmp_path):
     out = tmp_path / "small.img"
     img = build_sd_image(
-        _boot_dir(tmp_path), out, image_size_mb=1, backend=BACKEND_HANDROLLED,
+        _boot_dir(tmp_path),
+        out,
+        target_model="am1-t9plus",
+        image_size_mb=1,
+        backend=BACKEND_HANDROLLED,
     )
     assert img.size_bytes == b.MIN_IMAGE_MB * 1024 * 1024
     assert out.stat().st_size == b.MIN_IMAGE_MB * 1024 * 1024
+    assert any("Physical boot selector is not pinned" in note for note in img.notes)
+    assert not any("JP4" in note for note in img.notes)
+
+
+def test_build_refuses_output_alias_to_boot_input_without_data_loss(tmp_path):
+    boot = _boot_dir(tmp_path)
+    source = boot / "BOOT.bin"
+    original = source.read_bytes()
+
+    with pytest.raises(ValueError, match="aliases boot input"):
+        build_sd_image(boot, source, backend=BACKEND_HANDROLLED)
+
+    assert source.read_bytes() == original
+
+
+def test_build_refuses_multiply_linked_output_even_when_not_an_input(tmp_path):
+    boot = _boot_dir(tmp_path)
+    operator_data = tmp_path / "operator-data.bin"
+    output = tmp_path / "output.img"
+    original = b"operator data survives"
+    operator_data.write_bytes(original)
+    try:
+        output.hardlink_to(operator_data)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"host cannot create hard links: {exc}")
+
+    with pytest.raises(ValueError, match="multiply-linked"):
+        build_sd_image(boot, output, backend=BACKEND_HANDROLLED)
+
+    assert operator_data.read_bytes() == original
+    assert output.read_bytes() == original
+
+
+def test_build_refuses_symlink_output_without_target_change(tmp_path):
+    boot = _boot_dir(tmp_path)
+    target = tmp_path / "operator-data.bin"
+    output = tmp_path / "output.img"
+    target.write_bytes(b"operator data survives")
+    try:
+        output.symlink_to(target)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"host cannot create symlinks: {exc}")
+
+    with pytest.raises(ValueError, match="symlink"):
+        build_sd_image(boot, output, backend=BACKEND_HANDROLLED)
+
+    assert target.read_bytes() == b"operator data survives"
+
+
+def test_build_refuses_unbounded_image_size_before_output_creation(tmp_path):
+    output = tmp_path / "oversized.img"
+    with pytest.raises(ValueError, match="safety limit"):
+        build_sd_image(
+            _boot_dir(tmp_path),
+            output,
+            image_size_mb=b.MAX_IMAGE_MB + 1,
+            backend=BACKEND_HANDROLLED,
+        )
+    assert not output.exists()

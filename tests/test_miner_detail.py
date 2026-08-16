@@ -158,7 +158,7 @@ class MockBridge:
         plan_only: bool = False,
         on_log: Any = None,
     ) -> ToolResult:
-        self.calls.append((name, list(targets), dict(args)))
+        self.calls.append((name, list(targets), dict(args), plan_only))
         if name in self.responses:
             return self.responses[name]
         return _ok_result(name)
@@ -234,7 +234,7 @@ async def test_switching_tabs_dispatches_the_expected_tool():
             ("pools", {"pools-get"}),
             ("tuning", {"tune-get"}),
             ("thermal", {"fan-get"}),
-            ("boards", {"info", "fingerprint"}),
+            ("boards", {"info"}),
             ("security", {"audit"}),
             ("logs", {"diagnose"}),
         ]:
@@ -377,6 +377,235 @@ async def test_pools_edit_chains_to_proof_ladder_confirm():
 
 
 @pytest.mark.asyncio
+async def test_logs_tab_diagnose_invoke_is_plan_only():
+    bridge = MockBridge()
+    app = _make_app()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        screen = _make_screen(bridge)
+        await app.push_screen(screen)
+        await pilot.pause()
+        logs_tab = screen.tabs["logs"]
+        await logs_tab.refresh_data()
+        diagnose_calls = [c for c in bridge.calls if c[0] == "diagnose"]
+        assert diagnose_calls
+        assert diagnose_calls[0][3] is True
+
+
+@pytest.mark.asyncio
+async def test_detail_invoke_defaults_plan_only_for_ssh_read_tools():
+    from dcent_toolbox.tui.widgets.detail_tabs.logs import LogsTab
+
+    seen: list[tuple[str, bool]] = []
+
+    async def rec(name, targets, args, *, plan_only=False, on_log=None):
+        seen.append((name, plan_only))
+        return _ok_result(name)
+
+    tab = LogsTab("10.0.0.20", run_tool=rec)
+    await tab._invoke("diagnose")
+    await tab._invoke("info")
+    await tab._invoke("backup-save")
+    await tab._invoke("pools-get")
+    await tab._invoke("fan-get")
+    await tab._invoke("tune-get")
+    await tab._invoke("audit")
+    await tab._invoke("fingerprint")
+    assert ("diagnose", True) in seen
+    assert ("info", True) in seen
+    assert ("backup-save", True) in seen
+    assert ("pools-get", True) in seen
+    assert ("fan-get", True) in seen
+    assert ("tune-get", True) in seen
+    assert ("audit", True) in seen
+    assert ("fingerprint", True) in seen
+
+
+@pytest.mark.asyncio
+async def test_logs_tab_plan_result_does_not_render_as_logs():
+    from dcent_toolbox.tui.widgets.detail_tabs.logs import LogsTab
+
+    async def rec(name, targets, args, *, plan_only=False, on_log=None):
+        return ToolResult(
+            ok=True,
+            proof_ladder_state="dry_run_ready",
+            proof_scope="not_target_contacted",
+            summary="Plan: would run diagnostics",
+            rows=[{"detail": "plan only"}],
+            raw_output="would SSH",
+            device_contact="none",
+            targets=list(targets),
+        )
+
+    tab = LogsTab("10.0.0.20", run_tool=rec)
+    await tab._do_refresh()
+    assert tab._all_lines == []
+    assert tab.last_result is not None
+    assert tab.last_result.device_contact == "none"
+
+
+def test_extract_diagnose_log_lines_ignores_plan_and_reads_live():
+    from dcent_toolbox.tui.widgets.detail_tabs.base import (
+        extract_diagnose_log_lines,
+    )
+
+    plan = ToolResult(
+        ok=True,
+        proof_ladder_state="dry_run_ready",
+        proof_scope="not_target_contacted",
+        summary="plan",
+        rows=[{"log_excerpts": ["should not show"]}],
+        device_contact="none",
+        targets=["10.0.0.20"],
+    )
+    assert extract_diagnose_log_lines(plan) == []
+    live = ToolResult(
+        ok=True,
+        proof_ladder_state="completed",
+        proof_scope="target_observed",
+        summary="ok",
+        rows=[{"log_excerpts": ["[boot] kernel", "[bmminer] up"]}],
+        device_contact="read",
+        targets=["10.0.0.20"],
+    )
+    assert extract_diagnose_log_lines(live) == ["[boot] kernel", "[bmminer] up"]
+    failed_live = ToolResult(
+        ok=False,
+        proof_ladder_state="failures_present",
+        proof_scope="target_observed_diagnostics_with_failures",
+        summary="Diagnostics ran",
+        rows=[
+            {
+                "ip": "10.0.0.20",
+                "success": False,
+                "diagnose_state": "failures_present",
+                "detail": "3/5 diagnostic checks passed; 2 failed.",
+                "report": {
+                    "results": [
+                        {
+                            "name": "dmesg",
+                            "success": True,
+                            "output": "kernel: mmc0: new card",
+                        },
+                        {
+                            "name": "nand",
+                            "success": False,
+                            "output": "cat: /proc/mtd: No such file",
+                        },
+                    ]
+                },
+            }
+        ],
+        device_contact="read",
+        targets=["10.0.0.20"],
+    )
+    failed_lines = extract_diagnose_log_lines(failed_live)
+    assert "[dmesg] OK" in failed_lines
+    assert "  kernel: mmc0: new card" in failed_lines
+    assert "[nand] FAIL" in failed_lines
+
+
+def test_request_authorized_live_pushes_confirm():
+    from dcent_toolbox.tui.widgets.confirm import ProofLadderConfirm
+    from dcent_toolbox.tui.widgets.detail_tabs.logs import LogsTab
+
+    class _App:
+        def __init__(self) -> None:
+            self.pushed: list[object] = []
+            self.cb = None
+
+        def push_screen(self, modal, cb=None):
+            self.pushed.append(modal)
+            self.cb = cb
+
+    class _Tab(LogsTab):
+        @property
+        def app(self):  # type: ignore[override]
+            return self._fake_app
+
+    tab = _Tab("10.0.0.20")
+    tab._fake_app = _App()
+    tab.request_authorized_live("diagnose")
+    assert len(tab._fake_app.pushed) == 1
+    assert isinstance(tab._fake_app.pushed[0], ProofLadderConfirm)
+    from dcent_toolbox.tui.screens.detail import MinerDetailScreen
+
+    assert "Y Fetch live logs" in MinerDetailScreen._TAB_FOOTER_ACTIONS["tab-logs"]
+
+
+def test_apply_authorized_live_diagnose_populates_log_lines():
+    from dcent_toolbox.tui.widgets.detail_tabs.logs import LogsTab
+
+    tab = LogsTab("10.0.0.20")
+    live = ToolResult(
+        ok=True,
+        proof_ladder_state="completed",
+        proof_scope="target_observed",
+        summary="ok",
+        rows=[{"log_excerpts": ["[boot] kernel", "[error] timeout"]}],
+        device_contact="read",
+        targets=["10.0.0.20"],
+    )
+    tab._apply_authorized_live("diagnose", live)
+    assert tab._all_lines == ["[boot] kernel", "[error] timeout"]
+    tab._apply_authorized_live("diagnose", None)
+    assert tab._all_lines == ["[boot] kernel", "[error] timeout"]
+    plan = ToolResult(
+        ok=True,
+        proof_ladder_state="dry_run_ready",
+        proof_scope="not_target_contacted",
+        summary="plan",
+        device_contact="none",
+        targets=["10.0.0.20"],
+    )
+    tab._apply_authorized_live("diagnose", plan)
+    # Plan-gated / cancelled results must not wipe a prior live fetch.
+    assert tab._all_lines == ["[boot] kernel", "[error] timeout"]
+    fresh = LogsTab("10.0.0.21")
+    fresh._apply_authorized_live("diagnose", plan)
+    assert fresh._all_lines == []
+
+
+@pytest.mark.asyncio
+async def test_plan_refresh_does_not_wipe_authorized_live_lines():
+    from dcent_toolbox.tui.widgets.detail_tabs.logs import LogsTab
+
+    async def rec(name, targets, args, *, plan_only=False, on_log=None):
+        return ToolResult(
+            ok=True,
+            proof_ladder_state="dry_run_ready",
+            proof_scope="not_target_contacted",
+            summary="Plan: would run diagnostics",
+            device_contact="none",
+            targets=list(targets),
+        )
+
+    tab = LogsTab("10.0.0.20", run_tool=rec)
+    live = ToolResult(
+        ok=False,
+        proof_ladder_state="failures_present",
+        proof_scope="target_observed_diagnostics_with_failures",
+        summary="ok",
+        rows=[
+            {
+                "report": {
+                    "results": [
+                        {"name": "dmesg", "success": True, "output": "boot ok"}
+                    ]
+                }
+            }
+        ],
+        device_contact="read",
+        targets=["10.0.0.20"],
+    )
+    tab._apply_authorized_live("diagnose", live)
+    assert "[dmesg] OK" in tab._all_lines
+    await tab._do_refresh()
+    assert "[dmesg] OK" in tab._all_lines
+    assert tab._live_fetched is True
+
+
+@pytest.mark.asyncio
 async def test_logs_tab_filter_narrows_visible_lines():
     bridge = MockBridge()
     app = _make_app()
@@ -467,3 +696,282 @@ async def test_push_detail_resolves_miner_from_main_screen():
         assert app.screen is detail
         detail.action_close()
         await pilot.pause()
+
+
+# ---------------------------------------------------------------------------
+# G46 — telemetry tabs plan-only + authorized live
+# ---------------------------------------------------------------------------
+
+
+def _plan_result(name: str) -> ToolResult:
+    return ToolResult(
+        ok=True,
+        proof_ladder_state="dry_run_ready",
+        proof_scope="not_target_contacted",
+        summary=f"Plan: would run {name}",
+        rows=[{"detail": "plan only", "pools": [], "boards": []}],
+        device_contact="none",
+        targets=["10.0.0.20"],
+    )
+
+
+def test_result_is_plan_gated_helper():
+    from dcent_toolbox.tui.widgets.detail_tabs.base import result_is_plan_gated
+
+    assert result_is_plan_gated(_plan_result("info")) is True
+    assert result_is_plan_gated(_ok_result("info", hashrate_ghs=1)) is False
+    assert result_is_plan_gated(None) is True
+
+
+def test_unwrap_shipped_cli_envelopes():
+    from dcent_toolbox.tui.widgets.detail_tabs.base import (
+        unwrap_audit_findings,
+        unwrap_fan_row,
+        unwrap_info_row,
+        unwrap_tune_row,
+    )
+
+    info = unwrap_info_row(
+        {
+            "ip": "10.0.0.20",
+            "info_state": "info_collected",
+            "miner": {
+                "model": "Antminer S9",
+                "status": {
+                    "hashrate_ghs": 13500.0,
+                    "accepted": 9,
+                    "rejected": 1,
+                    "temps": [60.0],
+                    "fan_speeds": [2100],
+                    "power_w": 1200,
+                },
+                "pools": [{"url": "stratum+tcp://p:3333", "worker": "w"}],
+                "boards": [{"chain_id": 0, "sku": "BHB42601", "chip_count": 63}],
+            },
+        }
+    )
+    assert info["hashrate_ghs"] == 13500.0
+    assert info["accepted"] == 9
+    assert info["boards"][0]["sku"] == "BHB42601"
+    assert info["primary_pool_url"] == "stratum+tcp://p:3333"
+
+    fan = unwrap_fan_row(
+        {
+            "status": {
+                "mode": "auto",
+                "fan_speeds_rpm": [3000, 3100],
+                "fan_percent": 25,
+                "temps_c": [55.0, 61.0],
+            }
+        }
+    )
+    assert fan["mode"] == "auto"
+    assert fan["fans"][0]["rpm"] == 3000
+    assert fan["max_temp"] == 61.0
+
+    tune = unwrap_tune_row(
+        {"frequency": "525", "voltage": "1380", "tuning": {"frequency": "525"}}
+    )
+    assert tune["chains"][0]["freq_mhz"] == "525"
+    assert tune["chains"][0]["voltage_mv"] == "1380"
+
+    findings = unwrap_audit_findings(
+        {
+            "findings_total": 1,
+            "report": {
+                "findings": [
+                    {
+                        "severity": "CRITICAL",
+                        "title": "VNish backdoor",
+                        "description": "authorized_keys",
+                    }
+                ]
+            },
+        }
+    )
+    assert findings[0]["title"] == "VNish backdoor"
+    assert findings[0]["detail"] == "authorized_keys"
+
+
+@pytest.mark.asyncio
+async def test_g46_tabs_refresh_is_plan_only_and_does_not_paint_plan_as_live():
+    from dcent_toolbox.tui.widgets.detail_tabs.overview import OverviewTab
+    from dcent_toolbox.tui.widgets.detail_tabs.pools import PoolsTab
+    from dcent_toolbox.tui.widgets.detail_tabs.tuning import TuningTab
+    from dcent_toolbox.tui.widgets.detail_tabs.thermal import ThermalTab
+    from dcent_toolbox.tui.widgets.detail_tabs.boards import BoardsTab
+    from dcent_toolbox.tui.widgets.detail_tabs.security import SecurityTab
+
+    seen: list[tuple[str, bool]] = []
+
+    async def rec(name, targets, args, *, plan_only=False, on_log=None):
+        seen.append((name, plan_only))
+        return _plan_result(name)
+
+    cases = [
+        (OverviewTab, "info"),
+        (PoolsTab, "pools-get"),
+        (TuningTab, "tune-get"),
+        (ThermalTab, "fan-get"),
+        (BoardsTab, "info"),
+        (SecurityTab, "audit"),
+    ]
+    for cls, tool in cases:
+        tab = cls("10.0.0.20", run_tool=rec)
+        await tab._do_refresh()
+        assert tab._live_fetched is False
+        assert (tool, True) in seen
+    assert ("fingerprint", True) not in seen
+    assert ("fingerprint", False) not in seen
+
+
+def test_g46_authorized_live_applies_shipped_envelopes():
+    from dcent_toolbox.tui.widgets.detail_tabs.overview import OverviewTab
+    from dcent_toolbox.tui.widgets.detail_tabs.boards import BoardsTab
+    from dcent_toolbox.tui.widgets.detail_tabs.thermal import ThermalTab
+    from dcent_toolbox.tui.widgets.detail_tabs.tuning import TuningTab
+    from dcent_toolbox.tui.widgets.detail_tabs.security import SecurityTab
+    from dcent_toolbox.tui.widgets.detail_tabs.pools import PoolsTab
+    from dcent_toolbox.tui.screens.detail import MinerDetailScreen
+
+    overview = OverviewTab("10.0.0.20")
+    live_info = ToolResult(
+        ok=True,
+        proof_ladder_state="info_collected",
+        proof_scope="target_observed_info_collected",
+        summary="ok",
+        rows=[
+            {
+                "info_state": "info_collected",
+                "miner": {
+                    "status": {"hashrate_ghs": 25000.0, "accepted": 3, "rejected": 0},
+                    "boards": [{"chain_id": 0, "sku": "BHB42601", "chip_count": 63}],
+                    "pools": [{"url": "stratum+tcp://p:3333", "worker": "w"}],
+                },
+            }
+        ],
+        device_contact="read",
+        targets=["10.0.0.20"],
+    )
+    overview._apply_authorized_live("info", live_info)
+    assert overview._live_fetched is True
+    from dcent_toolbox.tui.widgets.detail_tabs.base import unwrap_info_row
+
+    painted = overview._format(unwrap_info_row(live_info.rows[0]), source="run_tool")
+    assert "25.0 TH/s" in painted
+    overview._apply_authorized_live("info", _plan_result("info"))
+    assert overview.last_result is live_info
+
+    boards = BoardsTab("10.0.0.20")
+    boards._apply_authorized_live("info", live_info)
+    assert boards._extract_sku(live_info) == "BHB42601"
+
+    thermal = ThermalTab("10.0.0.20")
+    thermal._apply_authorized_live(
+        "fan-get",
+        ToolResult(
+            ok=True,
+            proof_ladder_state="completed",
+            proof_scope="target_observed_fan_status",
+            summary="ok",
+            rows=[{"status": {"mode": "auto", "fan_speeds_rpm": [3120], "fan_percent": 25}}],
+            device_contact="read",
+            targets=["10.0.0.20"],
+        ),
+    )
+    assert thermal._live_fetched is True
+    assert thermal._mode == "auto"
+
+    tuning = TuningTab("10.0.0.20")
+    tuning._apply_authorized_live(
+        "tune-get",
+        ToolResult(
+            ok=True,
+            proof_ladder_state="completed",
+            proof_scope="target_observed_tuning",
+            summary="ok",
+            rows=[{"frequency": "525", "voltage": "1380", "tuning": {"frequency": "525"}}],
+            device_contact="read",
+            targets=["10.0.0.20"],
+        ),
+    )
+    assert tuning._current_profile == "custom"
+
+    security = SecurityTab("10.0.0.20")
+    security._apply_authorized_live(
+        "audit",
+        ToolResult(
+            ok=True,
+            proof_ladder_state="findings_present",
+            proof_scope="target_observed_findings_present",
+            summary="ok",
+            rows=[
+                {
+                    "findings_total": 1,
+                    "firmware": "vnish",
+                    "report": {
+                        "findings": [
+                            {
+                                "severity": "CRITICAL",
+                                "title": "VNish backdoor",
+                                "description": "authorized_keys",
+                            }
+                        ]
+                    },
+                }
+            ],
+            device_contact="read",
+            targets=["10.0.0.20"],
+        ),
+    )
+    findings = security._extract_findings(security.last_result.rows)
+    assert findings[0]["title"] == "VNish backdoor"
+
+    pools = PoolsTab("10.0.0.20")
+    live_pools = _ok_result(
+        "pools-get",
+        pools=[{"url": "stratum+tcp://p:3333", "worker": "w", "priority": 0}],
+    )
+    pools._apply_authorized_live("pools-get", live_pools)
+    assert pools._live_fetched is True
+
+    footer = MinerDetailScreen._TAB_FOOTER_ACTIONS
+    assert "Y Fetch live info" in footer["tab-overview"]
+    assert "Y Fetch live pools" in footer["tab-pools"]
+    assert "Y Fetch live tune" in footer["tab-tuning"]
+    assert "Y Fetch live fans" in footer["tab-thermal"]
+    assert "Y Fetch live boards" in footer["tab-boards"]
+    assert "Y Fetch live audit" in footer["tab-security"]
+
+
+@pytest.mark.asyncio
+async def test_g46_plan_refresh_keeps_authorized_overview():
+    from dcent_toolbox.tui.widgets.detail_tabs.overview import OverviewTab
+
+    async def rec(name, targets, args, *, plan_only=False, on_log=None):
+        return _plan_result(name)
+
+    tab = OverviewTab("10.0.0.20", run_tool=rec)
+    live = _ok_result("info", hashrate_ghs=9000.0, accepted=1, rejected=0)
+    tab._apply_authorized_live("info", live)
+    assert tab._live_fetched is True
+    await tab._do_refresh()
+    assert tab._live_fetched is True
+
+
+@pytest.mark.asyncio
+async def test_pools_get_plan_only_wrapper_does_not_call_cli(monkeypatch):
+    from dcent_toolbox.tui.tools import run_tool
+
+    def boom(*_a, **_k):
+        raise AssertionError("pools CLI must not run in plan mode")
+
+    monkeypatch.setattr(
+        "dcent_toolbox.tui.tools.wrappers.core.call_cli_handler",
+        boom,
+    )
+    result = await run_tool("pools-get", ["10.0.0.20"], {}, plan_only=True)
+    assert result.ok is True
+    assert result.device_contact == "none"
+    assert result.proof_ladder_state == "dry_run_ready"
+    assert result.proof_scope == "not_target_contacted"

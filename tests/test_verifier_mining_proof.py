@@ -111,7 +111,6 @@ def _make_s99verify_json(
     [
         ("zynq_cold_boot_ok.state.json", "am2", True),
         ("bb_cold_boot_ok.state.json", "am3-bb", True),
-        ("aml_nopic_ok.state.json", "am3-aml", True),
         ("cv1835_cold_boot_ok.state.json", "cv1835", True),
     ],
 )
@@ -132,6 +131,22 @@ def test_proven_against_phase4a_fixtures(
     assert all(c.outcome == CheckOutcome.PASS for c in v.checks)
     assert v.all_v14_passed is True
     assert not has_failures(v)
+
+
+def test_s21_phase4a_fixture_cannot_be_mining_proven() -> None:
+    """S21 is not a completed customer first-install. Green timestamps
+    are not DCENT_OS mining-PROVEN."""
+    state_text = _load_fixture("aml_nopic_ok.state.json")
+    payload = json.loads(state_text)
+    s99 = _make_s99verify_json(
+        all_passed=True,
+        board_family=payload["board_family"],
+        board_target=payload["board_target"],
+        platform="am3-aml",
+    )
+    v = verify_mining_proof(state_text, s99)
+    assert v.status != MiningProofStatus.PROVEN
+    assert v.status == MiningProofStatus.UNVERIFIABLE
 
 
 def test_proven_emits_per_check_observed_seconds():
@@ -367,6 +382,86 @@ def test_parse_state_json_empty_returns_none():
 # ---------------------------------------------------------------------------
 # Per-family floor lookup
 # ---------------------------------------------------------------------------
+
+
+def test_s19k_operator_80_override_is_still_refused():
+    state = json.loads(_load_fixture("zynq_cold_boot_ok.state.json"))
+    state["unique_chip_replies"] = 80
+    v = verify_mining_proof(
+        json.dumps(state),
+        _make_s99verify_json(
+            all_passed=True,
+            board_family="amlogic",
+            board_target="amlogic-s19k",
+            platform="amlogic",
+        ),
+        partial_yield_floor=80,
+    )
+    assert v.status != MiningProofStatus.PROVEN
+    chain = next(c for c in v.checks if c.name == "chain_enum")
+    assert chain.outcome == CheckOutcome.UNVERIFIABLE
+
+
+def test_blank_identity_green_artifacts_cannot_be_mining_proven():
+    state = {
+        "unique_chip_replies": 126,
+        "dcentrald_started_unix": 1000,
+        "stratum_handshake_complete_unix": 1015,
+        "first_nonce_unix": 1045,
+        "first_accepted_share_unix": 1095,
+    }
+    s99 = {
+        "version": 2,
+        "all_passed": True,
+        "checks": [
+            {"id": f"V{i}", "passed": True, "detail": ""} for i in range(1, 15)
+        ],
+    }
+    v = verify_mining_proof(json.dumps(state), json.dumps(s99))
+    assert v.status != MiningProofStatus.PROVEN
+    assert v.status == MiningProofStatus.UNVERIFIABLE
+    assert v.board_target == ""
+    assert v.parse_errors
+
+
+def test_am2_s19_artifact_cannot_be_mining_proven():
+    state = json.loads(_load_fixture("zynq_cold_boot_ok.state.json"))
+    state["board_target"] = "am2-s19"
+    state["board_family"] = "am2"
+    state["unique_chip_replies"] = 80
+    v = verify_mining_proof(
+        json.dumps(state),
+        _make_s99verify_json(
+            all_passed=True,
+            board_family="am2",
+            board_target="am2-s19",
+            platform="am2",
+        ),
+    )
+    assert v.status != MiningProofStatus.PROVEN
+    assert v.status == MiningProofStatus.UNVERIFIABLE
+    assert any("first_install" in err or "unique" in err.lower() for err in v.parse_errors)
+
+
+def test_s19k_does_not_inherit_s21_amlogic_80_floor():
+    state = json.loads(_load_fixture("zynq_cold_boot_ok.state.json"))
+    state["unique_chip_replies"] = 80
+    state["board_target"] = "amlogic-s19k"
+    state["board_family"] = "amlogic"
+    state["platform"] = "amlogic"
+    v = verify_mining_proof(
+        json.dumps(state),
+        _make_s99verify_json(
+            all_passed=True,
+            board_family="amlogic",
+            board_target="amlogic-s19k",
+            platform="amlogic",
+        ),
+    )
+    assert v.status != MiningProofStatus.PROVEN
+    chain = next(c for c in v.checks if c.name == "chain_enum")
+    assert chain.outcome == CheckOutcome.UNVERIFIABLE
+    assert "s19k" in chain.detail.lower() or "80" in chain.detail
 
 
 def test_yield_floor_table_pins_per_family_defaults():

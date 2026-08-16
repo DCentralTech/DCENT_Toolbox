@@ -67,7 +67,6 @@ def test_build_support_matrix_emits_only_test_backed_install_rows():
         "braiinsos-am1-s9-ubi_replace",
         "braiinsos-am1-s9-inactive_slot_repartition",
         "stock-am1-s9-stock_phase1",
-        "braiinsos-am2-s17-runtime",
         "braiinsos-amlogic-s21-runtime",
         "braiinsos-amlogic-s19k-runtime",
         "vnish-am1-s9-ubi_replace",
@@ -78,11 +77,27 @@ def test_build_support_matrix_emits_only_test_backed_install_rows():
         "stock-amlogic-stock-rootfs_window_lab",
         "stock-am3-bb-sd_first_boot",
         "luxos-am3-bb-uninstall-then-stock-sd_first_boot",
+        # VNish XIL donor-splice research signposts. These may emit an explicit
+        # local artifact for offline analysis, but unresolved XOR/container and
+        # signature semantics keep every block-device/install claim refused.
+        "dcentos-analysis-am2-s19jpro-zynq-vnish-splice",
+        "dcentos-analysis-am2-s19pro-vnish-splice",
+        # Native S9 SD-first (2026-08-08): am1-s9 SD-first DCENT_OS install via
+        # the NATIVE Xilinx Zynq BOOT.bin builder (exploits.sd_card_builder), NOT
+        # the VNish donor splice — the VNish `s9` donor is LEGACY/refused. Driven
+        # by core.sd_first_install.plan_sd_first_install. Same non-destructive
+        # stock-am3-bb-sd_first_boot shape; proof_scope=physical_media_required;
+        # SD-first commits no NAND writer; JP4 boot-mode jumper required.
+        "dcentos-sd-am1-s9-sd_first_boot",
         # Universal Deployment mission (2026-06-10): under-covered no-live-unit
         # Antminer platforms — pure-signpost evidence-gap facts so a detected
         # S11/S15/base-S19/stock-S17 resolves to a NAMED route (no destructive
         # write path reachable) instead of the generic planner fall-through.
         "stock-am1-s11-evidence-gap",
+        # A registered Denied BoardDesc may retain this *pure signpost* because
+        # planner_outcome=evidence-gap + install_method="" grants no runtime or
+        # write authority. The narrower filter still removes BCB100's runtime
+        # passthrough lane and every executable writer on a denied target.
         "stock-am1-s15-evidence-gap",
         "stock-am2-s19-evidence-gap",
         "stock-am2-s17-evidence-gap",
@@ -131,7 +146,13 @@ def test_build_support_matrix_emits_only_test_backed_install_rows():
         # operator-authorized persistent reflash.
         "dcentos-am2-s19jpro-zynq-runtime",
         # Phase 1F (2026-05-15): BCB100 STM32MP15 passthrough lab route.
-        "bcb100-s19jpro-passthrough-lab",
+        # REMOVED 2026-08-02 — DCENT_OS registered `bcb100-s19jpro` as an
+        # all-`Denied` `BoardDesc` row, so `iter_install_support_facts` no
+        # longer publishes an install lane for it and the support matrix
+        # correctly has no row. Correct absence is pinned by
+        # `tests/test_install_bcb100_routes.py::
+        # test_phase1f_bcb100_install_lane_is_denied_by_typed_policy`.
+        # Do NOT re-add it here to make this set match.
         # Phase 2B (v2 sweep, 2026-05-15): S21 Pro / S21 XP BM1370
         # disambiguation — six new facts so BM1370 SKUs no longer
         # silently route through the BM1368 base-S21 path. See
@@ -143,11 +164,28 @@ def test_build_support_matrix_emits_only_test_backed_install_rows():
         "vnish-amlogic-s21xp-evidence-gap",
         "stock-amlogic-s21pro-evidence-gap",
         "stock-amlogic-s21xp-evidence-gap",
-        # TD-003 (2026-07-01): S19 XP / S19j XP Amlogic BM1366 NoPic must
-        # resolve to a named evidence-gap route so the generic stock-Amlogic
-        # rootfs-window lab writer cannot silently accept it.
-        "stock-amlogic-s19xp-evidence-gap",
-        # Phase v2-2A (2026-05-15): W15.D VNish-on-Amlogic rootfs-window
+            # TD-003 (2026-07-01): S19 XP / S19j XP Amlogic BM1366 NoPic must
+            # resolve to a named exact lab route so the generic stock-Amlogic
+            # rootfs-window lab writer cannot silently accept it.
+            "stock-amlogic-s19xp-evidence-gap",
+            "amlogic-s19xp-stock-rootfs_window_lab",
+            # 2026-08-09 exact S19j XP Amlogic promotion: S19j XP now has its
+            # own am3-s19jxp package and rootfs-window lab route. The writer
+            # still requires exact C83/BHB56804 identity, root SSH, backup, and
+            # restore-verified evidence before any destructive step.
+            "amlogic-s19jxp-stock-rootfs_window_lab",
+            # 2026-08-09 exact S19j Pro+ Amlogic promotion: distinct
+            # am3-s19jproplus package and guarded rootfs-window lab route.
+            "amlogic-s19jproplus-stock-rootfs_window_lab",
+            # 2026-08-09 exact Amlogic package-ready route surface: expose the
+            # remaining package-backed lab routes instead of forcing operators
+            # through the historical generic stock-Amlogic fallback.
+            "amlogic-s19k-stock-rootfs_window_lab",
+            "amlogic-s21-stock-rootfs_window_lab",
+            "amlogic-s21pro-stock-rootfs_window_lab",
+            "amlogic-s21xp-stock-rootfs_window_lab",
+            "amlogic-t21-stock-rootfs_window_lab",
+            # Phase v2-2A (2026-05-15): W15.D VNish-on-Amlogic rootfs-window
         # lab route + its evidence-gap sibling (the classifier maps a
         # VNish-AML S19j Pro to board_target=amlogic-stock because VNish
         # preserves Bitmain's canonical 7-partition NAND layout).
@@ -207,11 +245,10 @@ def test_build_support_matrix_does_not_emit_unregistered_or_unproven_rows():
 def test_build_support_matrix_notes_disclose_local_prerequisites():
     rows = build_support_matrix_dict()["rows"]
     stock_row = next(row for row in rows if row["route_id"] == "stock-am1-s9-stock_phase1")
-    runtime_row = next(row for row in rows if row["route_id"] == "braiinsos-am2-s17-runtime")
 
     assert "--firmware" in stock_row["notes"]
     assert "Braiins SSH package" in stock_row["notes"]
-    assert "--runtime-binary" in runtime_row["notes"]
+    assert not any(row["route_id"] == "braiinsos-am2-s17-runtime" for row in rows)
 
 
 def test_build_support_matrix_structured_prerequisites_and_scope():
@@ -275,29 +312,57 @@ def test_support_run_csv_writes_plain_stdout():
 
 
 def test_build_flash_readiness_covers_active_dcentos_lanes():
+    from dcent_toolbox.core.am2_xilinx_held_media_census import (
+        held_xilinx_media_profiles,
+    )
+
     rows = build_flash_readiness()
     keys = {(row.model, row.control_board) for row in rows}
 
-    assert keys == {
+    expected = {
         ("Antminer S9", "Xilinx Zynq AM1"),
+        ("Antminer S9i", "Xilinx Zynq AM1 / C5-class"),
+        ("Antminer S9j", "Xilinx Zynq AM1 / C5-class"),
+        ("Antminer S9D / S9 Dual", "Xilinx Zynq AM1 / C5-class"),
+        ("Antminer T9+", "Xilinx Zynq AM1 / C5-class"),
+        ("Antminer S11", "Xilinx 7010 or Xilinx 7007"),
+        ("Antminer S15", "Ctrl_C43 / XC7Z007SCLG225"),
+        ("Antminer T15", "unresolved"),
         ("Bitaxe Max", "ESP32-S3 / BM1397"),
         ("Bitaxe Ultra", "ESP32-S3 / BM1366"),
         ("Bitaxe Supra", "ESP32-S3 / BM1368"),
         ("Bitaxe Gamma", "ESP32-S3 / BM1370"),
         ("Bitaxe Hex Ultra", "ESP32-S3 / 6x BM1366"),
         ("Bitaxe Hex Supra", "ESP32-S3 / 6x BM1368"),
-        ("Antminer S17 / S17 Pro", "Xilinx Zynq AM2"),
+        ("Antminer S17", "Xilinx Zynq AM2"),
+        ("Antminer S17 Pro", "Xilinx Zynq AM2"),
+        ("Antminer T17", "Xilinx Zynq AM2 (exact target profile)"),
         ("Antminer S19", "Xilinx Zynq AM2 (base S19 evidence gap)"),
         ("Antminer S19 Pro", "Xilinx Zynq AM2"),
         ("Antminer S19j Pro", "Xilinx Zynq AM2"),
+        ("Antminer S19j", "Xilinx Zynq AM2 (exact target profile)"),
+        ("Antminer S19 XP", "Xilinx Zynq AM2 (exact target profile)"),
+        ("Antminer T19", "Xilinx Zynq AM2 (exact target profile)"),
+        ("Antminer T19", "Cvitek CV1835"),
+        ("Antminer S19 88T", "AM335x BeagleBone BB"),
+        ("Antminer S19j", "AM335x BeagleBone BB"),
         ("Antminer S19j Pro", "AM335x BeagleBone BB"),
         ("Antminer S19j Pro", "Amlogic A113D / AMLCtrl"),
         ("Antminer S19j Pro", "Cvitek CV1835"),
+        ("Antminer S19 XP", "Amlogic A113D / AMLCtrl"),
+        ("Antminer S19j XP", "Amlogic A113D / AMLCtrl"),
+        ("Antminer S19j Pro+", "Amlogic A113D / AMLCtrl"),
+        ("Antminer S19 XP", "Cvitek CV1835"),
         ("Antminer S19k Pro", "Amlogic A113D / AMLCtrl"),
         ("Antminer S19k Pro", "Cvitek CV1835"),
         ("Antminer S21", "Amlogic A113D"),
+        ("Antminer S21 Pro", "Amlogic A113D / AMLCtrl"),
+        ("Antminer S21 XP", "Amlogic A113D / AMLCtrl"),
+        ("Antminer T21", "Amlogic A113D / AMLCtrl"),
+        ("Antminer T21", "Xilinx Zynq AM2 (exact target profile)"),
+        ("Antminer T21", "Cvitek CV1835"),
         ("Antminer S21", "Cvitek CV1835"),
-        ("Antminer S21 Hydro", "Xilinx Zynq AM2"),
+        ("Antminer S21 Hydro", "Xilinx Zynq AM2 (exact target profile)"),
         # F-7 (Sweep-v3 PR-084): BCB100 was previously omitted entirely
         # from the readiness matrix; it is now an honest (blocked) row.
         (
@@ -305,6 +370,22 @@ def test_build_flash_readiness_covers_active_dcentos_lanes():
             "Braiins BCB100 / STM32MP157",
         ),
     }
+    from dcent_toolbox.core.am2_xilinx_recovery import (
+        AM2_XILINX_RECOVERY_PROFILES,
+    )
+
+    expected.update(
+        (
+            profile.model,
+            (
+                "Xilinx Zynq AM2 (exact target profile)"
+                if profile.board_target in AM2_XILINX_RECOVERY_PROFILES
+                else "Xilinx Zynq AM2 (held-media evidence only)"
+            ),
+        )
+        for profile in held_xilinx_media_profiles()
+    )
+    assert keys == expected
 
 
 def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
@@ -321,18 +402,66 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
         "dcentos/output/beta-xil-20260617/DCENTOS_XIL1_S9_beta20260617.tar"
     ]
     assert "live-install capstone" in ";".join(s9["blockers"])
+    assert any("sdcard install --board-target am1-s9" in c for c in s9["sdcard_commands"])
+    assert not any("sd_nand_install.sh" in c for c in s9["sdcard_commands"])
+    assert "zero-mutation compatibility stub" in ";".join(s9["next_steps"])
+
+    for target in ("am1-s9i", "am1-s9j", "am1-s9d", "am1-t9plus"):
+        sibling = next(row for row in rows if row["board_target"] == target)
+        assert sibling["toolbox_state"] == "experimental-host-artifact-builder"
+        assert sibling["sdcard_state"] == "host-image-builder-ready-media-write-denied"
+        assert sibling["toolbox_routes"] == []
+        assert any("sdcard am1-artifact" in c for c in sibling["sdcard_commands"])
+        assert "No raw-media" in sibling["toolbox_install_class"]
+
+    for target in ("am1-s11", "am1-s15", "am1-t15"):
+        sibling = next(row for row in rows if row["board_target"] == target)
+        assert sibling["toolbox_state"] == (
+            "experimental-host-artifact-builder-untrusted-source"
+        )
+        assert sibling["sdcard_state"] == (
+            "typed-bundle-host-image-builder-media-write-denied"
+        )
+        assert sibling["artifacts"]
+        assert sibling["toolbox_install_class"] == (
+            "No raw-media or persistent install authority"
+        )
+        assert any(f"am1-sibling-evidence {target}" in c for c in sibling["sdcard_commands"])
+        assert any("sdcard am1-sibling-artifact" in c for c in sibling["sdcard_commands"])
 
     s19 = next(row for row in rows if row["model"] == "Antminer S19")
-    assert s19["toolbox_state"] == "evidence-gap"
+    assert s19["toolbox_state"] == "evidence-gap-plus-exact-vendor-codec-analysis"
     assert s19["board_target"] == "am2-s19"
     assert "stock-am2-s19-evidence-gap" in s19["toolbox_routes"]
-    assert s19["sdcard_state"] == "not-implemented"
+    assert s19["sdcard_state"] == (
+        "exact-xilinx-codec-verified-no-dcent-build-target"
+    )
+    assert not any("sdcard xilinx-dcent" in c for c in s19["sdcard_commands"])
+    assert any("recovery xilinx am2-xil-s19" in c for c in s19["sdcard_commands"])
     assert "Plain S19 must not be inferred" in ";".join(s19["blockers"])
 
-    s17 = next(row for row in rows if row["model"] == "Antminer S17 / S17 Pro")
-    assert s17["toolbox_state"] == "runtime-evidence-gap"
-    assert "braiinsos-am2-s17-runtime" in s17["toolbox_routes"]
-    assert "stock-am2-s17-evidence-gap" in s17["toolbox_routes"]
+    s17 = next(row for row in rows if row["model"] == "Antminer S17")
+    assert s17["board_target"] == "am2-s17"
+    assert s17["toolbox_state"] == (
+        "package-only-host-artifact-plus-exact-recovery-analysis"
+    )
+    assert s17["toolbox_routes"] == ["stock-am2-s17-evidence-gap"]
+    assert s17["toolbox_install_class"] == "No runtime or persistent install authority"
+    assert s17["sdcard_state"] == "exact-loose-files-verified-first-stage-missing"
+    assert any("recovery xilinx am2-xil-s17" in c for c in s17["sdcard_commands"])
+
+    s17pro = next(row for row in rows if row["model"] == "Antminer S17 Pro")
+    assert s17pro["board_target"] == "am2-s17p"
+    assert s17pro["toolbox_state"] == "experimental-sd-builder"
+    assert s17pro["toolbox_routes"] == []
+    assert s17pro["sdcard_state"] == "builder-implemented-boot-unproven"
+    assert any(
+        "am2-build --board-target am2-s17p" in c
+        for c in s17pro["sdcard_commands"]
+    )
+    assert s17pro["artifacts"] == [
+        "expected build output: dcentos/output/dcentos-s17p-sd.img"
+    ]
 
     s19pro = next(row for row in rows if row["board_target"] == "am2-s19pro")
     assert s19pro["toolbox_state"] == "runtime-lab-only"
@@ -342,7 +471,7 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     assert s19jpro["toolbox_state"] == "self-update-lab-gated"
     assert "vendor-first-install-evidence-gap" in s19jpro["public_install_state"]
     assert s19jpro["verdict"] == "lab-gated"
-    assert s19jpro["sdcard_state"] == "complete-signed-boot-unproven"
+    assert s19jpro["sdcard_state"] == "artifact-generated-signature-untrusted-boot-blocked"
     assert (
         "dcentos/output/beta-xil-20260617/DCENTOS_XIL3_S19jPro_beta20260617.tar"
         in s19jpro["artifacts"]
@@ -350,8 +479,8 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     assert any("am2-s19jpro-sd-recovery" in a for a in s19jpro["artifacts"])
     assert "dcentos-am2-s19jpro-zynq-runtime" in s19jpro["toolbox_routes"]
     assert "dcentos-am2-s19jpro-zynq-persistent-lab" in s19jpro["toolbox_routes"]
-    # Host SD complete+signed is Experimental, not Supported install GO.
-    assert "Experimental" in (s19jpro.get("sd_boot_class") or "")
+    # Host SD construction is artifact-only until target boot trust is proven.
+    assert s19jpro.get("sd_boot_class") == "Artifact generation only; operator boot unauthorized"
 
     esp = [row for row in rows if row["board_family"] == "esp32-s3"]
     assert [row["board_target"] for row in esp] == [
@@ -368,10 +497,12 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     assert "Legacy BM1370 lab evidence" in ";".join(gamma["next_steps"])
     assert "not a public install target" in ";".join(gamma["next_steps"])
 
-    bb = next(row for row in rows if row["control_board"] == "AM335x BeagleBone BB")
-    assert bb["toolbox_state"] == "sd-first-evidence-gap"
-    assert bb["sdcard_state"] == "under-investigation"
-    assert bb["verdict"] == "sd-boot-blocked"
+    bb = next(row for row in rows if row["board_target"] == "am3-bb-s19jpro")
+    assert bb["toolbox_state"] == "sd-first-experimental-lab-only"
+    assert bb["sdcard_state"] == "experimental-builder-ready-cold-boot-pending"
+    assert bb["verdict"] == "experimental-cold-boot-witness-pending"
+    assert any("--accept-lab-only-external-media" in c for c in bb["sdcard_commands"])
+    assert "not cold-booted" in ";".join(bb["blockers"])
 
     aml = next(row for row in rows if row["board_target"] == "amlogic-s19j")
     # F-7 (Sweep-v3 PR-084): was "not-supported-stock-amlctrl" — that
@@ -383,16 +514,73 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     assert "stock-amlogic-stock-rootfs_window_lab" not in aml["toolbox_routes"]
 
     cv = next(row for row in rows if row["board_target"] == "cv1835-s19jpro")
-    assert cv["toolbox_state"] == "offline-analysis-only"
+    assert cv["toolbox_state"] == "candidate-plus-external-janitor-experimental"
     assert cv["toolbox_routes"] == []
-    assert cv["artifacts"] == ["dcentos-offline-analysis-cv1835-s19jpro.tar"]
-    assert "typed non-installable offline-analysis bundle" in ";".join(cv["blockers"])
+    assert "dcentos-offline-analysis-cv1835-s19jpro.tar" in cv["artifacts"]
+    assert "never starts the staged DCENT candidate" in ";".join(cv["blockers"])
+    assert "hash-pinned vendor-overlay helper" in ";".join(cv["blockers"])
     assert "NOT_IMPLEMENTED" in ";".join(cv["blockers"])
-    assert cv["verdict"] == "blocked"
+    assert cv["verdict"] == "experimental-candidate-and-vendor-reinjection"
+    assert any("cv1835-runtime reinject" in step for step in cv["next_steps"])
+
+    s19xp = next(row for row in rows if row["board_target"] == "amlogic-s19xp")
+    assert s19xp["toolbox_state"] == "exact-route-selection-lab-only"
+    assert s19xp["verdict"] == "lab-only"
+    assert s19xp["artifacts"] == [
+        "expected build output: dcentos/output/dcentos-sysupgrade-am3-s19xp.tar",
+        "expected extraction output: dcentos/output/dcentos-amlogic-s19xp.bin",
+    ]
+    assert s19xp["install_path_class"] == (
+        "Experimental guarded rootfs-window (hardware witness pending)"
+    )
+    assert s19xp["toolbox_install_class"] == (
+        "Exact no-contact route selector; destructive lab gate remains separate"
+    )
+
+    for target in (
+        "amlogic-s19jproplus",
+        "amlogic-s19xp",
+        "amlogic-s21pro",
+        "amlogic-s21xp",
+        "amlogic-t21",
+    ):
+        package_row = next(row for row in rows if row["board_target"] == target)
+        assert package_row["toolbox_state"] == "exact-route-selection-lab-only"
+        assert package_row["sdcard_state"] == "structural-na"
+        assert package_row["verdict"] == "lab-only"
+        assert package_row["install_path_class"] == (
+            "Experimental guarded rootfs-window (hardware witness pending)"
+        )
+        assert package_row["toolbox_install_class"] == (
+            "Exact no-contact route selector; destructive lab gate remains separate"
+        )
+
+    for target in ("s21-hydro-xil", "t21-xil"):
+        recovery_row = next(row for row in rows if row["board_target"] == target)
+        assert recovery_row["toolbox_state"] == "vendor-recovery-media-only"
+        assert (
+            recovery_row["sdcard_state"]
+            == "exact-xilinx-codec-verified-no-dcent-build-target"
+        )
+        assert recovery_row["toolbox_install_class"] == "No DCENT_OS install route"
+        assert not any("sdcard xilinx-dcent" in c for c in recovery_row["sdcard_commands"])
+        assert any("recovery xilinx" in c for c in recovery_row["sdcard_commands"])
+
+    bcb100 = next(row for row in rows if row["board_target"] == "bcb100-s19jpro")
+    assert bcb100["toolbox_state"] == "host-evidence-analyzer-only-policy-denied"
+    assert bcb100["sdcard_state"] == "boot-selection-evidenced-executable-chain-missing"
+    assert bcb100["artifacts"] == []
+    assert any("package bcb100-evidence" in c for c in bcb100["sdcard_commands"])
+    assert "No install authority" == bcb100["toolbox_install_class"]
 
     cv_s19k = next(row for row in rows if row["board_target"] == "cv1835-s19kpro")
-    assert cv_s19k["toolbox_state"] == "not-implemented"
+    assert cv_s19k["toolbox_state"] == "host-evidence-analyzer-only"
     assert cv_s19k["toolbox_routes"] == []
+    assert cv_s19k["verdict"] == "exact-held-components-install-denied"
+    assert any(
+        "cv1835-variant-evidence" in command
+        for command in cv_s19k["sdcard_commands"]
+    )
 
     s19k_aml = next(row for row in rows if row["board_target"] == "amlogic-s19k")
     assert s19k_aml["toolbox_state"] == "runtime-or-rootfs-window-lab"
@@ -403,8 +591,9 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     assert "Live-validated on lab unit" not in s19k_route["notes"]
 
     cv_s21 = next(row for row in rows if row["board_target"] == "cv1835-s21")
-    assert cv_s21["toolbox_state"] == "not-implemented"
+    assert cv_s21["toolbox_state"] == "exact-negative-control-no-cv-artifact"
     assert cv_s21["toolbox_routes"] == []
+    assert cv_s21["verdict"] == "exact-cv-artifact-gap"
 
 
 def test_public_dcentos_docs_mirror_flash_readiness_boundaries():
@@ -485,7 +674,11 @@ def test_support_run_flash_readiness_json_writes_parseable_stdout():
     data = json.loads(output.getvalue())
     assert data["kind"] == "flash_readiness"
     assert any(row["board_target"] == "am2-s19jpro-zynq" for row in data["rows"])
-    assert any(row["sdcard_state"] == "not-implemented" for row in data["rows"])
+    assert any(
+        row["sdcard_state"]
+        == "exact-xilinx-codec-verified-no-dcent-build-target"
+        for row in data["rows"]
+    )
 
 
 def test_support_flash_readiness_csv_emits_readiness_header_and_rows():
@@ -498,12 +691,16 @@ def test_support_flash_readiness_csv_emits_readiness_header_and_rows():
     assert "Antminer S21,Amlogic A113D,amlogic,amlogic-s21,runtime-or-rootfs-window-lab" in csv_text
 
 
-def test_support_flash_readiness_s17_does_not_name_missing_artifact():
+def test_support_flash_readiness_s17_names_only_experimental_output():
     rows = build_flash_readiness()
-    s17 = next(row for row in rows if row.board_target == "am2-s17")
+    s17 = next(row for row in rows if row.board_target == "am2-s17p")
 
-    assert s17.artifacts == ()
-    assert any("No signed or retained S17 artifact exists" in blocker for blocker in s17.blockers)
+    assert s17.artifacts == (
+        "expected build output: dcentos/output/dcentos-s17p-sd.img",
+    )
+    assert s17.sdcard_state == "builder-implemented-boot-unproven"
+    assert any("no matching detached donor signature" in blocker for blocker in s17.blockers)
+    assert any("not a NAND installer" in blocker for blocker in s17.blockers)
 
 
 def test_build_antminer_roadmap_is_planning_only_and_covers_s9_to_s23():
@@ -524,8 +721,11 @@ def test_build_antminer_roadmap_is_planning_only_and_covers_s9_to_s23():
     ]
 
     s9 = next(row for row in rows if row["generation"] == "s9")
-    assert s9["flash_policy"] == "s9-enabled-siblings-evidence-gap"
-    assert s9["firmware_image_state"] == "s9-route-ready-capstone-gated"
+    assert s9["flash_policy"] == "s9-enabled-sibling-host-artifacts-only"
+    assert (
+        s9["firmware_image_state"]
+        == "s9-route-ready-sibling-artifacts-media-write-denied"
+    )
     assert "production-ready" not in s9["firmware_image_state"]
     assert "am1-s9" in s9["board_targets"]
 

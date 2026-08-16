@@ -1,0 +1,14 @@
+{
+  "ip": "192.168.1.50",
+  "model": "Antminer S19j Pro",
+  "firmware": "stock",
+  "board_family": "am2",
+  "soc": "zynq7020",
+  "controller": "am2",
+  "ssh_authenticated": false,
+  "ssh_port_open": false,
+  "ports": [80, 4028],
+  "network_reachable": true,
+  "detection_methods": ["http", "cgminer-api"],
+  "evidence": ["fixture:capability_s19jpro_am2"]
+}

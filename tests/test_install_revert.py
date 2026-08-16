@@ -259,19 +259,19 @@ class _FakeClosedAfterUploadSession(_FakeStockAmlogicSession):
         raise AssertionError("persistent exec should not be used after upload closes session")
 
 
-def _am3_s19k_package() -> InstallPackage:
+def _am3_s19jpro_package() -> InstallPackage:
     return make_unsigned_lab_package(
         rootfs=b"\x27\x05\x19\x56" + (b"\x00" * 1024),
         board_family="am3",
-        board_target="am3-s19k",
+        board_target="am3-s19jpro-aml",
         target_side_sysupgrade=False,
         toolbox_install_mode="host_driven_rootfs_window_lab",
         toolbox_target_side_sysupgrade=False,
     )
 
 
-def _am3_s19k_package_with_rootfs(rootfs: bytes) -> InstallPackage:
-    package = _am3_s19k_package()
+def _am3_s19jpro_package_with_rootfs(rootfs: bytes) -> InstallPackage:
+    package = _am3_s19jpro_package()
     package.rootfs = rootfs
     return package
 
@@ -360,7 +360,7 @@ def _stock_amlogic_rootfs_window_plan(artifact_dir) -> installer.InstallPlan:
         ],
         artifact_state="restore_verified",
         planner_outcome="supported",
-        route_id="stock-amlogic-stock-rootfs_window_lab",
+        route_id="amlogic-s19jpro-stock-rootfs_window_lab",
     )
 
 
@@ -377,7 +377,7 @@ def test_create_install_plan_stock_amlogic_reports_exact_evidence_gap(monkeypatc
     plan = asyncio.run(
         installer.create_install_plan(
             Miner(ip="192.168.1.78"),
-            _am3_s19k_package(),
+            _am3_s19jpro_package(),
         )
     )
 
@@ -423,7 +423,7 @@ def test_create_install_plan_falls_back_to_one_shot_gather_when_upload_closes_se
     plan = asyncio.run(
         installer.create_install_plan(
             Miner(ip="192.168.1.78"),
-            _am3_s19k_package(),
+            _am3_s19jpro_package(),
         )
     )
 
@@ -445,7 +445,7 @@ def test_create_install_plan_stock_amlogic_restore_verified_unlocks_rootfs_windo
     plan = asyncio.run(
         installer.create_install_plan(
             Miner(ip="192.168.1.78"),
-            _am3_s19k_package(),
+            _am3_s19jpro_package(),
             artifact_dir=str(artifact_dir),
             accept_unsigned_package_lab_only=True,
         )
@@ -500,7 +500,7 @@ def test_create_install_plan_stock_amlogic_restore_verified_rejects_non_uimage(m
     plan = asyncio.run(
         installer.create_install_plan(
             Miner(ip="192.168.1.78"),
-            _am3_s19k_package_with_rootfs(b"hsqs" + (b"\x00" * 1024)),
+            _am3_s19jpro_package_with_rootfs(b"hsqs" + (b"\x00" * 1024)),
             artifact_dir=str(artifact_dir),
         )
     )
@@ -525,7 +525,7 @@ def test_create_install_plan_stock_amlogic_restore_verified_rejects_oversize_roo
     plan = asyncio.run(
         installer.create_install_plan(
             Miner(ip="192.168.1.78"),
-            _am3_s19k_package_with_rootfs(b"\x27\x05\x19\x56" + (b"\x00" * (oversize - 4))),
+            _am3_s19jpro_package_with_rootfs(b"\x27\x05\x19\x56" + (b"\x00" * (oversize - 4))),
             artifact_dir=str(artifact_dir),
         )
     )
@@ -537,7 +537,7 @@ def test_create_install_plan_stock_amlogic_restore_verified_rejects_oversize_roo
 
 def test_execute_install_stock_amlogic_rootfs_window_uses_guarded_writer(monkeypatch, tmp_path):
     artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
-    package = _am3_s19k_package()
+    package = _am3_s19jpro_package()
     plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
     plan.miner.credentials = ("root", "root")
     calls = {"write": 0}
@@ -590,7 +590,7 @@ def test_execute_install_stock_amlogic_rootfs_window_uses_guarded_writer(monkeyp
 def test_execute_install_stock_amlogic_rootfs_window_rechecks_restore_artifact_before_write(monkeypatch, tmp_path):
     artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
     (artifact_dir / "restore_manifest.json").unlink()
-    package = _am3_s19k_package()
+    package = _am3_s19jpro_package()
     plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
     calls = {"write": 0}
 
@@ -621,7 +621,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rechecks_restore_artifact_b
 
 def test_execute_install_stock_amlogic_rootfs_window_rejects_stale_evidence_gap_plan(monkeypatch, tmp_path):
     artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
-    package = _am3_s19k_package()
+    package = _am3_s19jpro_package()
     plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
     plan.route_id = "stock-amlogic-stock-evidence-gap"
     assert install_command._proof_scope_for_plan(plan) == "management_reachable_only"
@@ -664,8 +664,8 @@ def test_exact_target_rootfs_window_scope_requires_restore_and_root_evidence(tmp
 
 def test_execute_install_stock_amlogic_rootfs_window_rejects_package_target_mismatch(monkeypatch, tmp_path):
     artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
-    package = _am3_s19k_package()
-    package.manifest.board_target = "amlogic-s21"
+    package = _am3_s19jpro_package()
+    package.manifest.board_target = "am3-s19k"
     plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
     calls = {"write": 0}
 
@@ -691,7 +691,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_package_target_mism
 
 def test_execute_install_stock_amlogic_rootfs_window_rejects_missing_host_driven_contract(monkeypatch, tmp_path):
     artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
-    package = _am3_s19k_package()
+    package = _am3_s19jpro_package()
     package.manifest.target_side_sysupgrade = None
     package.manifest.toolbox_install_mode = ""
     package.manifest.toolbox_target_side_sysupgrade = None
@@ -720,7 +720,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_missing_host_driven
 
 def test_execute_install_stock_amlogic_rootfs_window_rejects_target_side_claim(monkeypatch, tmp_path):
     artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
-    package = _am3_s19k_package()
+    package = _am3_s19jpro_package()
     package.manifest.target_side_sysupgrade = True
     plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
     calls = {"write": 0}
@@ -747,7 +747,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_target_side_claim(m
 
 def test_execute_install_stock_amlogic_rootfs_window_rejects_wrong_toolbox_mode(monkeypatch, tmp_path):
     artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
-    package = _am3_s19k_package()
+    package = _am3_s19jpro_package()
     package.manifest.toolbox_install_mode = "target_sysupgrade"
     plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
     calls = {"write": 0}
@@ -774,7 +774,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_wrong_toolbox_mode(
 
 def test_execute_install_stock_amlogic_rootfs_window_rejects_non_uimage_before_write(monkeypatch, tmp_path):
     artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
-    package = _am3_s19k_package_with_rootfs(b"hsqs" + (b"\x00" * 1024))
+    package = _am3_s19jpro_package_with_rootfs(b"hsqs" + (b"\x00" * 1024))
     plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
     calls = {"write": 0}
 
@@ -801,7 +801,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_non_uimage_before_w
 def test_execute_install_stock_amlogic_rootfs_window_rejects_oversize_before_write(monkeypatch, tmp_path):
     artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
     oversize = installer.AMLOGIC_ROOTFS_WINDOW_BYTES + 1
-    package = _am3_s19k_package_with_rootfs(b"\x27\x05\x19\x56" + (b"\x00" * (oversize - 4)))
+    package = _am3_s19jpro_package_with_rootfs(b"\x27\x05\x19\x56" + (b"\x00" * (oversize - 4)))
     plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
     calls = {"write": 0}
 

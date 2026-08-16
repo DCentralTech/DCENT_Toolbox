@@ -20,8 +20,11 @@ def test_canonical_values_are_pinned():
     from dcent_toolbox.core import nand_layout as nl
 
     assert nl.AMLOGIC_ROOTFS_WINDOW_BYTES == 0x2800000 == 40 * 1024 * 1024
-    assert nl.AMLOGIC_ROOTFS_OFFSET == 0x5700000
-    assert nl.AMLOGIC_ROOTFS_OFFSET_HEX == "0x5700000"
+    assert nl.AMLOGIC_ROOTFS_OFFSET == 0x05100000
+    assert nl.AMLOGIC_ROOTFS_OFFSET_HEX == "0x05100000"
+    assert nl.AMLOGIC_RECOVERY_FLAG_OFFSET == 0x04D00000
+    assert nl.AMLOGIC_MTD5_PHYSICAL_BASE == 0x06700000
+    assert nl.AMLOGIC_MTD5_SIZE_SUM_REFUSED == 0x06100000
     assert nl.AMLOGIC_ROOTFS_WINDOW_HEX == "0x2800000"
     assert nl.AMLOGIC_ROOTFS_ERASE_BLOCKS == 320
     assert nl.AMLOGIC_ROOTFS_MTD == "/dev/mtd5"

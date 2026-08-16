@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 """Diagnostic wrappers: diagnose, backup-save, backup-restore, backup-nand,
-verify_mining_proof.
+s99verify-fetch, verify_mining_proof.
 
 Firmware-filter rationale (wave 5b):
 - ``diagnose`` runs SSH-based hardware probes (kernel version, MTD,
@@ -11,6 +11,9 @@ Firmware-filter rationale (wave 5b):
   surface (cgminer.conf, bos.cfg, dcentos.json) — Bitmain family.
 - ``backup-nand`` lists /proc/mtd partitions — Bitmain Zynq/Amlogic/BB
   family only.
+- ``s99verify-fetch`` is a one-shot read of ``/tmp/s99verify.json``.
+  Plan mode does not SSH. It is not the 180s ``verify_mining_proof``
+  wait loop.
 - ``verify_mining_proof`` (S2.7) reads /tmp/s99verify.json +
   /var/lib/dcentrald/state.json from a DCENT_OS target and applies the
   Phase 4H time-budget checks (chain enum ≤60s, first nonce ≤120s,
@@ -107,12 +110,12 @@ _BACKUP_SAVE_SPEC = ToolSpec(
     risk="read",
     requires_target=True,
     supports_bulk=True,
-    has_plan_mode=False,
+    has_plan_mode=True,
     args=(
         ArgSpec("output_dir", "path", default="backups", description="Output directory"),
         ArgSpec("output_file", "path", description="Single-target output file"),
     ),
-    description="Save miner config snapshot to local disk.",
+    description="Save miner config snapshot to local disk. Plan mode does not SSH.",
     category="diagnostics",
     applies_to_firmware=("stock", "braiinsos", "vnish", "dcentos", "luxos"),
 )
@@ -124,23 +127,30 @@ async def _run_backup_save(*, targets, args, plan_only, on_log):
         backup_action="save",
         output_dir=args.get("output_dir", "backups"),
         output_file=args.get("output_file"),
+        dry_run=bool(plan_only),
         password=args.get("password"),
     )
     captured = await call_cli_handler(cli_backup.run, ns, on_log=on_log)
     rows = parse_json_results(captured)
     state, scope, ok = derive_states(
         rows,
-        fallback_state="completed",
-        fallback_scope="target_observed",
+        fallback_state="dry_run_ready" if plan_only else "completed",
+        fallback_scope=(
+            "not_target_contacted" if plan_only else "target_observed"
+        ),
     )
     return make_result(
         ok=ok,
         proof_ladder_state=state,
         proof_scope=scope,
-        summary=f"Backup saved for {len(targets)} target(s)",
+        summary=(
+            "Plan: would save miner config (no SSH)"
+            if plan_only
+            else f"Backup saved for {len(targets)} target(s)"
+        ),
         rows=rows,
         raw_output=captured,
-        device_contact="read",
+        device_contact="none" if plan_only else "read",
         targets=list(targets),
     )
 
@@ -209,11 +219,12 @@ _BACKUP_NAND_SPEC = ToolSpec(
     risk="read",
     requires_target=True,
     supports_bulk=True,
-    has_plan_mode=False,
+    has_plan_mode=True,
     description=(
-        "Read-only /proc/mtd partition inventory. For recovery-grade "
-        "per-partition dumps, use the NAND Backup Wizard so fingerprint, "
-        "disk-space, manifest, and ProofLadderConfirm gates run first."
+        "Read-only /proc/mtd partition inventory. Plan mode does not "
+        "SSH. For recovery-grade per-partition dumps, use the NAND "
+        "Backup Wizard so fingerprint, disk-space, manifest, and "
+        "ProofLadderConfirm gates run first."
     ),
     category="diagnostics",
     applies_to_firmware=("stock", "braiinsos", "vnish", "dcentos", "luxos"),
@@ -224,24 +235,147 @@ async def _run_backup_nand(*, targets, args, plan_only, on_log):
     ns = build_namespace(
         targets=list(targets),
         backup_action="nand",
+        dry_run=bool(plan_only),
         password=args.get("password"),
     )
     captured = await call_cli_handler(cli_backup.run, ns, on_log=on_log)
     rows = parse_json_results(captured)
     state, scope, ok = derive_states(
         rows,
-        fallback_state="completed",
-        fallback_scope="target_observed",
+        fallback_state="dry_run_ready" if plan_only else "completed",
+        fallback_scope=(
+            "not_target_contacted" if plan_only else "target_observed"
+        ),
     )
     return make_result(
         ok=ok,
         proof_ladder_state=state,
         proof_scope=scope,
-        summary=f"NAND listing read across {len(targets)} target(s)",
+        summary=(
+            "Plan: would list NAND partitions (no SSH)"
+            if plan_only
+            else f"NAND listing read across {len(targets)} target(s)"
+        ),
         rows=rows,
         raw_output=captured,
-        device_contact="read",
+        device_contact="none" if plan_only else "read",
         targets=list(targets),
+    )
+
+
+# ---------------------------------------------------------------------------
+# s99verify-fetch (one-shot /tmp/s99verify.json; not the 180s wait)
+# ---------------------------------------------------------------------------
+
+
+_S99VERIFY_FETCH_SPEC = ToolSpec(
+    name="s99verify-fetch",
+    title="Fetch /tmp/s99verify.json (read-only)",
+    risk="read",
+    requires_target=True,
+    supports_bulk=True,
+    has_plan_mode=True,
+    description=(
+        "One-shot read of /tmp/s99verify.json. Plan mode does not SSH. "
+        "Not the 180s verify-mining wait loop."
+    ),
+    category="diagnostics",
+    applies_to_firmware=("dcentos", "stock", "braiinsos", "vnish", "luxos"),
+)
+
+
+async def _run_s99verify_fetch(*, targets, args, plan_only, on_log):
+    targets_list = list(targets or [])
+    if not targets_list:
+        return make_result(
+            ok=False,
+            proof_ladder_state="failed",
+            proof_scope="not_target_contacted",
+            summary="s99verify-fetch requires at least one target",
+            rows=[],
+            raw_output="",
+            device_contact="none",
+            targets=[],
+            error="no targets supplied",
+        )
+    if plan_only:
+        if on_log:
+            on_log(
+                f"Plan: would cat /tmp/s99verify.json on "
+                f"{len(targets_list)} target(s)"
+            )
+        return make_result(
+            ok=True,
+            proof_ladder_state="dry_run_ready",
+            proof_scope="not_target_contacted",
+            summary=(
+                f"Plan: would fetch /tmp/s99verify.json on "
+                f"{len(targets_list)} target(s)"
+            ),
+            rows=[
+                {
+                    "ip": ip,
+                    "target": ip,
+                    "detail": "would cat /tmp/s99verify.json",
+                    "success": True,
+                }
+                for ip in targets_list
+            ],
+            raw_output="",
+            device_contact="none",
+            targets=targets_list,
+        )
+
+    from dcent_toolbox.tui.widgets.detail_tabs.s99verify_tab import (
+        S99VERIFY_JSON_REMOTE_PATH,
+        fetch_s99verify_text,
+    )
+
+    timeout_s = float(args.get("timeout_s") or 2.0)
+    retries = int(args.get("retries") or 2)
+    password = args.get("password")
+    rows: list[dict] = []
+    any_text = False
+    for ip in targets_list:
+        text, attempts, err = await fetch_s99verify_text(
+            ip,
+            path=S99VERIFY_JSON_REMOTE_PATH,
+            password=password,
+            timeout_s=timeout_s,
+            retries=retries,
+        )
+        if text:
+            any_text = True
+        rows.append(
+            {
+                "ip": ip,
+                "target": ip,
+                "success": bool(text),
+                "s99verify_json": text or "",
+                "attempts": attempts,
+                "error": err or "",
+            }
+        )
+        if on_log:
+            on_log(
+                f"[{ip}] s99verify-fetch "
+                f"{'ok' if text else 'empty'} attempts={attempts}"
+            )
+    return make_result(
+        ok=any_text,
+        proof_ladder_state=(
+            "completed" if any_text else "failures_present"
+        ),
+        proof_scope=(
+            "target_observed" if any_text else "target_observed_diagnostics_with_failures"
+        ),
+        summary=(
+            f"s99verify-fetch read {len(targets_list)} target(s)"
+        ),
+        rows=rows,
+        raw_output="",
+        device_contact="read",
+        targets=targets_list,
     )
 
 
@@ -584,5 +718,6 @@ ENTRIES: list[ToolEntry] = [
     ToolEntry(_BACKUP_SAVE_SPEC, _run_backup_save),
     ToolEntry(_BACKUP_RESTORE_SPEC, _run_backup_restore),
     ToolEntry(_BACKUP_NAND_SPEC, _run_backup_nand),
+    ToolEntry(_S99VERIFY_FETCH_SPEC, _run_s99verify_fetch),
     ToolEntry(_VERIFY_MINING_SPEC, _run_verify_mining_proof),
 ]

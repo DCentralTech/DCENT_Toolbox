@@ -46,6 +46,10 @@ BETA_SUPPORTED_BOARD_TARGETS = {"am1-s9", "am2-s19jpro-zynq"}
 ALLOWED_PROOF_SCOPES = {
     "exact_target",
     "exact_target_lab_only",
+    # Host-side bytes/analysis only. This is strictly below a device, boot,
+    # install, or public-readiness claim (for example quarantined XIL splice
+    # research artifacts).
+    "local_artifact_only",
     "passthrough_only",
     "physical_media_required",
     "upload_only_boot_pending",

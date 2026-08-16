@@ -1,0 +1,5 @@
+Interface: 10.0.0.12 --- 0x5
+  10.0.0.1              00-11-22-33-44-55     dynamic
+  10.0.0.25             aa-bb-cc-dd-ee-ff     dynamic
+  10.0.0.36             00-0a-35-00-01-02     dynamic
+  127.0.0.1             ff-ff-ff-ff-ff-ff     static

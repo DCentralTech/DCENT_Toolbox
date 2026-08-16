@@ -1,0 +1,14 @@
+{
+  "ip": "192.168.1.78",
+  "model": "Antminer S19k Pro",
+  "firmware": "stock",
+  "ssh_authenticated": false,
+  "ssh_port_open": false,
+  "ports": [80, 4028],
+  "network_reachable": true,
+  "detection_methods": ["http"],
+  "evidence": [
+    "http:/cgi-bin/get_system_info.cgi:xilinx",
+    "fixture:capability_s19k_http_xilinx_generic"
+  ]
+}

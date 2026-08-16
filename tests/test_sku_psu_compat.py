@@ -1,9 +1,7 @@
-"""Tests for the W13.B7 SKU x PSU-class compatibility preflight gate.
+"""Tests for the fail-closed SKU x PSU-class compatibility preflight gate.
 
-Per W13.B7: BHB42801/811/821/831/803 high-bin SKUs (1530-1600 mV /
-615-675 MHz / ~4000 W+) MUST run on APW12+ (register protocol,
-W11.4 driver). APW12 SMBus (~3000 W envelope, W11.2 driver) browns
-out at the rail under high-bin load.
+BHB42701 and the six exact BHB428 SKUs are identity-only BM1362 evidence.
+No PSU class or legacy override may authorize installation from those names.
 
 These tests are host-safe: ``device_contact: none`` for the
 sku_psu_compat module, and the CLI integration test uses fixtures
@@ -37,9 +35,17 @@ from dcent_toolbox.preflight.sku_psu_compat import (
 # ---------------------------------------------------------------------------
 
 
-def test_classify_sku_high_bin_family_all_members():
-    for sku in ("BHB42801", "BHB42803", "BHB42811", "BHB42821", "BHB42831"):
-        assert classify_sku(sku) == SkuClass.HIGH_BIN_4000W, sku
+def test_classify_sku_identity_only_family_all_members():
+    for sku in (
+        "BHB42701",
+        "BHB42801",
+        "BHB42803",
+        "BHB42811",
+        "BHB42821",
+        "BHB42831",
+        "BHB42841",
+    ):
+        assert classify_sku(sku) == SkuClass.IDENTITY_ONLY, sku
 
 
 def test_classify_sku_standard_family():
@@ -54,9 +60,9 @@ def test_classify_sku_legacy_family():
 
 def test_classify_sku_handles_subtype_prefixes():
     """``/etc/subtype`` strings carry a CVCtrl_/BBCtrl_/AMLCtrl_ prefix."""
-    assert classify_sku("CVCtrl_BHB42801") == SkuClass.HIGH_BIN_4000W
+    assert classify_sku("CVCtrl_BHB42801") == SkuClass.IDENTITY_ONLY
     assert classify_sku("BBCtrl_BHB42601") == SkuClass.STANDARD_3250W
-    assert classify_sku("AMLCtrl_BHB42811") == SkuClass.HIGH_BIN_4000W
+    assert classify_sku("AMLCtrl_BHB42811") == SkuClass.IDENTITY_ONLY
 
 
 def test_classify_sku_unknown_inputs():
@@ -126,10 +132,10 @@ def test_parse_topol_conf_versions_handles_garbage_tokens():
 
 
 def test_bhb42801_apw12_smbus_returns_blocker():
-    """High-bin BHB42801 on APW12 SMBus PSU must BLOCK without override."""
+    """Identity-only BHB42801 must block even when PSU class is known."""
     facts = SkuPsuFacts(
         sku_raw="BHB42801",
-        sku_class=SkuClass.HIGH_BIN_4000W,
+        sku_class=SkuClass.IDENTITY_ONLY,
         psu_versions=(0x71, 0x76),
         psu_class=PsuClass.APW12_SMBUS,
     )
@@ -137,9 +143,9 @@ def test_bhb42801_apw12_smbus_returns_blocker():
     assert any(c.severity == Severity.BLOCKER for c in checks)
     blocker = next(c for c in checks if c.severity == Severity.BLOCKER)
     assert "BHB42801" in blocker.label
-    assert "APW12 SMBus" in blocker.label or "APW12 SMBus" in blocker.detail
+    assert "apw12_smbus" in blocker.detail
     assert "--accept-sku-psu-mismatch" in blocker.detail
-    assert "APW12+" in blocker.detail  # the required PSU class
+    assert "does not override missing writer authority" in blocker.detail
 
 
 def test_bhb42601_apw12_smbus_returns_ok():
@@ -158,21 +164,16 @@ def test_bhb42601_apw12_smbus_returns_ok():
     assert "Compatible" in info.detail or "OK" in info.label
 
 
-def test_bhb42801_apw12_plus_returns_ok():
-    """High-bin BHB42801 on APW12+ register-protocol PSU is the
-    correct pairing — no block, no warning."""
+def test_bhb42801_apw12_plus_still_blocks_without_binding_evidence():
+    """APW12+ identity cannot promote an identity-only BHB42801 row."""
     facts = SkuPsuFacts(
         sku_raw="BHB42801",
-        sku_class=SkuClass.HIGH_BIN_4000W,
+        sku_class=SkuClass.IDENTITY_ONLY,
         psu_versions=(0xA0, 0xA1),
         psu_class=PsuClass.APW12_PLUS,
     )
     checks = verify_sku_psu_compatibility(facts, accept_sku_psu_mismatch=False)
-    assert not any(c.severity == Severity.BLOCKER for c in checks)
-    assert not any(c.severity == Severity.WARNING for c in checks)
-    info = next((c for c in checks if c.severity == Severity.INFO), None)
-    assert info is not None
-    assert "high-bin" in info.detail.lower() or "BHB42801" in info.detail
+    assert any(c.severity == Severity.BLOCKER for c in checks)
 
 
 # ---------------------------------------------------------------------------
@@ -183,7 +184,7 @@ def test_bhb42801_apw12_plus_returns_ok():
 def test_high_bin_on_dspic_am2_blocks():
     facts = SkuPsuFacts(
         sku_raw="BHB42811",
-        sku_class=SkuClass.HIGH_BIN_4000W,
+        sku_class=SkuClass.IDENTITY_ONLY,
         psu_versions=(0x89,),
         psu_class=PsuClass.DSPIC_AM2,
     )
@@ -191,18 +192,16 @@ def test_high_bin_on_dspic_am2_blocks():
     assert any(c.severity == Severity.BLOCKER for c in checks)
 
 
-def test_override_downgrades_high_bin_blocker_to_warning():
+def test_override_does_not_downgrade_identity_only_blocker():
     facts = SkuPsuFacts(
         sku_raw="BHB42801",
-        sku_class=SkuClass.HIGH_BIN_4000W,
+        sku_class=SkuClass.IDENTITY_ONLY,
         psu_versions=(0x71,),
         psu_class=PsuClass.APW12_SMBUS,
     )
     checks = verify_sku_psu_compatibility(facts, accept_sku_psu_mismatch=True)
-    assert not any(c.severity == Severity.BLOCKER for c in checks)
-    assert any(c.severity == Severity.WARNING for c in checks)
-    warn = next(c for c in checks if c.severity == Severity.WARNING)
-    assert "OVERRIDDEN" in warn.label
+    assert any(c.severity == Severity.BLOCKER for c in checks)
+    assert not any(c.severity == Severity.WARNING for c in checks)
 
 
 def test_standard_on_apw12_plus_warns_over_provisioned():
@@ -238,7 +237,7 @@ def test_high_bin_with_unknown_psu_blocks_by_default():
     override downgrades it to a WARNING (operator owns the rail)."""
     facts = SkuPsuFacts(
         sku_raw="BHB42801",
-        sku_class=SkuClass.HIGH_BIN_4000W,
+        sku_class=SkuClass.IDENTITY_ONLY,
         psu_versions=(),
         psu_class=PsuClass.UNKNOWN,
     )
@@ -249,18 +248,13 @@ def test_high_bin_with_unknown_psu_blocks_by_default():
     assert len(blockers) == 1
     assert "BHB42801" in blockers[0].label
     assert "--accept-sku-psu-mismatch" in blockers[0].detail
-    assert "APW12+" in blockers[0].detail
 
-    # Override: no BLOCKER, single WARNING acknowledging the override.
+    # Override cannot manufacture writer authority.
     override_checks = verify_sku_psu_compatibility(
         facts, accept_sku_psu_mismatch=True
     )
-    assert not any(c.severity == Severity.BLOCKER for c in override_checks)
-    warn = next(
-        (c for c in override_checks if c.severity == Severity.WARNING), None
-    )
-    assert warn is not None
-    assert "OVERRIDDEN" in warn.label
+    assert any(c.severity == Severity.BLOCKER for c in override_checks)
+    assert not any(c.severity == Severity.WARNING for c in override_checks)
 
 
 # ---------------------------------------------------------------------------
@@ -274,7 +268,7 @@ def test_resolve_facts_from_bosminer_model_and_topol_conf():
     topol = '"power": { "type": "APW12", "version": [113, 117], "i2c_addr": 16 }'
     facts = resolve_sku_psu_facts(state, topol_conf_text=topol)
     assert facts.sku_raw == "BHB42801"
-    assert facts.sku_class == SkuClass.HIGH_BIN_4000W
+    assert facts.sku_class == SkuClass.IDENTITY_ONLY
     assert facts.psu_class == PsuClass.APW12_SMBUS
 
 
@@ -287,7 +281,7 @@ def test_resolve_facts_explicit_overrides_state():
         explicit_sku="BHB42821",
         explicit_psu_versions=[0xA0],
     )
-    assert facts.sku_class == SkuClass.HIGH_BIN_4000W
+    assert facts.sku_class == SkuClass.IDENTITY_ONLY
     assert facts.psu_class == PsuClass.APW12_PLUS
     assert facts.source == "explicit"
 
@@ -326,7 +320,7 @@ def test_cli_integration_high_bin_smbus_yields_blocker_in_plan():
     topol = '"power": { "type": "APW12", "version": [113, 117], "i2c_addr": 16 }'
 
     facts = resolve_sku_psu_facts(state, topol_conf_text=topol)
-    assert facts.sku_class == SkuClass.HIGH_BIN_4000W
+    assert facts.sku_class == SkuClass.IDENTITY_ONLY
     assert facts.psu_class == PsuClass.APW12_SMBUS
 
     # Default: BLOCKER (matches non-zero install exit).
@@ -336,10 +330,7 @@ def test_cli_integration_high_bin_smbus_yields_blocker_in_plan():
     assert "BHB42801" in blockers[0].label
     assert "--accept-sku-psu-mismatch" in blockers[0].detail
 
-    # Override: BLOCKER downgraded to WARNING (operator-acknowledged).
+    # Override cannot downgrade the evidence-ceiling blocker.
     override_checks = verify_sku_psu_compatibility(facts, accept_sku_psu_mismatch=True)
-    assert not any(c.severity == Severity.BLOCKER for c in override_checks)
-    assert any(
-        c.severity == Severity.WARNING and "OVERRIDDEN" in c.label
-        for c in override_checks
-    )
+    assert any(c.severity == Severity.BLOCKER for c in override_checks)
+    assert not any(c.severity == Severity.WARNING for c in override_checks)

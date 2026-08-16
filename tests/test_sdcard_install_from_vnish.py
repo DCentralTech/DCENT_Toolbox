@@ -21,6 +21,7 @@ unrelated.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import struct
@@ -337,6 +338,8 @@ def test_install_subparser_help_exits_zero(capsys):
     assert "--payload" in out
     assert "--output" in out
     assert "--skip-payload-magic-check" in out
+    assert "analysis" in out.lower()
+    assert "refuse" in out.lower()
 
 
 def test_install_no_args_prints_hint(capsys):
@@ -366,6 +369,12 @@ def test_install_list_emits_json_inventory(capsys):
     # Each row carries the canonical sd-image-batch.md pin.
     for r in rows:
         assert len(r["sha256"]) == 64
+        assert r["supported"] is False
+        assert r["artifact_mode"] in {
+            "local_analysis_only",
+            "delegated_evidence_gap",
+            "structural_refusal",
+        }
 
 
 # ----------------------------------------------------------------------
@@ -466,6 +475,15 @@ def test_bb_class_delegate_command_forwards_payload(tmp_path):
     assert "--payload-tar" in plan.delegate_command
     idx = plan.delegate_command.index("--payload-tar")
     assert plan.delegate_command[idx + 1] == str(payload)
+
+
+def test_nonpro_bb_cannot_inherit_s19jpro_boot_contract():
+    plan = build_from_vnish(
+        sku="s19j-bb", payload_path=None, output_path=None,
+    )
+    assert plan.outcome == BuildOutcome.REFUSED_STRUCTURAL.value
+    assert plan.supported is False
+    assert "exact to S19j Pro" in plan.message
 
 
 # ----------------------------------------------------------------------
@@ -589,7 +607,7 @@ def test_xil_class_plan_only_when_donor_matches_but_no_payload(
     )
     # Donor verified but no payload provided -> plan, not build.
     assert plan.outcome == BuildOutcome.SOURCE_MISSING.value  # plan classifier
-    assert plan.supported is True
+    assert plan.supported is False
     assert plan.source_sha256_actual == plan.source_sha256_expected
     assert "PLAN" in plan.message or "Plan" in plan.message or "plan" in plan.message
     assert plan.output_image_path == ""
@@ -627,9 +645,14 @@ def test_xil_class_builds_with_valid_payload(tmp_path, monkeypatch):
         sku=sku, payload_path=payload, output_path=output,
     )
     assert plan.outcome == BuildOutcome.BUILT.value, plan.message
-    assert plan.supported is True
+    assert plan.supported is False
     assert plan.device_contact == "none"
     assert output.is_file()
+    sidecar = Path(f"{output}.analysis.json")
+    policy = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert policy["write_authorized"] is False
+    assert policy["boot_proven"] is False
+    assert policy["image_sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
     # The output should be byte-different from the donor at the FAT
     # cluster region where update.image.gz lived.
     donor_bytes = donor.read_bytes()
@@ -726,13 +749,8 @@ def test_xil_class_refuses_payload_larger_than_slot(tmp_path, monkeypatch):
     )
 
 
-def test_xil_class_splice_refused_leaves_no_output_file(tmp_path, monkeypatch):
-    """SE-F4 regression: payload-larger-than-slot must leave NO file.
-
-    Even if a stale file already exists at ``output_path``, the
-    splice-refused path must remove it so the operator cannot mistake a
-    verbatim VNish image for a usable DCENT_OS image.
-    """
+def test_xil_class_existing_output_is_refused_without_deleting_it(tmp_path, monkeypatch):
+    """An existing output is operator data and must never be removed."""
     sku = "s19j-xil"
     _patch_repo_root(monkeypatch, tmp_path)
     donor = _stage_donor_for_sku(tmp_path, sku, slot_size=0x1000)
@@ -743,18 +761,40 @@ def test_xil_class_splice_refused_leaves_no_output_file(tmp_path, monkeypatch):
     payload = tmp_path / "too-big.img.gz"
     payload.write_bytes(payload_bytes)
     output = tmp_path / "dcentos.img"
-    # Pre-seed a stale file at the output path — the splice-refused
-    # branch must still clear it.
-    output.write_bytes(b"stale-prior-run")
+    # Pre-seed operator data. The builder must refuse without deleting it.
+    original = b"operator-data-survives"
+    output.write_bytes(original)
     plan = build_from_vnish(
         sku=sku, payload_path=payload, output_path=output,
     )
-    assert plan.outcome == BuildOutcome.PAYLOAD_INVALID.value
-    assert not output.exists(), (
-        "splice-refused must unlink any file at output_path"
-    )
+    assert plan.outcome == BuildOutcome.FAILED.value
+    assert "both be new paths" in plan.message
+    assert output.read_bytes() == original
     assert plan.output_image_path == ""
     assert plan.device_contact == "none"
+
+
+def test_xil_class_output_cannot_alias_donor_or_payload(tmp_path, monkeypatch):
+    sku = "s19j-xil"
+    _patch_repo_root(monkeypatch, tmp_path)
+    donor = _stage_donor_for_sku(tmp_path, sku, slot_size=0x4000)
+    _patch_pin_for_donor(monkeypatch, sku, donor)
+    payload = tmp_path / "payload.img.gz"
+    payload.write_bytes(struct.pack(">I", UBOOT_LEGACY_MAGIC) + b"payload")
+    donor_original = donor.read_bytes()
+    payload_original = payload.read_bytes()
+
+    for output in (donor, payload):
+        plan = build_from_vnish(
+            sku=sku,
+            payload_path=payload,
+            output_path=output,
+        )
+        assert plan.outcome == BuildOutcome.FAILED.value
+        assert plan.supported is False
+
+    assert donor.read_bytes() == donor_original
+    assert payload.read_bytes() == payload_original
 
 
 def test_xil_class_skip_magic_check_allows_arbitrary_payload(
@@ -850,6 +890,12 @@ def test_envelope_json_round_trip_for_each_branch(tmp_path, monkeypatch, capsys)
         # All envelopes carry these fields.
         for field in ("sku", "outcome", "family", "supported", "device_contact"):
             assert field in result, (sku, field, result)
+        if result["family"] in {VnishFamily.XIL.value, VnishFamily.BB.value}:
+            assert result["supported"] is False
+            assert result["proof_scope"] in {
+                "local_artifact_only",
+                "delegated_evidence_gap",
+            }
         # Never any block-device write claim.
         if "block_device_write" in result:
-            assert result["block_device_write"] in ("none", "")
+            assert result["block_device_write"] in (False, "none", "")

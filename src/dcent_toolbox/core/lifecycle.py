@@ -70,6 +70,8 @@ _COMMAND_STAGES: Dict[str, Tuple[LifecycleStage, ...]] = {
     "ipreport": (S.DISCOVERY,),
     "info": (S.IDENTIFICATION,),
     "probe": (S.IDENTIFICATION, S.HARDWARE_VERIFICATION, S.DIAGNOSTICS),
+    # Includes bounded held-artifact evidence analyzers/materializers such as
+    # AM3-BB vendor SD inspection. It deliberately does not classify as INSTALL.
     "package": (S.IDENTIFICATION, S.COMPATIBILITY_VERIFICATION, S.FIRMWARE_COMPATIBILITY),
     "unpack": (S.IDENTIFICATION, S.FIRMWARE_COMPATIBILITY),
     "doctor": (S.HARDWARE_VERIFICATION, S.DIAGNOSTICS, S.HEALTH_SCORING, S.BOARD_DETECTION),
@@ -92,7 +94,35 @@ _COMMAND_STAGES: Dict[str, Tuple[LifecycleStage, ...]] = {
     "ota": (S.UPGRADE, S.INSTALL),
     "upgrade": (S.UPGRADE,),
     "amlogic-unlock": (S.DOWNGRADE, S.INSTALL),
+    # Exact offline board/package/layout route selection; never a flasher.
+    "amlogic-route": (
+        S.IDENTIFICATION,
+        S.BOARD_DETECTION,
+        S.FIRMWARE_COMPATIBILITY,
+        S.COMPATIBILITY_VERIFICATION,
+    ),
+    # Cross-family, controller-first offline dispatch. This is not INSTALL:
+    # the selected specialist command must independently authorize execution.
+    "controlboard-route": (
+        S.IDENTIFICATION,
+        S.BOARD_DETECTION,
+        S.FIRMWARE_COMPATIBILITY,
+        S.COMPATIBILITY_VERIFICATION,
+    ),
+    # Current UART surface identifies/plans recovery but stops before opening
+    # a live write boundary, so do not represent it as INSTALL.
+    "uart": (S.BOARD_DETECTION, S.RECOVERY_MODE),
     "recover": (S.RECOVERY_MODE, S.ROLLBACK, S.HARDWARE_VERIFICATION),
+    # Exact already-open CV1835 capability preflight plus reversible managed
+    # candidate bytes. Deliberately NOT INSTALL: it starts no payload and
+    # installs no boot hook or OS.
+    "cv1835-runtime": (S.COMPATIBILITY_VERIFICATION, S.ROLLBACK),
+    # `dcent recovery media|verify|list` — the known-good SD recovery-media
+    # producer (hardware-enablement queue rank 39). Host-side only: it emits a
+    # regular .img + sha256 manifest from held bytes, never opens a block
+    # device and never contacts a miner, so it serves RECOVERY_MODE without
+    # being a device action.
+    "recovery": (S.RECOVERY_MODE,),
     "factory-reset": (S.FACTORY_RESTORE, S.RECOVERY_MODE, S.ROLLBACK),
     "diag": (S.DIAGNOSTICS, S.LOG_COLLECTION, S.SUPPORT_BUNDLE, S.HEALTH_SCORING),
     "forensics": (S.DIAGNOSTICS,),

@@ -113,6 +113,7 @@ except Exception:
 
 hiddenimports: list[str] = [
     # CLI command plugins — registered via dcent_toolbox.cli.commands
+    "dcent_toolbox.cli.app",
     "dcent_toolbox.cli.commands",
     "dcent_toolbox.cli.commands.pools",
     "dcent_toolbox.cli.commands.scan",
@@ -125,6 +126,9 @@ hiddenimports: list[str] = [
     "dcent_toolbox.cli.commands.reboot",
     "dcent_toolbox.cli.commands.build",
     "dcent_toolbox.cli.commands.install",
+    "dcent_toolbox.cli.commands.prepare",
+    "dcent_toolbox.cli.commands.artifact",
+    "dcent_toolbox.cli.commands.fund",
     "dcent_toolbox.cli.commands.sdcard",
     "dcent_toolbox.cli.commands.tui",
     "dcent_toolbox.cli.commands.doctor",
@@ -143,6 +147,13 @@ hiddenimports: list[str] = [
     "dcent_toolbox.backends.dcentos",
     "dcent_toolbox.backends.bitaxe",
     "dcent_toolbox.backends.whatsminer",
+    # G1–G9 North Star identity / install path (dynamic imports).
+    "dcent_toolbox.core.device_capabilities",
+    "dcent_toolbox.core.artifact_catalog",
+    "dcent_toolbox.core.artifact_fetch",
+    "dcent_toolbox.core.lan_discovery",
+    "dcent_toolbox.core.stock_s19_first_install",
+    "dcent_toolbox.core.forensics.engine",
     # Exploits — referenced indirectly via cli/commands/* dispatch
     "dcent_toolbox.exploits.signature_bypass",
     "dcent_toolbox.exploits.ssh_enabler",

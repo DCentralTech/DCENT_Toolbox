@@ -1,0 +1,14 @@
+{
+  "ip": "10.0.0.25",
+  "model": "Antminer S19j Pro",
+  "firmware": "stock",
+  "ssh_authenticated": false,
+  "ssh_port_open": false,
+  "ports": [80, 4028],
+  "network_reachable": true,
+  "detection_methods": ["http"],
+  "evidence": [
+    "http:/cgi-bin/get_system_info.cgi:xilinx-4",
+    "fixture:capability_s19jpro_http_xilinx4"
+  ]
+}

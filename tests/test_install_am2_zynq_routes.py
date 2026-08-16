@@ -37,6 +37,7 @@ import asyncio
 import pytest
 
 from dcent_toolbox.core import installer
+from dcent_toolbox.core.dcentos_install_matrix import policy_for
 from dcent_toolbox.core.installer import (
     InstallPlan,
     _canonical_board_family,
@@ -277,11 +278,13 @@ def test_conf_miner_type_still_wins_over_bosminer_hint_additive():
     assert detect_board_target(state) == "am2-s17"
 
 
-def test_no_bosminer_hint_keeps_legacy_am1_fallback():
-    """REGRESSION GUARD: with NO model anywhere (no CONF_MINER_TYPE and no
-    bosminer fields) the legacy `uio<=16` Zynq → am1 heuristic is
-    unchanged — the fix only adds a model source, it does not alter the
-    no-model fallback path."""
+def test_no_bosminer_hint_keeps_zynq_generation_unresolved():
+    """A UIO count proves Zynq, not AM1 versus AM2.
+
+    A live AM2 S19j Pro has reported 12 UIO devices, so the former
+    ``uio<=16 => am1`` fallback could select the wrong storage writer when
+    model/HWID evidence was absent. Keep the generation unresolved.
+    """
     state = MinerState(
         arch="armv7l",
         soc="zynq",
@@ -291,7 +294,40 @@ def test_no_bosminer_hint_keeps_legacy_am1_fallback():
         bosminer_detected_model="",
         bosminer_toml_model="",
     )
-    assert detect_board_family(state) == "am1"
+    assert detect_board_family(state) == "zynq-unknown"
+
+
+def test_s19j_model_without_controller_evidence_never_implies_am2():
+    """S19j Pro exists with Xilinx, BB, Amlogic, and CV controllers."""
+    state = MinerState(
+        arch="",
+        soc="",
+        model="Antminer S19j Pro",
+        hwid="",
+        uio_count=0,
+    )
+
+    assert detect_board_family(state) == "unknown"
+    assert detect_board_target(state) == "unknown"
+
+
+def test_am1_s9_siblings_keep_exact_targets_instead_of_inheriting_s9_writer():
+    expected = {
+        "Antminer S9i": "am1-s9i",
+        "Antminer S9j": "am1-s9j",
+        "Antminer S9D": "am1-s9d",
+        "Antminer T9+": "am1-t9plus",
+    }
+    for model, target in expected.items():
+        state = MinerState(
+            arch="armv7l",
+            soc="0x2",
+            model=model,
+            hwid="",
+            uio_count=0,
+        )
+        assert detect_board_family(state) == "am1"
+        assert detect_board_target(state) == target
 
 
 # ---------------------------------------------------------------------------
@@ -619,6 +655,121 @@ def test_typed_policy_blocks_am2_vendor_supported_promotion_but_keeps_evidence_g
     assert not installer._install_fact_allowed_by_enablement(vendor_supported)
     assert installer._install_fact_allowed_by_enablement(vendor_evidence_gap)
     assert installer._install_fact_allowed_by_enablement(dcentos_self_update)
+
+
+# ---------------------------------------------------------------------------
+# 2026-08-02 — the absent-policy branch fails CLOSED.
+#
+# It used to read `if policy is None: return fact.board_family != "cv1835"`,
+# i.e. every board family absent from the generated enablement matrix was
+# treated as install-AUTHORIZED, with one hardcoded exception. These tests pin
+# the replacement: an unregistered board has no authorization and must never
+# inherit one by default.
+# ---------------------------------------------------------------------------
+
+
+def _unregistered_fact(**overrides) -> "installer.InstallSupportFact":
+    base = {
+        "source_firmware": "braiinsos",
+        "board_family": "am2",
+        # No such row exists in the generated matrix — verified by the
+        # `policy_for(...) is None` assertion in each test below.
+        "board_target": "am2-s99nonexistent",
+        "route_id": "test-unregistered-route",
+        "planner_outcome": "supported",
+        "install_method": "target_sysupgrade",
+    }
+    base.update(overrides)
+    return installer.InstallSupportFact(**base)
+
+
+def test_absent_policy_denies_an_executable_install_claim() -> None:
+    """An unregistered board_target cannot authorize a writer.
+
+    This is the inverted form of the old fail-open default. `target_sysupgrade`
+    names a real writer, the target has no `BoardDesc` row, so there is no
+    typed statement that installing onto it is permitted — and "no statement"
+    is not "permitted".
+    """
+    fact = _unregistered_fact()
+    assert policy_for(fact.board_target) is None, "test premise: target is unregistered"
+    assert not installer._install_fact_allowed_by_enablement(fact)
+
+
+@pytest.mark.parametrize(
+    "board_target",
+    [
+        "am1-s99nonexistent",
+        "am2-s99nonexistent",
+        "am3-s99nonexistent",
+        "bcb100-s99nonexistent",
+        "cv1835-s99nonexistent",
+    ],
+)
+def test_absent_policy_denies_writers_across_every_governed_namespace(
+    board_target: str,
+) -> None:
+    """The deny is not bcb100-specific and not cv1835-specific.
+
+    Every DCENT_OS control-board target namespace the matrix enumerates is
+    covered, derived from the matrix rather than from a hand-maintained list.
+    """
+    family = board_target.split("-", 1)[0]
+    fact = _unregistered_fact(board_target=board_target, board_family=family)
+    assert policy_for(board_target) is None
+    assert not installer._install_fact_allowed_by_enablement(fact)
+
+
+def test_absent_policy_keeps_only_pure_signposts() -> None:
+    """An unknown Antminer identity may not gain target-contact authority."""
+    signpost = _unregistered_fact(
+        install_method="", planner_outcome="evidence-gap"
+    )
+    runtime = _unregistered_fact(
+        install_method="runtime", planner_outcome="runtime-only"
+    )
+    assert installer._install_fact_allowed_by_enablement(signpost)
+    assert not installer._install_fact_allowed_by_enablement(runtime)
+
+
+def test_absent_policy_denies_every_cv1835_fact_including_signposts() -> None:
+    """CV1835's family-level refusal is retained on purpose.
+
+    It is NOT made redundant by the namespace deny above: the canonicaliser
+    emits seven `cv1835-*` sub-SKUs and only `cv1835-s19jpro` has a registered
+    row, so six of the seven have no typed policy at all. A CV1835 signpost
+    must not get in on the strength of the matrix's silence.
+    """
+    for install_method, planner_outcome in (
+        ("", "evidence-gap"),
+        ("runtime", "runtime-only"),
+        ("target_sysupgrade", "supported"),
+    ):
+        fact = _unregistered_fact(
+            board_family="cv1835",
+            board_target="cv1835-s19i",
+            install_method=install_method,
+            planner_outcome=planner_outcome,
+        )
+        assert policy_for("cv1835-s19i") is None
+        assert not installer._install_fact_allowed_by_enablement(fact), install_method
+
+
+def test_am1_s9_stock_nand_resolves_to_the_registered_am1_s9_policy() -> None:
+    """`am1-s9-stock-nand` is the same AM1/S9 Zynq board as `am1-s9`.
+
+    Before the fail-closed flip this pseudo-target had no policy and its
+    `vnish-am1-s9-stock_phase1` writer was admitted by the fail-OPEN default.
+    It is now resolved to the registered `am1-s9` row, so the route is governed
+    by a real typed policy instead of by the matrix's silence — and it would
+    lose its lane if that row were ever denied. Without this the fail-closed
+    flip would have silently retired a shipping S9 install route.
+    """
+    assert installer._POLICY_TARGET_ALIASES["am1-s9-stock-nand"] == "am1-s9"
+    assert policy_for("am1-s9-stock-nand") is None
+    assert policy_for("am1-s9") is not None
+    route_ids = {f.route_id for f in installer.iter_install_support_facts()}
+    assert "vnish-am1-s9-stock_phase1" in route_ids
 
 
 def test_create_install_plan_am2_s19jpro_zynq_persistent_lab_requires_all_gates():

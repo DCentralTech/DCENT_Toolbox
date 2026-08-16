@@ -80,11 +80,12 @@ dcent install --dry-run 192.168.1.50 -f dcentos-sysupgrade-<board>.tar
 dcent tui
 ```
 
-**Get firmware:** download signed DCENT_OS packages from
-<https://github.com/DCentralTech/DCENT_OS/releases> and verify any package locally
-before you flash with `dcent package inspect <path>`. For Bitaxe/ESP OTA/USB `.bin`
-images, the companion signed manifest and `DCENT_OTA_PUBLIC_KEY_HEX` ship with the
-same release.
+**Get firmware:** there is no published immutable HTTPS URL yet. Name the
+expected signed package with `dcent artifact --board <target>`, place that
+file locally, and inspect it with `dcent package inspect <path>` before any
+plan. Pin-hash is not Ed25519 proof. For Bitaxe/ESP OTA/USB `.bin` images,
+keep the companion signed manifest and `DCENT_OTA_PUBLIC_KEY_HEX` next to
+the local file.
 
 ### Installing on a Bitaxe / ESP miner
 

@@ -3,43 +3,46 @@
 
 """Per-(model × control-board × install-method) classification — one source.
 
-The public beta ships three install-method groups, and the honest truth is
+The Toolbox exposes four install/recovery method groups, and the honest truth is
 different for each one on each board:
 
 * **Network install (OTA/SSH)** — ``dcent install`` / ``dcent ota update-fleet``
-  drive it over the LAN. For Antminer this is SSH + on-device A/B sysupgrade
-  (``fw_setenv`` slot-swap); for ESP/Bitaxe it is HTTP OTA. It is the SIMPLEST
-  experience and the preferred path when the unit is reachable and supported.
+  drive it over the LAN. Exact Antminer routes use either guarded A/B
+  sysupgrade or a bounded Amlogic rootfs window; ESP/Bitaxe uses HTTP OTA.
 * **SD card** — the recovery/install fallback custom-firmware users already
-  understand (boot-only "try" for S9, complete+signed image for AM2).
+  understand. S9 has a boot-only "try" route. Exact AM2 targets have guarded
+  lab media builders/writers, but cold boot and pre-userspace safety remain
+  unwitnessed, so the UI never recommends them.
+* **USB-OTG recovery** — the operator-gated Amlogic signed-image recovery and
+  unlock transport. It does not authorize DCENT payload substitution.
 * **UART rescue** — the advanced/recovery path: a D-Central USB-to-UART cable +
   the resident U-Boot console (see :mod:`dcent_toolbox.locked_install.uboot_console`).
 
 A model can be driver-ready yet not install-ready; a board can be SD-ready yet
 not Toolbox-ready; a method can be safe to detect+plan yet unsafe to write. This
-module is the **machine-readable twin** of
-internal development notes so the docs,
-the honesty CI guard, and the user-facing installer read ONE table and cannot
-drift.
+module consumes the versioned BoardDesc-generated hardware-enablement matrix
+for every canonical target. Explicit rows below supply narrower UX wording and
+recovery detail where the policy schema does not carry it. The markdown matrix
+is a documentation view, not an authorization source.
 
-Provenance: every classification below is taken from that matrix (which is
-itself sourced from ``installer.iter_install_support_facts``, the CE-410 SD
-signing gate, the CE-026 nandsim gate, and the signed artifacts under
-dcentos/output/beta-xil-20260617/). No pairing is invented — an
-unlisted ``(board_target, method)`` falls through to a FAIL-CLOSED default that
-is never "Supported".
-
-Pure module: no I/O, no device contact. Host-testable
-(``tests/test_install_methods.py``).
+No pairing is invented: unknown targets and unavailable policy fail closed,
+and UART/recovery never inherits install authority from network or SD facets.
+No device or network contact is performed.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from functools import lru_cache
 from typing import Optional
 
 from dcent_toolbox.core.board_catalog import lookup_board
+from dcent_toolbox.core.dcentos_install_matrix import (
+    EnablementMatrixError,
+    HardwareEnablementRow,
+    load_enablement_matrix,
+)
 
 
 __all__ = [
@@ -58,10 +61,11 @@ __all__ = [
 
 
 class InstallMethod(str, Enum):
-    """The three user-facing install-method groups."""
+    """The user-facing install and recovery method groups."""
 
     NETWORK_OTA = "network-ota"   # Toolbox LAN install (SSH A/B sysupgrade or HTTP OTA)
     SD_CARD = "sd-card"           # bootable / signed SD image
+    USB_OTG = "usb-otg"           # Amlogic signed recovery / unlock transport
     UART_RESCUE = "uart-rescue"   # D-Central USB-to-UART cable + U-Boot console
 
     @property
@@ -69,6 +73,7 @@ class InstallMethod(str, Enum):
         return {
             InstallMethod.NETWORK_OTA: "Network install (OTA/SSH)",
             InstallMethod.SD_CARD: "SD card",
+            InstallMethod.USB_OTG: "USB-OTG recovery (advanced)",
             InstallMethod.UART_RESCUE: "UART rescue (advanced)",
         }[self]
 
@@ -157,9 +162,9 @@ N = InstallMethod.NETWORK_OTA
 S = InstallMethod.SD_CARD
 U = InstallMethod.UART_RESCUE
 
-# ── The authoritative table (board_target, method) → classification ──────────
-# Sourced verbatim from INSTALL_PATH_MATRIX.md. Keep the two in sync; the
-# honesty CI guard + tests assert every installable Antminer target has a row.
+# ── Exact UX overrides (board_target, method) → classification ───────────────
+# BoardDesc supplies authorization. These rows add executor/artifact readiness
+# that the policy schema cannot express, and may only narrow that authority.
 _ROWS: tuple[MethodClassification, ...] = (
     # ── S9 × AM1 (Xilinx Zynq AM1) — beta anchor ─────────────────────────────
     _c("am1-s9", N, MethodClass.PUBLIC_BETA_SUPPORTED,
@@ -175,11 +180,13 @@ _ROWS: tuple[MethodClassification, ...] = (
 
     # ── S19j Pro × AM2 (Xilinx Zynq AM2) — beta anchor ──────────────────────
     _c("am2-s19jpro-zynq", N, MethodClass.PUBLIC_BETA_EXPERIMENTAL,
-       "Network install ships with warnings: requires a full NAND backup and a "
-       "recovery cable first; live install is gated on a clean unit."),
-    _c("am2-s19jpro-zynq", S, MethodClass.PUBLIC_BETA_EXPERIMENTAL,
-       "A complete, signed SD image exists but cold-boot is not yet witnessed. "
-       "Keep a recovery path ready."),
+       "Only the DCENT_OS-source A/B self-update lane is executable, with a "
+       "full NAND backup and recovery staged. Vendor-firmware first install "
+       "remains denied because its authenticated migration capsule is absent."),
+    _c("am2-s19jpro-zynq", S, MethodClass.DEVELOPER_PREVIEW,
+       "BoardDesc authorizes guarded lab removable-media writing, but the exact "
+       "pre-userspace boot chain and cold boot remain unwitnessed. Recovery / "
+       "advanced only; this is not a public install recommendation."),
     _c("am2-s19jpro-zynq", U, MethodClass.DEVELOPER_PREVIEW,
        "Advanced U-Boot serial rescue over a USB-to-UART cable. Recovery only."),
 
@@ -209,6 +216,15 @@ _ROWS: tuple[MethodClassification, ...] = (
        "Lab-only SD image. Recovery / advanced only."),
     _c("am2-s17", U, MethodClass.DEVELOPER_PREVIEW,
        "Advanced U-Boot serial rescue over a USB-to-UART cable. Recovery only."),
+    _c("am2-s17p", N, MethodClass.DRY_RUN_ONLY,
+       "BoardDesc permits a lab update in principle, but the exact S17 Pro "
+       "kernel and flashable sysupgrade package are absent. Runtime and "
+       "dry-run planning only; no persistent network write is executable."),
+    _c("am2-s17p", S, MethodClass.DEVELOPER_PREVIEW,
+       "The exact pinned-donor SD builder and guarded removable-media writer "
+       "exist, but cold boot is unwitnessed and NAND installation is forbidden."),
+    _c("am2-s17p", U, MethodClass.NOT_YET_MAPPED,
+       "No exact S17 Pro UART recovery procedure has been witnessed or mapped."),
 
     # ── S19j Pro × AM3-BB (AM335x BeagleBone) ───────────────────────────────
     _c("am3-bb-s19jpro", N, MethodClass.DETECT_ONLY,
@@ -234,20 +250,64 @@ _ROWS: tuple[MethodClassification, ...] = (
 
     # ── S19k Pro / S19 XP × Amlogic (lab unit evidence-gap lives here) ────────────
     _c("amlogic-s19k", N, MethodClass.HIDDEN_BEHIND_FLAG,
-       "Lab-only; the known lab unit stock unit is an evidence-gap brick-guard "
-       "target. Install stays behind a lab flag."),
+       "Lab tryable beta — not customer install / not stock. Dual-track: "
+       "Track1 Braiins SSH tmp (tryable_beta) / Track2 Stock Bitmain "
+       "first-install (planner, never stock_go). customer_writable=false; "
+       "flash_allowed=false. S19k=BM1366 NoPic (not S21)."),
     _c("amlogic-s19k", S, MethodClass.NOT_APPLICABLE,
        "Amlogic BootROM is eMMC-first — no SD install path."),
     _c("amlogic-s19k", U, MethodClass.NOT_YET_MAPPED,
        "Amlogic uses USB-OTG recovery, not a U-Boot UART console."),
+    _c("amlogic-s19xp", N, MethodClass.HIDDEN_BEHIND_FLAG,
+       "Exact S19 XP Amlogic package + guarded rootfs-window installer exist. "
+       "Install stays behind exact PCB/geometry/backup/restore gates."),
+    _c("amlogic-s19xp", S, MethodClass.NOT_APPLICABLE,
+       "Amlogic BootROM is eMMC-first — no ordinary SD install path."),
+    _c("amlogic-s19xp", U, MethodClass.NOT_YET_MAPPED,
+       "Amlogic uses USB-OTG recovery, not a U-Boot UART console."),
+    _c("amlogic-s19jxp", N, MethodClass.HIDDEN_BEHIND_FLAG,
+       "Exact S19j XP Amlogic package + guarded rootfs-window installer exist. "
+       "Install stays behind exact PCB/geometry/backup/restore gates."),
+    _c("amlogic-s19jxp", S, MethodClass.NOT_APPLICABLE,
+       "Amlogic BootROM is eMMC-first — no ordinary SD install path."),
+    _c("amlogic-s19jxp", U, MethodClass.NOT_YET_MAPPED,
+       "Amlogic uses USB-OTG recovery, not a U-Boot UART console."),
+    _c("amlogic-s19jproplus", N, MethodClass.HIDDEN_BEHIND_FLAG,
+       "Exact S19j Pro+ Amlogic package + guarded rootfs-window installer exist. "
+       "Install stays behind exact PCB/geometry/backup/restore gates."),
+    _c("amlogic-s19jproplus", S, MethodClass.NOT_APPLICABLE,
+       "Amlogic BootROM is eMMC-first — no ordinary SD install path."),
+    _c("amlogic-s19jproplus", U, MethodClass.NOT_YET_MAPPED,
+       "Amlogic uses USB-OTG recovery, not a U-Boot UART console."),
 
     # ── S21 family × Amlogic ─────────────────────────────────────────────────
     _c("amlogic-s21", N, MethodClass.HIDDEN_BEHIND_FLAG,
-       "S21 runtime shares overlays but there is no public signed package. "
-       "Install stays behind a lab flag."),
+       "Exact S21 Amlogic package + guarded rootfs-window installer exist. "
+       "Install stays behind exact PCB/geometry/backup/restore gates."),
     _c("amlogic-s21", S, MethodClass.NOT_APPLICABLE,
        "Amlogic BootROM is eMMC-first — no SD install path."),
     _c("amlogic-s21", U, MethodClass.NOT_YET_MAPPED,
+       "Amlogic uses USB-OTG recovery, not a U-Boot UART console."),
+    _c("amlogic-s21pro", N, MethodClass.HIDDEN_BEHIND_FLAG,
+       "Exact S21 Pro Amlogic package + guarded rootfs-window installer exist. "
+       "Install stays behind exact PCB/geometry/backup/restore gates."),
+    _c("amlogic-s21pro", S, MethodClass.NOT_APPLICABLE,
+       "Amlogic BootROM is eMMC-first; no ordinary SD install path."),
+    _c("amlogic-s21pro", U, MethodClass.NOT_YET_MAPPED,
+       "Amlogic uses USB-OTG recovery, not a U-Boot UART console."),
+    _c("amlogic-s21xp", N, MethodClass.HIDDEN_BEHIND_FLAG,
+       "Exact S21 XP Amlogic package + guarded rootfs-window installer exist. "
+       "Install stays behind exact PCB/geometry/backup/restore gates."),
+    _c("amlogic-s21xp", S, MethodClass.NOT_APPLICABLE,
+       "Amlogic BootROM is eMMC-first; no ordinary SD install path."),
+    _c("amlogic-s21xp", U, MethodClass.NOT_YET_MAPPED,
+       "Amlogic uses USB-OTG recovery, not a U-Boot UART console."),
+    _c("amlogic-t21", N, MethodClass.HIDDEN_BEHIND_FLAG,
+       "Exact T21 Amlogic package + guarded rootfs-window installer exist. "
+       "Install stays behind exact PCB/geometry/backup/restore gates."),
+    _c("amlogic-t21", S, MethodClass.NOT_APPLICABLE,
+       "Amlogic BootROM is eMMC-first; no ordinary SD install path."),
+    _c("amlogic-t21", U, MethodClass.NOT_YET_MAPPED,
        "Amlogic uses USB-OTG recovery, not a U-Boot UART console."),
 
     # ── S19j Pro × CV1835 (Cvitek) ───────────────────────────────────────────
@@ -262,14 +322,43 @@ _ROWS: tuple[MethodClassification, ...] = (
     # ── S11 / S15 × AM1-class scaffold ───────────────────────────────────────
     _c("am1-s11", N, MethodClass.DETECT_ONLY,
        "Scaffold only — detection with an evidence-gap signpost, no flash."),
-    _c("am1-s11", S, MethodClass.DETECT_ONLY, "No SD product. Detection only."),
+    _c("am1-s11", S, MethodClass.DRY_RUN_ONLY,
+       "A complete typed bundle can produce an Experimental regular-file image. "
+       "Raw-card writing and operator boot remain unauthorized."),
     _c("am1-s11", U, MethodClass.NOT_YET_MAPPED,
        "Board datums not captured; UART path not mapped."),
     _c("am1-s15", N, MethodClass.DETECT_ONLY,
        "Scaffold / not implemented — detection only, no flash."),
-    _c("am1-s15", S, MethodClass.DETECT_ONLY, "No SD product. Detection only."),
+    _c("am1-s15", S, MethodClass.DRY_RUN_ONLY,
+       "A complete typed bundle can produce an Experimental regular-file image. "
+       "Raw-card writing and operator boot remain unauthorized."),
     _c("am1-s15", U, MethodClass.NOT_YET_MAPPED,
        "Board datums not captured; UART path not mapped."),
+    _c("am1-t15", S, MethodClass.DRY_RUN_ONLY,
+       "A complete typed bundle can produce an Experimental regular-file image. "
+       "Raw-card writing and operator boot remain unauthorized."),
+
+    # ── Older AM1 sibling regular-file artifacts ────────────────────────────
+    _c("am1-s9i", S, MethodClass.DRY_RUN_ONLY,
+       "The Toolbox can build a model-bound regular-file image, but cold boot, "
+       "raw-card writing, and persistent installation remain unauthorized."),
+    _c("am1-s9j", S, MethodClass.DRY_RUN_ONLY,
+       "The Toolbox can build a model-bound regular-file image, but cold boot, "
+       "raw-card writing, and persistent installation remain unauthorized."),
+    _c("am1-s9se", N, MethodClass.DETECT_ONLY,
+       "Ctrl_C43 / BM1393. Detection only. Not the classic S9 install path; "
+       "no DCENT_OS executor, no flash."),
+    _c("am1-s9se", S, MethodClass.DETECT_ONLY,
+       "S9 SE is XC7Z007S / 256 MiB / PWM-dead C43. It is not the am1-s9 SD "
+       "image. No S9 SE image is authorized."),
+    _c("am1-s9se", U, MethodClass.NOT_YET_MAPPED,
+       "UART rescue is not mapped for Ctrl_C43 / S9 SE."),
+    _c("am1-s9d", S, MethodClass.DRY_RUN_ONLY,
+       "The Toolbox can build a model-bound regular-file image, but the dual-bus "
+       "runtime topology, raw-card writing, and operator boot remain unproven."),
+    _c("am1-t9plus", S, MethodClass.DRY_RUN_ONLY,
+       "The Toolbox can build a model-bound regular-file image, but the exact "
+       "chain topology, raw-card writing, and operator boot remain unproven."),
 
     # ── S23 — future, not mining-capable ─────────────────────────────────────
     _c("future-s23", N, MethodClass.HIDDEN_BEHIND_FLAG,
@@ -284,10 +373,170 @@ _BY_KEY: dict[tuple[str, InstallMethod], MethodClassification] = {
     (row.board_target, row.method): row for row in _ROWS
 }
 
+# Readiness/TUI vocabulary -> canonical BoardDesc policy target. These aliases
+# are deliberately exact; no prefix fallback may grant a sibling's authority.
+_POLICY_TARGET_ALIASES: dict[str, str] = {
+    "am2-s19jpro-zynq": "am2-s19j",
+    "amlogic-s19j": "am3-s19jpro-aml",
+    "amlogic-s19jproplus": "am3-s19jproplus",
+    "amlogic-s19jxp": "am3-s19jxp",
+    "amlogic-s19xp": "am3-s19xp",
+    "amlogic-s19k": "am3-s19k",
+    "amlogic-s21": "am3-s21",
+    "amlogic-s21pro": "am3-s21pro",
+    "amlogic-s21xp": "am3-s21xp",
+    "amlogic-t21": "am3-t21",
+    "am3-aml-s19jpro": "am3-s19jpro-aml",
+    "am3-aml-s19jproplus": "am3-s19jproplus",
+    "am3-aml-s19jxp": "am3-s19jxp",
+    "am3-aml-s19xp": "am3-s19xp",
+    "am3-aml-s19kpro": "am3-s19k",
+    "am3-aml-s21": "am3-s21",
+    "am3-aml-s21pro": "am3-s21pro",
+    "am3-aml-s21xp": "am3-s21xp",
+    "am3-aml-t21": "am3-t21",
+}
+
+
+@lru_cache(maxsize=1)
+def _policy_rows() -> tuple[HardwareEnablementRow, ...]:
+    return load_enablement_matrix()
+
+
+def _policy_for_target(board_target: str) -> HardwareEnablementRow | None:
+    canonical = _POLICY_TARGET_ALIASES.get(board_target, board_target)
+    return next((row for row in _policy_rows() if row.board_target == canonical), None)
+
+
+def _classification_from_policy(
+    target: str,
+    method: InstallMethod,
+    policy: HardwareEnablementRow,
+) -> MethodClassification:
+    if method is InstallMethod.NETWORK_OTA:
+        if policy.persistent_update_allowed:
+            if policy.public_beta_install:
+                return _c(
+                    target,
+                    method,
+                    MethodClass.PUBLIC_BETA_SUPPORTED,
+                    "BoardDesc authorizes the public-beta persistent update lane.",
+                    recommended=True,
+                )
+            if policy.install_authorization == "public_beta":
+                return _c(
+                    target,
+                    method,
+                    MethodClass.PUBLIC_BETA_EXPERIMENTAL,
+                    "BoardDesc authorizes persistent update, but public first-install "
+                    "promotion and live capstone evidence remain incomplete.",
+                )
+            return _c(
+                target,
+                method,
+                MethodClass.HIDDEN_BEHIND_FLAG,
+                "BoardDesc authorizes this persistent update only in the lab behind "
+                "exact package, backup, identity, readback, and restore gates.",
+            )
+        return _c(
+            target,
+            method,
+            MethodClass.DETECT_ONLY,
+            "BoardDesc does not authorize a persistent network update for this target.",
+        )
+
+    if method is InstallMethod.SD_CARD:
+        if policy.external_media_mode == "none":
+            if policy.family in {"amlogic", "cvitek", "stm32mp15"}:
+                return _c(
+                    target,
+                    method,
+                    MethodClass.NOT_APPLICABLE,
+                    "This controller has no ordinary SD install lane; use its exact "
+                    "recovery transport or evidence workflow instead.",
+                )
+            return _c(
+                target,
+                method,
+                MethodClass.DETECT_ONLY,
+                "BoardDesc has no implemented external-media lane for this target.",
+            )
+        if policy.external_media_write_allowed:
+            if (
+                policy.external_media_authorization == "public_beta"
+                and policy.external_media_maturity in {"boot_witnessed", "production"}
+            ):
+                return _c(
+                    target,
+                    method,
+                    MethodClass.PUBLIC_BETA_SUPPORTED,
+                    "BoardDesc authorizes the witnessed public-beta external-media lane.",
+                    recommended=True,
+                )
+            return _c(
+                target,
+                method,
+                MethodClass.DEVELOPER_PREVIEW,
+                "BoardDesc authorizes guarded lab removable-media writing; cold boot, "
+                "operator procedure, and persistent install remain separately gated.",
+            )
+        if policy.external_media_maturity in {"artifact_generated", "media_written"}:
+            return _c(
+                target,
+                method,
+                MethodClass.DRY_RUN_ONLY,
+                "An external-media artifact exists, but BoardDesc denies raw-media "
+                "write authority for this target.",
+            )
+        return _c(
+            target,
+            method,
+            MethodClass.DETECT_ONLY,
+            "BoardDesc does not implement an external-media product for this target.",
+        )
+
+    if method is InstallMethod.USB_OTG:
+        if policy.family == "amlogic":
+            return _c(
+                target,
+                method,
+                MethodClass.DEVELOPER_PREVIEW,
+                "Operator-gated USB-OTG can restore an exact genuine signed "
+                "pre-lock image. It is a physical recovery/unlock rail, not a "
+                "generic DCENT_OS payload-substitution path.",
+            )
+        return _c(
+            target,
+            method,
+            MethodClass.NOT_APPLICABLE,
+            "USB-OTG recovery is not the registered recovery transport for this controller.",
+        )
+
+    return _c(
+        target,
+        method,
+        MethodClass.NOT_YET_MAPPED,
+        "UART/recovery authority is not encoded by install policy and must be "
+        "proven for this exact controller separately.",
+    )
+
 
 def iter_classifications() -> tuple[MethodClassification, ...]:
-    """Every explicit classification row (the machine twin of the matrix)."""
-    return _ROWS
+    """Every explicit row plus all missing canonical BoardDesc policy cells."""
+
+    rows = list(_ROWS)
+    existing = {(row.board_target, row.method) for row in rows}
+    try:
+        policies = _policy_rows()
+    except EnablementMatrixError:
+        return tuple(rows)
+    for policy in policies:
+        for method in InstallMethod:
+            key = (policy.board_target, method)
+            if key not in existing:
+                rows.append(_classification_from_policy(policy.board_target, method, policy))
+                existing.add(key)
+    return tuple(rows)
 
 
 def classify(board_target: str, method: InstallMethod) -> MethodClassification:
@@ -303,6 +552,13 @@ def classify(board_target: str, method: InstallMethod) -> MethodClassification:
     if hit is not None:
         return hit
 
+    try:
+        policy = _policy_for_target(target)
+    except EnablementMatrixError:
+        policy = None
+    if policy is not None:
+        return _classification_from_policy(target, method, policy)
+
     descriptor = lookup_board(target)
     if descriptor is None:
         return _c(target or "unknown", method, MethodClass.NOT_YET_MAPPED,
@@ -316,7 +572,7 @@ def classify(board_target: str, method: InstallMethod) -> MethodClassification:
 
 
 def classifications_for(board_target: str) -> dict[InstallMethod, MethodClassification]:
-    """All three method classifications for ``board_target``."""
+    """All method classifications for ``board_target``."""
     return {m: classify(board_target, m) for m in InstallMethod}
 
 
@@ -355,6 +611,7 @@ def recommended_method(
 # representative_models lists, which are ambiguous across a whole generation).
 _FRIENDLY_MODEL: dict[str, str] = {
     "am1-s9": "Antminer S9",
+    "am1-s9se": "Antminer S9 SE",
     "am1-s11": "Antminer S11",
     "am1-s15": "Antminer S15",
     "am2-s17": "Antminer S17",
@@ -364,8 +621,16 @@ _FRIENDLY_MODEL: dict[str, str] = {
     "am3-bb-s19jpro": "Antminer S19j Pro",
     "amlogic-s19j": "Antminer S19j Pro",
     "amlogic-s19k": "Antminer S19k Pro",
+    "amlogic-s19xp": "Antminer S19 XP",
+    "amlogic-s19jxp": "Antminer S19j XP",
+    "amlogic-s19jproplus": "Antminer S19j Pro+",
     "amlogic-s21": "Antminer S21",
+    "amlogic-s21pro": "Antminer S21 Pro",
+    "amlogic-s21xp": "Antminer S21 XP",
+    "amlogic-t21": "Antminer T21",
     "cv1835-s19jpro": "Antminer S19j Pro",
+    "cv1835-s19kpro": "Antminer S19k Pro",
+    "am3-s19k": "Antminer S19k Pro",
     "future-s23": "Antminer S23",
 }
 
@@ -411,6 +676,8 @@ def human_board_label(board_target: str) -> str:
 def uart_board_class_token(board_target: str) -> Optional[str]:
     """Return the ``UartBoardClass`` value string for a target, or ``None``."""
     target = (board_target or "").strip()
+    if classify(target, InstallMethod.UART_RESCUE).klass is not MethodClass.DEVELOPER_PREVIEW:
+        return None
     if target.startswith("am3-bb"):
         return "am335x_bb18"
     if target.startswith("am1"):

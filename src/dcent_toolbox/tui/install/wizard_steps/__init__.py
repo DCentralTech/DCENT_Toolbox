@@ -7,12 +7,11 @@ Each module under here owns ONE wizard step. The composite modal in
 ``tui.widgets.install_wizard`` constructs them in order and swaps the
 visible step based on a small branch-aware state machine:
 
-    target → method ─┬─ SD card ─────────────────────────────────→ (done)
-                     └─ Network → route → artifact → plan → execute → verify
+    target -> method -> SD card / USB-OTG guidance -> (done)
+                     -> Network / UART -> route -> artifact -> plan -> execute -> verify
 
-The ``method`` step is the novice-facing SD-vs-Network fork; picking SD card
-branches to the terminal ``sdcard`` guidance step, picking Network (or UART)
-continues into the existing install pipeline.
+The ``method`` step is the novice-facing method fork. SD card and USB-OTG use
+terminal guidance steps; Network and UART continue into the install pipeline.
 
 Every step exposes:
 
@@ -31,6 +30,7 @@ from __future__ import annotations
 from .target import TargetStep
 from .method import MethodStep
 from .sdcard import SdCardStep
+from .usb_otg import UsbOtgStep
 from .route import RouteStep
 from .artifact import ArtifactStep
 from .plan import PlanStep
@@ -42,6 +42,7 @@ STEP_ORDER: tuple[str, ...] = (
     TargetStep.STEP_KEY,
     MethodStep.STEP_KEY,
     SdCardStep.STEP_KEY,
+    UsbOtgStep.STEP_KEY,
     RouteStep.STEP_KEY,
     ArtifactStep.STEP_KEY,
     PlanStep.STEP_KEY,
@@ -53,7 +54,7 @@ STEP_ORDER: tuple[str, ...] = (
 STEPS = {
     cls.STEP_KEY: cls
     for cls in (
-        TargetStep, MethodStep, SdCardStep, RouteStep,
+        TargetStep, MethodStep, SdCardStep, UsbOtgStep, RouteStep,
         ArtifactStep, PlanStep, ExecuteStep, VerifyStep,
     )
 }
@@ -65,6 +66,7 @@ __all__ = [
     "TargetStep",
     "MethodStep",
     "SdCardStep",
+    "UsbOtgStep",
     "RouteStep",
     "ArtifactStep",
     "PlanStep",

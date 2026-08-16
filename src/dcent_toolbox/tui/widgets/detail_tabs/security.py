@@ -21,7 +21,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.widgets import DataTable, Static
 
-from .base import DetailTab
+from .base import DetailTab, result_is_plan_gated, unwrap_audit_findings
 
 
 _SEVERITY_COLOR = {
@@ -40,6 +40,7 @@ class SecurityTab(DetailTab):
     BINDINGS = [
         Binding("c", "remediate_clean", "Clean", show=False),
         Binding("h", "remediate_harden", "Harden", show=False),
+        Binding("y", "fetch_live", "Fetch live audit", show=False),
     ]
 
     DEFAULT_CSS = ""
@@ -76,14 +77,33 @@ class SecurityTab(DetailTab):
 
     async def _do_refresh(self) -> None:
         result = await self._invoke("audit")
-        self.last_result = result
-        if not result.ok:
-            if self._summary is not None:
-                self._summary.update(
-                    f"[red]audit failed:[/red] {result.summary}"
-                )
+        if self._keep_authorized_live(result):
             return
-        rows = result.rows or []
+        self.last_result = result
+        if result_is_plan_gated(result):
+            if self._summary is not None:
+                self._summary.update(self._plan_gated_markup("audit"))
+            return
+        self._apply_audit_result(result)
+
+    def action_fetch_live(self) -> None:
+        self.request_authorized_live("audit")
+
+    def _apply_authorized_live(self, name: str, result) -> None:
+        if name != "audit" or result is None:
+            return
+        if result_is_plan_gated(result):
+            if self._live_fetched:
+                return
+            if self._summary is not None:
+                self._summary.update(self._plan_gated_markup("audit"))
+            return
+        self.last_result = result
+        self._apply_audit_result(result)
+
+    def _apply_audit_result(self, result) -> None:
+        self._mark_live_applied()
+        rows = getattr(result, "rows", None) or []
         findings = self._extract_findings(rows)
         if self._summary is not None:
             n_critical = sum(
@@ -97,12 +117,25 @@ class SecurityTab(DetailTab):
                 f"findings: [bold red]{n_critical}[/bold red] critical/high, "
                 f"{len(findings)} total\n"
                 "press [bold]C[/bold] to clean backdoors · "
-                "[bold]H[/bold] to harden"
+                "[bold]H[/bold] to harden · [bold]Y[/bold] live fetch"
             )
         if self._table is None:
             return
         self._table.clear()
         if not findings:
+            reported = 0
+            if rows:
+                try:
+                    reported = int(rows[0].get("findings_total") or 0)
+                except (TypeError, ValueError):
+                    reported = 0
+            if reported > 0:
+                self._table.add_row(
+                    "[red]HIGH[/red]",
+                    "findings present",
+                    f"audit reported {reported} finding(s)",
+                )
+                return
             self._table.add_row(
                 "[green]OK[/green]",
                 "no findings",
@@ -122,9 +155,9 @@ class SecurityTab(DetailTab):
         if not rows:
             return []
         first = rows[0]
-        if "findings" in first and isinstance(first["findings"], list):
-            return list(first["findings"])
-        # If every row looks like a finding, treat them as such.
+        extracted = unwrap_audit_findings(first)
+        if extracted:
+            return extracted
         if all(
             isinstance(r, dict) and ("severity" in r or "title" in r)
             for r in rows

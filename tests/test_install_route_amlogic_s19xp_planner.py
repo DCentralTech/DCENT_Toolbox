@@ -16,10 +16,10 @@ import asyncio
 import pytest
 
 from dcent_toolbox.core import installer
-from dcent_toolbox.core.install_package import InstallPackage, PackageManifest
 from dcent_toolbox.core.installer import _amlogic_product_family_hint
 from dcent_toolbox.core.miner import Miner
 from dcent_toolbox.core.preflight import MinerState, detect_board_target
+from tests.authority_package_fixtures import make_unsigned_lab_package
 
 
 def _stock_s19xp_gather_output() -> str:
@@ -79,18 +79,14 @@ class _FakeRootStockAmlogicSession:
         self.closed = True
 
 
-def _am3_s19xp_package() -> InstallPackage:
-    return InstallPackage(
+def _am3_s19xp_package():
+    return make_unsigned_lab_package(
         rootfs=b"\x27\x05\x19\x56" + (b"\x00" * 1024),
-        manifest=PackageManifest(
-            package_type="sysupgrade",
-            board_family="am3",
-            board_target="am3-s19xp",
-            target_side_sysupgrade=False,
-            toolbox_install_mode="host_driven_rootfs_window_lab",
-            toolbox_target_side_sysupgrade=False,
-        ),
-        manifest_bytes=b"{}",
+        board_family="am3",
+        board_target="am3-s19xp",
+        target_side_sysupgrade=False,
+        toolbox_install_mode="host_driven_rootfs_window_lab",
+        toolbox_target_side_sysupgrade=False,
     )
 
 
@@ -120,17 +116,22 @@ def _restore_verified_amlogic_artifacts(tmp_path):
     return artifact_dir
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
-        "Antminer S19 XP",
-        "Antminer S19J XP",
-        "amlogic-s19xp",
-        "s19j-xp",
-    ],
-)
+@pytest.mark.parametrize("value", ["Antminer S19 XP", "amlogic-s19xp"])
 def test_amlogic_product_family_hint_separates_s19xp(value):
     assert _amlogic_product_family_hint(value) == "s19xp"
+
+
+@pytest.mark.parametrize("value", ["Antminer S19J XP", "s19j-xp", "amlogic-s19jxp"])
+def test_amlogic_product_family_hint_separates_s19jxp(value):
+    assert _amlogic_product_family_hint(value) == "s19jxp"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["Antminer S19j Pro+", "s19j-pro-plus", "amlogic-s19jproplus", "BHB42612"],
+)
+def test_amlogic_product_family_hint_separates_s19jproplus(value):
+    assert _amlogic_product_family_hint(value) == "s19jproplus"
 
 
 def test_detect_board_target_names_s19xp_before_amlogic_stock_layout():
@@ -157,6 +158,55 @@ def test_detect_board_target_names_s19xp_before_amlogic_stock_layout():
     assert detect_board_target(state) == "amlogic-s19xp"
 
 
+def test_detect_board_target_names_s19jxp_before_s19xp_and_stock_layout():
+    state = MinerState(
+        arch="aarch64",
+        soc="amlogic",
+        model="Antminer S19j XP",
+        ram_mb=1024,
+        tmp_free_kb=180_000,
+        kernel_version="4.9.113",
+        hostname="Antminer",
+        mtd_count=7,
+        mtd_lines=[
+            'mtd0: 00200000 00020000 "bootloader"',
+            'mtd1: 00800000 00020000 "tpl"',
+            'mtd2: 00200000 00020000 "misc"',
+            'mtd3: 01000000 00020000 "recovery"',
+            'mtd4: 02000000 00020000 "boot"',
+            'mtd5: 00500000 00020000 "config"',
+            'mtd6: 0b900000 00020000 "nvdata"',
+        ],
+    )
+
+    assert detect_board_target(state) == "amlogic-s19jxp"
+
+
+def test_detect_board_target_names_s19jproplus_before_s19j_and_stock_layout():
+    state = MinerState(
+        arch="aarch64",
+        soc="amlogic",
+        model="Antminer S19j Pro+",
+        hwid="BHB42612",
+        ram_mb=1024,
+        tmp_free_kb=180_000,
+        kernel_version="4.9.113",
+        hostname="Antminer",
+        mtd_count=7,
+        mtd_lines=[
+            'mtd0: 00200000 00020000 "bootloader"',
+            'mtd1: 00800000 00020000 "tpl"',
+            'mtd2: 00200000 00020000 "misc"',
+            'mtd3: 01000000 00020000 "recovery"',
+            'mtd4: 02000000 00020000 "boot"',
+            'mtd5: 00500000 00020000 "config"',
+            'mtd6: 0b900000 00020000 "nvdata"',
+        ],
+    )
+
+    assert detect_board_target(state) == "amlogic-s19jproplus"
+
+
 def test_install_support_fact_stock_amlogic_s19xp_evidence_gap():
     facts = {fact.route_id: fact for fact in installer.iter_install_support_facts()}
     fact = facts["stock-amlogic-s19xp-evidence-gap"]
@@ -170,7 +220,38 @@ def test_install_support_fact_stock_amlogic_s19xp_evidence_gap():
     assert "rootfs-window writer is not used" in fact.notes
 
 
-def test_create_install_plan_stock_s19xp_stays_evidence_gap(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("route_id", "product_family"),
+    [
+        ("amlogic-s19xp-stock-rootfs_window_lab", "s19xp"),
+        ("amlogic-s19k-stock-rootfs_window_lab", "s19k"),
+        ("amlogic-s21-stock-rootfs_window_lab", "s21"),
+        ("amlogic-s21pro-stock-rootfs_window_lab", "s21pro"),
+        ("amlogic-s21xp-stock-rootfs_window_lab", "s21xp"),
+        ("amlogic-t21-stock-rootfs_window_lab", "t21"),
+    ],
+)
+def test_install_support_facts_register_exact_amlogic_package_ready_routes(route_id, product_family):
+    facts = {fact.route_id: fact for fact in installer.iter_install_support_facts()}
+    fact = facts[route_id]
+
+    assert fact.source_firmware == "stock"
+    assert fact.board_family == "amlogic"
+    assert fact.board_target == "amlogic-stock"
+    assert fact.product_family == product_family
+    assert fact.planner_outcome == "supported"
+    assert fact.install_method == "amlogic_rootfs_window"
+    assert fact.proof_scope == "exact_target_lab_only"
+    assert set(fact.required_capabilities) == {
+        "auth-ssh",
+        "root-ssh",
+        "backup",
+        "restore-verified",
+        "persistent-install",
+    }
+
+
+def test_create_install_plan_amlogic_s19xp_restore_verified_picks_s19xp_route(monkeypatch, tmp_path):
     async def _ssh_port_open(ip: str, timeout: float = 3.0):
         return True
 
@@ -192,13 +273,13 @@ def test_create_install_plan_stock_s19xp_stays_evidence_gap(monkeypatch, tmp_pat
     assert plan.source_firmware == "stock"
     assert plan.board_family == "amlogic"
     assert plan.board_target == "amlogic-s19xp"
-    assert plan.route_id == "stock-amlogic-s19xp-evidence-gap"
-    assert plan.planner_outcome == "evidence-gap"
-    assert plan.method is None
-    assert "persistent-install" not in plan.available_capabilities
+    assert plan.route_id == "amlogic-s19xp-stock-rootfs_window_lab"
+    assert plan.planner_outcome == "supported"
+    assert plan.method == installer.InstallMethod.AMLOGIC_ROOTFS_WINDOW
+    assert "persistent-install" in plan.available_capabilities
 
 
-def test_create_install_plan_stale_stock_s19xp_hint_refuses_rootfs_window(
+def test_create_install_plan_stock_layout_s19xp_hint_picks_exact_s19xp_route(
     monkeypatch,
     tmp_path,
 ):
@@ -222,7 +303,7 @@ def test_create_install_plan_stale_stock_s19xp_hint_refuses_rootfs_window(
     )
 
     assert plan.board_target == "amlogic-stock"
-    assert plan.method is None
-    assert plan.route_id == "stock-amlogic-stock-evidence-gap"
-    assert any("S19 XP product hint detected" in blocker for blocker in plan.blockers)
-    assert "persistent-install" not in plan.available_capabilities
+    assert plan.route_id == "amlogic-s19xp-stock-rootfs_window_lab"
+    assert plan.planner_outcome == "supported"
+    assert plan.method == installer.InstallMethod.AMLOGIC_ROOTFS_WINDOW
+    assert "persistent-install" in plan.available_capabilities

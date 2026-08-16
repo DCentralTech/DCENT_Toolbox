@@ -157,9 +157,18 @@ hiddenimports: list[str] = [
     "dcent_toolbox.cli.commands.install",
     "dcent_toolbox.cli.commands.flash",
     "dcent_toolbox.cli.commands.unlock",
+    "dcent_toolbox.cli.commands.prepare",
+    "dcent_toolbox.cli.commands.artifact",
+    "dcent_toolbox.cli.commands.fund",
     "dcent_toolbox.cli.commands.forensics",
     "dcent_toolbox.cli.commands.serve",
     "dcent_toolbox.cli.commands.tui",
+    # G1–G9 North Star identity / install path (dynamic imports).
+    "dcent_toolbox.core.device_capabilities",
+    "dcent_toolbox.core.artifact_catalog",
+    "dcent_toolbox.core.artifact_fetch",
+    "dcent_toolbox.core.lan_discovery",
+    "dcent_toolbox.core.stock_s19_first_install",
     # Backend registry + every vendor backend (decorator-registered).
     "dcent_toolbox.backends",
     "dcent_toolbox.backends.stock_antminer",

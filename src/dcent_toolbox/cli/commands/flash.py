@@ -23,6 +23,16 @@ from dcent_toolbox.core.artifact_contract import (
     web_upload_rejection,
 )
 from dcent_toolbox.core.batch import run_batch, BatchResult
+from dcent_toolbox.core.k230_flasher import (
+    K230FlashError,
+    K230_MODELS,
+    ensure_loader_mode,
+    find_loader_file,
+    flash_image,
+    load_and_plan,
+)
+from dcent_toolbox.core.kdimg import KdimgError
+from dcent_toolbox.transport import k230_kburn
 from dcent_toolbox.transport.web_upload import (
     WEB_UPLOAD_ACCEPTED,
     WEB_UPLOAD_UNKNOWN_AFTER_UPLOAD,
@@ -478,6 +488,20 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--erase", action="store_true", help="Erase entire flash before writing (USB only)")
     p.add_argument("--reset", action="store_true", help="Hard-reset device after flashing (USB only)")
     p.add_argument("--partition-table", metavar="CSV", help="Custom partition table (partitions.csv) for espflash")
+    # K230 / Canaan Avalon USB options (KBURN 29F1:0230 — Nano 3/3S/Mini 3 + Avalon Q)
+    p.add_argument(
+        "--k230", choices=sorted(K230_MODELS), metavar="MODEL",
+        help="Flash a Canaan K230 board over KBURN USB: nano3 | nano3s | mini3 | avalonq",
+    )
+    p.add_argument("--k230-list", action="store_true", help="List K230 (29F1:0230) USB devices and mode (read-only)")
+    p.add_argument(
+        "--k230-probe-only", action="store_true",
+        help="Probe the attached K230 (mode, chunk sizes, NAND capacity) — read-only, no erase/write",
+    )
+    p.add_argument(
+        "--k230-loader", metavar="FILE",
+        help="SPI-NAND stage loader (loader_spi_nand.bin) for a device in BROM mode (Canaan SDK prebuilt)",
+    )
     p.add_argument(
         "--accept-unsigned-esp-lab-only",
         action="store_true",
@@ -522,6 +546,17 @@ def run(args: argparse.Namespace) -> None:
     # Handle --list-ports
     if getattr(args, "list_ports", False):
         _list_ports(console)
+        return
+
+    # Handle --k230-list (read-only USB enumeration)
+    if getattr(args, "k230_list", False):
+        _k230_list(console, fmt=fmt)
+        return
+
+    # Handle --k230 (Canaan K230 / Avalon USB flash via KBURN)
+    k230_model = getattr(args, "k230", None)
+    if k230_model:
+        _k230_flash(console, args, k230_model, fmt=fmt, dry_run=dry_run)
         return
 
     # Handle --serial (USB flash)
@@ -739,6 +774,309 @@ def run(args: argparse.Namespace) -> None:
     )
 
 
+# ---------------------------------------------------------------------------
+# K230 / Canaan Avalon path (KBURN USB 29F1:0230 — Nano 3/3S/Mini 3, Avalon Q)
+# ---------------------------------------------------------------------------
+
+
+def _k230_target_label(dev) -> str:
+    bus = getattr(dev, "bus", None) if dev is not None else None
+    addr = getattr(dev, "address", None) if dev is not None else None
+    if bus is None and addr is None:
+        return "usb:29F1:0230"
+    return f"usb:{bus}:{addr}"
+
+
+def _k230_completion_row(
+    *,
+    target: str,
+    firmware_name: str,
+    success: bool,
+    flash_state: str,
+    transfer_state: str,
+    proof_ladder_state: str,
+    proof_scope: str,
+    confirmation_state: str,
+    detail: str,
+) -> dict[str, object]:
+    return _flash_row(
+        target=target,
+        operation="k230_usb",
+        firmware=firmware_name,
+        image_type="kdimg",
+        success=success,
+        flash_state=flash_state,
+        transfer_state=transfer_state,
+        verification_state=VERIFICATION_STATE_NOT_ATTEMPTED,
+        proof_ladder_state=proof_ladder_state,
+        proof_scope=proof_scope,
+        confirmation_state=confirmation_state,
+        detail=detail,
+    )
+
+
+def _k230_open_first():
+    """Find + open the first attached K230 (29F1:0230). Tests monkeypatch this."""
+    tp = k230_kburn.K230Kburn()
+    tp.find()
+    tp.open()
+    return tp
+
+
+def _k230_list(console: Console, fmt: str) -> None:
+    """Read-only enumeration of K230 USB devices (no erase/write path)."""
+    devices = k230_kburn.list_devices()
+    if not devices:
+        if not k230_kburn.HAVE_PYUSB:
+            console.print("[red]pyusb not installed — run:[/red]", end=" ")
+            console.print(
+                "pip install 'dcent-toolbox[k230]'",
+                markup=False,
+                highlight=False,
+            )
+        else:
+            console.print(
+                "No K230 (29F1:0230) devices found. Put the miner in BOOT mode: "
+                "power off, hold the recovery button, plug the USB-A cable, "
+                "power on, release after ~2 s."
+            )
+        return
+    for d in devices:
+        console.print(
+            f"  {d['vid']}:{d['pid']} bus {d.get('bus')} addr {d.get('address')}"
+        )
+    console.print(
+        "\nMode is per-device: run `dcent flash --k230 <model> --k230-probe-only` "
+        "to read it (read-only)."
+    )
+
+
+def _k230_print_plan(console: Console, plan: dict) -> None:
+    console.print(
+        f"\n[bold]K230 flash plan — {plan['model_display']}[/bold] "
+        f"({plan['image_info']} / {plan['board_info'] or 'no board id'}, "
+        f"kdimg v{plan['kdimg_version']}, {plan['partition_count']} partitions)"
+    )
+    for e in plan["erase_set"]:
+        console.print(f"  erase  {e['offset']} +{e['size']:#x}")
+    for w in plan["write_set"]:
+        console.print(
+            f"  write  {w['nand_offset']} {w['name']} "
+            f"({w['content_size']:#x} content -> {w['write_size']:#x} padded)"
+        )
+    console.print(
+        f"  capacity required: {plan['capacity_required']:#x} bytes | "
+        f"stream: {plan['bytes_to_stream']:#x} bytes | medium: {plan['medium']}"
+    )
+    console.print(f"  anti-brick: {plan['anti_brick']}")
+
+
+def _k230_flash(
+    console: Console, args: argparse.Namespace, model: str, *, fmt: str, dry_run: bool
+) -> None:
+    firmware = getattr(args, "firmware", None)
+    firmware_name = Path(firmware).name if firmware else ""
+    target = "usb:29F1:0230"
+
+    def _fail(detail: str, *, state: str = FLASH_STATE_FAILED) -> None:
+        row = _k230_completion_row(
+            target=target,
+            firmware_name=firmware_name,
+            success=False,
+            flash_state=state,
+            transfer_state=TRANSFER_STATE_FAILED,
+            proof_ladder_state=state,
+            proof_scope=PROOF_SCOPE_NOT_TARGET_CONTACTED,
+            confirmation_state=CONFIRMATION_STATE_REQUIRED,
+            detail=detail,
+        )
+        _print_flash_rows(console, [row], fmt=fmt)
+
+    if not firmware:
+        _fail("--firmware/-f (a .kdimg image) is required for --k230 flashing")
+        return
+    firmware_path = Path(firmware)
+    if not firmware_path.exists():
+        _fail(f"Firmware file not found: {firmware}")
+        return
+
+    # Local parse + FULL verification (header CRC, table CRC, every payload
+    # SHA-256) before any device contact.
+    try:
+        plan = load_and_plan(firmware_path, model, verify=True)
+    except (KdimgError, K230FlashError) as exc:
+        _fail(f"kdimg rejected: {exc}")
+        return
+
+    probe_only = getattr(args, "k230_probe_only", False)
+    yes = bool(getattr(args, "yes", False))
+
+    if dry_run:
+        if fmt == "table":
+            _k230_print_plan(console, plan)
+        row = _k230_completion_row(
+            target=target,
+            firmware_name=firmware_name,
+            success=True,
+            flash_state=FLASH_STATE_DRY_RUN_READY,
+            transfer_state=TRANSFER_STATE_NOT_STARTED,
+            proof_ladder_state=FLASH_STATE_DRY_RUN_READY,
+            proof_scope=PROOF_SCOPE_LOCAL_ARTIFACT_ONLY,
+            confirmation_state=CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
+            detail=(
+                f"kdimg verified locally (CRC32 x2 + per-partition SHA-256); "
+                f"{len(plan['erase_set'])} erase spans, {len(plan['write_set'])} partitions "
+                f"to write; no device contacted"
+            ),
+        )
+        _print_flash_rows(console, [row], fmt=fmt)
+        return
+
+    # Read-only probe path: opens the device for DEV_PROBE/DEV_GET_INFO only
+    # and returns — it can NEVER fall through to the destructive flash, even
+    # when -y/--yes is also passed.
+    if probe_only:
+        try:
+            tp = _k230_open_first()
+        except k230_kburn.K230Error as exc:
+            _fail(str(exc))
+            return
+        try:
+            mode = tp.detect_mode()
+            label = {
+                k230_kburn.DEV_BROM: "BROM",
+                k230_kburn.DEV_UBOOT: "loader",
+                k230_kburn.DEV_INVALID: "invalid",
+            }.get(mode, str(mode))
+            detail = f"mode={label} cpu_info={tp.banner!r}"
+            if mode == k230_kburn.DEV_UBOOT:
+                out_chunk, _in_chunk = tp.probe()
+                info = tp.get_info()
+                detail += (
+                    f" out_chunk={out_chunk} capacity={info.capacity:#x}"
+                    f" blk={info.block_size} erase={info.erase_size:#x}"
+                )
+            row = _k230_completion_row(
+                target=_k230_target_label(getattr(tp, "dev", None)),
+                firmware_name=firmware_name,
+                success=True,
+                flash_state=FLASH_STATE_COMPLETED,
+                transfer_state=TRANSFER_STATE_NOT_STARTED,
+                proof_ladder_state=PROOF_LADDER_LOCAL_ARTIFACT_ONLY,
+                proof_scope=PROOF_SCOPE_LOCAL_ARTIFACT_ONLY,
+                confirmation_state=CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
+                detail=detail + " (read-only probe, no erase/write)",
+            )
+            _print_flash_rows(console, [row], fmt=fmt)
+        except k230_kburn.K230Error as exc:
+            _fail(f"probe failed: {exc}")
+        finally:
+            try:
+                tp.close()
+            except Exception:  # noqa: BLE001
+                pass
+        return
+
+    if not yes:
+        if fmt == "table":
+            _k230_print_plan(console, plan)
+            console.print(
+                "\n[yellow]Confirmation required: erase + write are destructive. "
+                "Re-run with -y/--yes to flash.[/yellow]"
+            )
+        row = _k230_completion_row(
+            target=target,
+            firmware_name=firmware_name,
+            success=False,
+            flash_state=FLASH_STATE_CONFIRMATION_REQUIRED,
+            transfer_state=TRANSFER_STATE_NOT_STARTED,
+            proof_ladder_state=FLASH_STATE_CONFIRMATION_REQUIRED,
+            proof_scope=PROOF_SCOPE_NOT_TARGET_CONTACTED,
+            confirmation_state=CONFIRMATION_STATE_REQUIRED,
+            detail="plan verified locally; awaiting -y/--yes (no device contacted)",
+        )
+        _print_flash_rows(console, [row], fmt=fmt)
+        return
+
+    # ---- destructive flash from here (-y acknowledged; BROM loader if needed)
+    try:
+        tp = _k230_open_first()
+    except k230_kburn.K230DependencyError as exc:
+        _fail(str(exc))
+        return
+    except k230_kburn.K230Error as exc:
+        _fail(str(exc))
+        return
+
+    # Destructive flash (-y acknowledged above).
+    from dcent_toolbox.core.kdimg import load_kdimg
+
+    try:
+        image = load_kdimg(firmware_path)
+        mode = tp.detect_mode()
+        loader_uploaded = False
+        if mode == k230_kburn.DEV_BROM:  # upload the SPI-NAND stage loader first.
+            loader_path = (
+                Path(args.k230_loader) if getattr(args, "k230_loader", None) else None
+            )
+            if loader_path is None:
+                loader_path = find_loader_file()
+            if loader_path is None or not loader_path.is_file():
+                _fail(
+                    "device is in BROM mode and no SPI-NAND loader was found: pass "
+                    "--k230-loader loader_spi_nand.bin (Canaan SDK prebuilt)"
+                )
+                return
+            console.print(f"  uploading stage loader {loader_path.name} …")
+            loader_bytes = loader_path.read_bytes()
+            tp, loader_uploaded = ensure_loader_mode(
+                tp, loader_bytes, reenum=lambda: tp.wait_for_reenum()
+            )
+
+        progress = (fmt == "table") and console or None
+
+        def on_stage(name: str) -> None:
+            if progress is not None:
+                console.print(f"  [bold]{name}[/bold]")
+
+        def on_chunk(sent: int, total: int, part_name: str) -> None:
+            if progress is not None:
+                pct = (sent * 100) // max(total, 1)
+                console.print(f"    {part_name}: {pct}% streamed ({sent:#x}/{total:#x})")
+
+        result = flash_image(tp, image, model, on_stage=on_stage, on_progress=on_chunk)
+        if progress is not None:
+            console.print(
+                "  [yellow]Finalizing — on-device NAND commit + reboot "
+                "(can take 30-45 s after 100%).[/yellow]"
+            )
+        row = _k230_completion_row(
+            target=_k230_target_label(getattr(tp, "dev", None)),
+            firmware_name=firmware_name,
+            success=True,
+            flash_state=FLASH_STATE_COMPLETED,
+            transfer_state=TRANSFER_STATE_UPLOADED,
+            proof_ladder_state=PROOF_LADDER_UPLOAD_ACCEPTED,
+            proof_scope=PROOF_SCOPE_IMAGE_WRITTEN_ONLY,
+            confirmation_state=CONFIRMATION_STATE_ACKNOWLEDGED_YES,
+            detail=(
+                f"flashed {', '.join(result.partitions_written)} to "
+                f"{result.model}; {len(result.erases)} erase spans; "
+                f"{result.bytes_written:#x} bytes written; device rebooted; "
+                f"boot proof pending (re-probe after reboot)"
+                + ("; BROM loader uploaded" if loader_uploaded else "")
+            ),
+        )
+        _print_flash_rows(console, [row], fmt=fmt)
+    except (K230FlashError, k230_kburn.K230Error, KdimgError) as exc:
+        _fail(f"flash failed: {exc}")
+    finally:
+        try:
+            tp.close()
+        except Exception:  # noqa: BLE001 — best-effort close after failure
+            pass
+
+
 def _list_ports(console: Console) -> None:
     """List connected ESP32 USB serial devices."""
     try:
@@ -768,7 +1106,7 @@ def _preserve_nvs_default(inspection: FirmwareInspection) -> bool:
     the merged image clobbers it). App-only images write at 0x20000 and never
     touch NVS; ELF and OTA-update images stay OFF. So the default is ON for
     factory ``esp32_bin`` images only — matching the customer's mental model
-    and TNA's default ``keepConfig=true``.
+    and the keep-config default common browser flashers expose.
     """
     return inspection.kind == "esp32_bin" and inspection.image_type == "factory"
 

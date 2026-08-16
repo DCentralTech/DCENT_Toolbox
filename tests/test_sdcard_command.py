@@ -18,9 +18,13 @@ Honest distinctions:
 from __future__ import annotations
 
 import argparse
+import binascii
 import csv
+import gzip
+import hashlib
 import io
 import json
+import struct
 import tarfile
 from pathlib import Path
 from typing import Any
@@ -128,10 +132,81 @@ def _add_tar_bytes(tar: tarfile.TarFile, name: str, data: bytes) -> None:
 
 
 def _am3_bb_payload_tar(path: Path) -> None:
+    prefix = "dcentos-am3-bb-s19jpro-sdcard"
+    uramdisk = gzip.compress(b"070701fixture-cpio", mtime=0)
+    name = b"DCENT_OS am3-bb-s19jpro initramfs"[:32].ljust(32, b"\x00")
+    header = struct.pack(
+        ">7I4B32s",
+        0x27051956,
+        0,
+        0,
+        len(uramdisk),
+        0,
+        0,
+        binascii.crc32(uramdisk) & 0xFFFFFFFF,
+        5,
+        2,
+        3,
+        1,
+        name,
+    )
+    header = (
+        header[:4]
+        + struct.pack(">I", binascii.crc32(header) & 0xFFFFFFFF)
+        + header[8:]
+    )
+    files = {
+        "uramdisk.image.gz": uramdisk,
+        "ramdisk.gz": header + uramdisk,
+        "README.txt": b"AM3-BB S19j Pro SD payload\n",
+    }
+    payloads = {
+        leaf: {
+            "path": f"{prefix}/{leaf}",
+            "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
+        for leaf, data in files.items()
+    }
+    files["SHA256SUMS"] = "".join(
+        f"{hashlib.sha256(files[leaf]).hexdigest()}  {leaf}\n"
+        for leaf in ("uramdisk.image.gz", "ramdisk.gz", "README.txt")
+    ).encode("ascii")
+    files["MANIFEST.json"] = (
+        json.dumps(
+            {
+                "schema": 1,
+                "product": "DCENT_OS",
+                "family": "antminer",
+                "package_type": "sdcard_payload",
+                "board_family": "am3-bb",
+                "board": "am3-bb-s19jpro",
+                "board_target": "am3-bb-s19jpro",
+                "version": "0.test",
+                "created_at_utc": "1970-01-01T00:00:00Z",
+                "status": "lab_unsigned",
+                "provenance": {
+                    "source_commit": "unbound",
+                    "source_tree_state": "unbound",
+                    "source_date_epoch": 0,
+                    "source_commit_epoch": 0,
+                    "build_target": "am3-bb-s19jpro",
+                    "build_arch": "armv7",
+                    "toolchain_id": "fixture",
+                },
+                "nand_install": False,
+                "payloads": payloads,
+            },
+            indent=2,
+        )
+        + "\n"
+    ).encode("ascii")
     with tarfile.open(path, "w") as tar:
-        _add_tar_bytes(tar, "dcentos-am3-bb-s19jpro-sdcard/uramdisk.image.gz", b"cpio")
-        _add_tar_bytes(tar, "dcentos-am3-bb-s19jpro-sdcard/rootfs.ext2", b"ext2")
-        _add_tar_bytes(tar, "dcentos-am3-bb-s19jpro-sdcard/README.txt", b"AM3-BB SD payload")
+        root = tarfile.TarInfo(f"{prefix}/")
+        root.type = tarfile.DIRTYPE
+        tar.addfile(root)
+        for leaf, data in files.items():
+            _add_tar_bytes(tar, f"{prefix}/{leaf}", data)
 
 
 # ---------------------------------------------------------------------------
@@ -318,8 +393,35 @@ def test_run_am3_bb_stage_csv_extracts_without_block_device_writes(capsys, tmp_p
     assert row["state"] == "payload_staged"
     assert row["proof_scope"] == "local_artifact_only"
     assert row["device_contact"] == "none"
-    assert (stage_dir / "dcentos-am3-bb-s19jpro-sdcard" / "uramdisk.image.gz").read_bytes() == b"cpio"
+    staged_cpio = stage_dir / "dcentos-am3-bb-s19jpro-sdcard" / "uramdisk.image.gz"
+    assert gzip.decompress(staged_cpio.read_bytes()).startswith(b"070701")
     assert (stage_dir / "dcentos-am3-bb-s19jpro-sdcard" / "README.txt").is_file()
+
+
+def test_run_am3_bb_validate_rejects_legacy_manifestless_shape(capsys, tmp_path):
+    payload_tar = tmp_path / "legacy-am3-bb.tar"
+    with tarfile.open(payload_tar, "w") as tar:
+        root = tarfile.TarInfo("dcentos-am3-bb-s19jpro-sdcard/")
+        root.type = tarfile.DIRTYPE
+        tar.addfile(root)
+        _add_tar_bytes(
+            tar,
+            "dcentos-am3-bb-s19jpro-sdcard/uramdisk.image.gz",
+            b"historical-unbound-payload",
+        )
+        _add_tar_bytes(
+            tar,
+            "dcentos-am3-bb-s19jpro-sdcard/README.txt",
+            b"historical shape",
+        )
+
+    sdcard.run_am3_bb_validate(_am3_bb_validate_args(str(payload_tar)))
+
+    result = json.loads(capsys.readouterr().out)["result"]
+    assert result["success"] is False
+    assert result["state"] == "payload_invalid"
+    assert result["proof_scope"] == "local_artifact_unreadable"
+    assert "Exact AM3-BB package admission failed" in result["detail"]
 
 
 def test_run_validate_validator_exception_emits_failed(capsys, tmp_path, monkeypatch):
@@ -465,8 +567,9 @@ def test_run_matrix_json_surfaces_sdcard_variant_blockers(capsys):
     assert supported == ["am1-s9"]
 
     bb = next(row for row in rows if row["board_target"] == "am3-bb-s19jpro")
-    assert bb["sdcard_state"] == "under-investigation"
-    assert "boot-looping" in bb["blockers"]
+    assert bb["sdcard_state"] == "experimental-builder-ready-cold-boot-pending"
+    assert "not cold-booted" in bb["blockers"]
+    assert "RSAVerify" in bb["blockers"]
 
     # F-7 (Sweep-v3 PR-084): Amlogic SDC-burn is AES-signed by per-SoC
     # OTP and CV1835 BootROM is eMMC-first — an SD rail can NEVER exist
@@ -486,7 +589,7 @@ def test_run_matrix_csv_mode(capsys):
     out = capsys.readouterr().out
     assert out.startswith("model,control_board,board_family,board_target,sdcard_state")
     assert "Antminer S9,Xilinx Zynq AM1,am1,am1-s9,supported" in out
-    assert "am3-bb-s19jpro,under-investigation" in out
+    assert "am3-bb-s19jpro,experimental-builder-ready-cold-boot-pending" in out
     # F-7 (Sweep-v3 PR-084): cv1835 SD is structurally impossible
     # (eMMC-first BootROM), was mislabeled "unproven".
     assert "cv1835-s19jpro,structural-na" in out

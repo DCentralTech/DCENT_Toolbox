@@ -58,6 +58,7 @@ def test_miner_to_dict():
     assert d["firmware"] == "stock"
     assert d["platform"]["firmware_family"] == "stock-bitmain"
     assert d["platform"]["capabilities"] == ["detect"]
+    assert d["platform"]["board_target"] != "Antminer S9"
 
 
 def test_backend_metadata_is_truthful_for_supported_backends():

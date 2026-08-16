@@ -127,10 +127,35 @@ def test_recovery_wizard_can_be_constructed_with_initial_target():
 
 
 def test_recovery_wizard_advance_from_findings_goes_to_pick_path():
+    from dcent_toolbox.core.doctor import (
+        CheckStatus,
+        DoctorCheckResult,
+        DoctorReport,
+        _derive_severity_counts,
+    )
+
+    ok = DoctorCheckResult(name="preflight", status=CheckStatus.PASS, summary="ok")
+    report = DoctorReport(
+        target_ip="10.0.0.20",
+        checks=[ok],
+        severity_counts=_derive_severity_counts([ok]),
+    )
     w = RecoveryWizard()
     w._step = REC_STEP_FINDINGS
+    w._doctor_report = report
+    w._doctor_exit_code = 0
     w.action_advance()
     assert w.step == REC_STEP_PICK_PATH
+
+
+def test_recovery_wizard_blocker_does_not_advance_to_write_paths():
+    w = RecoveryWizard()
+    w._step = REC_STEP_FINDINGS
+    w._doctor_exit_code = 2
+    w._log = type("_Log", (), {"write": lambda self, *_a, **_k: None})()  # type: ignore[assignment]
+    w.action_advance()
+    assert w.step == REC_STEP_FINDINGS
+    assert w.chosen_path is None
 
 
 def test_recovery_wizard_back_from_pick_path_goes_to_findings():
@@ -157,7 +182,7 @@ def test_recovery_wizard_pick_path_constants_are_distinct():
 # ---------------------------------------------------------------------------
 
 
-def _capture_findings_body(report) -> str:
+def _capture_findings_body(report, *, exit_code: int | None = None) -> str:
     """Render the RecoveryWizard findings step against a stub body and
     return the text the wizard passed into every mounted ``Static``.
 
@@ -169,6 +194,8 @@ def _capture_findings_body(report) -> str:
 
     w = RecoveryWizard(initial_target="10.0.0.1")
     w._doctor_report = report
+    if exit_code is not None:
+        w._doctor_exit_code = exit_code
 
     captured: list[str] = []
 
@@ -213,6 +240,252 @@ def test_recovery_wizard_findings_exposes_suggested_next_commands():
     assert "Suggested next commands:" in text, text
     assert "dcent install 10.0.0.1 --explain" in text, text
     assert "dcent info 10.0.0.1" in text, text
+
+
+def test_recovery_wizard_findings_shows_cannot_certify():
+    from dcent_toolbox.core.doctor import (
+        CheckStatus,
+        DoctorCheckResult,
+        DoctorReport,
+        _derive_severity_counts,
+        doctor_exit_code,
+    )
+
+    warn = DoctorCheckResult(
+        name="verify_mining",
+        status=CheckStatus.WARNING,
+        summary="mining proof: unverifiable — cannot certify DCENT_OS mining-PROVEN",
+        evidence={"status": "unverifiable"},
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.99",
+        checks=[warn],
+        severity_counts=_derive_severity_counts([warn]),
+    )
+    assert doctor_exit_code([report]) == 1
+    text = _capture_findings_body(report, exit_code=1)
+    assert "cannot certify" in text.lower()
+    assert "write recovery is refused" not in text.lower()
+
+
+def test_recovery_wizard_credentials_error_refuses_writes():
+    from dcent_toolbox.core.doctor import (
+        CheckStatus,
+        DoctorCheckResult,
+        DoctorReport,
+        _derive_severity_counts,
+        doctor_refuses_writes,
+    )
+
+    cred = DoctorCheckResult(
+        name="credentials",
+        status=CheckStatus.ERROR,
+        summary="credentials raised TimeoutError",
+    )
+    fp = DoctorCheckResult(name="fingerprint", status=CheckStatus.PASS, summary="zynq")
+    report = DoctorReport(
+        target_ip="10.0.0.40",
+        checks=[fp, cred],
+        severity_counts=_derive_severity_counts([fp, cred]),
+    )
+    assert doctor_refuses_writes(report) is True
+    w = RecoveryWizard(initial_target="10.0.0.40")
+    w._doctor_report = report
+    w._doctor_exit_code = 0
+    event = type("_E", (), {"stop": lambda self: None})()
+    w._pick_install(event)  # type: ignore[arg-type]
+    assert w._writes_refused() is True
+    assert w.chosen_path is None
+
+
+def test_recovery_wizard_fingerprint_skipped_refuses_writes():
+    from dcent_toolbox.core.doctor import (
+        CheckStatus,
+        DoctorCheckResult,
+        DoctorReport,
+        _derive_severity_counts,
+        doctor_refuses_writes,
+    )
+
+    fp = DoctorCheckResult(
+        name="fingerprint",
+        status=CheckStatus.SKIPPED,
+        summary="Bitaxe/ESP target — SSH/Antminer diagnostics N/A",
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.40",
+        checks=[fp],
+        severity_counts=_derive_severity_counts([fp]),
+    )
+    assert doctor_refuses_writes(report) is True
+    w = RecoveryWizard(initial_target="10.0.0.40")
+    w._doctor_report = report
+    w._doctor_exit_code = 0
+    event = type("_E", (), {"stop": lambda self: None})()
+    w._pick_full(event)  # type: ignore[arg-type]
+    assert w._writes_refused() is True
+    assert w.chosen_path is None
+
+
+def test_recovery_wizard_sanitizes_dirty_suggested_commands():
+    from dcent_toolbox.core.doctor import (
+        CheckStatus,
+        DoctorCheckResult,
+        DoctorReport,
+        _derive_severity_counts,
+    )
+
+    fp = DoctorCheckResult(name="fingerprint", status=CheckStatus.PASS, summary="zynq")
+    report = DoctorReport(
+        target_ip="10.0.0.1",
+        checks=[fp],
+        severity_counts=_derive_severity_counts([fp]),
+    )
+    report.suggested_next_commands = [
+        "dcent clean 10.0.0.40",
+        "dcent unlock 10.0.0.40 --yes",
+        "pic-recovery x --confirm-bricked",
+    ]
+    text = _capture_findings_body(report, exit_code=0)
+    assert "dcent clean 10.0.0.40 --plan" in text
+    assert "dcent unlock 10.0.0.40 --plan" in text
+    assert "pic-recovery x" in text
+    assert "--yes" not in text
+    assert "--confirm-bricked" not in text
+    assert "dcent clean 10.0.0.40\n" not in text
+
+
+def test_recovery_wizard_fingerprint_unknown_refuses_writes():
+    from dcent_toolbox.core.doctor import (
+        CheckStatus,
+        DoctorCheckResult,
+        DoctorReport,
+        _derive_severity_counts,
+        doctor_refuses_writes,
+    )
+
+    fp = DoctorCheckResult(
+        name="fingerprint",
+        status=CheckStatus.WARNING,
+        summary="board type unidentified (got unknown)",
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.40",
+        checks=[fp],
+        severity_counts=_derive_severity_counts([fp]),
+    )
+    assert doctor_refuses_writes(report) is True
+    w = RecoveryWizard(initial_target="10.0.0.40")
+    w._doctor_report = report
+    w._doctor_exit_code = 0
+    event = type("_E", (), {"stop": lambda self: None})()
+    w._pick_install(event)  # type: ignore[arg-type]
+    assert w._writes_refused() is True
+    assert w.chosen_path is None
+
+
+def test_recovery_wizard_fingerprint_error_refuses_writes():
+    from dcent_toolbox.core.doctor import (
+        CheckStatus,
+        DoctorCheckResult,
+        DoctorReport,
+        _derive_severity_counts,
+        doctor_refuses_writes,
+    )
+
+    fp = DoctorCheckResult(
+        name="fingerprint",
+        status=CheckStatus.ERROR,
+        summary="fingerprint raised TimeoutError",
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.40",
+        checks=[fp],
+        severity_counts=_derive_severity_counts([fp]),
+    )
+    assert doctor_refuses_writes(report) is True
+    w = RecoveryWizard(initial_target="10.0.0.40")
+    w._doctor_report = report
+    w._doctor_exit_code = 0
+    event = type("_E", (), {"stop": lambda self: None})()
+    w._pick_install(event)  # type: ignore[arg-type]
+    assert w._writes_refused() is True
+    assert w.chosen_path is None
+
+
+def test_recovery_wizard_error_exit_zero_refuses_writes():
+    from dcent_toolbox.core.doctor import (
+        CheckStatus,
+        DoctorCheckResult,
+        DoctorReport,
+        _derive_severity_counts,
+        doctor_exit_code,
+        doctor_refuses_writes,
+    )
+
+    err = DoctorCheckResult(
+        name="verify_mining",
+        status=CheckStatus.ERROR,
+        summary="verify crashed",
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.40",
+        checks=[err],
+        severity_counts=_derive_severity_counts([err]),
+    )
+    assert doctor_exit_code([report]) == 0
+    assert doctor_refuses_writes(report) is True
+    w = RecoveryWizard(initial_target="10.0.0.40")
+    w._doctor_report = report
+    w._doctor_exit_code = 0
+    logs: list[str] = []
+    w._log = type("_Log", (), {"write": lambda self, msg: logs.append(str(msg))})()  # type: ignore[assignment]
+    event = type("_E", (), {"stop": lambda self: None})()
+    w._pick_install(event)  # type: ignore[arg-type]
+    assert w._writes_refused() is True
+    assert w.chosen_path is None
+    assert w.step != "install"
+
+
+def test_recovery_wizard_install_refused_on_blocker():
+    w = RecoveryWizard(initial_target="10.0.0.40")
+    w._doctor_exit_code = 2
+    logs: list[str] = []
+    w._log = type("_Log", (), {"write": lambda self, msg: logs.append(str(msg))})()  # type: ignore[assignment]
+    event = type("_E", (), {"stop": lambda self: None})()
+    w._pick_install(event)  # type: ignore[arg-type]
+    assert w.chosen_path is None
+    assert w.step != "install"
+    assert any("refused" in line.lower() for line in logs)
+    w._pick_full(event)  # type: ignore[arg-type]
+    assert w.chosen_path is None
+
+
+def test_recovery_wizard_unverifiable_still_allows_stock_install_pick():
+    from dcent_toolbox.core.doctor import (
+        CheckStatus,
+        DoctorCheckResult,
+        DoctorReport,
+        _derive_severity_counts,
+    )
+
+    warn = DoctorCheckResult(
+        name="verify_mining",
+        status=CheckStatus.WARNING,
+        summary="mining proof: unverifiable — cannot certify",
+        evidence={"status": "unverifiable"},
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.20",
+        checks=[warn],
+        severity_counts=_derive_severity_counts([warn]),
+    )
+    w = RecoveryWizard(initial_target="10.0.0.20")
+    w._doctor_report = report
+    w._doctor_exit_code = 1
+    w._step = REC_STEP_FINDINGS
+    w.action_advance()
+    assert w.step == REC_STEP_PICK_PATH
 
 
 def test_recovery_wizard_findings_reads_correct_attr_name():

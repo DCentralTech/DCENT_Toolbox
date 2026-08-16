@@ -117,7 +117,16 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "of unlock; payload upload acceptance alone is not."
         ),
     )
-    p.add_argument("targets", nargs="+", help="Target IPs, CIDR ranges, or CSV files")
+    p.add_argument("targets", nargs="*", help="Target IPs, CIDR ranges, or CSV files")
+    p.add_argument(
+        "--from-facts",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Local JSON facts for the plan-only Prepare/Unlock stage. "
+            "No device contact. Uses the fail-closed capability profile."
+        ),
+    )
     p.add_argument(
         "--method", choices=["auto", "pre-july", "july2019", "config-restore", "ping", "hostname"],
         default="auto",
@@ -379,6 +388,42 @@ async def enable_ssh_via_web_bypass(
 
 def run(args: argparse.Namespace) -> None:
     console = Console()
+    facts = (getattr(args, "from_facts", None) or "").strip()
+    if facts:
+        from dcent_toolbox.core.device_capabilities import load_observations_from_path
+        from dcent_toolbox.core.prepare_access import plan_access_preparation
+
+        fmt = getattr(args, "output_format", "table")
+        try:
+            obs = load_observations_from_path(facts)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            if fmt == "json":
+                print(json.dumps({"error": "invalid_facts", "message": str(exc)}, indent=2))
+            else:
+                console.print(f"[red]Could not read --from-facts: {exc}[/red]")
+            return
+        prepare = plan_access_preparation(obs)
+        from dcent_toolbox.core.unlock_rehearsal import plan_unlock_rehearsal
+
+        rehearsal = plan_unlock_rehearsal(obs, prepare=prepare)
+        payload = prepare.to_dict()
+        payload["rehearsal"] = rehearsal.to_dict()
+        if fmt == "json":
+            print(json.dumps({"results": [payload], "prepare": payload, "rehearsal": rehearsal.to_dict()}, indent=2))
+        else:
+            console.print(f"Prepare: {prepare.state} · {prepare.strategy}")
+            console.print(prepare.reason)
+            if rehearsal.sha256:
+                console.print(
+                    f"Rehearsal: {rehearsal.filename} sha256={rehearsal.sha256} "
+                    f"({rehearsal.bytes} bytes). Not uploaded."
+                )
+            else:
+                console.print(f"Rehearsal: {rehearsal.status} · {rehearsal.reason}")
+            if prepare.command:
+                console.print(f"Next: {prepare.command}")
+        return
+
     miners = get_targets(args)
     fmt = getattr(args, "output_format", "table")
     structured = fmt in ("json", "csv")

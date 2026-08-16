@@ -1,0 +1,193 @@
+[
+  {
+    "id": "s21_vnish_c81_direct_rootfs",
+    "expected_status": "experimental",
+    "expected_route": "ssh_rootfs_window",
+    "evidence": {
+      "model_observations": ["Antminer S21"],
+      "pcb_observations": ["C81", "c81"],
+      "soc_observations": ["Amlogic A113D", "meson-axg"],
+      "source_firmware_observations": ["VNish"],
+      "lock_epoch_observations": ["usb_window"],
+      "dcent_package_target_observations": ["am3-s21"],
+      "storage_observations": [{
+        "mtd_device": "/dev/mtd5",
+        "rootfs_offset": "0x05100000",
+        "rootfs_window": "0x02800000",
+        "erase_size": 131072,
+        "erase_count": 320,
+        "recovery_flag_offset": "0x04D00000"
+      }],
+      "root_shell_observations": ["verified"],
+      "rootfs_window_observations": ["verified"],
+      "sd_slot_observations": ["unknown"],
+      "sd_handler_observations": ["unknown"],
+      "micro_usb_observations": ["unknown"],
+      "usb_world_mode_handler_observations": ["unknown"],
+      "recovery_media_signed_observations": ["unknown"],
+      "evidence_refs": ["knowledge-base/extractions/vnish-farm/s21/vnishfarm-1.2.6-rc5-aml-nand-install"]
+    }
+  },
+  {
+    "id": "s19jpro_c76_signed_sd_bootstrap",
+    "expected_status": "experimental",
+    "expected_route": "signed_sd_recovery_then_ssh_rootfs_window",
+    "evidence": {
+      "model_observations": ["S19j Pro"],
+      "pcb_observations": ["C76"],
+      "soc_observations": ["A113D"],
+      "source_firmware_observations": ["stock"],
+      "stock_firmware_dates": ["2023-12-01"],
+      "dcent_package_target_observations": ["am3-s19jpro-aml"],
+      "vendor_package_target_observations": ["AMLCtrl_BHB42601"],
+      "storage_observations": [{
+        "mtd_device": "/dev/mtd5",
+        "rootfs_offset": "0x05100000",
+        "rootfs_window": "0x02800000",
+        "erase_size": "0x20000",
+        "erase_count": 320,
+        "recovery_flag_offset": "0x04D00000"
+      }],
+      "root_shell_observations": ["unavailable"],
+      "rootfs_window_observations": ["available"],
+      "sd_slot_observations": ["present"],
+      "sd_handler_observations": ["available"],
+      "micro_usb_observations": ["present"],
+      "usb_world_mode_handler_observations": ["unknown"],
+      "recovery_media_signed_observations": ["verified"],
+      "recovery_model_observations": ["S19j Pro"],
+      "evidence_refs": ["knowledge-base/extractions/vnish-farm/s19jpro/vnishfarm-1.2.6-rc5-aml-sd-install"]
+    }
+  },
+  {
+    "id": "s21_c83_signed_usb_bootstrap",
+    "expected_status": "experimental",
+    "expected_route": "signed_usb_world_mode_then_ssh_rootfs_window",
+    "evidence": {
+      "model_observations": ["S21"],
+      "pcb_observations": ["C83"],
+      "soc_observations": ["AXG"],
+      "source_firmware_observations": ["Bitmain stock"],
+      "stock_firmware_dates": ["2024-07-01"],
+      "dcent_package_target_observations": ["am3-s21"],
+      "storage_observations": [{
+        "mtd_device": "/dev/mtd5",
+        "rootfs_offset": 84934656,
+        "rootfs_window": 41943040,
+        "erase_size": 131072,
+        "erase_count": 320,
+        "recovery_flag_offset": 80740352
+      }],
+      "root_shell_observations": ["unavailable"],
+      "rootfs_window_observations": ["available"],
+      "sd_slot_observations": ["absent"],
+      "sd_handler_observations": ["unavailable"],
+      "micro_usb_observations": ["present"],
+      "usb_world_mode_handler_observations": ["available"],
+      "recovery_media_signed_observations": ["verified"],
+      "recovery_model_observations": ["S21"]
+    }
+  },
+  {
+    "id": "conflicting_pcb_refused",
+    "expected_status": "refused",
+    "blocker_contains": "conflicting control-board PCB",
+    "evidence": {
+      "model_observations": ["S21"],
+      "pcb_observations": ["C81", "C83"],
+      "soc_observations": ["A113D"],
+      "source_firmware_observations": ["VNish"],
+      "lock_epoch_observations": ["usb_window"],
+      "dcent_package_target_observations": ["am3-s21"],
+      "storage_observations": [{
+        "mtd_device": "/dev/mtd5", "rootfs_offset": "0x05100000",
+        "rootfs_window": "0x02800000", "erase_size": 131072,
+        "erase_count": 320, "recovery_flag_offset": "0x04D00000"
+      }],
+      "root_shell_observations": ["available"],
+      "rootfs_window_observations": ["available"]
+    }
+  },
+  {
+    "id": "model_pcb_mismatch_refused",
+    "expected_status": "refused",
+    "blocker_contains": "model/PCB conflict",
+    "evidence": {
+      "model_observations": ["S21 Pro"],
+      "pcb_observations": ["C81"],
+      "soc_observations": ["A113D"],
+      "source_firmware_observations": ["VNish"],
+      "lock_epoch_observations": ["usb_window"],
+      "dcent_package_target_observations": ["am3-s21pro"],
+      "storage_observations": [{
+        "mtd_device": "/dev/mtd5", "rootfs_offset": "0x05100000",
+        "rootfs_window": "0x02800000", "erase_size": 131072,
+        "erase_count": 320, "recovery_flag_offset": "0x04D00000"
+      }],
+      "root_shell_observations": ["available"],
+      "rootfs_window_observations": ["available"]
+    }
+  },
+  {
+    "id": "stale_s21_lab_geometry_refused",
+    "expected_status": "refused",
+    "blocker_contains": "storage geometry does not exactly match",
+    "evidence": {
+      "model_observations": ["S21"],
+      "pcb_observations": ["C81"],
+      "soc_observations": ["A113D"],
+      "source_firmware_observations": ["BraiinsOS"],
+      "lock_epoch_observations": ["pre_lock"],
+      "dcent_package_target_observations": ["am3-s21"],
+      "storage_observations": [{
+        "mtd_device": "/dev/mtd5", "rootfs_offset": "0x05700000",
+        "rootfs_window": "0x02800000", "erase_size": 131072,
+        "erase_count": 320, "recovery_flag_offset": "0x05300000"
+      }],
+      "root_shell_observations": ["available"],
+      "rootfs_window_observations": ["available"]
+    }
+  },
+  {
+    "id": "s21plus_missing_dcent_target_refused",
+    "expected_status": "refused",
+    "blocker_contains": "no implemented DCENT_OS Amlogic Buildroot package target",
+    "evidence": {
+      "model_observations": ["S21+"],
+      "pcb_observations": ["CBE"],
+      "soc_observations": ["A113D"],
+      "source_firmware_observations": ["VNish"],
+      "lock_epoch_observations": ["usb_window"],
+      "dcent_package_target_observations": ["am3-s21"],
+      "storage_observations": [{
+        "mtd_device": "/dev/mtd5", "rootfs_offset": "0x05100000",
+        "rootfs_window": "0x02800000", "erase_size": 131072,
+        "erase_count": 320, "recovery_flag_offset": "0x04D00000"
+      }],
+      "root_shell_observations": ["available"],
+      "rootfs_window_observations": ["available"]
+    }
+  },
+  {
+    "id": "firmware_date_epoch_conflict_refused",
+    "expected_status": "refused",
+    "blocker_contains": "boot-lock epoch conflicts",
+    "evidence": {
+      "model_observations": ["T21"],
+      "pcb_observations": ["C83"],
+      "soc_observations": ["A113D"],
+      "source_firmware_observations": ["stock"],
+      "stock_firmware_dates": ["2025-11-13"],
+      "lock_epoch_observations": ["usb_window"],
+      "dcent_package_target_observations": ["am3-t21"],
+      "vendor_package_target_observations": ["AMLCtrl_BHB6870X"],
+      "storage_observations": [{
+        "mtd_device": "/dev/mtd5", "rootfs_offset": "0x05100000",
+        "rootfs_window": "0x02800000", "erase_size": 131072,
+        "erase_count": 320, "recovery_flag_offset": "0x04D00000"
+      }],
+      "root_shell_observations": ["unavailable"],
+      "rootfs_window_observations": ["available"]
+    }
+  }
+]

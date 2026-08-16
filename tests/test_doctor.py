@@ -32,6 +32,11 @@ from dcent_toolbox.core.doctor import (
     CheckStatus,
     DoctorCheckResult,
     DoctorReport,
+    _check_verify_mining,
+    _derive_severity_counts,
+    cannot_certify_mining_proof,
+    doctor_exit_code,
+    doctor_refuses_writes,
     run_doctor,
     run_doctor_batch,
 )
@@ -241,9 +246,31 @@ def _patch_happy(
 
     async def fake_ssh_command(ip, user, pwd, cmd, timeout=20.0):
         if "state.json" in cmd:
-            return '{"unique_chip_replies": 60, "chains_active": 3}'
+            return json.dumps(
+                {
+                    "board_target": "am1-s9",
+                    "board_family": "am1",
+                    "unique_chip_replies": 64,
+                    "dcentrald_started_unix": 1000,
+                    "stratum_handshake_complete_unix": 1015,
+                    "first_nonce_unix": 1045,
+                    "first_accepted_share_unix": 1095,
+                }
+            )
         if "s99verify.json" in cmd:
-            return json.dumps({"version": 2, "all_passed": True, "checks": []})
+            return json.dumps(
+                {
+                    "version": 2,
+                    "all_passed": True,
+                    "board_target": "am1-s9",
+                    "board_family": "am1",
+                    "platform": "am1",
+                    "checks": [
+                        {"id": f"V{i}", "passed": True, "detail": ""}
+                        for i in range(1, 15)
+                    ],
+                }
+            )
         return ""
 
     def fake_get_credentials(firmware, password=None):
@@ -546,6 +573,74 @@ def test_dspic_fw_86_yields_pic_recovery_suggestion():
     assert any(
         "pic-recovery" in cmd and "0x21" in cmd for cmd in suggestions
     ), suggestions
+    assert not any("--confirm-bricked" in cmd for cmd in suggestions), suggestions
+
+
+def test_derive_sanitizes_leaked_check_level_clean():
+    leak = DoctorCheckResult(
+        name="vnish_audit",
+        status=CheckStatus.BLOCKER,
+        summary="1 critical finding",
+        suggested_next_command="dcent clean 10.0.0.1",
+    )
+    suggestions = doctor_mod._derive_suggested_commands("10.0.0.1", [leak])
+    assert "dcent clean 10.0.0.1 --plan" in suggestions
+    assert "dcent clean 10.0.0.1" not in suggestions
+
+
+def test_sanitize_next_command_plans_clean_and_strips_commit_flags():
+    assert (
+        doctor_mod.sanitize_next_command("dcent clean 10.0.0.1")
+        == "dcent clean 10.0.0.1 --plan"
+    )
+    assert (
+        doctor_mod.sanitize_next_command("dcent clean 10.0.0.1 --plan")
+        == "dcent clean 10.0.0.1 --plan"
+    )
+    assert (
+        doctor_mod.sanitize_next_command(
+            "pic-recovery dspic-jump-to-app --confirm-bricked"
+        )
+        == "pic-recovery dspic-jump-to-app"
+    )
+    assert doctor_mod.sanitize_next_command("dcent info 10.0.0.1") == (
+        "dcent info 10.0.0.1"
+    )
+    assert (
+        doctor_mod.sanitize_next_command("dcent backup nand 10.0.0.20")
+        == "dcent backup nand 10.0.0.20 --plan"
+    )
+    assert (
+        doctor_mod.sanitize_next_command("dcent backup nand 10.0.0.20 --plan")
+        == "dcent backup nand 10.0.0.20 --plan"
+    )
+
+
+def test_doctor_never_suggests_confirm_bricked_or_unlock_without_plan():
+    preflight_check = DoctorCheckResult(
+        name="preflight",
+        status=CheckStatus.BLOCKER,
+        summary="dsPIC fw=0x86",
+        evidence={
+            "board_family": "am2",
+            "firmware_type": "stock",
+            "dspic_probe": {"0x21": "0x86"},
+        },
+    )
+    creds_check = DoctorCheckResult(
+        name="credentials",
+        status=CheckStatus.WARNING,
+        summary="no working credentials found",
+        evidence={},
+    )
+    suggestions = doctor_mod._derive_suggested_commands(
+        "10.0.0.1", [preflight_check, creds_check]
+    )
+    assert not any("--confirm-bricked" in cmd for cmd in suggestions), suggestions
+    assert not any("--yes" in cmd for cmd in suggestions), suggestions
+    unlocks = [cmd for cmd in suggestions if cmd.startswith("dcent unlock")]
+    assert unlocks
+    assert all("--plan" in cmd for cmd in unlocks), unlocks
 
 
 def test_vnish_findings_yield_clean_suggestion():
@@ -559,7 +654,11 @@ def test_vnish_findings_yield_clean_suggestion():
     suggestions = doctor_mod._derive_suggested_commands(
         "10.0.0.1", [audit_check]
     )
-    assert any("dcent clean 10.0.0.1" in cmd for cmd in suggestions)
+    assert any("dcent clean 10.0.0.1 --plan" in cmd for cmd in suggestions)
+    assert not any(
+        cmd.startswith("dcent clean") and "--plan" not in cmd
+        for cmd in suggestions
+    )
 
 
 def test_no_credentials_yields_password_and_unlock():
@@ -575,7 +674,11 @@ def test_no_credentials_yields_password_and_unlock():
     )
     joined = " ".join(suggestions)
     assert "password" in joined
-    assert "unlock" in joined
+    assert "dcent unlock 10.0.0.1 --plan" in suggestions
+    assert not any(
+        cmd.startswith("dcent unlock") and "--plan" not in cmd
+        for cmd in suggestions
+    )
 
 
 def test_esp_target_yields_esp_next_commands_not_ssh_noise():
@@ -810,9 +913,9 @@ def test_healthy_stock_firmware_yields_unlock_then_install():
     suggestions = doctor_mod._derive_suggested_commands(
         "10.0.0.1", [_healthy_preflight("stock", board_family="am1")]
     )
-    assert "dcent unlock 10.0.0.1" in suggestions, suggestions
+    assert "dcent unlock 10.0.0.1 --plan" in suggestions, suggestions
     assert "dcent install --list-routes --explain 10.0.0.1" in suggestions, suggestions
-    assert suggestions.index("dcent unlock 10.0.0.1") < suggestions.index(
+    assert suggestions.index("dcent unlock 10.0.0.1 --plan") < suggestions.index(
         "dcent install --list-routes --explain 10.0.0.1"
     )
 
@@ -875,3 +978,384 @@ def test_healthy_braiinsos_via_full_run_doctor_emits_install_explain():
         cmd == "dcent install --list-routes --explain 10.0.0.1"
         for cmd in report.suggested_next_commands
     ), report.suggested_next_commands
+
+
+def test_doctor_verify_mining_blank_identity_is_not_pass(monkeypatch):
+    """Green timestamps without a board cannot be Doctor mining-PROVEN."""
+
+    blank_state = json.dumps(
+        {
+            "unique_chip_replies": 126,
+            "dcentrald_started_unix": 1000,
+            "stratum_handshake_complete_unix": 1015,
+            "first_nonce_unix": 1045,
+            "first_accepted_share_unix": 1095,
+        }
+    )
+    blank_s99 = json.dumps(
+        {
+            "version": 2,
+            "all_passed": True,
+            "checks": [
+                {"id": f"V{i}", "passed": True, "detail": ""} for i in range(1, 15)
+            ],
+        }
+    )
+
+    async def _ssh(_ip, _user, _pwd, cmd, timeout=15.0):
+        if "state.json" in cmd:
+            return blank_state
+        if "s99verify.json" in cmd:
+            return blank_s99
+        return ""
+
+    monkeypatch.setattr(
+        "dcent_toolbox.core.credentials.get_credentials",
+        lambda *_a, **_k: [("root", "root")],
+    )
+    monkeypatch.setattr("dcent_toolbox.transport.ssh.ssh_command", _ssh)
+    result = asyncio.run(_check_verify_mining("10.0.0.99", None, 3.0))
+    assert result.name == "verify_mining"
+    assert result.status != CheckStatus.PASS
+    assert result.status != CheckStatus.INFO
+    assert result.status == CheckStatus.WARNING
+    evidence = result.evidence or {}
+    assert evidence.get("status") != "proven"
+    assert evidence.get("status") == "unverifiable"
+    assert "cannot certify" in (result.summary or "").lower()
+    assert "--yes" not in (result.suggested_next_command or "")
+
+
+def test_doctor_verify_mining_missing_artifacts_is_warning_not_info(monkeypatch):
+    monkeypatch.setattr(
+        "dcent_toolbox.core.credentials.get_credentials",
+        lambda *_a, **_k: [("root", "root")],
+    )
+
+    async def _ssh(*_a, **_k):
+        return None
+
+    monkeypatch.setattr("dcent_toolbox.transport.ssh.ssh_command", _ssh)
+    result = asyncio.run(_check_verify_mining("10.0.0.40", None, 3.0))
+    assert result.status == CheckStatus.WARNING
+    assert result.status != CheckStatus.INFO
+    assert result.status != CheckStatus.PASS
+    assert "unverifiable" in (result.summary or "").lower()
+    assert "cannot certify" in (result.summary or "").lower()
+    assert "--yes" not in json.dumps(result.evidence or {})
+
+
+def test_doctor_exit_code_unverifiable_is_nonzero():
+    warn = DoctorCheckResult(
+        name="verify_mining",
+        status=CheckStatus.WARNING,
+        summary="mining proof: unverifiable — cannot certify DCENT_OS mining-PROVEN",
+        evidence={"status": "unverifiable"},
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.99",
+        checks=[warn],
+        severity_counts=_derive_severity_counts([warn]),
+    )
+    assert cannot_certify_mining_proof(report) is True
+    assert doctor_exit_code([report]) == 1
+    from dcent_toolbox.cli.commands.doctor import _exit_code
+
+    assert _exit_code([report]) == 1
+
+
+def test_doctor_error_exit_zero_but_refuses_writes():
+    err = DoctorCheckResult(
+        name="preflight",
+        status=CheckStatus.ERROR,
+        summary="unreachable",
+    )
+    vm = DoctorCheckResult(
+        name="verify_mining",
+        status=CheckStatus.ERROR,
+        summary="verify crashed",
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.40",
+        checks=[err, vm],
+        severity_counts=_derive_severity_counts([err, vm]),
+    )
+    assert doctor_exit_code([report]) == 0
+    assert doctor_refuses_writes(report) is True
+    assert doctor_refuses_writes(None) is True
+
+
+def test_doctor_credentials_error_refuses_writes():
+    pre = DoctorCheckResult(name="preflight", status=CheckStatus.PASS, summary="ok")
+    fp = DoctorCheckResult(name="fingerprint", status=CheckStatus.PASS, summary="zynq")
+    cred = DoctorCheckResult(
+        name="credentials",
+        status=CheckStatus.ERROR,
+        summary="credentials raised TimeoutError",
+    )
+    vm = DoctorCheckResult(
+        name="verify_mining",
+        status=CheckStatus.WARNING,
+        summary="mining proof: unverifiable — cannot certify",
+        evidence={"status": "unverifiable"},
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.40",
+        checks=[pre, fp, vm, cred],
+        severity_counts=_derive_severity_counts([pre, fp, vm, cred]),
+    )
+    assert doctor_exit_code([report]) == 1
+    assert doctor_refuses_writes(report) is True
+
+
+def test_doctor_fingerprint_skipped_refuses_writes():
+    fp = DoctorCheckResult(
+        name="fingerprint",
+        status=CheckStatus.SKIPPED,
+        summary="Bitaxe/ESP target — SSH/Antminer diagnostics N/A",
+    )
+    esp = DoctorCheckResult(
+        name="esp_probe",
+        status=CheckStatus.INFO,
+        summary="Bitaxe/AxeOS detected",
+        evidence={"is_bitaxe": True},
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.40",
+        checks=[esp, fp],
+        severity_counts=_derive_severity_counts([esp, fp]),
+    )
+    assert doctor_exit_code([report]) == 0
+    assert doctor_refuses_writes(report) is True
+
+
+def test_sanitize_suggested_commands_strips_dirty_footer():
+    cleaned = doctor_mod.sanitize_suggested_commands(
+        [
+            "dcent clean 10.0.0.40",
+            "dcent unlock 10.0.0.40 --yes",
+            "pic-recovery x --confirm-bricked",
+            "dcent info 10.0.0.40",
+        ]
+    )
+    assert cleaned == [
+        "dcent clean 10.0.0.40 --plan",
+        "dcent unlock 10.0.0.40 --plan",
+        "pic-recovery x",
+        "dcent info 10.0.0.40",
+    ]
+
+
+def test_doctor_fingerprint_unknown_refuses_writes():
+    pre = DoctorCheckResult(name="preflight", status=CheckStatus.PASS, summary="ok")
+    fp = DoctorCheckResult(
+        name="fingerprint",
+        status=CheckStatus.WARNING,
+        summary="board type unidentified (got unknown)",
+    )
+    vm = DoctorCheckResult(
+        name="verify_mining",
+        status=CheckStatus.WARNING,
+        summary="mining proof: unverifiable — cannot certify",
+        evidence={"status": "unverifiable"},
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.40",
+        checks=[pre, fp, vm],
+        severity_counts=_derive_severity_counts([pre, fp, vm]),
+    )
+    assert doctor_exit_code([report]) == 1
+    assert doctor_refuses_writes(report) is True
+
+
+def test_doctor_known_board_unverifiable_still_allows_stock_install():
+    pre = DoctorCheckResult(name="preflight", status=CheckStatus.PASS, summary="ok")
+    fp = DoctorCheckResult(
+        name="fingerprint",
+        status=CheckStatus.PASS,
+        summary="zynq (am2, 0 reference exploits)",
+    )
+    vm = DoctorCheckResult(
+        name="verify_mining",
+        status=CheckStatus.WARNING,
+        summary="mining proof: unverifiable — cannot certify",
+        evidence={"status": "unverifiable"},
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.20",
+        checks=[pre, fp, vm],
+        severity_counts=_derive_severity_counts([pre, fp, vm]),
+    )
+    assert doctor_exit_code([report]) == 1
+    assert doctor_refuses_writes(report) is False
+
+
+def test_doctor_fingerprint_error_refuses_writes():
+    pre = DoctorCheckResult(name="preflight", status=CheckStatus.PASS, summary="ok")
+    fp = DoctorCheckResult(
+        name="fingerprint",
+        status=CheckStatus.ERROR,
+        summary="fingerprint raised TimeoutError",
+    )
+    vm = DoctorCheckResult(
+        name="verify_mining",
+        status=CheckStatus.WARNING,
+        summary="mining proof: unverifiable — cannot certify",
+        evidence={"status": "unverifiable"},
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.40",
+        checks=[pre, fp, vm],
+        severity_counts=_derive_severity_counts([pre, fp, vm]),
+    )
+    assert doctor_exit_code([report]) == 1
+    assert doctor_refuses_writes(report) is True
+
+
+def test_doctor_unverifiable_without_error_does_not_refuse_stock_install():
+    warn = DoctorCheckResult(
+        name="verify_mining",
+        status=CheckStatus.WARNING,
+        summary="mining proof: unverifiable — cannot certify DCENT_OS mining-PROVEN",
+        evidence={"status": "unverifiable"},
+    )
+    pre = DoctorCheckResult(
+        name="preflight",
+        status=CheckStatus.PASS,
+        summary="ok",
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.20",
+        checks=[pre, warn],
+        severity_counts=_derive_severity_counts([pre, warn]),
+    )
+    assert doctor_exit_code([report]) == 1
+    assert doctor_refuses_writes(report) is False
+
+
+def test_doctor_exit_code_proven_s9_is_zero():
+    ok = DoctorCheckResult(
+        name="verify_mining",
+        status=CheckStatus.PASS,
+        summary="mining proof: proven — 3 pass / 0 fail",
+        evidence={"status": "proven"},
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.20",
+        checks=[ok],
+        severity_counts=_derive_severity_counts([ok]),
+    )
+    assert cannot_certify_mining_proof(report) is False
+    assert doctor_exit_code([report]) == 0
+
+
+def test_doctor_exit_code_batch_blocker_outranks_unverifiable():
+    warn = DoctorCheckResult(
+        name="verify_mining",
+        status=CheckStatus.WARNING,
+        summary="mining proof: unverifiable — cannot certify",
+        evidence={"status": "unverifiable"},
+    )
+    block = DoctorCheckResult(
+        name="preflight",
+        status=CheckStatus.BLOCKER,
+        summary="blocker",
+    )
+    first = DoctorReport(
+        target_ip="10.0.0.99",
+        checks=[warn],
+        severity_counts=_derive_severity_counts([warn]),
+    )
+    second = DoctorReport(
+        target_ip="10.0.0.40",
+        checks=[block],
+        severity_counts=_derive_severity_counts([block]),
+    )
+    assert doctor_exit_code([first, second]) == 2
+
+
+def test_doctor_exit_code_blocker_is_two():
+    block = DoctorCheckResult(
+        name="preflight",
+        status=CheckStatus.BLOCKER,
+        summary="blocker",
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.40",
+        checks=[block],
+        severity_counts=_derive_severity_counts([block]),
+    )
+    assert doctor_exit_code([report]) == 2
+
+
+def test_doctor_cli_unverifiable_exits_one(monkeypatch):
+    from dcent_toolbox.cli.commands import doctor as doctor_cmd
+
+    warn = DoctorCheckResult(
+        name="verify_mining",
+        status=CheckStatus.WARNING,
+        summary="mining proof: unverifiable — cannot certify DCENT_OS mining-PROVEN",
+        evidence={"status": "unverifiable"},
+    )
+    report = DoctorReport(
+        target_ip="10.0.0.99",
+        checks=[warn],
+        severity_counts=_derive_severity_counts([warn]),
+    )
+
+    async def _fake_run(*_a, **_k):
+        return report
+
+    monkeypatch.setattr(doctor_cmd, "run_doctor", _fake_run)
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers()
+    doctor_cmd.register(sub)
+    args = parser.parse_args(["doctor", "10.0.0.99", "--quick", "--json"])
+    with pytest.raises(SystemExit) as exc:
+        with redirect_stdout(io.StringIO()):
+            doctor_cmd.run(args)
+    assert exc.value.code == 1
+
+
+def test_doctor_verify_mining_t21_artifacts_are_warning_not_proven(monkeypatch):
+    t21_state = json.dumps(
+        {
+            "board_target": "amlogic-t21",
+            "board_family": "amlogic",
+            "model": "Antminer T21",
+            "unique_chip_replies": 126,
+            "dcentrald_started_unix": 1000,
+            "stratum_handshake_complete_unix": 1015,
+            "first_nonce_unix": 1045,
+            "first_accepted_share_unix": 1095,
+        }
+    )
+    t21_s99 = json.dumps(
+        {
+            "version": 2,
+            "all_passed": True,
+            "board_target": "amlogic-t21",
+            "board_family": "amlogic",
+            "checks": [
+                {"id": f"V{i}", "passed": True, "detail": ""} for i in range(1, 15)
+            ],
+        }
+    )
+
+    async def _ssh(_ip, _user, _pwd, cmd, timeout=15.0):
+        if "state.json" in cmd:
+            return t21_state
+        if "s99verify.json" in cmd:
+            return t21_s99
+        return ""
+
+    monkeypatch.setattr(
+        "dcent_toolbox.core.credentials.get_credentials",
+        lambda *_a, **_k: [("root", "root")],
+    )
+    monkeypatch.setattr("dcent_toolbox.transport.ssh.ssh_command", _ssh)
+    result = asyncio.run(_check_verify_mining("10.0.0.91", None, 3.0))
+    assert result.status == CheckStatus.WARNING
+    assert result.status != CheckStatus.PASS
+    assert result.status != CheckStatus.INFO
+    assert (result.evidence or {}).get("status") == "unverifiable"

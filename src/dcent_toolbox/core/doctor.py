@@ -145,9 +145,15 @@ class DoctorReport:
     severity_counts: SeverityCounts = field(default_factory=SeverityCounts)
     checks: list[DoctorCheckResult] = field(default_factory=list)
     suggested_next_commands: list[str] = field(default_factory=list)
+    # P0 S19k honesty (empty when not an S19k surface).
+    s19k_honesty: dict[str, Any] = field(default_factory=dict)
+    customer_writable: Optional[bool] = None
+    flash_allowed: Optional[bool] = None
+    route_status: str = ""
+    mining_claimed: Optional[bool] = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "target_ip": self.target_ip,
             "timestamp": self.timestamp,
             "mode": self.mode,
@@ -157,6 +163,17 @@ class DoctorReport:
             "checks": [c.to_dict() for c in self.checks],
             "suggested_next_commands": list(self.suggested_next_commands),
         }
+        if self.s19k_honesty:
+            payload["s19k_honesty"] = dict(self.s19k_honesty)
+        if self.customer_writable is not None:
+            payload["customer_writable"] = self.customer_writable
+        if self.flash_allowed is not None:
+            payload["flash_allowed"] = self.flash_allowed
+        if self.route_status:
+            payload["route_status"] = self.route_status
+        if self.mining_claimed is not None:
+            payload["mining_claimed"] = self.mining_claimed
+        return payload
 
 
 # --- safe wrappers ----------------------------------------------------------
@@ -238,7 +255,7 @@ async def _check_preflight(
                 ),
                 error="gather_miner_state returned None",
                 elapsed_s=time.monotonic() - start,
-                suggested_next_command=f"dcent unlock {target}",
+                suggested_next_command=f"dcent unlock {target} --plan",
             )
 
         # Run the standard preflight checks. rootfs_size=0 -> just
@@ -395,19 +412,36 @@ async def _check_verify_mining(
         )
 
         # Map MiningProofStatus -> CheckStatus.
+        # UNVERIFIABLE is not informational: Doctor cannot certify
+        # DCENT_OS mining-proof. INFO would look healthy.
         status_map = {
             MiningProofStatus.PROVEN: CheckStatus.PASS,
             MiningProofStatus.PARTIAL: CheckStatus.WARNING,
             MiningProofStatus.FAILED: CheckStatus.FAIL,
-            MiningProofStatus.UNVERIFIABLE: CheckStatus.INFO,
+            MiningProofStatus.UNVERIFIABLE: CheckStatus.WARNING,
         }
-        status = status_map.get(verification.status, CheckStatus.INFO)
+        status = status_map.get(verification.status, CheckStatus.WARNING)
 
-        summary = (
-            f"mining proof: {verification.status.value} — "
-            f"{len([c for c in verification.checks if c.outcome.value == 'pass'])} pass / "
-            f"{len([c for c in verification.checks if c.outcome.value in ('fail', 'timeout')])} fail"
+        n_pass = len(
+            [c for c in verification.checks if c.outcome.value == "pass"]
         )
+        n_fail = len(
+            [
+                c
+                for c in verification.checks
+                if c.outcome.value in ("fail", "timeout")
+            ]
+        )
+        if verification.status == MiningProofStatus.UNVERIFIABLE:
+            summary = (
+                "mining proof: unverifiable — cannot certify DCENT_OS "
+                f"mining-PROVEN ({n_pass} pass / {n_fail} fail)"
+            )
+        else:
+            summary = (
+                f"mining proof: {verification.status.value} — "
+                f"{n_pass} pass / {n_fail} fail"
+            )
         return DoctorCheckResult(
             name="verify_mining",
             status=status,
@@ -451,7 +485,7 @@ async def _check_credentials(
         if total == 0:
             status = CheckStatus.WARNING
             summary = "no working credentials found"
-            next_cmd = f"dcent unlock {target}"
+            next_cmd = f"dcent unlock {target} --plan"
         else:
             status = CheckStatus.INFO
             summary = (
@@ -517,7 +551,7 @@ async def _check_vnish_audit(
             summary=summary,
             evidence=report.to_dict(),
             suggested_next_command=(
-                f"dcent clean {target}" if n_total else None
+                f"dcent clean {target} --plan" if n_total else None
             ),
             elapsed_s=time.monotonic() - start,
         )
@@ -639,7 +673,8 @@ def _esp_suggested_commands(target: str, device_model: str, board_target: str) -
         # Guided wizard (open the TUI, then Ctrl+Shift+A for the Axe wizard).
         "dcent tui   # then Ctrl+Shift+A: DCENT_axe install wizard",
         # Get firmware: the signed package + companion manifest live in the release.
-        "# Get firmware: https://github.com/DCentralTech/DCENT_OS/releases "
+        "# Get firmware: no published HTTPS URL. Name the file with "
+        "`dcent artifact` and inspect it locally "
         "(OTA/USB .bin needs its companion signed manifest + DCENT_OTA_PUBLIC_KEY_HEX)",
         # Read-only status still works over HTTP on a Bitaxe.
         f"dcent info {target}",
@@ -730,6 +765,82 @@ def _is_vnish_firmware(firmware_label: str, fingerprint_evidence: dict) -> bool:
     return False
 
 
+def cannot_certify_mining_proof(report: DoctorReport) -> bool:
+    """True when Doctor cannot certify DCENT_OS mining-PROVEN.
+
+    Used by the CLI exit code so automation cannot treat unverifiable
+    mining-proof as success.
+    """
+
+    for check in report.checks:
+        if check.name != "verify_mining":
+            continue
+        if check.status == CheckStatus.FAIL:
+            return True
+        if check.status != CheckStatus.WARNING:
+            continue
+        summary = (check.summary or "").lower()
+        evidence = check.evidence or {}
+        if "unverifiable" in summary or evidence.get("status") == "unverifiable":
+            return True
+    return False
+
+
+def doctor_refuses_writes(report: DoctorReport | None) -> bool:
+    """True when Recovery/install writes must not launch from this report.
+
+    Process exit may still be 0 for offline ``error`` rows (diagnostic).
+    Write admission is stricter: preflight, fingerprint, credentials,
+    or verify_mining ERROR means we cannot trust identity, access, or
+    mining-proof enough to start a write. Fingerprint WARNING is the
+    unidentified board (UNKNOWN). Fingerprint SKIPPED means we have no
+    Antminer board identity (including the Bitaxe ESP short-circuit —
+    Recovery NAND/install is the wrong path). Unverifiable mining-proof
+    alone on a known board (stock unit, no DCENT_OS yet) does not refuse
+    stock install.
+    """
+
+    if report is None:
+        return True
+    counts = getattr(report, "severity_counts", None)
+    if counts is not None and getattr(counts, "blocker", 0) > 0:
+        return True
+    for check in getattr(report, "checks", None) or ():
+        name = getattr(check, "name", "")
+        status = getattr(check, "status", None)
+        if name == "fingerprint" and status in (
+            CheckStatus.WARNING,
+            CheckStatus.SKIPPED,
+        ):
+            return True
+        if name not in {
+            "preflight",
+            "fingerprint",
+            "verify_mining",
+            "credentials",
+        }:
+            continue
+        if status == CheckStatus.ERROR:
+            return True
+    return False
+
+
+def doctor_exit_code(reports: list[DoctorReport] | tuple[DoctorReport, ...]) -> int:
+    """Fail-closed process status for ``dcent doctor``.
+
+    2 — a BLOCKER is present (do not proceed).
+    1 — mining-proof cannot be certified (unverifiable WARNING or FAIL).
+    0 — no blocker and mining-proof is not an unverifiable refuse.
+    Offline ``error`` rows alone do not fail the process.
+    """
+
+    if any(report.severity_counts.blocker > 0 for report in reports):
+        return 2
+    if any(cannot_certify_mining_proof(report) for report in reports):
+        return 1
+    return 0
+
+
 def _derive_severity_counts(checks: list[DoctorCheckResult]) -> SeverityCounts:
     counts = SeverityCounts()
     for c in checks:
@@ -750,6 +861,45 @@ def _derive_severity_counts(checks: list[DoctorCheckResult]) -> SeverityCounts:
     return counts
 
 
+_COMMIT_FLAGS = frozenset({"--yes", "--confirm-bricked"})
+_PLAN_ONLY_DCENT = frozenset({"unlock", "clean", "backup"})
+
+
+def sanitize_next_command(cmd: str | None) -> str:
+    """Strip commit flags. Force ``--plan`` on write-capable dcent commands.
+
+    Doctor/recover next-actions must not be copy-paste destructive.
+    ``dcent unlock`` / ``dcent clean`` / ``dcent backup`` default to
+    contacting or mutating unless planned.
+    """
+
+    if not cmd:
+        return ""
+    cleaned = [part for part in str(cmd).split() if part not in _COMMIT_FLAGS]
+    if (
+        len(cleaned) >= 2
+        and cleaned[0] == "dcent"
+        and cleaned[1] in _PLAN_ONLY_DCENT
+        and "--plan" not in cleaned
+        and "--dry-run" not in cleaned
+    ):
+        cleaned.append("--plan")
+    return " ".join(cleaned)
+
+
+def sanitize_suggested_commands(cmds: list[str] | tuple[str, ...] | None) -> list[str]:
+    """Sanitize a next-action list. Used by doctor, recover, and Recovery TUI."""
+
+    seen: set[str] = set()
+    out: list[str] = []
+    for cmd in cmds or ():
+        cleaned = sanitize_next_command(cmd)
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+    return out
+
+
 def _derive_suggested_commands(
     target: str, checks: list[DoctorCheckResult]
 ) -> list[str]:
@@ -759,7 +909,7 @@ def _derive_suggested_commands(
     1. Walk checks in order; collect each ``suggested_next_command``.
     2. Append doctor-derived suggestions based on evidence (dsPIC
        fw=0x86, missing SSH auth, no s99verify.json, etc.).
-    3. Deduplicate while preserving order.
+    3. Sanitize + deduplicate while preserving order.
     """
     suggestions: list[str] = []
 
@@ -790,10 +940,11 @@ def _derive_suggested_commands(
                     fw86_addr = addr
                     break
         if fw86_addr is not None:
-            # pic-recovery is an on-miner binary: --bus/--addr/--dspic-platform/
-            # --confirm-bricked (NO --target IP — it is silently ignored; a
-            # MISSING --dspic-platform hard-errors, so emit a placeholder the
-            # operator must fill when board_family=am2 can't disambiguate the SKU).
+            # pic-recovery is an on-miner binary: --bus/--addr/--dspic-platform
+            # (NO --target IP — it is silently ignored; a MISSING
+            # --dspic-platform hard-errors, so emit a placeholder the
+            # operator must fill when board_family=am2 can't disambiguate
+            # the SKU). Never emit --confirm-bricked as a next-action.
             model = str(ev.get("model") or "").lower()
             bt = str(ev.get("board_target") or "").lower()
             if "s17" in (model + bt):
@@ -806,7 +957,7 @@ def _derive_suggested_commands(
                 dplat = "<dspic-platform: am2-s17|am2-s19pro|am2-s19jpro-zynq>"
             suggestions.append(
                 f"pic-recovery dspic-jump-to-app --bus 0 "
-                f"--addr {fw86_addr} --dspic-platform {dplat} --confirm-bricked"
+                f"--addr {fw86_addr} --dspic-platform {dplat}"
             )
 
         # If preflight couldn't gather state at all, suggest a credential
@@ -820,7 +971,11 @@ def _derive_suggested_commands(
     # If verify_mining returned UNVERIFIABLE because the artifacts were
     # missing, suggest the wait-mode invocation.
     verify = next((c for c in checks if c.name == "verify_mining"), None)
-    if verify is not None and verify.status in (CheckStatus.INFO, CheckStatus.FAIL):
+    if verify is not None and verify.status in (
+        CheckStatus.INFO,
+        CheckStatus.WARNING,
+        CheckStatus.FAIL,
+    ):
         if "unverifiable" in (verify.summary or "").lower():
             suggestions.append(f"dcent verify-mining {target} --wait 180")
 
@@ -830,13 +985,13 @@ def _derive_suggested_commands(
         CheckStatus.BLOCKER,
         CheckStatus.WARNING,
     ):
-        suggestions.append(f"dcent clean {target}")
+        suggestions.append(f"dcent clean {target} --plan")
 
     # No credentials worked -> unlock + password recovery.
     creds = next((c for c in checks if c.name == "credentials"), None)
     if creds is not None and creds.status == CheckStatus.WARNING:
         suggestions.append(f"dcent password {target}")
-        suggestions.append(f"dcent unlock {target}")
+        suggestions.append(f"dcent unlock {target} --plan")
 
     # V2-M3 — firmware-keyed "what's next" footer.
     #
@@ -854,6 +1009,34 @@ def _derive_suggested_commands(
         ev = preflight.evidence or {}
         firmware_label = str(ev.get("firmware_type") or "").lower()
         board_family = str(ev.get("board_family") or "").lower()
+        board_target = str(
+            ev.get("board_target") or ev.get("model") or ""
+        ).lower()
+        # P0 S19k honesty: board_family coarse BEFORE install advice; branch
+        # AML vs CV vs XIL; Braiins → Track1 helper; never password dry-run
+        # ready; never mining admit.
+        try:
+            from dcent_toolbox.core.s19k_honesty import (
+                is_s19k_board_target,
+                is_s19k_model_token,
+                s19k_doctor_footer_lines,
+            )
+
+            if is_s19k_board_target(board_target) or is_s19k_model_token(
+                str(ev.get("model") or "")
+            ) or "s19k" in board_target:
+                for line in s19k_doctor_footer_lines(
+                    target_ip=target,
+                    board_family=board_family,
+                    board_target=board_target,
+                    firmware=firmware_label,
+                ):
+                    suggestions.append(line)
+                # Skip generic install/unlock suggestions that overclaim.
+                # Fall through to info/fingerprint closers only.
+                firmware_label = "__s19k_honesty_handled__"
+        except Exception:  # noqa: BLE001 — doctor must never crash
+            pass
         if firmware_label in ("braiinsos", "luxos", "vnish"):
             # LuxOS am3-bb has a specific uninstall-then-SD route; surface
             # the route hint when the report exposes that board_family.
@@ -865,20 +1048,21 @@ def _derive_suggested_commands(
             suggestions.append(f"dcent install --list-routes --explain {target}")
         elif firmware_label == "stock":
             # Stock Bitmain needs the unlock before any install path.
-            suggestions.append(f"dcent unlock {target}")
+            suggestions.append(f"dcent unlock {target} --plan")
             suggestions.append(f"dcent install --list-routes --explain {target}")
 
     # Always-on default closers — gentle, generic next-steps.
     suggestions.append(f"dcent info {target}")
     suggestions.append(f"dcent fingerprint {target}")
 
-    # Dedupe preserving order.
+    # Sanitize then dedupe preserving order.
     seen: set[str] = set()
     out: list[str] = []
     for s in suggestions:
-        if s not in seen:
-            seen.add(s)
-            out.append(s)
+        cleaned = sanitize_next_command(s)
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
     return out
 
 
@@ -958,8 +1142,8 @@ async def run_doctor(
             firmware="bitaxe",
             severity_counts=_derive_severity_counts(all_checks),
             checks=all_checks,
-            suggested_next_commands=_esp_suggested_commands(
-                target, device_model, board_target
+            suggested_next_commands=sanitize_suggested_commands(
+                _esp_suggested_commands(target, device_model, board_target)
             ),
         )
         return report
@@ -1089,15 +1273,52 @@ async def run_doctor(
     # Build the report envelope.
     counts = _derive_severity_counts(all_checks)
     suggested = _derive_suggested_commands(target, all_checks)
+    honesty_fields: dict[str, Any] = {}
+    report_board_family = board_family
+    try:
+        from dcent_toolbox.core.s19k_honesty import (
+            is_s19k_board_target,
+            is_s19k_model_token,
+            s19k_honesty_flags,
+        )
+
+        bt = ""
+        model = ""
+        if preflight_res is not None:
+            pev = preflight_res.evidence or {}
+            bt = str(pev.get("board_target") or "")
+            model = str(pev.get("model") or "")
+        if (
+            is_s19k_board_target(bt)
+            or is_s19k_model_token(model)
+            or "s19k" in (bt or board_family or "").lower()
+        ):
+            flags = s19k_honesty_flags(
+                board_family=board_family,
+                board_target=bt or board_family,
+                firmware=firmware_label,
+            )
+            report_board_family = flags.board_family or board_family
+            honesty_fields = {
+                "s19k_honesty": flags.to_dict(),
+                "customer_writable": flags.customer_writable,
+                "flash_allowed": flags.flash_allowed,
+                "route_status": flags.route_status,
+                "mining_claimed": flags.mining_claimed,
+            }
+    except Exception:  # noqa: BLE001
+        honesty_fields = {}
+
     report = DoctorReport(
         target_ip=target,
         timestamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         mode=mode,
-        board_family=board_family,
+        board_family=report_board_family,
         firmware=firmware_label,
         severity_counts=counts,
         checks=all_checks,
         suggested_next_commands=suggested,
+        **honesty_fields,
     )
     return report
 

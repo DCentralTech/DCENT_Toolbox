@@ -13,7 +13,7 @@ from dcent_toolbox.cli.commands import (
     # so `dcent help` is the most-discoverable subcommand).
     help as help_cmd,
     scan, detect, info, pools, config,
-    flash, unlock, diagnose, reboot, build, execute,
+    flash, unlock, prepare, artifact, diagnose, reboot, build, execute,
     # v2.1 — exploit/diagnostic commands
     backup, eeprom, password, probe, audit,
     # v2.2 — new exploit arsenal
@@ -44,6 +44,8 @@ from dcent_toolbox.cli.commands import (
     diff, changelog,
     # v2.8 — generated support matrix
     support,
+    # Experimental CV1835 already-open-runtime /nvdata candidate transaction
+    cv1835_runtime,
     # v2.8 — Fleet management + leaderboard
     fleet, leaderboard,
     # v2.9 — Local package inspection
@@ -95,6 +97,47 @@ from dcent_toolbox.cli.commands import (
     # for March-2024+ firmware-locked Bitmain Amlogic boards (DESTRUCTIVE; gated;
     # plan-only past the live-execution boundary).
     amlogic_unlock,
+    # `dcent amlogic-route` exact-identity offline route selector. It never
+    # contacts a miner and never grants flash authority.
+    amlogic_route,
+    # `dcent controlboard-route` controller-first offline route selector.
+    # It unifies the SD/SSH/recovery/specialist entry points without model-only
+    # inference and never grants flash authority.
+    controlboard_route,
+    # `dcent board-advisor` offline SSH-access + DCENT_OS install playbook
+    # per control-board family (XIL/BB/AML/CV), including blocked-lane
+    # workarounds (SD rail, USB-OTG downgrade, UART console, control-board
+    # swap). Offline-only and plan-only; never authorizes execution.
+    board_advisor,
+    # `dcent stock-unlock` per-stock-label unlock strategy dispatcher
+    # (installer parity): plan/list offline, probe = read-only live GET.
+    # Fail-closed: unknown labels never fall through to a generic strategy.
+    stock_unlock,
+    # `dcent am2-first-install` typed AM2/XIL first-install capsule
+    # contract + offline capsule inspector + staged plan (Wave 3).
+    # Offline-only and plan-only; never authorizes a write.
+    am2_first_install,
+    # `dcent bb-nand-first-install` typed AM335x BeagleBone S19j Pro NAND
+    # OTA transition-capsule contract + inspector + staged plan (Wave 4).
+    # Offline-only and plan-only; never authorizes a write.
+    bb_nand_first_install,
+    # `dcent stock-nand-writer` decoded stock NAND maps (XIL 7-partition,
+    # BB 12-partition dtb-pinned) + mechanical /proc/mtd matcher + the
+    # stage1 WRITER contract. Offline-only and plan-only.
+    stock_nand_writer,
+    # `dcent whatsminer-avenues` typed MicroBT Whatsminer stock→DCENT_OS
+    # install-lane scoreboard (corpus-pinned). Offline-only and
+    # plan-only; never authorizes a write.
+    whatsminer_avenues,
+    # `dcent whatsminer-dialect` Whatsminer firmware source-dialect
+    # classifier (file-level, structural evidence only) + 191-model
+    # install playbook joined to the avenue lane states. Offline-only
+    # and plan-only; never authorizes a write.
+    whatsminer_dialect,
+    # `dcent whatsminer-first-install` typed MicroBT Whatsminer CB6/H616
+    # first-install capsule contract + inspector + staged plan (W-WM3).
+    # Offline-only and plan-only; never authorizes a write.
+    whatsminer_first_install,
     # `dcent live` devmem/probe-chain/fpga-regdump
     # (live-hardware-as-a-debugger trio).
     # poke is double-gated (--yes-i-know-what-im-doing + hardcoded
@@ -112,6 +155,11 @@ from dcent_toolbox.cli.commands import (
     # (doctor + fingerprint + plan-only backup/install). PLAN-ONLY by
     # contract; never flashes, never bypasses any downstream `--yes`.
     recover,
+    # `dcent recovery media <board-target>` known-good SD recovery-media
+    # producer — the SAFE sibling of the full-NAND restore executor. Emits a
+    # regular .img + sha256 manifest from held bytes; NEVER opens a block
+    # device, never contacts a miner. Refuses NOT-MAPPED families.
+    recovery,
     # `dcent ipreport` listens for the control
     # board's IP Report button broadcast (UDP 14235). Listen-only.
     ipreport,
@@ -152,7 +200,7 @@ COMMANDS = [
     # Core commands
     scan, detect, info, pools, config,
     # Exploit commands
-    flash, unlock, execute,
+    flash, unlock, prepare, artifact, execute,
     # OTA — ESP32 WiFi firmware update
     ota,
     # UART rescue / advanced flashing (Developer Preview, default-OFF)
@@ -187,6 +235,32 @@ COMMANDS = [
     # `dcent amlogic-unlock <ip>` USB-OTG downgrade-unlock
     # (DESTRUCTIVE; defaults to --dry-run; plan-only past the live boundary)
     amlogic_unlock,
+    # Exact-identity, offline-only Amlogic route selection.
+    amlogic_route,
+    # Controller-first, offline-only cross-family route selection.
+    controlboard_route,
+    # Offline per-family SSH-enable + install playbook (plan-only).
+    board_advisor,
+    # Per-stock-label unlock strategy dispatcher (plan/list offline;
+    # probe read-only).
+    stock_unlock,
+    # Typed AM2/XIL first-install capsule contract + staged plan
+    # (offline, plan-only).
+    am2_first_install,
+    # Typed AM335x/BB S19j Pro NAND OTA first-install capsule contract +
+    # staged plan (offline, plan-only).
+    bb_nand_first_install,
+    # Decoded stock NAND maps + /proc/mtd matcher + stage1 writer
+    # contract for the two decoded families (offline, plan-only).
+    stock_nand_writer,
+    # Typed Whatsminer install-avenue scoreboard (offline, plan-only).
+    whatsminer_avenues,
+    # Whatsminer firmware dialect classifier + 191-model playbook
+    # (offline, plan-only).
+    whatsminer_dialect,
+    # Typed Whatsminer CB6/H616 first-install capsule contract +
+    # inspector + staged plan (offline, plan-only).
+    whatsminer_first_install,
     # `dcent live` devmem/probe-chain/fpga-regdump trio.
     # peek/probe-chain/regdump READ-only; poke double-gated.
     live,
@@ -213,7 +287,7 @@ COMMANDS = [
     # raw SSH passthrough (exec / put / get) wrapping transport/ssh.py
     ssh,
     # Support matrix
-    support,
+    support, cv1835_runtime,
     # Package inspection
     package,
     # Fleet management + leaderboard
@@ -246,6 +320,8 @@ COMMANDS = [
     soak,
     # `dcent recover <ip>` non-interactive recovery umbrella
     recover,
+    # `dcent recovery media|verify|list` known-good SD recovery-media producer
+    recovery,
     # `dcent ipreport` IP Report button listener
     ipreport,
     # host-side fleet daemon (/metrics + /status + rules) and the

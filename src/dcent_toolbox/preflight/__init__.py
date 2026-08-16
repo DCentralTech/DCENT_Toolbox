@@ -99,7 +99,7 @@ from .sig_bypass_matrix import (
     classify_zynq_fw_window,
 )
 from .sku_psu_compat import (
-    HIGH_BIN_SKUS,
+    IDENTITY_ONLY_SKUS,
     PsuClass,
     SkuClass,
     SkuPsuFacts,
@@ -161,7 +161,7 @@ __all__ = [
     "install_rail_preflight_checks",
     "parse_fw_build_date",
     # sku_psu_compat
-    "HIGH_BIN_SKUS",
+    "IDENTITY_ONLY_SKUS",
     "PsuClass",
     "SkuClass",
     "SkuPsuFacts",

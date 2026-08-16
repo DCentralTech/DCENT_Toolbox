@@ -9,7 +9,8 @@ Covers:
 * UNVERIFIABLE-state envelope (no checks) renders the magenta verdict.
 * Empty state — no s99verify.json on the target prints the operator
   guidance and the empty-row table.
-* Refresh action (``r`` keybind) re-fires the SSH fetch.
+* Refresh is plan-only (no silent SSH). ``_do_live_fetch`` is the
+  authorized live path.
 * Bounded SSH retry (2 attempts, 2 s timeout each) is honored.
 * Schema-v2 fields are tolerated in both shapes (task-spec
   ``{status, evidence}`` and on-miner Phase 4A ``{passed, detail}``).
@@ -333,9 +334,7 @@ async def test_tab_renders_proven_state_without_app():
         ssh_timeout_s=0.5,
         ssh_retries=2,
     )
-    # Bypass compose; manually drive _do_refresh which is what the
-    # base.refresh_data() worker runs.
-    await tab.refresh_data()
+    await tab._do_live_fetch()
     assert tab.verdict == "proven"
     assert tab.envelope == envelope
     assert tab.fetch_attempts == 1
@@ -352,7 +351,7 @@ async def test_tab_renders_partial_state():
     tab = S99VerifyTab(
         "1.2.3.4", ssh_fetch=fetcher, ssh_timeout_s=0.5, ssh_retries=1
     )
-    await tab.refresh_data()
+    await tab._do_live_fetch()
     assert tab.verdict == "partial"
 
 
@@ -365,7 +364,7 @@ async def test_tab_renders_failed_state():
     tab = S99VerifyTab(
         "1.2.3.4", ssh_fetch=fetcher, ssh_timeout_s=0.5, ssh_retries=1
     )
-    await tab.refresh_data()
+    await tab._do_live_fetch()
     assert tab.verdict == "failed"
 
 
@@ -378,7 +377,7 @@ async def test_tab_renders_unverifiable_state():
     tab = S99VerifyTab(
         "1.2.3.4", ssh_fetch=fetcher, ssh_timeout_s=0.5, ssh_retries=1
     )
-    await tab.refresh_data()
+    await tab._do_live_fetch()
     assert tab.verdict == "unverifiable"
 
 
@@ -393,7 +392,7 @@ async def test_tab_empty_state_when_file_missing():
     tab = S99VerifyTab(
         "1.2.3.4", ssh_fetch=fetcher, ssh_timeout_s=0.5, ssh_retries=2
     )
-    await tab.refresh_data()
+    await tab._do_live_fetch()
     assert tab.envelope is None
     assert tab.verdict == "unverifiable"
     # Bounded retry: 2 attempts were made.
@@ -408,7 +407,7 @@ async def test_tab_handles_malformed_json():
     tab = S99VerifyTab(
         "1.2.3.4", ssh_fetch=fetcher, ssh_timeout_s=0.5, ssh_retries=1
     )
-    await tab.refresh_data()
+    await tab._do_live_fetch()
     assert tab.envelope is None
     assert tab.verdict == "unverifiable"
 
@@ -421,7 +420,7 @@ async def test_tab_handles_ssh_exception():
     tab = S99VerifyTab(
         "1.2.3.4", ssh_fetch=fetcher, ssh_timeout_s=0.5, ssh_retries=2
     )
-    await tab.refresh_data()
+    await tab._do_live_fetch()
     # Both attempts raised; tab survives and classifies as unverifiable.
     assert tab.envelope is None
     assert tab.fetch_attempts == 2
@@ -439,7 +438,7 @@ async def test_tab_bounded_ssh_timeout():
     tab = S99VerifyTab(
         "1.2.3.4", ssh_fetch=fetcher, ssh_timeout_s=0.1, ssh_retries=2
     )
-    await tab.refresh_data()
+    await tab._do_live_fetch()
     # 2 attempts both timed out.
     assert tab.fetch_attempts == 2
 
@@ -455,7 +454,7 @@ async def test_tab_recovers_after_first_attempt_fails():
     tab = S99VerifyTab(
         "1.2.3.4", ssh_fetch=fetcher, ssh_timeout_s=0.5, ssh_retries=2
     )
-    await tab.refresh_data()
+    await tab._do_live_fetch()
     assert tab.verdict == "proven"
     # 1st fail (None) + 2nd success.
     assert tab.fetch_attempts == 2
@@ -467,25 +466,24 @@ async def test_tab_recovers_after_first_attempt_fails():
 
 
 @pytest.mark.asyncio
-async def test_refresh_data_re_fires_fetch():
-    """Calling refresh_data() twice in a row issues two SSH fetches."""
+async def test_live_fetch_re_fires_ssh():
+    """Authorized live fetch twice issues two SSH reads."""
     from dcent_toolbox.tui.widgets.detail_tabs import S99VerifyTab
 
     fetcher = FakeSshFetcher(text=json.dumps(_proven_envelope_task_schema()))
     tab = S99VerifyTab(
         "1.2.3.4", ssh_fetch=fetcher, ssh_timeout_s=0.5, ssh_retries=1
     )
-    await tab.refresh_data()
+    await tab._do_live_fetch()
     first_calls = len(fetcher.calls)
-    await tab.refresh_data()
+    await tab._do_live_fetch()
     second_calls = len(fetcher.calls)
     assert second_calls > first_calls
 
 
 @pytest.mark.asyncio
-async def test_action_refresh_now_schedules_worker_under_app():
-    """The ``r`` keybind action triggers a re-fetch when invoked under a
-    live Textual app harness."""
+async def test_action_refresh_now_does_not_ssh():
+    """The ``r`` keybind refresh is plan-only and must not SSH."""
     from dcent_toolbox.tui.app import DcentToolboxTUI
     from dcent_toolbox.tui.widgets.detail_tabs import S99VerifyTab
 
@@ -501,18 +499,12 @@ async def test_action_refresh_now_schedules_worker_under_app():
     app = _Probe(seed=42, enable_audio=False)
     async with app.run_test() as pilot:
         await pilot.pause()
-        # Initial first refresh from outside the worker so we have a
-        # baseline.
         await tab.refresh_data()
-        before = len(fetcher.calls)
-        # Now hit the r-key action path. It schedules a worker; pause
-        # the pilot until the worker completes.
+        assert fetcher.calls == []
         tab.action_refresh_now()
-        for _ in range(20):
+        for _ in range(10):
             await pilot.pause()
-            if len(fetcher.calls) > before:
-                break
-        assert len(fetcher.calls) > before
+        assert fetcher.calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -555,9 +547,8 @@ async def test_detail_screen_mounts_verify_as_eighth_tab():
 
 
 @pytest.mark.asyncio
-async def test_switching_to_verify_tab_triggers_ssh_fetch():
-    """The detail screen's lazy-load contract should let us switch to
-    the Verify tab and have its refresh_data fire its SSH fetcher."""
+async def test_switching_to_verify_tab_does_not_silent_ssh():
+    """Verify-tab refresh is plan-only. Live SSH is _do_live_fetch."""
     from dcent_toolbox.tui.app import DcentToolboxTUI
     from dcent_toolbox.tui.data import Miner as DisplayMiner
     from dcent_toolbox.tui.screens.detail import MinerDetailScreen
@@ -585,7 +576,203 @@ async def test_switching_to_verify_tab_triggers_ssh_fetch():
         verify_tab._ssh_fetch = fetcher  # type: ignore[attr-defined]
         verify_tab._ssh_timeout_s = 0.5
         verify_tab._ssh_retries = 1
-        # Drive a refresh and check the SSH path fired.
         await verify_tab.refresh_data()
-        assert fetcher.calls, "SSH fetcher was never called"
+        assert fetcher.calls == []
+        await verify_tab._do_live_fetch()
+        assert fetcher.calls, "authorized live fetch never called SSH"
         assert verify_tab.verdict == "proven"
+
+
+# ---------------------------------------------------------------------------
+# 5. G45 — plan-only refresh + authorized live fetch
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_refresh_data_does_not_ssh():
+    from dcent_toolbox.tui.widgets.detail_tabs import S99VerifyTab
+
+    fetcher = FakeSshFetcher(text=json.dumps(_proven_envelope_task_schema()))
+    tab = S99VerifyTab(
+        "1.2.3.4", ssh_fetch=fetcher, ssh_timeout_s=0.5, ssh_retries=1
+    )
+    await tab.refresh_data()
+    assert fetcher.calls == []
+    assert tab.envelope is None
+    assert tab._live_fetched is False
+
+
+def test_extract_s99verify_text_ignores_plan_and_reads_live():
+    from dcent_toolbox.tui.tools import ToolResult
+    from dcent_toolbox.tui.widgets.detail_tabs.s99verify_tab import (
+        extract_s99verify_text,
+    )
+
+    envelope = json.dumps(_proven_envelope_task_schema())
+    plan = ToolResult(
+        ok=True,
+        proof_ladder_state="dry_run_ready",
+        proof_scope="not_target_contacted",
+        summary="plan",
+        rows=[{"s99verify_json": envelope}],
+        device_contact="none",
+        targets=["1.2.3.4"],
+    )
+    assert extract_s99verify_text(plan) == ""
+    live = ToolResult(
+        ok=True,
+        proof_ladder_state="completed",
+        proof_scope="target_observed",
+        summary="ok",
+        rows=[{"s99verify_json": envelope}],
+        device_contact="read",
+        targets=["1.2.3.4"],
+    )
+    assert extract_s99verify_text(live) == envelope
+    failed_live = ToolResult(
+        ok=False,
+        proof_ladder_state="failures_present",
+        proof_scope="target_observed_diagnostics_with_failures",
+        summary="empty",
+        rows=[{"s99verify_json": "", "success": False}],
+        device_contact="read",
+        targets=["1.2.3.4"],
+    )
+    assert extract_s99verify_text(failed_live) == ""
+
+
+def test_request_authorized_live_s99verify_pushes_confirm():
+    from dcent_toolbox.tui.screens.detail import MinerDetailScreen
+    from dcent_toolbox.tui.widgets.confirm import ProofLadderConfirm
+    from dcent_toolbox.tui.widgets.detail_tabs import S99VerifyTab
+
+    class _App:
+        def __init__(self) -> None:
+            self.pushed: list[object] = []
+
+        def push_screen(self, modal, cb=None):
+            self.pushed.append(modal)
+
+    class _Tab(S99VerifyTab):
+        @property
+        def app(self):  # type: ignore[override]
+            return self._fake_app
+
+    tab = _Tab("1.2.3.4")
+    tab._fake_app = _App()
+    tab.request_authorized_live("s99verify-fetch")
+    assert len(tab._fake_app.pushed) == 1
+    assert isinstance(tab._fake_app.pushed[0], ProofLadderConfirm)
+    assert "Y Fetch live proof" in MinerDetailScreen._TAB_FOOTER_ACTIONS[
+        "tab-s99verify"
+    ]
+
+
+def test_apply_authorized_live_s99verify_populates_and_keeps():
+    from dcent_toolbox.tui.tools import ToolResult
+    from dcent_toolbox.tui.widgets.detail_tabs import S99VerifyTab
+
+    envelope = _proven_envelope_task_schema()
+    tab = S99VerifyTab("1.2.3.4")
+    live = ToolResult(
+        ok=True,
+        proof_ladder_state="completed",
+        proof_scope="target_observed",
+        summary="ok",
+        rows=[{"s99verify_json": json.dumps(envelope)}],
+        device_contact="read",
+        targets=["1.2.3.4"],
+    )
+    tab._apply_authorized_live("s99verify-fetch", live)
+    assert tab.verdict == "proven"
+    assert tab.envelope == envelope
+    tab._apply_authorized_live("s99verify-fetch", None)
+    assert tab.envelope == envelope
+    plan = ToolResult(
+        ok=True,
+        proof_ladder_state="dry_run_ready",
+        proof_scope="not_target_contacted",
+        summary="plan",
+        device_contact="none",
+        targets=["1.2.3.4"],
+    )
+    tab._apply_authorized_live("s99verify-fetch", plan)
+    assert tab.envelope == envelope
+    empty_live = ToolResult(
+        ok=False,
+        proof_ladder_state="failures_present",
+        proof_scope="target_observed_diagnostics_with_failures",
+        summary="empty",
+        rows=[{"s99verify_json": "", "error": "file not found or empty"}],
+        device_contact="read",
+        targets=["1.2.3.4"],
+    )
+    tab._apply_authorized_live("s99verify-fetch", empty_live)
+    assert tab.envelope == envelope
+    bad = ToolResult(
+        ok=True,
+        proof_ladder_state="completed",
+        proof_scope="target_observed",
+        summary="bad",
+        rows=[{"s99verify_json": "{not json"}],
+        device_contact="read",
+        targets=["1.2.3.4"],
+    )
+    tab._apply_authorized_live("s99verify-fetch", bad)
+    assert tab.envelope == envelope
+
+
+def test_authorized_empty_live_shows_empty_state_not_plan_gated():
+    from dcent_toolbox.tui.tools import ToolResult
+    from dcent_toolbox.tui.widgets.detail_tabs import S99VerifyTab
+
+    tab = S99VerifyTab("1.2.3.4")
+    empty_live = ToolResult(
+        ok=False,
+        proof_ladder_state="failures_present",
+        proof_scope="target_observed_diagnostics_with_failures",
+        summary="empty",
+        rows=[{"s99verify_json": "", "error": "file not found or empty"}],
+        device_contact="read",
+        targets=["1.2.3.4"],
+    )
+    tab._apply_authorized_live("s99verify-fetch", empty_live)
+    assert tab.envelope is None
+    assert tab.verdict == "unverifiable"
+
+
+@pytest.mark.asyncio
+async def test_plan_refresh_does_not_wipe_or_ssh_after_live():
+    from dcent_toolbox.tui.widgets.detail_tabs import S99VerifyTab
+
+    fetcher = FakeSshFetcher(text=json.dumps(_proven_envelope_task_schema()))
+    tab = S99VerifyTab(
+        "1.2.3.4", ssh_fetch=fetcher, ssh_timeout_s=0.5, ssh_retries=1
+    )
+    await tab._do_live_fetch()
+    assert tab.verdict == "proven"
+    assert len(fetcher.calls) == 1
+    await tab.refresh_data()
+    assert tab.verdict == "proven"
+    assert tab.envelope is not None
+    assert len(fetcher.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_s99verify_fetch_plan_only_does_not_ssh(monkeypatch):
+    from dcent_toolbox.tui.tools import run_tool
+
+    async def boom(*_a, **_k):
+        raise AssertionError("fetch_s99verify_text must not run in plan mode")
+
+    monkeypatch.setattr(
+        "dcent_toolbox.tui.widgets.detail_tabs.s99verify_tab.fetch_s99verify_text",
+        boom,
+    )
+    result = await run_tool(
+        "s99verify-fetch", ["10.0.0.20"], {}, plan_only=True
+    )
+    assert result.ok is True
+    assert result.device_contact == "none"
+    assert result.proof_ladder_state == "dry_run_ready"
+    assert result.proof_scope == "not_target_contacted"

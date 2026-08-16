@@ -118,14 +118,16 @@ class HashboardLevels:
 
 # ---------------------------------------------------------------------------
 # Hashboard -> chip / model mapping.
-# Mirrors scripts/migrate-baked-profiles.py:111-135 (W5-D) which is the
-# round-trip authority. Keep them in lock-step or test_bundle_schema_*
-# will fail.
+# The exact ASIC identities are cross-checked against DCENT_OS
+# `hashboard_catalog.rs` and the held ePIC v1.22.0 jig/page corpus. The
+# historical migration script is no longer present and its emitted metadata
+# contained the stale BHB427/BHB428 -> BM1366 inference.
 # ---------------------------------------------------------------------------
 
 
 # Hashboard -> (miner_model snake_case, chip snake_case).
-# Keep aligned with scripts/migrate-baked-profiles.py:111-135.
+# Keep aligned with the committed DCENT_OS vendor profiles and exact hashboard
+# catalog. Unknown suffixes must remain `unknown`, never inherit a family.
 HASHBOARD_TO_TARGET: dict[str, tuple[str, str]] = {
     # BHB426xx — S19j Pro / variants (BM1362).
     "BHB42601": ("antminer_s19j_pro_a", "bm1362"),
@@ -136,45 +138,40 @@ HASHBOARD_TO_TARGET: dict[str, tuple[str, str]] = {
     "BHB42632": ("antminer_s19j_pro_a", "bm1362"),
     "BHB42641": ("antminer_s19j_pro_a", "bm1362"),
     "BHB42651": ("antminer_s19j_pro_a", "bm1362"),
-    # BHB427xx / BHB428xx — S19 XP / S19k Pro (BM1366).
-    "BHB42701": ("antminer_s19k_pro", "bm1366"),
-    "BHB42801": ("antminer_s19", "bm1366"),
-    "BHB42803": ("antminer_s19", "bm1366"),
-    "BHB42811": ("antminer_s19", "bm1366"),
-    "BHB42821": ("antminer_s19", "bm1366"),
-    "BHB42831": ("antminer_s19", "bm1366"),
-    "BHB42841": ("antminer_s19", "bm1366"),
+    # Exact BHB427/BHB428 BM1362 rows. The held ePIC jig DB declares
+    # ASIC address 0x1362 for all seven; BHB42701/BHB42801/BHB42831 also
+    # have held matched pages whose lot-code letter C corroborates BM1362.
+    "BHB42701": ("antminer_s19k_pro", "bm1362"),
+    "BHB42801": ("antminer_s19", "bm1362"),
+    "BHB42803": ("antminer_s19", "bm1362"),
+    "BHB42811": ("antminer_s19", "bm1362"),
+    "BHB42821": ("antminer_s19", "bm1362"),
+    "BHB42831": ("antminer_s19", "bm1362"),
+    "BHB42841": ("antminer_s19", "bm1362"),
 }
 
 
 def _hashboard_to_chip(hashboard: str) -> str:
     """Best-effort hashboard-prefix -> chip mapping.
 
-    Uses the explicit ``HASHBOARD_TO_TARGET`` lookup first, then falls
-    back to prefix heuristics from
-     + W6-D
-    ``MASTER_CHIP_CATALOG`` so unknown variants from a future bundle
-    still get a plausible chip tag instead of ``"UNKNOWN"``.
+    Uses the explicit ``HASHBOARD_TO_TARGET`` lookup first, then only the
+    two prefix families independently adjudicated as uniform in the Rust
+    EEPROM catalog. Unknown variants stay ``"unknown"``: a plausible-looking
+    family guess is unsafe profile metadata.
 
     Rules (prefix -> chip):
-      * ``BHB426`` / ``BHB428`` -> ``bm1362`` (S19j Pro family)
-        Note: the W5-D vendor mapping puts BHB428xx under ``bm1366``
-        (S19 XP family). We keep the explicit table authoritative; this
-        prefix rule is only for unmapped slugs.
-      * ``BHB427`` -> ``bm1366`` (S19k Pro / S19 XP)
-      * ``BHB56`` -> ``bm1368`` (S19k Pro / S21 family)
-      * ``BHB68`` -> ``bm1370`` (S21 Pro family)
+      * ``BHB426`` -> ``bm1362``
+      * ``BHB568`` / ``BHB569`` -> ``bm1366``
+
+    BHB427, BHB428, BHB68, and A3HB spaces are exact-keyed elsewhere and
+    deliberately have no prefix fallback here.
     """
     if hashboard in HASHBOARD_TO_TARGET:
         return HASHBOARD_TO_TARGET[hashboard][1]
-    if hashboard.startswith("BHB426") or hashboard.startswith("BHB428"):
+    if hashboard.startswith("BHB426"):
         return "bm1362"
-    if hashboard.startswith("BHB427"):
+    if hashboard.startswith("BHB568") or hashboard.startswith("BHB569"):
         return "bm1366"
-    if hashboard.startswith("BHB56"):
-        return "bm1368"
-    if hashboard.startswith("BHB68"):
-        return "bm1370"
     return "unknown"
 
 

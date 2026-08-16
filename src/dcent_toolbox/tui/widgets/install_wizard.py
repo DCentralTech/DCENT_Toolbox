@@ -61,6 +61,7 @@ from ..install.wizard_steps import (
     PlanStep,
     RouteStep,
     SdCardStep,
+    UsbOtgStep,
     TargetStep,
     VerifyStep,
 )
@@ -124,7 +125,7 @@ class InstallWizard(ModalScreen[WizardOutcome]):
         self.state: dict[str, Any] = {
             "targets": self._targets,
             "contexts": dict(contexts or {}),
-            # Novice-facing SD-vs-Network fork (set on Method-step entry).
+            # Novice-facing install/recovery fork (set on Method-step entry).
             "chosen_method": None,
             "route_plans": [],
             "chosen_route_key": None,
@@ -154,6 +155,9 @@ class InstallWizard(ModalScreen[WizardOutcome]):
         # Optional injected dependencies for tests.
         self._run_tool_async = run_tool_async
         self._catalog_scanner = catalog_scanner
+        from dcent_toolbox.core.wizard_identity import attach_shared_profiles
+
+        attach_shared_profiles(self.state)
         # Widgets.
         self._title_label: Optional[Static] = None
         self._stepper_label: Optional[Static] = None
@@ -210,15 +214,16 @@ class InstallWizard(ModalScreen[WizardOutcome]):
     def _visible_step_keys(self) -> list[str]:
         """The step keys on the CURRENT branch, in display order.
 
-        The wizard forks at ``method``: the SD-card branch is
-        ``target → method → sdcard``; the network/UART branch is
-        ``target → method → route → … → verify``. Before a method is chosen
-        (Target step) we only know the first two steps are certain.
+        The wizard forks at ``method``: SD and USB-OTG end in guidance, while
+        Network/UART continue through route planning and verification. Before
+        a method is chosen only the first two steps are certain.
         """
         from ..install.wizard_steps.method import InstallMethod
         method = self.state.get("chosen_method")
         if method == InstallMethod.SD_CARD.value:
             return ["target", "method", "sdcard"]
+        if method == InstallMethod.USB_OTG.value:
+            return ["target", "method", "usb_otg"]
         if method in (
             InstallMethod.NETWORK_OTA.value,
             InstallMethod.UART_RESCUE.value,
@@ -285,15 +290,17 @@ class InstallWizard(ModalScreen[WizardOutcome]):
     def _next_step_idx(self) -> Optional[int]:
         """Branch-aware next-step index (or None if this step is terminal).
 
-        The fork is at ``method``: SD card → the terminal ``sdcard`` guidance
-        step; Network / UART → skip ``sdcard`` and continue at ``route``.
+        SD and USB-OTG use terminal guidance steps. Network and UART continue
+        at ``route``.
         """
         key = STEP_ORDER[self._step_idx]
         if key == MethodStep.STEP_KEY:
             if MethodStep.chosen_is_sd(self.state):
                 return STEP_ORDER.index(SdCardStep.STEP_KEY)
+            if MethodStep.chosen_is_usb_otg(self.state):
+                return STEP_ORDER.index(UsbOtgStep.STEP_KEY)
             return STEP_ORDER.index(RouteStep.STEP_KEY)
-        if key == SdCardStep.STEP_KEY:
+        if key in (SdCardStep.STEP_KEY, UsbOtgStep.STEP_KEY):
             return None  # terminal informational step
         if self._step_idx >= len(STEP_ORDER) - 1:
             return None
@@ -302,7 +309,7 @@ class InstallWizard(ModalScreen[WizardOutcome]):
     def _prev_step_idx(self) -> Optional[int]:
         """Branch-aware previous-step index (skips the not-taken fork)."""
         key = STEP_ORDER[self._step_idx]
-        if key in (RouteStep.STEP_KEY, SdCardStep.STEP_KEY):
+        if key in (RouteStep.STEP_KEY, SdCardStep.STEP_KEY, UsbOtgStep.STEP_KEY):
             return STEP_ORDER.index(MethodStep.STEP_KEY)
         if self._step_idx == 0:
             return None
@@ -315,8 +322,8 @@ class InstallWizard(ModalScreen[WizardOutcome]):
         key = STEP_ORDER[self._step_idx]
         # SD-card branch is terminal — Enter closes with an informational
         # (non-executed, nothing-was-written) outcome.
-        if key == SdCardStep.STEP_KEY:
-            self._dismiss_sd_guide()
+        if key in (SdCardStep.STEP_KEY, UsbOtgStep.STEP_KEY):
+            self._dismiss_off_device_guide()
             return
         nxt = self._next_step_idx()
         if nxt is None:
@@ -370,6 +377,10 @@ class InstallWizard(ModalScreen[WizardOutcome]):
         plan = self.state.get("plan_result")
         if plan is None or not plan.ok:
             return
+        from dcent_toolbox.core.wizard_identity import wizard_execute_block
+
+        if wizard_execute_block(self.state):
+            return
         if has_evidence_gap_target(self._targets):
             count = self.state.get("double_y_count", 0) + 1
             self.state["double_y_count"] = count
@@ -387,6 +398,21 @@ class InstallWizard(ModalScreen[WizardOutcome]):
         self.state["plan_running"] = False
         self.state["double_y_count"] = 0
         self.state["authorised"] = False
+        from dcent_toolbox.core.wizard_identity import wizard_execute_block
+
+        blocked = wizard_execute_block(self.state)
+        if blocked:
+            self.state["plan_result"] = ToolResult(
+                ok=False,
+                proof_ladder_state="failed",
+                proof_scope="not_target_contacted",
+                summary=blocked,
+                targets=list(self._targets),
+                error=blocked,
+                device_contact="none",
+            )
+            self._refresh()
+            return
         self._run_plan()
 
     def action_retry_execute(self) -> None:
@@ -436,12 +462,11 @@ class InstallWizard(ModalScreen[WizardOutcome]):
         )
         self.dismiss(outcome)
 
-    def _dismiss_sd_guide(self) -> None:
-        """Close after showing the SD-card walkthrough.
+    def _dismiss_off_device_guide(self) -> None:
+        """Close after showing SD-card or USB-OTG guidance.
 
-        SD boot is done off-device (write a card, set a jumper), so this path
-        never executes an install from the wizard — the close is purely
-        informational and nothing was written to the miner.
+        Both branches require physical operator work outside the wizard. The
+        close is informational; the wizard did not contact or write a miner.
         """
         self.dismiss(
             WizardOutcome(
@@ -466,7 +491,21 @@ class InstallWizard(ModalScreen[WizardOutcome]):
             return
         if step is PlanStep:
             if self.state.get("plan_result") is None:
-                self._run_plan()
+                from dcent_toolbox.core.wizard_identity import wizard_execute_block
+
+                blocked = wizard_execute_block(self.state)
+                if blocked:
+                    self.state["plan_result"] = ToolResult(
+                        ok=False,
+                        proof_ladder_state="failed",
+                        proof_scope="not_target_contacted",
+                        summary=blocked,
+                        targets=list(self._targets),
+                        error=blocked,
+                        device_contact="none",
+                    )
+                else:
+                    self._run_plan()
         elif step is ExecuteStep:
             if self.state.get("execute_result") is None:
                 self._run_execute()
@@ -512,13 +551,31 @@ class InstallWizard(ModalScreen[WizardOutcome]):
             self.state["execute_log"].append(line)
             self._refresh()
 
+        from dcent_toolbox.core.wizard_identity import wizard_execute_block
+
+        blocked = wizard_execute_block(self.state)
+        if blocked:
+            self.state["execute_running"] = False
+            self.state["execute_result"] = ToolResult(
+                ok=False,
+                proof_ladder_state="failed",
+                proof_scope="not_target_contacted",
+                summary=blocked,
+                targets=list(self._targets),
+                error=blocked,
+                device_contact="none",
+            )
+            self._refresh()
+            return
+
         try:
             # The operator already authorised on the Execute step (with the
             # lab unit double-Y evidence-gap gate), so this is the confirmation the
             # CLI's `--yes` gate demands. Without yes=True the install command
             # returns INSTALL_STATE_CONFIRMATION_REQUIRED and the NAND flash
             # never runs — the wizard would silently no-op (A2d-1). plan_only
-            # stays True (no yes) for the earlier plan phase.
+            # stays True (no yes) for the earlier plan phase. Write-blocked
+            # boards never reach this branch.
             execute_args = {**self._install_args(), "yes": True}
             result = await self._call_tool(
                 "install",
@@ -563,6 +620,42 @@ class InstallWizard(ModalScreen[WizardOutcome]):
         self.state["verify_escalating"] = False
         self.state["verify_auto_dismiss_in"] = None
         self._refresh()
+
+        from dcent_toolbox.core.wizard_identity import attach_shared_profiles
+
+        attach_shared_profiles(self.state)
+        blocked = False
+        for ip in self._targets:
+            admit = ((self.state.get("shared_profiles") or {}).get(ip) or {}).get(
+                "verify"
+            ) or {}
+            if not admit.get("mining_proof_allowed"):
+                blocked = True
+                break
+        if blocked:
+            result = ToolResult(
+                ok=False,
+                proof_ladder_state="not_target_contacted",
+                proof_scope="not_target_contacted",
+                summary=(
+                    "verify admission blocked: identity or first-install "
+                    "is not unique/complete"
+                ),
+                targets=list(self._targets),
+                rows=[
+                    {
+                        "target": ip,
+                        "status": "unverifiable",
+                        "detail": "mining-proof refused until identity is unique",
+                    }
+                    for ip in self._targets
+                ],
+            )
+            self.state["verify_running"] = False
+            self.state["verify_result"] = result
+            self.state["verify_rows"] = list(result.rows or [])
+            self._refresh()
+            return
 
         def _logger(line: str) -> None:
             self.state["verify_progress"].append(line)
@@ -777,10 +870,16 @@ class InstallWizard(ModalScreen[WizardOutcome]):
             return
         first = self._targets[0]
         ctx_data = (self.state.get("contexts") or {}).get(first, {})
-        # Best-effort: pull family from the data we have.
+        shared = (self.state.get("shared_profiles") or {}).get(first) or {}
+        if shared.get("status") in {"ambiguous", "incomplete"}:
+            self.state["route_plans"] = []
+            self.state["chosen_route_key"] = None
+            return
+        family = shared.get("board_target") or ctx_data.get("family", "")
+        # Best-effort: pull family from the shared profile, never a marketing guess.
         ctx = RouteContext(
             firmware_type=ctx_data.get("firmware_type", ""),
-            family=ctx_data.get("family", ""),
+            family=family,
             asic=ctx_data.get("asic", ""),
             hashboard_sku=ctx_data.get("hashboard_sku", ""),
             control_board=ctx_data.get("control_board", ""),
@@ -826,32 +925,40 @@ class InstallWizard(ModalScreen[WizardOutcome]):
             self.state["all_artifacts"] = []
 
     def _refresh_filtered_artifacts(self) -> None:
+        from dcent_toolbox.core.wizard_identity import (
+            admit_wizard_artifacts,
+            wizard_mixed_identity_block,
+        )
+
         all_arts: list[FirmwareArtifact] = self.state.get("all_artifacts") or []
-        plans: list[RoutePlan] = self.state.get("route_plans") or []
-        chosen_key = self.state.get("chosen_route_key")
-        plan = next((p for p in plans if p.route_key == chosen_key), None)
-        if plan is None:
-            self.state["filtered_artifacts"] = list(all_arts)
+        mixed = wizard_mixed_identity_block(self.state)
+        if mixed:
+            refused = [getattr(item.path, "name", str(item.path)) for item in all_arts]
+            self.state["filtered_artifacts"] = []
+            self.state["artifact_admission"] = {
+                "reason": mixed,
+                "refused": refused,
+                "expected_filenames": [],
+            }
+            self.state["chosen_artifact_path"] = None
             return
-        family = plan.family
-        # Match artifacts by family. For braiins-ssh bridge routes
-        # (stock-s9-two-reboot etc.) we want the bundled BraiinsOS
-        # SSH artifact, NOT a sysupgrade tarball.
-        if plan.route_key.startswith("stock-s9") or "bridge" in plan.route_key:
-            kinds = {"braiinsos-ssh", "dcentos-sysupgrade"}
-        else:
-            kinds = {"dcentos-sysupgrade"}
-        filtered = [
-            a for a in all_arts
-            if (a.family == family or a.kind == "braiinsos-ssh")
-            and a.kind in kinds
-        ]
-        self.state["filtered_artifacts"] = filtered
-        # Reset chosen if no longer in list.
-        if filtered and self.state.get("chosen_artifact_path") not in {
-            str(a.path) for a in filtered
-        }:
-            self.state["chosen_artifact_path"] = str(filtered[0].path)
+        first = self._targets[0] if self._targets else ""
+        shared = (self.state.get("shared_profiles") or {}).get(first) or {}
+        decision = admit_wizard_artifacts(
+            all_arts,
+            shared,
+            chosen_route_key=self.state.get("chosen_route_key"),
+        )
+        self.state["filtered_artifacts"] = list(decision["admitted"])
+        self.state["artifact_admission"] = {
+            "reason": decision.get("reason") or "",
+            "refused": list(decision.get("refused") or []),
+            "expected_filenames": list(decision.get("expected_filenames") or []),
+        }
+        admitted_paths = {str(item.path) for item in decision["admitted"]}
+        chosen = self.state.get("chosen_artifact_path")
+        if chosen not in admitted_paths:
+            self.state["chosen_artifact_path"] = decision.get("chosen_path")
 
     # ------------------------------------------------------------------
     # Test helpers

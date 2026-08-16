@@ -50,6 +50,32 @@ def test_s9_plan_recommends_network_when_reachable():
     assert plan.recommended_confidence == "Recommended"
     assert len(plan.steps) == 9
     assert plan.steps[-1].title == "You are mining"
+    assert "--plan" in plan.next_action
+    assert "--yes" not in plan.next_action
+    firmware_step = next(s for s in plan.steps if s.title == "Get the right firmware")
+    assert "does not invent a download" in firmware_step.detail
+    assert "dcent artifact" in firmware_step.detail
+    verify = next(s for s in plan.steps if s.title == "Inspect the local package")
+    write = next(s for s in plan.steps if s.title == "Install")
+    assert verify.status != "ready"
+    assert write.status != "ready"
+
+
+def test_homer_names_expected_file_and_blocks_write_when_missing():
+    plan = build_homer_plan(
+        "am1-s9",
+        network_reachable=True,
+        expected_filenames=("DCENTOS_XIL1_S9_beta20260617.tar",),
+        artifact_status="missing",
+    )
+    firmware_step = next(s for s in plan.steps if s.title == "Get the right firmware")
+    assert "DCENTOS_XIL1_S9_beta20260617.tar" in firmware_step.detail
+    assert firmware_step.status == "blocked"
+    verify = next(s for s in plan.steps if s.title == "Inspect the local package")
+    write = next(s for s in plan.steps if s.title == "Install")
+    assert verify.status == "blocked"
+    assert write.status == "blocked"
+    assert "--yes" not in plan.next_action
 
 
 def test_s9_offline_recommends_sd():
@@ -77,9 +103,14 @@ def test_s23_plan_has_no_recommended_method():
     assert "install <" not in plan.next_action
 
 
-def test_plan_method_options_cover_all_three():
+def test_plan_method_options_cover_all_install_and_recovery_methods():
     plan = build_homer_plan("am1-s9")
-    assert set(plan.method_options.keys()) == {"network-ota", "sd-card", "uart-rescue"}
+    assert set(plan.method_options.keys()) == {
+        "network-ota",
+        "sd-card",
+        "uart-rescue",
+        "usb-otg",
+    }
 
 
 def test_render_lines_has_no_rich_markup_brackets():
@@ -138,9 +169,11 @@ def test_sd_instructions_s9_full_sequence():
     assert "move the jumper back" in joined  # revert/recovery
 
 
-def test_sd_instructions_experimental_board_warns_first():
+def test_sd_instructions_unwitnessed_lab_media_is_not_operator_guidance():
     steps = sd_card_instructions("am2-s19jpro-zynq")
-    assert "EXPERIMENTAL" in steps[0]
+    assert len(steps) == 1
+    assert "not a supported install path" in steps[0].lower()
+    assert "cold boot remain unwitnessed" in steps[0]
 
 
 def test_sd_instructions_amlogic_declines_honestly():

@@ -231,3 +231,16 @@ def _honor_allow_socket_marker(request: pytest.FixtureRequest):
         yield
     finally:
         _ALLOW_REMOTE_SOCKET = prev
+
+
+@pytest.fixture(autouse=True)
+def _no_live_verify_mining_detect(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Live verify-mining must not port-scan during the offline suite."""
+    from dcent_toolbox.cli.commands import verify_mining as vm
+    from dcent_toolbox.core.device_capabilities import observations_from_mapping
+
+    monkeypatch.setattr(
+        vm,
+        "_observe_live_target",
+        lambda ip: observations_from_mapping({"ip": ip}),
+    )

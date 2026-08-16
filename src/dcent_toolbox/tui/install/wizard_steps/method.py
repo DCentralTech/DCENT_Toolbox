@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Step 2 — Method (the novice-facing SD-vs-Network fork).
+"""Step 2 - Method (the novice-facing install/recovery fork).
 
 This is the "Homer" step: a first-time operator who just wants DCENT_OS on
 their Antminer S9 lands here after Target and is asked ONE plain-language
@@ -10,17 +10,16 @@ honest one-line trade-off for each:
 
 * **SD card** — easiest and fully reversible. Boots DCENT_OS from a card;
   never writes the miner. Pull the card + move the jumper back to undo.
-* **Network install** — permanent. Installs over the network to the miner's
-  spare slot (backup + signature check + rollback), but it changes the
-  firmware on the miner.
+* **Network install** — persistent SSH/OTA where the exact controller supports
+  it, with the controller-specific backup and rollback gates.
+* **USB-OTG recovery** — advanced Amlogic physical recovery/unlock guidance.
 * **UART rescue** — advanced recovery over a USB-to-UART cable (rescue only).
 
 The classification / confidence labels come straight from
 :mod:`dcent_toolbox.core.install_methods` (the single source of truth), so this
 step can never claim more support than the honesty matrix allows. Choosing SD
-branches the wizard to the terminal :class:`SdCardStep` guidance; choosing
-Network (or UART) continues into the existing route → artifact → plan → execute
-→ verify pipeline.
+or USB-OTG branches to terminal guidance; choosing Network or UART continues
+into the existing route, artifact, plan, execute, and verify pipeline.
 """
 
 from __future__ import annotations
@@ -41,6 +40,7 @@ from dcent_toolbox.core.install_methods import (
 _METHOD_ORDER: tuple[InstallMethod, ...] = (
     InstallMethod.SD_CARD,
     InstallMethod.NETWORK_OTA,
+    InstallMethod.USB_OTG,
     InstallMethod.UART_RESCUE,
 )
 
@@ -50,8 +50,9 @@ _METHOD_ONELINE: dict[InstallMethod, str] = {
         "SD card — easiest, fully reversible (boots from the card, "
         "never writes your miner)",
     InstallMethod.NETWORK_OTA:
-        "Network install — permanent (installs to the spare slot; "
-        "backup + signature check + rollback)",
+        "Network install — permanent SSH/OTA (exact-board safety gates apply)",
+    InstallMethod.USB_OTG:
+        "USB-OTG recovery — advanced (Amlogic physical recovery/unlock)",
     InstallMethod.UART_RESCUE:
         "UART rescue — advanced (recovery cable, for a miner that "
         "won't boot)",
@@ -66,11 +67,14 @@ _METHOD_BLURB: dict[InstallMethod, str] = {
         "the card, and moving the jumper back. This is the safest way to try "
         "DCENT_OS.",
     InstallMethod.NETWORK_OTA:
-        "The Toolbox installs DCENT_OS over your network — no cable, no card. "
-        "It backs up your miner first, checks the firmware signature, writes "
-        "to the spare slot (your working firmware stays intact until the new "
-        "one is proven), and can roll back. This changes the firmware on the "
-        "miner permanently.",
+        "The Toolbox plans the exact controller's SSH/OTA route and enforces "
+        "its package, identity, backup, readback, and restore gates. The "
+        "underlying layout may be A/B or a bounded rootfs window; the planner "
+        "must prove the exact path before any persistent write.",
+    InstallMethod.USB_OTG:
+        "A physical recovery/unlock path for supported Amlogic controllers. "
+        "It requires a genuine model-matched pre-lock image and explicit live "
+        "gates. The wizard shows guidance only and never starts the burn.",
     InstallMethod.UART_RESCUE:
         "A recovery path for a miner that won't boot: you connect a "
         "D-Central USB-to-UART cable and drive the miner's boot console. This "
@@ -90,7 +94,16 @@ def _board_target(state: dict[str, Any]) -> str:
     if not targets:
         return ""
     ctx = (state.get("contexts") or {}).get(targets[0]) or {}
-    return str(ctx.get("family") or "")
+    shared = (state.get("shared_profiles") or {}).get(targets[0]) or {}
+    status = str(shared.get("status") or "")
+    if status in {"ambiguous", "incomplete"}:
+        return ""
+    return str(
+        shared.get("board_target")
+        or ctx.get("board_target")
+        or ctx.get("family")
+        or ""
+    )
 
 
 def default_method_for(state: dict[str, Any]) -> str:
@@ -188,6 +201,10 @@ class MethodStep:
     @staticmethod
     def chosen_is_sd(state: dict[str, Any]) -> bool:
         return state.get("chosen_method") == InstallMethod.SD_CARD.value
+
+    @staticmethod
+    def chosen_is_usb_otg(state: dict[str, Any]) -> bool:
+        return state.get("chosen_method") == InstallMethod.USB_OTG.value
 
 
 __all__ = ["MethodStep", "default_method_for"]

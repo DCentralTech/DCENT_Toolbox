@@ -1,13 +1,11 @@
 """Tests for `dcent sdcard write` — cross-platform raw SD-image writer.
 
-All paths are mocked. We never actually open a real block device in
-tests. The strategy:
+All destructive paths use ordinary temporary files. We never open a real
+block device in tests. The strategy:
 
-* The Linux/macOS path is exercised by monkey-patching
-  ``asyncio.create_subprocess_exec`` so `dd` is faked.
-* The Windows path is exercised by monkey-patching the diskpart
-  invocation and the binary file open. We test the safety gates on
-  every platform by stubbing ``probe_device``.
+* The Linux/macOS pinned-handle stream is exercised against temporary files.
+* The Windows path monkey-patches diskpart and redirects the raw-device open.
+* Safety probes are stubbed on every platform.
 * The hashing helpers are unit-tested directly.
 
 Pre-existing W10-era ``test_install.py`` / ``test_cli.py`` failures
@@ -155,6 +153,138 @@ def test_write_refuses_empty_device(tmp_path):
     ))
     assert result.success is False
     assert any("device argument is empty" in e.lower() for e in result.errors)
+
+
+def test_write_refuses_symlink_source_before_device_probe(tmp_path, monkeypatch):
+    img = _make_image(tmp_path)
+    link = tmp_path / "linked.img"
+    try:
+        link.symlink_to(img)
+    except OSError as exc:
+        pytest.skip(f"symlink creation unavailable: {exc}")
+
+    monkeypatch.setattr(
+        sdcard_writer,
+        "probe_device",
+        lambda *args, **kwargs: pytest.fail("source refusal must precede device probe"),
+    )
+    result = asyncio.run(
+        write_sdcard(link, "/dev/sdz", verify=False, yes=True, platform="linux")
+    )
+
+    assert result.success is False
+    assert result.bytes_written == 0
+    assert any("must not be a symlink" in error for error in result.errors)
+
+
+def test_write_refuses_multilink_source_before_device_probe(tmp_path, monkeypatch):
+    img = _make_image(tmp_path)
+    alias = tmp_path / "hardlink.img"
+    try:
+        os.link(img, alias)
+    except OSError as exc:
+        pytest.skip(f"hard-link creation unavailable: {exc}")
+
+    monkeypatch.setattr(
+        sdcard_writer,
+        "probe_device",
+        lambda *args, **kwargs: pytest.fail("source refusal must precede device probe"),
+    )
+    result = asyncio.run(
+        write_sdcard(img, "/dev/sdz", verify=False, yes=True, platform="linux")
+    )
+
+    assert result.success is False
+    assert result.bytes_written == 0
+    assert any("hard links" in error for error in result.errors)
+
+
+def test_write_refuses_source_identity_change_during_open(tmp_path, monkeypatch):
+    img = _make_image(tmp_path)
+    replacement = tmp_path / "replacement.img"
+    replacement.write_bytes(b"R" * img.stat().st_size)
+    real_os_open = os.open
+
+    def swapped_open(path, flags, *args, **kwargs):
+        if Path(path) == img:
+            return real_os_open(replacement, flags, *args, **kwargs)
+        return real_os_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(sdcard_writer.os, "open", swapped_open)
+    monkeypatch.setattr(
+        sdcard_writer,
+        "probe_device",
+        lambda *args, **kwargs: pytest.fail("source refusal must precede device probe"),
+    )
+    result = asyncio.run(
+        write_sdcard(img, "/dev/sdz", verify=False, yes=True, platform="linux")
+    )
+
+    assert result.success is False
+    assert result.bytes_written == 0
+    assert any("identity changed while opening" in error for error in result.errors)
+
+
+def test_write_dry_run_never_probes_or_opens_device(tmp_path, monkeypatch):
+    img = _make_image(tmp_path)
+
+    monkeypatch.setattr(
+        sdcard_writer,
+        "probe_device",
+        lambda *args, **kwargs: pytest.fail("dry-run must not probe a device"),
+    )
+    monkeypatch.setattr(
+        sdcard_writer,
+        "_capture_destination_identity",
+        lambda *args, **kwargs: pytest.fail("dry-run must not stat a device"),
+    )
+    result = asyncio.run(
+        write_sdcard(
+            img,
+            "/dev/sdz",
+            verify=True,
+            yes=False,
+            platform="linux",
+            dry_run=True,
+        )
+    )
+
+    assert result.success is True
+    assert result.bytes_written == 0
+    assert result.plan["device_probe_state"] == "not_attempted_dry_run"
+
+
+def test_write_refuses_quarantined_analysis_artifact_before_device_probe(
+    tmp_path, monkeypatch
+):
+    img = _make_image(tmp_path)
+    Path(f"{img}.analysis.json").write_text(
+        json.dumps(
+            {
+                "schema": "dcent.vnish_xil_analysis.v1",
+                "write_authorized": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def forbidden_probe(*args, **kwargs):
+        raise AssertionError("analysis refusal must precede device probing")
+
+    monkeypatch.setattr(sdcard_writer, "probe_device", forbidden_probe)
+    result = asyncio.run(
+        write_sdcard(
+            img_path=img,
+            device="/dev/sdz",
+            verify=False,
+            yes=True,
+            platform="linux",
+        )
+    )
+
+    assert result.success is False
+    assert result.bytes_written == 0
+    assert any("quarantined local-analysis" in error for error in result.errors)
 
 
 def test_write_refuses_oversized_device_without_yes(tmp_path, monkeypatch):
@@ -317,6 +447,134 @@ def test_write_linux_happy_path(tmp_path, monkeypatch):
     assert result.sha256_readback_sample is not None
 
 
+def test_write_never_reopens_source_path_after_pinning(tmp_path, monkeypatch):
+    img = _make_image(tmp_path, size=4 * 1024 * 1024)
+    dev_path = tmp_path / "fake.dev"
+    dev_path.write_bytes(b"\x00" * (8 * 1024 * 1024))
+    monkeypatch.setattr(
+        sdcard_writer,
+        "probe_device",
+        lambda dev, plat: (8 * 1024 * 1024, False),
+    )
+
+    source_pinned = False
+    real_open_source = sdcard_writer._open_source_image
+    real_open = open
+
+    def tracking_open_source(path):
+        nonlocal source_pinned
+        result = real_open_source(path)
+        source_pinned = True
+        return result
+
+    def guarded_open(path, mode="r", *args, **kwargs):
+        if source_pinned and Path(path) == img:
+            raise AssertionError("source pathname reopened after it was pinned")
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(sdcard_writer, "_open_source_image", tracking_open_source)
+    monkeypatch.setattr("builtins.open", guarded_open)
+    result = asyncio.run(
+        write_sdcard(img, str(dev_path), verify=True, yes=True, platform="linux")
+    )
+
+    assert result.success is True, result.errors
+    assert dev_path.read_bytes()[: img.stat().st_size] == img.read_bytes()
+
+
+def test_write_detects_same_inode_source_mutation_after_hash(tmp_path, monkeypatch):
+    img = _make_image(tmp_path, size=4 * 1024 * 1024)
+    original_sha = sdcard_writer._hash_image_file(img)
+    dev_path = tmp_path / "fake.dev"
+    dev_path.write_bytes(b"\x00" * (8 * 1024 * 1024))
+    monkeypatch.setattr(
+        sdcard_writer,
+        "probe_device",
+        lambda dev, plat: (8 * 1024 * 1024, False),
+    )
+
+    real_write_unix = sdcard_writer._write_unix
+
+    async def mutate_then_write(source, *args, **kwargs):
+        with open(img, "r+b") as mutable:
+            mutable.seek(0)
+            mutable.write(b"MUTATED!")
+            mutable.flush()
+        return await real_write_unix(source, *args, **kwargs)
+
+    monkeypatch.setattr(sdcard_writer, "_write_unix", mutate_then_write)
+    result = asyncio.run(
+        write_sdcard(
+            img,
+            str(dev_path),
+            verify=False,
+            yes=True,
+            platform="linux",
+            expected_sha256=original_sha,
+        )
+    )
+
+    assert result.success is False
+    assert result.bytes_written == img.stat().st_size
+    assert any("source image changed" in error for error in result.errors)
+
+
+def test_write_refuses_destination_path_swap_before_raw_open(tmp_path, monkeypatch):
+    img = _make_image(tmp_path, size=4 * 1024 * 1024)
+    dev_path = tmp_path / "fake.dev"
+    dev_path.write_bytes(b"\x00" * (8 * 1024 * 1024))
+    replacement = tmp_path / "replacement.dev"
+    replacement.write_bytes(b"\xA5" * (8 * 1024 * 1024))
+    monkeypatch.setattr(
+        sdcard_writer,
+        "probe_device",
+        lambda dev, plat: (8 * 1024 * 1024, False),
+    )
+
+    real_write_unix = sdcard_writer._write_unix
+
+    async def swap_then_write(source, device, *args, **kwargs):
+        os.replace(replacement, device)
+        return await real_write_unix(source, device, *args, **kwargs)
+
+    monkeypatch.setattr(sdcard_writer, "_write_unix", swap_then_write)
+    result = asyncio.run(
+        write_sdcard(img, str(dev_path), verify=False, yes=True, platform="linux")
+    )
+
+    assert result.success is False
+    assert result.bytes_written == 0
+    assert any("destination identity changed" in error for error in result.errors)
+    assert dev_path.read_bytes()[:16] == b"\xA5" * 16
+
+
+def test_write_rechecks_os_disk_status_immediately_before_open(tmp_path, monkeypatch):
+    img = _make_image(tmp_path, size=4 * 1024 * 1024)
+    dev_path = tmp_path / "fake.dev"
+    original = b"\x7C" * (8 * 1024 * 1024)
+    dev_path.write_bytes(original)
+    probe_results = iter(
+        [
+            (8 * 1024 * 1024, False),
+            (8 * 1024 * 1024, True),
+        ]
+    )
+    monkeypatch.setattr(
+        sdcard_writer,
+        "probe_device",
+        lambda dev, plat: next(probe_results),
+    )
+
+    result = asyncio.run(
+        write_sdcard(img, str(dev_path), verify=False, yes=True, platform="linux")
+    )
+
+    assert result.success is False
+    assert result.bytes_written == 0
+    assert any("now identifies as the OS disk" in error for error in result.errors)
+    assert dev_path.read_bytes() == original
+
+
 def test_write_linux_verify_mismatch_flags_failure(tmp_path, monkeypatch):
     img = _make_image(tmp_path, size=16 * 1024 * 1024)
     dev_path = tmp_path / "fake.dev"
@@ -328,12 +586,17 @@ def test_write_linux_verify_mismatch_flags_failure(tmp_path, monkeypatch):
         lambda dev, plat: (32 * 1024 * 1024, False),
     )
 
-    async def fake_dd_that_does_nothing(*cmd, **kwargs):
-        # claim success but don't actually copy
-        return _FakeProc(rc=0, stderr=b"")
+    real_sample = sdcard_writer._hash_sample_at_offsets_handle
+
+    def mismatching_device_sample(handle, image_size, offsets, sample_chunk):
+        if isinstance(handle.name, str) and Path(handle.name) == dev_path:
+            return "ff" * 32
+        return real_sample(handle, image_size, offsets, sample_chunk)
 
     monkeypatch.setattr(
-        asyncio, "create_subprocess_exec", fake_dd_that_does_nothing,
+        sdcard_writer,
+        "_hash_sample_at_offsets_handle",
+        mismatching_device_sample,
     )
 
     result = asyncio.run(write_sdcard(
@@ -345,7 +608,7 @@ def test_write_linux_verify_mismatch_flags_failure(tmp_path, monkeypatch):
     assert any("mismatch" in e.lower() for e in result.errors)
 
 
-def test_write_linux_dd_nonzero_rc_raises(tmp_path, monkeypatch):
+def test_write_linux_partial_copy_reports_measured_count(tmp_path, monkeypatch):
     img = _make_image(tmp_path, size=4 * 1024 * 1024)
     dev_path = tmp_path / "fake.dev"
     dev_path.write_bytes(b"\x00" * (8 * 1024 * 1024))
@@ -355,18 +618,17 @@ def test_write_linux_dd_nonzero_rc_raises(tmp_path, monkeypatch):
         lambda dev, plat: (8 * 1024 * 1024, False),
     )
 
-    async def failing_dd(*cmd, **kwargs):
-        return _FakeProc(rc=1, stderr=b"dd: write error")
+    def failing_copy(*args, **kwargs):
+        raise sdcard_writer._RawCopyError("simulated destination error", 1234)
 
-    monkeypatch.setattr(
-        asyncio, "create_subprocess_exec", failing_dd,
-    )
+    monkeypatch.setattr(sdcard_writer, "_stream_copy_blocking", failing_copy)
 
     result = asyncio.run(write_sdcard(
         img_path=img, device=str(dev_path),
         verify=False, yes=True, platform="linux",
     ))
     assert result.success is False
+    assert result.bytes_written == 1234
     assert any("raw write failed" in e.lower() for e in result.errors)
 
 

@@ -351,7 +351,15 @@ def _is_exact_target_rootfs_window_plan(plan: InstallPlan | None) -> bool:
         and getattr(plan, "method", None) == InstallMethod.AMLOGIC_ROOTFS_WINDOW
         and getattr(plan, "route_id", "") in (
             "stock-amlogic-stock-rootfs_window_lab",
+            "amlogic-s19xp-stock-rootfs_window_lab",
             "amlogic-s19jpro-stock-rootfs_window_lab",
+            "amlogic-s19jxp-stock-rootfs_window_lab",
+            "amlogic-s19jproplus-stock-rootfs_window_lab",
+            "amlogic-s19k-stock-rootfs_window_lab",
+            "amlogic-s21-stock-rootfs_window_lab",
+            "amlogic-s21pro-stock-rootfs_window_lab",
+            "amlogic-s21xp-stock-rootfs_window_lab",
+            "amlogic-t21-stock-rootfs_window_lab",
             "amlogic-vnish-rootfs_window_lab",
         )
         and getattr(plan, "planner_outcome", "") == "supported"
@@ -426,6 +434,10 @@ def _proof_ladder_state_for_result(result: BatchResult) -> str:
     if not result.success:
         return INSTALL_STATE_FAILED
     plan = getattr(getattr(result, "data", None), "plan", None)
+    if _is_s19k_track1_plan(plan):
+        # /tmp dashboard on the still-running Braiins image. Not a
+        # firmware come-back, not mining-proof.
+        return PROOF_LADDER_UPLOAD_ACCEPTED
     if _is_no_reboot_inactive_slot_plan(plan):
         return PROOF_LADDER_UPLOAD_ACCEPTED
     return PROOF_LADDER_DEVICE_ONLINE_AFTER_UPLOAD
@@ -482,6 +494,16 @@ def _post_execute_ssh_hint(result: BatchResult) -> str:
 
 
 def _install_stage_fields_for_plan(plan: InstallPlan) -> dict[str, str]:
+    if _is_s19k_track1_plan(plan):
+        return {
+            "attempted": "target detection, management preflight, and route planning",
+            "observed": (
+                "Track1 Braiins S19k plan is named; flash_allowed=false; "
+                "password dry-run is not ready"
+            ),
+            "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
+            "next_action": _s19k_track1_next_action(plan),
+        }
     state = _install_state_for_plan(plan)
     if state == INSTALL_STATE_DRY_RUN_READY:
         if _is_exact_target_rootfs_window_plan(plan):
@@ -2817,9 +2839,45 @@ def _method_name(plan: InstallPlan) -> str:
     return method_names.get(plan.method, str(plan.method))
 
 
+def _is_s19k_track1_plan(plan: InstallPlan | None) -> bool:
+    """Braiins S19k AML Track1 — password dry-run is never ready."""
+
+    if plan is None:
+        return False
+    aml = getattr(plan, "s19k_aml_install", None) or {}
+    if aml.get("track") == "track1_braiins":
+        return True
+    return str(getattr(plan, "route_id", "") or "") == "braiinsos-amlogic-s19k-runtime"
+
+
+def _s19k_track1_next_action(plan: InstallPlan | None = None) -> str:
+    helper = "scripts/dcentrald_s19k_tmp_trial.sh"
+    aml = getattr(plan, "s19k_aml_install", None) or {}
+    if aml.get("host_helper"):
+        helper = str(aml["host_helper"])
+    ip = "<miner-ip>"
+    if plan is not None and getattr(plan, "miner", None) is not None:
+        ip = getattr(plan.miner, "ip", None) or ip
+    binary = getattr(plan, "runtime_binary_path", "") if plan is not None else ""
+    config = getattr(plan, "runtime_config_local", "") if plan is not None else ""
+    if binary and config:
+        return (
+            f"dcent install {ip} --route braiinsos-amlogic-s19k-runtime "
+            f"--runtime-only --runtime-binary {binary} --runtime-config {config} "
+            "(host-key /tmp only; does not stop bosminer; flash_allowed=false; "
+            "password dry-run is never ready; do not execute a NAND write)."
+        )
+    return (
+        f"Lab Track1 helper: {helper} (host-key SSH, scp -O, armhf /tmp). "
+        "flash_allowed=false; password dry-run is never ready; do not execute a write."
+    )
+
+
 def _install_state_for_plan(plan: InstallPlan) -> str:
     if plan.is_blocked:
         return INSTALL_STATE_BLOCKED
+    if _is_s19k_track1_plan(plan):
+        return INSTALL_STATE_NOT_READY
     if plan.planner_outcome in ("supported", "runtime-only"):
         return INSTALL_STATE_DRY_RUN_READY
     return INSTALL_STATE_NOT_READY
@@ -3013,7 +3071,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "Install table/JSON/CSV output includes attempted, observed, proof-pending, and next_action fields so automation can keep proof states separate from procedural success. "
             "JSON/CSV output reports state only; it never bypasses --yes for destructive execution. "
             "Use --runtime-only to force the non-destructive runtime path on any target. "
-            "All NAND writes run locally on the miner (SSH-drop safe)."
+            "All NAND writes run locally on the miner (SSH-drop safe). "
+            "S19k Pro: Lab tryable beta — not customer install / not stock. Dual-track aliases "
+            "braiins-ssh-tmp / stock-bitmain-first-install; see "
+            "internal development notes"
         ),
     )
     p.add_argument(
@@ -3304,18 +3365,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--accept-sku-psu-mismatch",
         action="store_true",
         help=(
-            "Override the SKU x PSU-class compatibility preflight gate "
-            "(W13.B7). Without this flag, install REFUSES to flash a "
-            "high-bin BHB428xx hashboard (1530-1600 mV / 4000 W+) onto "
-            "a chassis whose PSU is APW12 SMBus (~3000 W envelope, "
-            "W11.2 driver) or am2 dsPIC Apw121215a — the rail will "
-            "brown out at first heavy load, chains crash, and the "
-            "AWG12 pigtail / splitter board can melt. Required PSU "
-            "class for high-bin: APW12+ (W11.4 driver). This flag also "
-            "downgrades the fail-closed refusal that fires when the PSU "
-            "class cannot be determined from topol.conf for a high-bin "
-            "SKU. Set this flag ONLY for lab/research scenarios. "
-            "Operator owns the rail."
+            "Override legacy SKU x PSU mismatches in lab/research cases. "
+            "This flag cannot authorize identity-only BHB42701/BHB428xx "
+            "rows: those remain blocked until exact model, PSU, topology, "
+            "and writer evidence exists."
         ),
     )
     # Phase 4H — XIL persistent-install gates G5 / G6 / G7 (added 2026-05-15).
@@ -3431,12 +3484,14 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--accept-bcb100-passthrough-lab",
         action="store_true",
         help=(
-            "Phase 1F: unlock the `bcb100-s19jpro-passthrough-lab` "
-            "install route. Requires DCENT_BCB100_ACCEPT_UNVERIFIED=1 "
-            "env var. BCB100 is the STM32MP15 Braiins replacement "
-            "control board; this is passthrough-only — no eMMC or "
-            "OTP writer ships in this phase. Exact-pilot manufacturing "
-            "posture; lab-only."
+            "Phase 1F: acknowledge the `bcb100-s19jpro-passthrough-lab` "
+            "lab scaffold. NO-OP for route selection since 2026-08-02: "
+            "DCENT_OS registers bcb100-s19jpro with "
+            "install_authorization=denied, so no install route is "
+            "published for this target and neither this flag nor "
+            "DCENT_BCB100_ACCEPT_UNVERIFIED=1 can unlock one. BCB100 is "
+            "the STM32MP15 Braiins replacement control board; "
+            "passthrough-only — no eMMC or OTP writer ships. lab-only."
         ),
     )
     # Phase v2-2A (2026-05-15) — VNish-on-Amlogic rootfs-window lab gate.
@@ -3530,9 +3585,13 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--simple",
         action="store_true",
         help=(
-            "Show the plain-language 'Install DCENT_OS' plan for a board "
-            "(--board <target>). Local-only, no device contact — explains the "
-            "recommended method, honesty label, safety checklist, and next step."
+            "Show the plain-language 'Install DCENT_OS' plan from a board "
+            "token (--board) or observed facts (--from-facts). Local-only, "
+            "no device contact. Model name alone never selects a control "
+            "board when more than one family still fits. S19k Pro boards "
+            "render Lab tryable beta — not customer install / not stock "
+            "with dual-track gates. See "
+            "internal development notes"
         ),
     )
     p.add_argument(
@@ -3540,6 +3599,16 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         metavar="TARGET",
         default=None,
         help="Board target for --simple (e.g. am1-s9, am2-s19jpro-zynq).",
+    )
+    p.add_argument(
+        "--from-facts",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Used with --simple: local JSON facts for one miner (model, "
+            "firmware, board_family, SoC, SKU, SSH state). No device "
+            "contact. The same engine also accepts an explicit --board."
+        ),
     )
     p.add_argument(
         "--assume-offline",
@@ -4870,12 +4939,24 @@ def _classifier_family(board_family: str, board_target: str) -> str:
             return "am2-s19"
         return "am2-s17"
     if bf == "amlogic":
+        if "s19jproplus" in bt:
+            return "am3-aml-s19jproplus"
+        if "s19jxp" in bt:
+            return "am3-aml-s19jxp"
+        if "s19xp" in bt:
+            return "am3-aml-s19xp"
         if "s19j" in bt or "s19jpro" in bt:
             return "am3-aml-s19jpro"
-        if "s21" in bt:
-            return "am3-aml-s21"
         if "s19k" in bt:
             return "am3-aml-s19kpro"
+        if "s21pro" in bt:
+            return "am3-aml-s21pro"
+        if "s21xp" in bt:
+            return "am3-aml-s21xp"
+        if "s21" in bt:
+            return "am3-aml-s21"
+        if "t21" in bt:
+            return "am3-aml-t21"
         return ""
     if bf == "am3-bb":
         return "am3-bb-s19jpro"
@@ -4900,11 +4981,43 @@ def _handle_route_explain_only(
         sys.exit(2)
 
     if fmt == "json":
-        print(json.dumps({
+        envelope: dict[str, object] = {
             "success": True,
             "mode": "route_explain_only",
             "route": info.to_dict(),
-        }, indent=2))
+            "execution_allowed": False,
+        }
+        from dcent_toolbox.core.s19k_honesty import (
+            TRACK1_CANONICAL_ROUTE,
+            TRACK2_CANONICAL_ROUTE,
+            is_s19k_board_target,
+            plan_s19k_aml_dcentos_install,
+        )
+
+        if is_s19k_board_target(info.board_target) or info.route_id in {
+            TRACK1_CANONICAL_ROUTE,
+            TRACK2_CANONICAL_ROUTE,
+        }:
+            from dcent_toolbox.core.device_capabilities import (
+                build_capability_profile,
+                observations_from_mapping,
+            )
+
+            fw = "braiinsos" if info.route_id == TRACK1_CANONICAL_ROUTE else "stock"
+            obs = observations_from_mapping(
+                {
+                    "ip": "<miner-ip>",
+                    "model": "Antminer S19k Pro",
+                    "board_target": "amlogic-s19k",
+                    "board_family": "amlogic",
+                    "firmware": fw,
+                    "network_reachable": True,
+                }
+            )
+            envelope["s19k_aml_install"] = plan_s19k_aml_dcentos_install(
+                obs, profile=build_capability_profile(obs)
+            ).to_dict()
+        print(json.dumps(envelope, indent=2))
         return
 
     if fmt == "csv":
@@ -4966,18 +5079,27 @@ def _handle_route_explain_only(
 
 
 def _handle_simple_plan(args: argparse.Namespace, console: Console, fmt: str) -> None:
-    """`dcent install --simple --board <target>` — plain-language plan.
+    """`dcent install --simple` — capability profile + plain-language plan.
 
-    Local-only, contacts no device. Renders the one 'Install DCENT_OS' flow in
-    plain words, backed by the honest per-method matrix so it cannot overclaim.
+    Local-only, contacts no device. Accepts ``--board`` and/or ``--from-facts``.
+    Model-only facts that still fit more than one control-board family stay
+    ambiguous instead of guessing.
     """
-    from dcent_toolbox.core.install_ux import build_homer_plan
+    from dataclasses import replace
+
+    from dcent_toolbox.core.device_capabilities import (
+        build_capability_profile,
+        load_observations_from_path,
+        observations_from_mapping,
+    )
 
     board = (getattr(args, "board", None) or "").strip()
-    if not board:
+    facts_path = (getattr(args, "from_facts", None) or "").strip()
+    if not board and not facts_path:
         msg = (
-            "Add --board <target> (e.g. am1-s9, am2-s19jpro-zynq). "
-            "Run `dcent install --list-routes` to see valid targets."
+            "Add --board <target> (e.g. am1-s9, am2-s19jpro-zynq) or "
+            "--from-facts <file.json>. Run `dcent install --list-routes` "
+            "to see valid targets."
         )
         if fmt == "json":
             print(json.dumps({"error": "missing_board", "message": msg}, indent=2))
@@ -4985,12 +5107,113 @@ def _handle_simple_plan(args: argparse.Namespace, console: Console, fmt: str) ->
             console.print(f"[red]{msg}[/red]")
         return
 
-    plan = build_homer_plan(
-        board,
-        network_reachable=not getattr(args, "assume_offline", False),
+    try:
+        if facts_path:
+            obs = load_observations_from_path(facts_path)
+        else:
+            obs = observations_from_mapping({"board_target": board})
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        msg = f"Could not read --from-facts: {exc}"
+        if fmt == "json":
+            print(json.dumps({"error": "invalid_facts", "message": msg}, indent=2))
+        else:
+            console.print(f"[red]{msg}[/red]")
+        return
+
+    if board:
+        obs = replace(obs, board_target=board)
+    if getattr(args, "assume_offline", False):
+        obs = replace(obs, network_reachable=False)
+
+    profile = build_capability_profile(obs)
+    from dcent_toolbox.core.prepare_access import plan_access_preparation
+
+    prepare = plan_access_preparation(obs, profile=profile)
+    from dcent_toolbox.core.artifact_fetch import build_artifact_stage
+    from dcent_toolbox.core.install_ux import build_homer_plan
+
+    stage = build_artifact_stage(obs, profile=profile)
+    from dcent_toolbox.core.stock_s19_first_install import plan_stock_s19_first_install
+
+    first_install = plan_stock_s19_first_install(obs, profile=profile)
+    from dcent_toolbox.core.packaging_readiness import assess_packaging_readiness
+
+    packaging = assess_packaging_readiness()
+    from dcent_toolbox.core.verify_admission import plan_verify_admission
+
+    verify = plan_verify_admission(
+        obs, profile=profile, first_install=first_install.to_dict()
     )
+    from dcent_toolbox.core.first_install_readiness import plan_first_install_readiness
+
+    readiness = plan_first_install_readiness(
+        obs,
+        profile=profile,
+        prepare=prepare,
+        artifact=stage,
+        first_install=first_install,
+        verify=verify,
+    )
+    from dcent_toolbox.core.unlock_rehearsal import plan_unlock_rehearsal
+
+    rehearsal = plan_unlock_rehearsal(obs, profile=profile, prepare=prepare)
+    artifact = stage.locate
+    plan = profile.homer
+    if profile.board_target:
+        plan = build_homer_plan(
+            profile.board_target,
+            network_reachable=obs.network_reachable,
+            signed_artifact_available=(
+                artifact.status == "found" and stage.inspect.inspect_ok
+            ),
+            expected_filenames=artifact.expected_filenames,
+            artifact_status=artifact.status,
+            artifact_present=stage.inspect.present,
+            artifact_inspected=stage.inspect.inspected,
+            artifact_inspect_ok=stage.inspect.inspect_ok,
+            fetch_status=stage.fetch.status,
+            firmware=profile.firmware,
+        )
     if fmt == "json":
-        print(json.dumps(plan.to_dict(), indent=2))
+        payload = plan.to_dict() if plan is not None else {
+            "board_target": profile.board_target,
+            "human_label": profile.model,
+            "headline": profile.headline,
+            "recommended_method": profile.install.get("recommended_method"),
+            "recommended_method_display": profile.install.get(
+                "recommended_method_display", ""
+            ),
+            "recommended_confidence": profile.install.get(
+                "recommended_confidence", ""
+            ),
+            "method_options": {},
+            "steps": [],
+            "risk_warning": "",
+            "rollback_note": "",
+            "next_action": profile.next_action_display,
+            "sd_instructions": [],
+        }
+        payload["capability"] = profile.to_dict()
+        payload["prepare"] = prepare.to_dict()
+        payload["artifact"] = stage.to_dict()
+        payload["first_install"] = first_install.to_dict()
+        payload["packaging"] = packaging.to_dict()
+        payload["verify"] = verify.to_dict()
+        payload["readiness"] = readiness.to_dict()
+        payload["unlock_rehearsal"] = rehearsal.to_dict()
+        from dcent_toolbox.core.s19k_honesty import (
+            is_s19k_board_target,
+            is_s19k_model_token,
+            plan_s19k_aml_dcentos_install,
+        )
+
+        if is_s19k_board_target(profile.board_target) or is_s19k_model_token(
+            obs.model
+        ):
+            payload["s19k_aml_install"] = plan_s19k_aml_dcentos_install(
+                obs, profile=profile
+            ).to_dict()
+        print(json.dumps(payload, indent=2))
         return
     if fmt == "csv":
         import csv as _csv
@@ -4998,12 +5221,85 @@ def _handle_simple_plan(args: argparse.Namespace, console: Console, fmt: str) ->
         buf = _io.StringIO()
         w = _csv.writer(buf)
         w.writerow(["number", "title", "status", "detail"])
-        for s in plan.steps:
-            w.writerow([s.number, s.title, s.status, s.detail])
+        if plan is not None:
+            for s in plan.steps:
+                w.writerow([s.number, s.title, s.status, s.detail])
+        else:
+            w.writerow([0, "identify", profile.status, profile.headline])
         sys.stdout.write(buf.getvalue())
         return
-    for line in plan.render_lines():
-        console.print(line)
+    console.print(f"Status: {profile.status} ({profile.confidence} confidence)")
+    if profile.board_target:
+        identity = profile.board_target
+        if profile.asic:
+            identity = f"{identity} · {profile.asic}"
+        console.print(f"Identity: {identity}")
+    if profile.candidate_board_families and profile.status == "ambiguous":
+        console.print(
+            "Candidate control boards: "
+            + ", ".join(profile.candidate_board_families)
+        )
+    if plan is not None:
+        for line in plan.render_lines():
+            console.print(line)
+        console.print("")
+        console.print(
+            f"Artifact: {artifact.status} · {artifact.board_target or '(none)'}"
+        )
+        console.print(artifact.reason)
+        if artifact.expected_filenames:
+            console.print("Expected signed package:")
+            for name in artifact.expected_filenames:
+                console.print(f"  · {name}")
+        if artifact.matches:
+            console.print("Found (filename match, not a signature):")
+            for match in artifact.matches:
+                console.print(f"  · {match.get('path', '')}")
+        if artifact.next_action:
+            console.print(f"Artifact next: {artifact.next_action}")
+        console.print(
+            f"Inspect: {stage.inspect.status} · present={stage.inspect.present} "
+            f"ok={stage.inspect.inspect_ok}"
+        )
+        console.print(
+            f"Fetch: {stage.fetch.status} · url={stage.fetch.url or '(none)'} "
+            f"download={stage.fetch.download}"
+        )
+        console.print(
+            f"Packaging: {packaging.status} · "
+            f"python_required={packaging.python_runtime_required} · "
+            f"downloadable={packaging.customer_downloadable}"
+        )
+        console.print(
+            f"First-install: {first_install.status} · "
+            f"sku={first_install.sku_class or '(none)'} · "
+            f"stock_route={first_install.stock_route_id or first_install.route_id or '(none)'} · "
+            f"capsule={not first_install.no_customer_stock_capsule}"
+        )
+        console.print(
+            f"Verify: {verify.status} · "
+            f"mining_proof_allowed={verify.mining_proof_allowed} · "
+            f"floor={verify.yield_floor_status}"
+        )
+        console.print(
+            f"Readiness: {readiness.status} · "
+            f"plan={readiness.ready_for_plan} · "
+            f"write={readiness.write_allowed} · "
+            f"ed25519={readiness.ed25519_verified}"
+        )
+        console.print(
+            f"Unlock rehearsal: {rehearsal.status} · "
+            f"method={rehearsal.method or '(none)'} · "
+            f"uploaded={rehearsal.uploaded}"
+        )
+        return
+    console.print(profile.headline)
+    if profile.required_next_observations:
+        console.print("Still needed:")
+        for item in profile.required_next_observations:
+            console.print(f"  · {item}")
+    if profile.next_action_display:
+        console.print(f"Next: {profile.next_action_display}")
 
 
 def _load_validated_install_package(
@@ -5134,6 +5430,16 @@ def run(args: argparse.Namespace) -> None:
         return
     pinned_route = getattr(args, "route", None) or ""
     if pinned_route:
+        # P0 S19k additive aliases → canonical ids (do not rename registry rows).
+        try:
+            from dcent_toolbox.core.s19k_honesty import resolve_s19k_route_alias
+
+            canonical = resolve_s19k_route_alias(pinned_route)
+            if canonical != pinned_route:
+                args.route = canonical
+                pinned_route = canonical
+        except Exception:  # noqa: BLE001
+            pass
         # Validate up-front so a typo bails before SSH contact.
         if find_route_by_id(pinned_route) is None:
             suggestions = suggest_similar_route_ids(pinned_route, limit=3)
@@ -5797,10 +6103,9 @@ def run(args: argparse.Namespace) -> None:
     # ------------------------------------------------------------------
     # W13.B7 — SKU x PSU-class compatibility preflight (added 2026-05-10)
     # ------------------------------------------------------------------
-    # Refuse to flash a high-bin BHB428xx hashboard onto a chassis whose
-    # PSU class is APW12 SMBus (~3000 W envelope) or am2 dsPIC. The
-    # required PSU class is APW12+ (register protocol, W11.4 driver).
-    # Override: --accept-sku-psu-mismatch (lab/research only).
+    # Exact BHB42701/BHB428xx identities remain install-blocked for every PSU
+    # class because their model/PSU/topology/writer tuple is unresolved.
+    # The legacy override cannot bypass that evidence ceiling.
     #
     # The check is host-side: it consumes the SKU + PSU classification
     # already resolved by the existing GATHER_STATE preflight (bosminer
@@ -6142,21 +6447,30 @@ def run(args: argparse.Namespace) -> None:
 
     if dry_run:
         counts = _install_plan_counts(plans)
+        track1_only = bool(plans) and all(_is_s19k_track1_plan(plan) for _, plan in plans)
+        if track1_only:
+            envelope_state = INSTALL_STATE_NOT_READY
+            next_action = _s19k_track1_next_action(plans[0][1])
+        else:
+            envelope_state = INSTALL_STATE_DRY_RUN_READY
+            next_action = (
+                "review ready rows and rerun with --yes only when recovery media is ready"
+            )
         summary_stage = {
             "attempted": "target detection, management preflight, and route planning",
             "observed": f"{counts['ready']} ready, {counts['blocked']} blocked, {counts['not_ready']} not ready",
             "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
-            "next_action": "review ready rows and rerun with --yes only when recovery media is ready",
+            "next_action": next_action,
         }
         if fmt == "json":
             print(_install_json_envelope(
                 success=True,
                 mode="plan",
-                state=INSTALL_STATE_DRY_RUN_READY,
+                state=envelope_state,
                 summary={
                     **counts,
                     "execution_state": EXECUTION_STATE_NOT_STARTED,
-                    "proof_ladder_state": INSTALL_STATE_DRY_RUN_READY,
+                    "proof_ladder_state": envelope_state,
                     "confirmation_state": CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
                     **summary_stage,
                 },
@@ -6166,12 +6480,12 @@ def run(args: argparse.Namespace) -> None:
         elif fmt == "csv":
             _print_install_csv(_install_plan_rows(plans))
         else:
-            console.print(f"  State: {INSTALL_STATE_DRY_RUN_READY} - {_install_state_meaning(INSTALL_STATE_DRY_RUN_READY)}")
+            console.print(f"  State: {envelope_state} - {_install_state_meaning(envelope_state)}")
             console.print(f"  Execution: {EXECUTION_STATE_NOT_STARTED} - {_execution_state_meaning(EXECUTION_STATE_NOT_STARTED)}")
             console.print(f"  Confirmation: {CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN}")
-            console.print("  Next: review route choice, artifact/device guidance, and recovery first step above before rerunning with --yes.")
+            console.print(f"  Next: {next_action}")
             console.print(
-                f"\n[bold green]Dry run complete — {len(viable)} miner(s) ready for route action[/bold green]"
+                f"\n[bold green]Dry run complete — {len(viable)} miner(s) named for route action[/bold green]"
             )
             console.print("[green]Runtime-only routes do not write NAND; persistent routes still require route-specific recovery proof.[/green]")
         return

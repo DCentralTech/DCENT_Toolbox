@@ -14,7 +14,7 @@ identify one.
 
 Board identity (PLAN-C deliverable 04/06): Amlogic Meson **AXG** (A113-series,
 likely A113D), ``axg_s400`` derivative, ``Platform:0x0811``, **BHB56xx** control
-board (shared across S19 XP / S19K(Pro) / S21), ``/dev/nand_env`` boot-slot,
+board family (S19 XP / S19K Pro BM1366 NoPic / S21 — DISTINCT SKUs; do not equate S19k with S21), ``/dev/nand_env`` boot-slot,
 ``axg_s400_antminer.dtb``.
 
 Design (the safety spine every later milestone hangs off):
@@ -88,7 +88,7 @@ FUND_URL = "https://d-central.tech/fund/"
 
 # Canonical am3-aml (Amlogic-AXG) identity facts (PLAN-C deliverable 04/06).
 AM3AML_BOARD_FAMILY = "amlogic"
-AM3AML_CONTROL_BOARD = AMLOGIC_AXG_CONTROL_BOARD  # "BHB56xx"
+AM3AML_CONTROL_BOARD = AMLOGIC_AXG_CONTROL_BOARD  # umbrella label only; S19k needs BHB5690x allowlist
 AM3AML_BOOT_SLOT_DEVICE = "/dev/nand_env"
 AM3AML_DTB = "axg_s400_antminer.dtb"
 AM3AML_PLATFORM_HEX = "0x0811"
@@ -98,8 +98,9 @@ AM3AML_PLATFORM_HEX = "0x0811"
 # own U-Boot exposes a ``bitmain_usb_switch`` environment variable that, when
 # set, boots the board into Amlogic USB download mode so the Amlogic USB Burning
 # Tool can re-image it over micro-USB. This is a vendor boot-mode toggle, not an
-# exploit. Provenance: TNA-flasher OSINT (deliverable 07) — UNVERIFIED on our
-# fleet; the planner below is verify-first + fail-closed and contacts no device.
+# exploit. Provenance: third-party OSINT (internal RE record, 2026-07-16) —
+# UNVERIFIED on our fleet; the planner below is verify-first + fail-closed and
+# contacts no device.
 UBOOT_USB_SWITCH_ENV = "bitmain_usb_switch"
 
 # AXG hardware corroboration markers — any one raises confidence beyond the bare
@@ -125,8 +126,8 @@ _AMLOGIC_TOKENS: tuple[str, ...] = ("amlogic", "axg", "a113", "meson-axg", "bhb5
 # classifier documents).
 _AXG_MODEL_MAP: tuple[tuple[str, str], ...] = (
     ("s19k", "amlogic-s19k"),
-    ("s19j xp", "amlogic-s19xp"),
-    ("s19jxp", "amlogic-s19xp"),
+    ("s19j xp", "amlogic-s19jxp"),
+    ("s19jxp", "amlogic-s19jxp"),
     ("s19 xp", "amlogic-s19xp"),
     ("s19xp", "amlogic-s19xp"),
     ("s21 xp", "amlogic-s21xp"),
@@ -501,6 +502,20 @@ def _signals_from_miner(miner: Any) -> Am3amlSignals:
     )
 
 
+def assert_s19k_bhb_sku_allowed(sku: str) -> None:
+    """Refuse BHB68603 / non-allowlisted SKUs on the S19k path.
+
+    Raises :class:`Am3amlGateError` when the SKU is explicitly refused.
+    Umbrella ``BHB56xx`` alone is not positive identity (returns without
+    raising but callers should still require BHB5690x for S19k admit).
+    """
+    from dcent_toolbox.core.s19k_honesty import classify_bhb56_sku
+
+    decision = classify_bhb56_sku(sku)
+    if decision.get("refused"):
+        raise Am3amlGateError(str(decision.get("reason") or "BHB SKU refused"))
+
+
 def _control_board_from_text(text: str) -> str:
     return AM3AML_CONTROL_BOARD if "bhb56" in (text or "").lower() else ""
 
@@ -653,11 +668,11 @@ def _refusal_reason(cls: Am3amlClassification) -> str:
         return (
             "not an Amlogic-AXG (am3-aml) board -- refusing fail-closed "
             f"(board_family={fam!r}, no AXG/BHB56xx signal). This gate only "
-            "authorizes the S19 XP / S19K(Pro) / S21 BHB56xx family."
+            "authorizes Amlogic-AXG amlogic-* SKUs (S19k Pro = BM1366 NoPic BHB5690x; S21 routes stay separate)."
         )
     return (
         "Amlogic-AXG signal present but no supported BHB56xx SKU "
-        "(S19 XP / S19K(Pro) / S21) could be positively identified -- refusing "
+        "(S19 XP / S19K Pro BM1366 NoPic / S21 — distinct SKUs) could be positively identified -- refusing "
         "fail-closed. Read the board/EEPROM ID and re-run before any install."
     )
 
@@ -784,7 +799,8 @@ def plan_uboot_usb_switch_unlock(
 
     Fail-closed + verify-first: it reuses the board-ID gate
     (:func:`plan_am3aml_install`) — an un-identified board is refused. Because the
-    method is **UNVERIFIED on D-Central's fleet** (provenance: TNA-flasher OSINT),
+    method is **UNVERIFIED on D-Central's fleet** (provenance: third-party
+    OSINT, internal RE record 2026-07-16),
     the returned plan is a runbook the operator executes by hand, gated on first
     confirming the env var exists on the specific U-Boot build. Nothing here sets
     the env var, reboots, or flashes; ``device_contact`` is always ``"none"`` and

@@ -54,9 +54,9 @@ chain on newer Antminer boards is a real wall.
 
 | Board family | SoC | Notes |
 | --- | --- | --- |
-| **am1-XIL** | Xilinx Zynq 7010 | S9 / S9i class |
-| **am2-XIL** | Xilinx Zynq 7007S | S17 / T17 / S19 / S19 Pro / S19j Pro (Zynq) class |
-| **am3-BB** | TI AM335x (BeagleBone) | S19j / S19j Pro (BeagleBone IO board) |
+| **am1-XIL** | Xilinx Zynq 7010/7007 variants | S9 / S9i / S9j / S9D / T9+ plus evidence-only S11/S15/T15 variants |
+| **am2-XIL** | Xilinx Zynq 7007S/7020 variants | S17/S17+/S17e; T17/T17+/T17e; S19/S19a/S19i/S19j/S19 Pro/S19 XP/S19k and Hydro variants; T19/T21; S21/S21 XP Hydro class |
+| **am3-BB** | TI AM335x (BeagleBone) | Exact vendor-media evidence for S19-88 / S19j / S19j Pro; DCENT removable-media target only for S19j Pro |
 | **am3-AML** | Amlogic A113D | S19j Pro / S19k Pro / S21 (Amlogic) class |
 | **cv1835** | Cvitek CV1835 | S19j Pro / S19k Pro / S21 / KS3 / S19 XP class |
 | **bcb100** | STM32MP15 | reference control board |
@@ -75,13 +75,13 @@ capstone still required) · **Lab route** (requires exact backup/recovery/proof 
 
 | Control board · generation | Software SSH-enable on locked stock | DCENT_OS install readiness | Verdict |
 | --- | --- | --- | --- |
-| **Zynq — S9/S9i AM1** | Yes — web-CGI and signed-stock unlock rails | Route-backed S9 install rail; public artifact + witnessed live capstone still required | **Public-gated route** |
-| **Zynq — S17/T17 AM2** | Board-specific foothold possible; exact stock S17 path requires promotion evidence | BraiinsOS runtime-only; stock S17 has no customer write route | **No customer write route** |
+| **Zynq — S9/S9i/S9j/S9D/T9+ AM1** | Yes on evidenced legacy stock epochs | Route-backed S9 install; exact sibling host artifacts exist, but media write/boot remains denied until the physical selector is witnessed | **S9 public-gated; siblings Experimental host artifacts** |
+| **Zynq — S17/T17 AM2** | Board-specific foothold possible; exact stock path requires promotion evidence | S17 Pro Experimental media builder; exact S17/T17 recovery analysis, but no held first-stage loader for materialization | **Runtime/host evidence; no stock write route** |
 | **Zynq — S19 Pro / S19j Pro AM2** | SSH/root foothold depends on source firmware | Runtime routes plus lab routes gated by signed package, restore-verified backup, and recovery staging | **Lab route** |
-| **Plain S19** | Not inferred from S19 Pro/S19j Pro | Named platform entry; customer write route waits for exact board-target promotion | **No customer write route** |
+| **Plain S19** | Not inferred from S19 Pro/S19j Pro | Exact Xilinx vendor recovery media exists; it is not a DCENT_OS install path | **Vendor recovery only / install evidence gap** |
 | **BeagleBone / AM335x** | SSH often present as non-root; 22322 escalation is fail-closed | Physical SD-first route; NAND install waits for SD recovery/full NAND backup/restore-to-stock promotion | **Hardware/manual route required** |
-| **Amlogic A113D** | Mar-2024..Aug-2025 assisted USB-OTG downgrade exists; Sept-2025+ has no software path | Runtime/rootfs-window lab only with exact backup, readback, and recovery proof | **Lab route / hardware-limited** |
-| **CVitek / CV1835** | No — eFuse-locked signing | No SD route; eMMC recovery and bench evidence required before write paths are exposed | **Hardware-limited** |
+| **Amlogic A113D** | Mar-2024..Aug-2025 assisted USB-OTG downgrade exists; Sept-2025+ stock requires a physical route | Exact package/selector/backup-first planning for admitted identities; live rootfs-window execution remains proof-gated | **Experimental lab / late-lock hardware-limited** |
+| **CVitek / CV1835** | No stock-signing bypass — eFuse-locked FIP | Exact S19j Pro candidate staging, rollback, and one-shot external reinjection; no local hook, DCENT start, or OS-install authority | **Experimental runtime preparation / install denied** |
 
 The rows above describe route-backed readiness, not a blanket write promise. The live write/flash
 step is gated behind explicit operator confirmation (`--yes`) and the proof-ladder. Always run
@@ -123,7 +123,14 @@ each:
 
 ```bash
 dcent doctor 192.168.1.50          # read-only triage: vendor, firmware, board, next steps
-dcent fingerprint 192.168.1.50     # SoC + boot source + applicable capabilities
+dcent fingerprint 192.168.1.50 --json > fingerprint.json
+dcent controlboard-route --fingerprint-json fingerprint.json --json
+dcent controlboard-route --list-targets --json  # includes route kind, commands, and proof ceiling
+dcent recovery xilinx-held am2-s17plus --json  # exact held archive; no extraction/write/install
+dcent sdcard xilinx-dcent --board-target am2-xil-s19jpro --ramdisk ./dcent-am2-s19j.uimg --output ./dcent-am2-s19j.img --observed-hardware-target am2-xil-s19jpro --dry-run
+dcent amlogic-route --assess-model s19xp --json
+dcent package am3-bb-evidence --list --json
+dcent package am3-bb-evidence am3-bb-s19-88 --corpus-root <dcent-projects-root> --json
 dcent install --list-routes        # the install routes the toolbox knows
 ```
 

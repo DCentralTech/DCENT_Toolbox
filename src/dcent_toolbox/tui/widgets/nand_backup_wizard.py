@@ -157,7 +157,7 @@ LEVELS: dict[str, BackupLevelInfo] = {
         estimated_bytes=AMLOGIC_ROOTFS_WINDOW_BYTES,
         description=(
             "Amlogic A113D-only — backup the 40 MiB rootfs window at "
-            "mtd5+0x5700000 via nanddump, then readback-verify for "
+            "mtd5+0x05100000 via nanddump, then readback-verify for "
             "lab restore work. Calls backup_amlogic_rootfs_window()."
         ),
         supports_families=("amlogic",),

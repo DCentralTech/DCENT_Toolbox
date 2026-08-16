@@ -11,6 +11,7 @@ import pytest
 from dcent_toolbox.core.dcentos_install_matrix import (
     EnablementMatrixError,
     bundled_enablement_matrix_path,
+    external_media_write_allowed,
     load_enablement_matrix,
     persistent_update_allowed,
     policy_for,
@@ -50,6 +51,35 @@ def test_am2_public_update_does_not_claim_vendor_source_first_install() -> None:
     assert am2.install_authorization == "public_beta"
     assert am2.persistent_update_allowed
     assert not am2.public_beta_install
+    assert am2.external_media_mode == "boot_only"
+    assert am2.external_media_maturity == "artifact_generated"
+    assert am2.external_media_authorization == "lab_only"
+    assert external_media_write_allowed("am2-s19j", rows)
+
+
+def test_external_media_facets_are_independent_from_sysupgrade() -> None:
+    rows = load_enablement_matrix()
+    s9 = policy_for("am1-s9", rows)
+    assert s9 is not None
+    assert s9.external_media_mode == "boot_only"
+    assert s9.external_media_maturity == "boot_witnessed"
+    assert s9.external_media_authorization == "public_beta"
+    assert s9.external_media_write_allowed
+
+    bb = policy_for("am3-bb-s19jpro", rows)
+    assert bb is not None
+    assert bb.external_media_mode == "boot_only"
+    assert bb.external_media_maturity == "media_written"
+    assert bb.external_media_authorization == "lab_only"
+    assert bb.external_media_write_allowed
+    assert not bb.persistent_update_allowed
+
+    aml = policy_for("am3-s21", rows)
+    assert aml is not None
+    assert aml.external_media_mode == "none"
+    assert aml.external_media_maturity == "not_implemented"
+    assert aml.external_media_authorization == "denied"
+    assert not external_media_write_allowed("am3-s21", rows)
 
 
 def test_cv1835_has_no_artifact_or_install_lane() -> None:
@@ -62,12 +92,14 @@ def test_cv1835_has_no_artifact_or_install_lane() -> None:
     assert cv.update_maturity == "not_implemented"
     assert cv.install_authorization == "denied"
     assert cv.recovery_maturity == "not_implemented"
+    assert cv.external_media_mode == "none"
+    assert not cv.external_media_write_allowed
     assert not cv.installable_artifact
     assert not persistent_update_allowed("cv1835-s19jpro", rows)
     assert not persistent_update_allowed("cv1835-future", rows)
 
 
-@pytest.mark.parametrize("target", ["am2-t19", "am3-s19xp"])
+@pytest.mark.parametrize("target", ["am2-t19"])
 def test_metadata_only_target_has_no_artifact_or_install_lane(target: str) -> None:
     rows = load_enablement_matrix()
     policy = policy_for(target, rows)
@@ -78,6 +110,20 @@ def test_metadata_only_target_has_no_artifact_or_install_lane(target: str) -> No
     assert policy.artifact_maturity == "not_implemented"
     assert not policy.installable_artifact
     assert not persistent_update_allowed(target, rows)
+
+
+def test_s19xp_amlogic_has_guarded_lab_rootfs_window_authority_only() -> None:
+    rows = load_enablement_matrix()
+    policy = policy_for("am3-s19xp", rows)
+    assert policy is not None
+    assert policy.update_maturity == "experimental"
+    assert policy.install_authorization == "lab_only"
+    assert policy.artifact_kind == "sysupgrade"
+    assert policy.artifact_maturity == "experimental"
+    assert policy.installable_artifact
+    assert policy.update_mechanism == "host_rootfs_window"
+    assert policy.persistent_update_allowed
+    assert not policy.external_media_write_allowed
 
 
 @pytest.mark.parametrize(
@@ -164,6 +210,10 @@ def test_duplicate_json_object_keys_fail_closed(tmp_path: Path, document: str) -
         lambda data: data["targets"][0].update(persistent_update_allowed=False),
         lambda data: data["targets"][0].update(artifact_kind="none"),
         lambda data: data["targets"][0].update(artifact_maturity="not_implemented"),
+        lambda data: data["targets"][0].update(external_media_mode="none"),
+        lambda data: data["targets"][0].update(external_media_maturity="not_implemented"),
+        lambda data: data["targets"][0].update(external_media_write_allowed=False),
+        lambda data: data["targets"][0].update(external_media_authorization="denied"),
         lambda data: data["targets"].append(dict(data["targets"][0])),
     ],
 )

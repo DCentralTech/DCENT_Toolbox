@@ -579,11 +579,10 @@ def test_w12_install_argparse_has_accept_vendor_warnings_flag():
 def test_w12_existing_support_facts_remain_intact():
     """Adding W12-A facts must not silently drop or rename existing routes."""
     routes = _facts_by_route()
-    # The 8 original wave-1 route IDs must still exist verbatim.
+    # Historical facts remain unless a newer exact policy invalidates them.
     expected_originals = {
         "braiinsos-am1-s9-ubi_replace",
         "stock-am1-s9-stock_phase1",
-        "braiinsos-am2-s17-runtime",
         "braiinsos-amlogic-s21-runtime",
         "braiinsos-amlogic-s19k-runtime",
         "vnish-amlogic-s21-evidence-gap",
@@ -592,6 +591,7 @@ def test_w12_existing_support_facts_remain_intact():
     }
     for route_id in expected_originals:
         assert route_id in routes, f"Original support fact {route_id} was dropped"
+    assert "braiinsos-am2-s17-runtime" not in routes
 
 
 def test_w12_total_install_support_fact_count():
@@ -728,10 +728,44 @@ def test_w12_total_install_support_fact_count():
     enablement policy classifies CV1835 artifacts as offline-analysis-only
     and exposes no install route.
 
-    Total expected: 52.
+    VNish XIL donor-splice research adds 2 named evidence-gap signposts. The
+    planner may emit an explicit local artifact for offline analysis, but
+    refuses block-device writes because XOR/container and detached-signature
+    semantics are unresolved. proof_scope=local_artifact_only:
+    - dcentos-analysis-am2-s19jpro-zynq-vnish-splice
+    - dcentos-analysis-am2-s19pro-vnish-splice
+
+    Native S9 SD-first (2026-08-08) adds 1 (am1-s9 SD-first DCENT_OS install
+    via the NATIVE Xilinx Zynq BOOT.bin builder, NOT the VNish donor splice —
+    the VNish `s9` donor is LEGACY/refused; am1-s9 is the most-proven
+    public-beta board, driven by `core.sd_first_install.plan_sd_first_install`.
+    Same non-destructive `stock-am3-bb-sd_first_boot` shape,
+    proof_scope=physical_media_required; SD-first commits no NAND writer):
+    - dcentos-sd-am1-s9-sd_first_boot
+
+    BB NAND OTA typed lane (2026-08-14, S19j-Pro-all-boards session) adds 2
+    evidence-gap signposts making the BeagleBone S19j Pro NAND OTA lane
+    visible + actionable (typed contract, offline capsule inspector, staged
+    plan = `dcent bb-nand-first-install`) without binding any install
+    method — persistent_update_allowed stays false for am3-bb-s19jpro:
+    - stock-am3-bb-nand-first-install-lab
+    - luxos-am3-bb-nand-first-install-lab
+
+    Current total: 63. The previous enablement-filtered total was 52; the first
+    +2 are the deliberately retained ``stock-am1-s11-evidence-gap`` and
+    ``stock-am1-s15-evidence-gap`` pure signposts. The second +2 are exact
+    Amlogic guarded rootfs-window lab routes for S19j XP and S19j Pro+.
+    The final +6 are exact Amlogic package-ready rootfs-window lab routes for
+    S19 XP, S19k Pro, S21, S21 Pro, S21 XP, and T21. The last +2 are the BB
+    NAND OTA typed-gap signposts above.
+    The AM1 signposts keep ``planner_outcome='evidence-gap'`` and a blank
+    install method, while the new Amlogic rows remain exact-target,
+    restore-verified lab routes.
+    The former S17 SSH runtime row is absent because exact S17 policy is now
+    package-only and grants no execution authority.
     """
     routes = _facts_by_route()
-    assert len(routes) == 52, (
-        f"Expected 52 install support facts after excluding the seven typed offline-analysis-only CV1835 entries, got {len(routes)}: "
+    assert len(routes) == 63, (
+        f"Expected 63 install support facts after retaining the non-authorizing signposts, adding exact package-ready Amlogic lab routes, adding the BB NAND OTA typed-gap signposts, and removing the policy-invalid S17 runtime lane, got {len(routes)}: "
         f"{sorted(routes)}"
     )

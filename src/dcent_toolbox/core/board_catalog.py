@@ -63,7 +63,10 @@ __all__ = [
     "board_catalog_dict",
     "AMLOGIC_AXG_CONTROL_BOARD",
     "AMLOGIC_AXG_BOARD_TARGETS",
+    "AMLOGIC_S19K_BHB_ALLOWLIST",
+    "AMLOGIC_S19K_BHB_REFUSE",
     "is_amlogic_axg_board_target",
+    "classify_amlogic_s19k_bhb_sku",
     "BOARD_FAMILY_ALIASES",
     "BOARD_TYPE_TO_FAMILIES",
     "DCENT_OS_DEVICE_FAMILY_VALUES",
@@ -134,35 +137,64 @@ _FAMILY_BY_PREFIX: tuple[tuple[str, str], ...] = (
 # ── Amlogic-AXG (am3-aml) BHB56xx control-board identity ────────────────────
 # The Amlogic Meson AXG (A113-series, likely A113D; ``axg_s400`` derivative,
 # ``Platform:0x0811``, ``axg_s400_antminer.dtb``, ``/dev/nand_env`` boot-slot)
-# control board is Bitmain's "BHB56xx", shared across the S19 XP / S19K(Pro) /
-# S21 Antminer lines. These are the am3-aml boards the toolbox's vendor-SD-
-# recovery install route targets (see ``core.am3aml_install``). This is an
-# ADDITIVE, read-only view over the existing ``amlogic-*`` catalog rows (already
-# ingested from ``antminer_roadmap``) — it declares NO new board rows and changes
-# NO classification. It is the conservative allow-list the fail-closed am3-aml
-# board-ID gate consults: a board_target absent from this set is refused.
+# control board family is often labelled Bitmain "BHB56xx" in marketing notes.
+# P0 honesty (2026-08-11): do NOT fuse S19k Pro with S21 under that umbrella.
+#   * S19k Pro = BM1366 NoPic; allowlisted SKUs BHB56901/02/03/06/07
+#   * S21 / S21 Pro / S21 XP keep their own amlogic-* board_targets (BM1368 /
+#     BM1370) — routes must stay distinct
+#   * Refuse BHB68603 (and BHB686*) on the S19k path
+# These are the am3-aml boards the toolbox's vendor-SD-recovery install route
+# targets (see ``core.am3aml_install``). This is an ADDITIVE, read-only view
+# over the existing ``amlogic-*`` catalog rows — it declares NO new board rows
+# and changes NO classification for non-S19k targets. It is the conservative
+# allow-list the fail-closed am3-aml board-ID gate consults: a board_target
+# absent from this set is refused.
 AMLOGIC_AXG_CONTROL_BOARD: str = "BHB56xx"
 
 AMLOGIC_AXG_BOARD_TARGETS: frozenset[str] = frozenset(
     {
         "amlogic-s19k",
         "amlogic-s19xp",
+        "amlogic-s19jxp",
         "amlogic-s21",
         "amlogic-s21pro",
         "amlogic-s21xp",
     }
 )
 
+# Exact S19k Pro hashboard / control-board SKUs (BM1366 NoPic). Umbrella
+# "BHB56xx" alone is NOT positive identity.
+AMLOGIC_S19K_BHB_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "BHB56901",
+        "BHB56902",
+        "BHB56903",
+        "BHB56906",
+        "BHB56907",
+    }
+)
+
+AMLOGIC_S19K_BHB_REFUSE: frozenset[str] = frozenset({"BHB68603"})
+
 
 def is_amlogic_axg_board_target(board_target: str) -> bool:
-    """True when ``board_target`` is a supported Amlogic-AXG (BHB56xx) am3-aml board.
+    """True when ``board_target`` is a supported Amlogic-AXG am3-aml board.
 
-    Conservative allow-list: only the S19 XP / S19K(Pro) / S21-family
-    ``amlogic-*`` targets that share the BHB56xx AXG control board. A non-amlogic
-    target, an amlogic target outside this set, or an empty/unknown string all
-    return ``False`` so the fail-closed am3-aml gate refuses to proceed.
+    Conservative allow-list of ``amlogic-*`` targets on the AXG control-board
+    family. S19k and S21 remain DISTINCT board_targets (do not equate them).
+    A non-amlogic target, an amlogic target outside this set, or an
+    empty/unknown string all return ``False`` so the fail-closed am3-aml gate
+    refuses to proceed.
     """
     return (board_target or "").strip().lower() in AMLOGIC_AXG_BOARD_TARGETS
+
+
+def classify_amlogic_s19k_bhb_sku(sku: str) -> dict[str, object]:
+    """Allowlist / refuse helper for S19k BHB SKUs (delegates to s19k_honesty)."""
+
+    from dcent_toolbox.core.s19k_honesty import classify_bhb56_sku
+
+    return classify_bhb56_sku(sku)
 
 
 # Reconciliation aliases: a family label some table uses that is really an
@@ -204,6 +236,34 @@ _CLASSIFIER_FALLBACK_BOARDS: tuple[tuple[str, str], ...] = (
 # requires the typed hardware-enablement policy and an install producer to be
 # advanced together.
 _NONINSTALLABLE_EVIDENCE_BOARDS: tuple[tuple[str, str], ...] = (
+    # These exact identities are operator-visible in the control-board
+    # readiness/recovery surfaces but intentionally have no persistent-install
+    # fact. AM2 S17 Pro removable-media authority lives on the independent
+    # typed external-media facet; catalog presence must not imply NAND writes.
+    ("am1-s9i", "am1"),
+    ("am1-s9j", "am1"),
+    ("am1-s9se", "am1"),
+    ("am1-s9d", "am1"),
+    ("am1-t9plus", "am1"),
+    ("am1-t15", "am1"),
+    ("am2-s17p", "am2"),
+    ("am2-xil-t17", "am2"),
+    ("am2-xil-s19j", "am2"),
+    ("am2-xil-s19xp", "am2"),
+    ("am2-xil-t19", "am2"),
+    ("s21-hydro-xil", "am2"),
+    ("t21-xil", "am2"),
+    # Exact held VNish BeagleBone vendor-image identities. These are package
+    # evidence/materialization targets only: no DCENT BoardDesc/install fact
+    # exists for either target, and catalog presence must not imply one.
+    ("am3-bb-s19-88", "am3-bb"),
+    ("am3-bb-s19j", "am3-bb"),
+    # Exact S19j XP Amlogic operator identity. The persistent writer is still
+    # governed by the generated BoardDesc/install-policy matrix; catalog
+    # presence exists so classifier/planner surfaces do not collapse it into
+    # S19 XP.
+    ("amlogic-s19jxp", "amlogic"),
+    ("amlogic-s19jproplus", "amlogic"),
     # 2026-08-02: DCENT_OS registered `bcb100-s19jpro` as an all-`Denied`
     # `BoardDesc` row, so the `bcb100-s19jpro-passthrough-lab` install fact is
     # no longer published and the exact SKU left the install-fact registry.
@@ -299,15 +359,18 @@ _PER_TARGET_ASIC: dict[str, tuple[str, ...]] = {
     # catalog. The prior reversal originated in PR-056
     # (research/s17/2026-05-16-bm1396-vs-bm1397-disambiguation.md),
     # whose model attribution is retracted in that document's correction banner.
-    # NOTE: "BM1397E" below is left exactly as seeded. It has no provenance
-    # anywhere in the research corpus (it appears only here and in the shape
-    # check in test_board_catalog_consistency.py), and there is no am2-s17e
-    # board_target for it to belong to. It is NOT part of this correction --
-    # adjudicating it needs its own evidence, not an inference from this one.
+    # NOTE: "BM1397E" on the base S17 row remains exactly as seeded and is not
+    # inherited by the now-catalogued S17e/T17e evidence identities. The exact
+    # e-variant rows use the separately documented BM1396 classification.
     "am2-s17": ("BM1397", "BM1397E"),
+    "am2-s17e": ("BM1396",),
     "am2-s17plus": ("BM1397",),
     "am2-t17": ("BM1397",),
+    "am2-t17e": ("BM1396",),
     "am2-t17plus": ("BM1397",),
+    "amlogic-s19xp": ("BM1366",),
+    "amlogic-s19jxp": ("BM1366",),
+    "amlogic-s19jproplus": ("BM1362",),
     "amlogic-s21": ("BM1368",),
     "cv1835-s21": ("BM1368",),
     "xil-s21-hydro": ("BM1368",),
@@ -483,6 +546,14 @@ ESP_BOARD_VERSION_PROFILES: tuple[EspBoardVersionDescriptor, ...] = (
     # DS4432U; the γ is BM1370 on a TPS546. They were one mislabelled row.
     EspBoardVersionDescriptor("4004", "nerdaxe", "NerdAxe", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "TDisplayS3", "host", "experimental"),
     EspBoardVersionDescriptor("4005", "nerdaxe-gamma", "NerdAxeGamma", "BM1370", 1, "Tps546", "Emc2101", "Emc2101", False, "TDisplayS3", "host", "experimental"),
+    # Canonical rows replacing the last five cross-board borrowed profiles in
+    # dcentaxe-hal. These mirror Rust identity/peripheral metadata only; host
+    # evidence keeps every row Experimental and grants no live energization.
+    EspBoardVersionDescriptor("4006", "nerdqaxe-plus", "NerdQaxePlus", "BM1368", 4, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
+    EspBoardVersionDescriptor("4007", "nerdqaxe-pp", "NerdQaxePP", "BM1370", 4, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
+    EspBoardVersionDescriptor("4008", "nerdoctaxe-plus", "NerdOctaxePlus", "BM1368", 8, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
+    EspBoardVersionDescriptor("4009", "nerdoctaxe-gamma", "NerdOctaxeGamma", "BM1370", 8, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
+    EspBoardVersionDescriptor("4010", "nerdnos", "NerdNOS", "BM1397", 1, "None", "None", "None", False, "None", "host", "experimental"),
     # BitForge — a new vendor, so it opens its own century. The board publishes
     # no version string at all (forge-os identifies it by a compile-time enum),
     # so there is nothing to collide with. 2x BM1370 in PARALLEL on one
@@ -764,8 +835,11 @@ def install_target_state_for_board_family(board_family: str) -> str:
 
 def install_target_state_for_board_target(board_target: str) -> str:
     """Return the DCENT_OS install posture for a board target."""
+    descriptor = lookup_board(board_target)
+    if descriptor is None or not descriptor.installable:
+        return "disabled_coming_later"
     return install_target_state_for_device_family(
-        device_family_for_board_target(board_target)
+        device_family_for_board_family(descriptor.board_family)
     )
 
 

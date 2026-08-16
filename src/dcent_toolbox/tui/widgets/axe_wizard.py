@@ -523,9 +523,9 @@ class AxeInstallWizard(ModalScreen[Optional[ToolResult]]):
                 "companion -manifest.json next to it so Toolbox can verify the "
                 "board target, payload hashes, and factory flash map before "
                 "contacting a device.\n"
-                "Get firmware: https://github.com/DCentralTech/DCENT_OS/releases "
-                "(the signed .bin + its companion manifest + DCENT_OTA_PUBLIC_KEY_HEX "
-                "ship with the release).",
+                "Get firmware: no published HTTPS URL. Place the signed local "
+                ".bin and its companion -manifest.json next to it "
+                "(OTA/USB .bin needs DCENT_OTA_PUBLIC_KEY_HEX).",
                 classes="axe-wizard-help",
             )
         )

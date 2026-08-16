@@ -1,0 +1,37 @@
+[
+  {
+    "input": "Antminer S19 Pro",
+    "model_id": "s19pro",
+    "status": "refused_missing_runtime",
+    "blocker": "plaintext kernel, DTB, or init/runtime contract",
+    "claim": "AMLCtrl_BHB42XXX"
+  },
+  {
+    "input": "S19j",
+    "model_id": "s19j",
+    "status": "refused_missing_model_runtime",
+    "blocker": "no exact plain-S19j A113D",
+    "claim": "Zynq and BeagleBone entries only"
+  },
+  {
+    "input": "S21+",
+    "model_id": "s21plus",
+    "status": "refused_asic_conflict",
+    "blocker": "BM1368 vs BM1370",
+    "claim": "A3HB70701"
+  },
+  {
+    "input": "Antminer S19 (88)",
+    "model_id": "s19-88",
+    "status": "refused_asic_conflict",
+    "blocker": "BM1398 vs BM1362",
+    "claim": "platform=aml"
+  },
+  {
+    "input": "s19-126",
+    "model_id": "s19-126",
+    "status": "refused_asic_conflict",
+    "blocker": "BM1398 vs BM1362",
+    "claim": "platform=aml"
+  }
+]

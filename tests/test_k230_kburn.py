@@ -350,21 +350,92 @@ def test_list_devices_without_pyusb_returns_empty():
 
 
 # ---------------------------------------------------------------------------
-# Phase 2-4 stubs must be explicitly unimplemented (no erase/write in Phase 1)
+# Phase 2 + 4: loader upload, erase, write, reboot (implemented — mock-verified)
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda tp: tp.upload_loader(b"\x00" * 16),
-        lambda tp: tp.wait_for_reenum(),
-        lambda tp: tp.erase(0x0C800000, 0x03800000),
-        lambda tp: tp.write_image(b"\x00" * 16, 0),
-        lambda tp: tp.reboot(),
-    ],
-)
-def test_phase_2_4_operations_are_stubbed(call):
-    tp, _ = _open_transport()
-    with pytest.raises(NotImplementedError):
-        call(tp)
+def test_upload_loader_streams_1000_byte_pages_then_prog_start():
+    tp, dev = _open_transport(mode="brom")
+    loader = bytes(range(256)) * 8 + b"\xAB" * 123  # 2171 bytes = 3 pages
+    tp.upload_loader(loader)
+    assert dev.set_data_address_value == k.LOADER_ADDRESS
+    assert dev.prog_start_value == k.LOADER_ADDRESS
+    # 1000-byte BROM pages, raw bulk (not 60-byte frames).
+    assert dev.raw_writes == [loader[0:1000], loader[1000:2000], loader[2000:2171]]
+    # No frames were sent during the upload — only EP0 + raw pages.
+    assert not dev.written_frames
+
+
+def test_erase_full_range_is_acked_and_recorded():
+    tp, dev = _open_transport()
+    tp.erase(0x0C800000, 0x03800000)
+    assert dev.erases == [(0x0C800000, 0x03800000)]
+
+
+def test_erase_sends_nop_then_erase_lba_frame():
+    tp, dev = _open_transport()
+    tp.erase(0x1000, 0x2000)
+    cmds = [c for (c, _r, _s, _p) in dev.written_frames]
+    assert cmds[-2:] == [k.CMD_NONE, k.CMD_ERASE_LBA]
+    (cmd, _result, _size, payload), = [
+        f for f in dev.written_frames if f[0] == k.CMD_ERASE_LBA
+    ]
+    assert cmd == k.CMD_ERASE_LBA
+    assert struct.unpack("<QQ", payload) == (0x1000, 0x2000)
+
+
+def test_write_image_streams_chunks_and_consumes_write_done():
+    tp, dev = _open_transport()  # out_chunk=2048, block_size=2048
+    tp.probe()  # negotiate out_chunk (the real flash flow always probes first)
+    data = bytes(range(256)) * 16  # 4096 bytes = exactly 2 chunks
+    tp.write_image(data, 0x8000)
+    # NAND write committed at the aligned offset with the exact payload.
+    assert dev.nand_writes == [(0x8000, data)]
+    # Exactly two raw chunks + one zero-length packet (4096 % 2048 == 0).
+    assert dev.raw_writes == [data[0:2048], data[2048:4096]]
+    # WRITE-DONE was consumed: the reply queue is empty afterwards.
+    assert not dev._reply_queue
+
+
+def test_write_image_non_multiple_total_has_no_zlp():
+    tp, dev = _open_transport()
+    data = b"\x5A" * 3000  # 3000 % 2048 != 0 -> no terminating ZLP
+    tp.write_image(data, 0)
+    assert dev.nand_writes == [(0, data)]
+    assert not dev._reply_queue
+
+
+def test_write_image_refuses_unaligned_offset():
+    tp, dev = _open_transport()  # block_size = 2048
+    with pytest.raises(K230ProtocolError, match="not aligned"):
+        tp.write_image(b"\x00" * 512, 0x0801)
+    assert not dev.nand_writes
+
+
+def test_reboot_sends_mark_with_no_reply_read():
+    tp, dev = _open_transport()
+    # The reboot settle sleep must not stall tests.
+    monkeysleep = _NoSleep()
+    saved_sleep = k.time.sleep
+    k.time.sleep = monkeysleep
+    try:
+        tp.reboot()
+    finally:
+        k.time.sleep = saved_sleep
+    assert dev.reboot_mark == REBOOT_MARK
+    # REBOOT is the last frame and the queue stayed empty (never-drain).
+    assert dev.written_frames[-1][0] == CMD_REBOOT
+    assert not dev._reply_queue
+
+
+def test_write_progress_callback_sees_streamed_bytes():
+    tp, dev = _open_transport()
+    tp.probe()
+    seen = []
+    tp.write_image(b"\x00" * 3000, 0, on_chunk=lambda sent, total: seen.append((sent, total)))
+    assert seen == [(2048, 3000), (3000, 3000)]
+
+
+class _NoSleep:
+    def __call__(self, _seconds: float) -> None:
+        pass

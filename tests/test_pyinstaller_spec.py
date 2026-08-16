@@ -170,7 +170,14 @@ def test_hiddenimports_cover_discovery_roots(spec_tree: ast.Module):
     for root in (
         "dcent_toolbox.cli.app",
         "dcent_toolbox.cli.commands",
+        "dcent_toolbox.cli.commands.prepare",
+        "dcent_toolbox.cli.commands.artifact",
+        "dcent_toolbox.cli.commands.fund",
         "dcent_toolbox.backends",
+        "dcent_toolbox.core.device_capabilities",
+        "dcent_toolbox.core.artifact_catalog",
+        "dcent_toolbox.core.lan_discovery",
+        "dcent_toolbox.core.stock_s19_first_install",
         "dcent_toolbox.core.forensics.engine",
     ):
         assert root in hidden, f"discovery root {root!r} not in hiddenimports"

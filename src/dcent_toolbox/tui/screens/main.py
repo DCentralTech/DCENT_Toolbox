@@ -2116,12 +2116,30 @@ class MainScreen(
     ) -> None:
         if args is None:
             return
-        # Read-risk: execute directly without modal.
-        if spec.risk == "read":
+        if getattr(spec, "name", "") == "install":
+            from dcent_toolbox.core.wizard_identity import bind_install_identity_args
+
+            ds = getattr(self, "_data", None)
+            devices = []
+            core = None
+            if ds is not None:
+                try:
+                    devices = list(ds.devices())
+                except Exception:  # noqa: BLE001
+                    devices = []
+                core = getattr(ds, "_miners", None)
+            args = bind_install_identity_args(
+                args, targets, devices=devices, core_miners=core
+            )
+        # Read-risk tools execute immediately unless click-confirm is
+        # required (backup-nand: plan mode + SSH /proc/mtd on execute).
+        from ..tools import tui_click_requires_confirm
+
+        if not tui_click_requires_confirm(spec):
             self._start_output_panel(spec, targets)
             self._run_tool_direct(spec, targets, args)
             return
-        # write / destructive / lab: route through ProofLadderConfirm.
+        # write / destructive / lab / backup-nand: ProofLadderConfirm.
         # Thread the screen's fx flag so --no-fx strips the GENERATE
         # swagger animation in this safety-critical modal (V2-X5).
         confirm = ProofLadderConfirm(spec, targets, args, fx=self._enable_fx)

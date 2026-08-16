@@ -88,6 +88,15 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Show detect plan only; do not contact miners",
     )
+    p.add_argument(
+        "--capabilities",
+        action="store_true",
+        help=(
+            "Attach a capability profile (control-board candidates, install "
+            "status, access preparation, next action) to JSON output. Never "
+            "guesses a board from an ambiguous model name."
+        ),
+    )
     p.set_defaults(func=run)
 
 
@@ -118,12 +127,22 @@ def _detect_row(
     }
 
 
+def _capability_payload(miner) -> dict:
+    from dcent_toolbox.core.device_capabilities import (
+        build_capability_profile,
+        observations_from_miner,
+    )
+
+    return build_capability_profile(observations_from_miner(miner)).to_dict()
+
+
 def _print_detect_rows(
     console: Console,
     results: list[BatchResult],
     rows: list[dict[str, object]],
     *,
     fmt: str,
+    include_capabilities: bool = False,
 ) -> None:
     if fmt == "json":
         envelope_results = []
@@ -138,6 +157,8 @@ def _print_detect_rows(
                 DETECT_STATE_FIRMWARE_UNKNOWN,
             ):
                 payload["miner"] = result.miner.to_dict()
+                if include_capabilities:
+                    payload["capability"] = _capability_payload(result.miner)
             envelope_results.append(payload)
         print(json.dumps({"results": envelope_results}, indent=2))
         return
@@ -196,6 +217,7 @@ def run(args: argparse.Namespace) -> int:
         return 1
 
     if dry_run:
+        include_capabilities = bool(getattr(args, "capabilities", False))
         rows = [
             _detect_row(
                 miner=miner,
@@ -212,6 +234,9 @@ def run(args: argparse.Namespace) -> int:
             for miner in miners
         ]
         if fmt == "json":
+            if include_capabilities:
+                for miner, row in zip(miners, rows):
+                    row["capability"] = _capability_payload(miner)
             print(json.dumps({"results": rows}, indent=2))
             return 0
         if fmt == "csv":
@@ -274,7 +299,13 @@ def run(args: argparse.Namespace) -> int:
             ),
         ))
 
-    _print_detect_rows(console, results, rows, fmt=fmt)
+    _print_detect_rows(
+        console,
+        results,
+        rows,
+        fmt=fmt,
+        include_capabilities=bool(getattr(args, "capabilities", False)),
+    )
 
     # REL-10 exit code: 0 iff at least one target was reached — a matched
     # signature (firmware_detected) OR a reachable host whose firmware

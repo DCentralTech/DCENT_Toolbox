@@ -20,7 +20,10 @@ class _Resp:
         self.headers = headers or {}
 
 
-def _patch(monkeypatch, *, open_ports, http_json=None, http_resp=None, version=None, btminer=None):
+def _patch(monkeypatch, *, open_ports, http_json=None, http_resp=None, version=None, btminer=None, v3=None):
+    from dcent_toolbox.core import detector
+    from dcent_toolbox.backends import whatsminer_v3
+
     async def _scan_ports(ip, ports, timeout):
         return [p for p in ports if p in open_ports]
 
@@ -36,11 +39,15 @@ def _patch(monkeypatch, *, open_ports, http_json=None, http_resp=None, version=N
     async def _btminer(*_a, **_k):
         return btminer
 
+    async def _v3(*_a, **_k):
+        return v3
+
     monkeypatch.setattr(scanner, "scan_ports", _scan_ports)
-    monkeypatch.setattr(scanner, "http_get_json", _http_get_json)
-    monkeypatch.setattr(scanner, "http_get", _http_get)
-    monkeypatch.setattr(scanner, "get_version", _get_version)
-    monkeypatch.setattr(scanner, "_btminer_get_version", _btminer)
+    monkeypatch.setattr(detector, "http_get_json", _http_get_json)
+    monkeypatch.setattr(detector, "http_get", _http_get)
+    monkeypatch.setattr(detector, "get_version", _get_version)
+    monkeypatch.setattr(detector, "_btminer_get_version", _btminer)
+    monkeypatch.setattr(whatsminer_v3, "probe_v3_device_info", _v3)
 
 
 def test_http_only_router_is_not_a_confirmed_miner(monkeypatch):
@@ -194,3 +201,43 @@ def test_default_scan_ports_include_8080_443_4433(monkeypatch):
 
     for port in (80, 22, 4028, 8080, 443, 4433):
         assert port in captured_ports
+
+
+def test_stock_digest_challenge_confirms_bitmain_without_root_html(monkeypatch):
+    digest = _Resp(
+        status_code=401,
+        text="",
+        headers={
+            "www-authenticate": 'Digest realm="Antminer Configuration"',
+            "server": "lighttpd/1.4.32",
+        },
+    )
+    _patch(monkeypatch, open_ports={80}, http_json=None, http_resp=digest)
+    only = asyncio.run(
+        scanner.scan_network("10.0.0.5", identify=True, miners_only=True)
+    )
+    assert len(only) == 1
+    assert only[0].confirmed_miner is True
+    assert only[0].firmware == FirmwareType.STOCK_BITMAIN
+    assert only[0].make == MinerMake.BITMAIN
+
+
+def test_whatsminer_v3_on_4433_only_confirms_microbt(monkeypatch):
+    v3_reply = {
+        "code": 0,
+        "msg": {"miner": {"type": "M60S"}, "salt": "SIMV3", "fw_ver": "20241201"},
+    }
+    _patch(
+        monkeypatch,
+        open_ports={4433},
+        version=None,
+        btminer=None,
+        v3=v3_reply,
+    )
+    only = asyncio.run(
+        scanner.scan_network("10.0.0.5", identify=True, miners_only=True)
+    )
+    assert len(only) == 1
+    assert only[0].confirmed_miner is True
+    assert only[0].make == MinerMake.MICROBT
+    assert only[0].firmware == FirmwareType.STOCK_WHATSMINER

@@ -804,6 +804,16 @@ def _classify_board_family_heuristic(state: MinerState) -> str:
     soc = state.soc.lower()
     model = _resolve_model_string(state)
     hwid = state.hwid.lower()
+    has_zynq_observation = (
+        state.uio_count > 0
+        or "zynq" in soc
+        or "xilinx" in soc
+        or soc in {"0x2", "0x3"}
+        or "zynq" in hwid
+        or "xilinx" in hwid
+        or "am1" in hwid
+        or "am2" in hwid
+    )
 
     # Phase 1F (2026-05-15) — BCB100 (STM32MP157, Braiins replacement
     # control board for S19-family Antminers). Must check BEFORE the
@@ -828,17 +838,33 @@ def _classify_board_family_heuristic(state: MinerState) -> str:
     if "aarch64" in arch or "amlogic" in soc or "amlogic" in model:
         return "amlogic"
 
-    if "am2" in hwid or any(token in model for token in ("s17", "t17", "s19", "t19")):
+    if "am2" in hwid or (
+        has_zynq_observation
+        and any(token in model for token in ("s17", "t17", "s19", "t19", "s21 hyd"))
+    ):
         return "am2"
 
-    if "am1" in hwid or any(token in model for token in ("s9", "t9", "r4")):
+    if "am1" in hwid or (
+        has_zynq_observation
+        and any(token in model for token in ("s9", "t9", "r4", "s11", "s15", "t15"))
+    ):
         return "am1"
 
     if state.uio_count >= 19:
         return "am2"
 
-    if 0 < state.uio_count <= 16 or "zynq" in soc or soc == "":
-        return "am1" if state.uio_count > 0 else "zynq-unknown"
+    if (
+        state.uio_count > 0
+        or "zynq" in soc
+        or "xilinx" in soc
+        or soc in {"0x2", "0x3"}
+    ):
+        # A UIO count or generic Zynq marker proves the controller class, not
+        # its AM1/AM2 generation. Modern AM2 firmware has been observed with
+        # 12 UIO devices, so the former ``<=16 => am1`` fallback could route a
+        # model-unknown AM2 board through an AM1 writer. Keep it unresolved
+        # until model/HWID or an explicit DCENT_OS identity corroborates it.
+        return "zynq-unknown"
 
     return "unknown"
 
@@ -878,6 +904,12 @@ def detect_board_family(state: MinerState) -> str:
     return heuristic
 
 
+def _looks_like_s9se(text: str) -> bool:
+    """True for S9 SE / am1-s9se markers. Compact so 'S9 SE' and 's9-se' match."""
+    compact = (text or "").lower().replace(" ", "").replace("-", "").replace("_", "")
+    return "s9se" in compact
+
+
 def _classify_board_target_heuristic(state: MinerState) -> str:
     """Model/HWID exact-target heuristic classification.
 
@@ -896,9 +928,27 @@ def _classify_board_target_heuristic(state: MinerState) -> str:
     model = _resolve_model_string(state)
     hwid = state.hwid.lower()
 
-    if "am1-s9" in hwid or "am1-s9" in model or "s9" in model:
+    if board_family == "am1" and (
+        "am1-s9d" in hwid or "s9dual" in hwid or "s9dual" in model or "s9d" in model
+    ):
+        return "am1-s9d"
+    if board_family == "am1" and ("am1-s9i" in hwid or "s9i" in model):
+        return "am1-s9i"
+    if board_family == "am1" and ("am1-s9j" in hwid or "s9j" in model):
+        return "am1-s9j"
+    if board_family == "am1" and (
+        "am1-t9plus" in hwid or "t9plus" in hwid or "t9+" in model or "t9plus" in model
+    ):
+        return "am1-t9plus"
+    # S9 SE (Ctrl_C43 / BM1393) must win before the generic S9 / "am1-s9"
+    # substring. "Antminer S9 SE" contains "s9"; "am1-s9se" contains "am1-s9".
+    if _looks_like_s9se(hwid) or _looks_like_s9se(model):
+        return "am1-s9se"
+    if "am1-s9" in hwid or (board_family == "am1" and "s9" in model):
         return "am1-s9"
-    if "am2-s17" in hwid or "am2-s17" in model or "s17" in model:
+    if "am2-s17" in hwid or (
+        board_family == "am2" and ("am2-s17" in model or "s17" in model)
+    ):
         return "am2-s17"
     # Universal Deployment mission (2026-06-10): S11 / S15 (am1-class Zynq,
     # BM1390P/BM1391) classify to their OWN named targets so the planner emits
@@ -908,9 +958,14 @@ def _classify_board_target_heuristic(state: MinerState) -> str:
     # reachable destructive write path (mirrors the CV1835 sibling + WhatsMiner
     # pattern). Checked here, after s9/s17 and before the s19/s21 tokens, so the
     # specific s11/s15/t15 tokens win and cannot be swallowed.
-    if "s11" in hwid or "s11" in model:
+    if "am1-s11" in hwid or (
+        board_family == "am1" and ("s11" in hwid or "s11" in model)
+    ):
         return "am1-s11"
-    if "s15" in hwid or "s15" in model or "t15" in hwid or "t15" in model:
+    if "am1-s15" in hwid or (
+        board_family == "am1"
+        and ("s15" in hwid or "s15" in model or "t15" in hwid or "t15" in model)
+    ):
         return "am1-s15"
     # W19-followup-2: Disambiguate am2 sub-variants (S19j Pro Zynq BM1362,
     # S19 Pro Zynq BM1398). Check S19j BEFORE S19 so the "s19" prefix does
@@ -961,21 +1016,41 @@ def _classify_board_target_heuristic(state: MinerState) -> str:
         # Bitmain Amlogic stock layout, so they must be named before the
         # `amlogic-stock` fallback or they can silently reach the generic
         # rootfs-window lab writer.
+        #
+        # 2026-08-09: S19j Pro+ is BM1362/BHB42612 and now has its own
+        # exact package/install lane. It must be checked before the broad
+        # S19j Pro branch below.
+        if (
+            "s19jproplus" in hwid
+            or "s19jpro+" in hwid
+            or "s19j pro+" in model
+            or "s19j pro plus" in model
+            or "s19jproplus" in model
+            or "s19jpro+" in model
+        ):
+            return "amlogic-s19jproplus"
+        if (
+            "s19jxp" in hwid
+            or "s19j xp" in model
+            or "s19j xp" in hwid
+            or "s19jxp" in model
+        ):
+            return "amlogic-s19jxp"
         if (
             "s19xp" in hwid
             or "s19 xp" in model
             or "s19 xp" in hwid
             or "s19xp" in model
-            or "s19jxp" in hwid
-            or "s19j xp" in model
-            or "s19j xp" in hwid
-            or "s19jxp" in model
         ):
             return "amlogic-s19xp"
+        if "s19k" in hwid or "s19k" in model:
+            return "amlogic-s19k"
         if "s21xp" in hwid or "s21 xp" in model or "s21 xp" in hwid or "s21xp" in model:
             return "amlogic-s21xp"
         if "s21pro" in hwid or "s21 pro" in model or "s21 pro" in hwid or "s21pro" in model:
             return "amlogic-s21pro"
+        if "t21" in hwid or "t21" in model:
+            return "amlogic-t21"
         if (
             "aarch64" in state.arch.lower()
             and _is_canonical_bitmain_amlogic_stock_layout(state)
@@ -1569,7 +1644,26 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
     # S9 hashboard identity / corruption safety is enforced via the PIC + dsPIC
     # gates, not this EEPROM preamble check, so skip the loop for am1.
     _board_family = detect_board_family(state)
-    if _board_family == "am1":
+    # Family classification deliberately refuses model-only Zynq inference,
+    # because a model label must never select an AM1/AM2 writer.  EEPROM
+    # interpretation is a narrower question: exact legacy S9-era product
+    # labels are sufficient to know that 0x50-0x52 are not BHB04/05 EEPROMs.
+    # Keep this explicit allow-list so S19/S21 strings cannot accidentally
+    # inherit the legacy bypass.
+    _legacy_product = re.sub(
+        r"[^a-z0-9]+", "", _resolve_model_string(state).replace("antminer", "")
+    )
+    _legacy_s9_eeprom_layout = _legacy_product in {
+        "s9",
+        "s9i",
+        "s9j",
+        "s9d",
+        "s9dual",
+        "t9",
+        "t9plus",
+        "r4",
+    }
+    if _board_family == "am1" or _legacy_s9_eeprom_layout:
         eeprom_probe_items: list = []
         if state.eeprom_probe:
             out.append(PreflightCheck(

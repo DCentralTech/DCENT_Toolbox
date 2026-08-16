@@ -168,6 +168,7 @@ class ProofScope(_VocabEnum):
 
     EXACT_TARGET = "exact_target"
     EXACT_TARGET_LAB_ONLY = "exact_target_lab_only"
+    LOCAL_ARTIFACT_ONLY = "local_artifact_only"
     PASSTHROUGH_ONLY = "passthrough_only"
     PHYSICAL_MEDIA_REQUIRED = "physical_media_required"
     UPLOAD_ONLY_BOOT_PENDING = "upload_only_boot_pending"

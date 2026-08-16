@@ -72,6 +72,8 @@ from dcent_toolbox.backends import get_backend
 
 POOLS_GET_PROOF_SCOPE_TARGET_OBSERVED = "target_observed"
 POOLS_GET_PROOF_SCOPE_TARGET_UNREACHABLE = "target_unreachable"
+POOLS_GET_PROOF_SCOPE_NOT_TARGET_CONTACTED = "not_target_contacted"
+POOLS_GET_STATE_DRY_RUN_READY = "dry_run_ready"
 
 POOLS_SET_STATE_DRY_RUN_READY = "dry_run_ready"
 POOLS_SET_STATE_CONFIRMATION_REQUIRED = "confirmation_required"
@@ -186,6 +188,11 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     # pools get
     p_get = sub.add_parser("get", help="Read current pool configuration")
     p_get.add_argument("targets", nargs="+", help="Target IPs, CIDR ranges, or CSV files")
+    p_get.add_argument(
+        "--dry-run", "--plan",
+        action="store_true",
+        help="Show pools-get plan only; do not contact miners",
+    )
 
     # pools set
     p_set = sub.add_parser("set", help="Set pool configuration")
@@ -489,6 +496,39 @@ def _run_get(args: argparse.Namespace, console: Console) -> None:
             print(out.getvalue().rstrip())
             return
         console.print("[red]No targets specified[/red]")
+        return
+
+    if getattr(args, "dry_run", False):
+        rows = [
+            {
+                "ip": miner.ip,
+                "success": True,
+                "pool_count": 0,
+                "primary_url": "",
+                "primary_worker": "",
+                "pools": [],
+                "pools_state": POOLS_GET_STATE_DRY_RUN_READY,
+                "proof_scope": POOLS_GET_PROOF_SCOPE_NOT_TARGET_CONTACTED,
+                "detail": "Plan only; would detect firmware then read pools. No miner contact.",
+            }
+            for miner in miners
+        ]
+        if fmt == "json":
+            print(json.dumps({"results": rows}, indent=2))
+            return
+        if fmt == "csv":
+            out = io.StringIO()
+            writer = csv.DictWriter(out, fieldnames=_GET_FIELDNAMES)
+            writer.writeheader()
+            writer.writerows(
+                {k: row.get(k, "") for k in _GET_FIELDNAMES} for row in rows
+            )
+            print(out.getvalue().rstrip())
+            return
+        console.print(
+            f"[yellow]Plan:[/yellow] would read pools on {len(miners)} target(s) "
+            "(no SSH/HTTP)"
+        )
         return
 
     password = getattr(args, "password", None)

@@ -104,8 +104,6 @@ def test_am1_s9_bare_vnish_returns_both_routes_unrecommended():
 @pytest.mark.parametrize(
     "family,firmware_type,expected_route_key",
     [
-        ("am2-s17",     "dcentos",   "am2-sysupgrade-ab"),
-        ("am2-s17",     "braiinsos", "am2-braiins-bridge"),
         ("am2-s19pro",  "stock",     "am2-braiins-bridge"),
         ("am2-s19jpro", "dcentos",   "am2-sysupgrade-ab"),
         ("am2-s19jpro", "vnish",     "am2-braiins-bridge"),
@@ -152,6 +150,23 @@ def test_am2_vendor_first_install_is_visible_but_not_recommended_without_capsule
     assert any("first-install capsule" in item for item in lab.contraindications)
 
 
+@pytest.mark.parametrize("family", ["am2-s17", "am2-s17p"])
+@pytest.mark.parametrize("firmware_type", ["dcentos", "braiinsos", "vnish", ""])
+def test_am2_s17_package_only_policy_emits_no_runtime_route(family, firmware_type):
+    assert classify_routes(
+        RouteContext(firmware_type=firmware_type, family=family)
+    ) == []
+
+
+def test_am2_s17_stock_is_a_named_no_execution_signpost():
+    plans = classify_routes(RouteContext(firmware_type="stock", family="am2-s17"))
+    assert len(plans) == 1
+    assert plans[0].route_key == "stock-am2-s17-evidence-gap"
+    assert plans[0].executor_route_id == "stock-am2-s17-evidence-gap"
+    assert plans[0].recommended is False
+    assert any("no SSH, update, or install authority" in item for item in plans[0].contraindications)
+
+
 def test_plain_s19_am2_is_visible_as_no_write_evidence_gap():
     plans = classify_routes(RouteContext(firmware_type="stock", family="am2-s19"))
     assert len(plans) == 1
@@ -165,11 +180,6 @@ def test_planner_resolved_antminer_routes_are_not_auto_recommended():
     assert s9.route_key == "am1-dcentos-ab-sysupgrade"
     assert s9.executor_route_id == ""
     assert s9.recommended is False
-
-    s17 = classify_routes(RouteContext(firmware_type="dcentos", family="am2-s17"))[0]
-    assert s17.route_key == "am2-sysupgrade-ab"
-    assert s17.executor_route_id == ""
-    assert s17.recommended is False
 
     s19pro = classify_routes(RouteContext(firmware_type="dcentos", family="am2-s19pro"))[0]
     assert s19pro.route_key == "am2-sysupgrade-ab"
@@ -201,7 +211,7 @@ def test_am3_aml_rootfs_window_lab_gated_on_prereqs():
     # Without root SSH or restore_verified → NOT recommended.
     ctx = RouteContext(family="am3-aml-s19kpro", has_root_ssh=False)
     plans = classify_routes(ctx)
-    lab = next(p for p in plans if p.route_key == "stock-amlogic-stock-rootfs_window_lab")
+    lab = next(p for p in plans if p.route_key == "amlogic-s19k-stock-rootfs_window_lab")
     assert lab.risk == "lab"
     assert lab.recommended is False
     assert any("MISSING" in p for p in lab.prerequisites)
@@ -214,8 +224,29 @@ def test_am3_aml_rootfs_window_lab_recommended_when_gates_satisfied():
         artifact_state="restore_verified",
     )
     plans = classify_routes(ctx)
-    lab = next(p for p in plans if p.route_key == "stock-amlogic-stock-rootfs_window_lab")
+    lab = next(p for p in plans if p.route_key == "amlogic-s19k-stock-rootfs_window_lab")
     assert lab.recommended is True
+
+
+@pytest.mark.parametrize(
+    ("family", "route_id"),
+    [
+        ("am3-aml-s19jpro", "amlogic-s19jpro-stock-rootfs_window_lab"),
+        ("am3-aml-s19jproplus", "amlogic-s19jproplus-stock-rootfs_window_lab"),
+        ("am3-aml-s19jxp", "amlogic-s19jxp-stock-rootfs_window_lab"),
+        ("am3-aml-s19xp", "amlogic-s19xp-stock-rootfs_window_lab"),
+        ("am3-aml-s19kpro", "amlogic-s19k-stock-rootfs_window_lab"),
+        ("am3-aml-s21", "amlogic-s21-stock-rootfs_window_lab"),
+        ("am3-aml-s21pro", "amlogic-s21pro-stock-rootfs_window_lab"),
+        ("am3-aml-s21xp", "amlogic-s21xp-stock-rootfs_window_lab"),
+        ("am3-aml-t21", "amlogic-t21-stock-rootfs_window_lab"),
+    ],
+)
+def test_am3_aml_exact_family_binds_exact_executor_route(family, route_id):
+    plans = classify_routes(RouteContext(firmware_type="stock", family=family))
+    lab = next(plan for plan in plans if plan.risk == "lab")
+    assert lab.route_key == route_id
+    assert lab.executor_route_id == route_id
 
 
 def test_am3_aml_78_target_contraindicated():
@@ -485,11 +516,12 @@ def test_known_route_id_mappings_are_exact():
     assert p.route_key == "am2-sysupgrade-ab"
     assert p.executor_route_id == "dcentos-am2-s19jpro-zynq-runtime"
 
-    # am2 S17 stock bridges to BraiinsOS -> braiinsos am2-s17 runtime lane.
+    # am2 S17 stock is a named evidence signpost, never a runtime bridge.
     p = classify_routes(
         RouteContext(firmware_type="stock", family="am2-s17")
     )[0]
-    assert p.executor_route_id == "braiinsos-am2-s17-runtime"
+    assert p.executor_route_id == "stock-am2-s17-evidence-gap"
+    assert p.recommended is False
 
     # am3-aml S19j Pro rootfs-window lab -> its exact-name lane.
     plans = classify_routes(

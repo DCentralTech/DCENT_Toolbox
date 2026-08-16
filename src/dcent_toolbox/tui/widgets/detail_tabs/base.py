@@ -63,6 +63,7 @@ class DetailTab(Vertical):
         self.last_result = None
         self.last_refresh_at: Optional[datetime] = None
         self.refresh_count: int = 0
+        self._live_fetched: bool = False
 
     # ------------------------------------------------------------------
     # Subclass hooks
@@ -143,20 +144,237 @@ class DetailTab(Vertical):
         except Exception:  # noqa: BLE001
             pass
 
-    async def _invoke(self, name: str, args: Optional[dict] = None):
+    async def _invoke(
+        self,
+        name: str,
+        args: Optional[dict] = None,
+        *,
+        plan_only: Optional[bool] = None,
+    ):
         """Call into the tool bridge — overridable for tests.
 
         Tests can inject ``run_tool=`` into the tab to short-circuit.
+        SSH-read detail tools default to plan-only so a tab refresh
+        cannot silently contact the miner.
         """
+        from ...tools import ssh_read_requires_plan
+
+        if plan_only is None:
+            plan_only = ssh_read_requires_plan(name)
+        kwargs = dict(args or {})
         if self._run_tool is not None:
             return await self._run_tool(
-                name, [self.ip], dict(args or {})
+                name, [self.ip], kwargs, plan_only=plan_only
             )
-        # Lazy import to avoid heavy bridge import for plain tests.
         from ...tools import run_tool as real_run_tool
         return await real_run_tool(
-            name, [self.ip], dict(args or {})
+            name, [self.ip], kwargs, plan_only=plan_only
         )
+
+    def request_authorized_live(self, name: str) -> None:
+        """Push ProofLadderConfirm; apply the live result on dismiss.
+
+        Tab refresh stays plan-only. Live SSH happens only after Y.
+        """
+        from ...tools import list_tools
+        from ..confirm import ProofLadderConfirm
+
+        spec = next((s for s in list_tools() if s.name == name), None)
+        if spec is None:
+            return
+        try:
+            app = self.app
+        except Exception:  # noqa: BLE001
+            return
+        confirm = ProofLadderConfirm(spec, [self.ip], {})
+        app.push_screen(
+            confirm,
+            lambda result, n=name: self._apply_authorized_live(n, result),
+        )
+
+    def _apply_authorized_live(self, name: str, result) -> None:
+        """Subclass hook. Default is a no-op."""
+        return None
+
+    def _plan_gated_markup(self, tool: str) -> str:
+        return (
+            f"[yellow]Live {tool} is plan-gated on this tab.[/yellow] "
+            "Press [bold]Y[/bold] to authorise a live fetch."
+        )
+
+    def _keep_authorized_live(self, result) -> bool:
+        """True when a plan-gated refresh must not wipe a prior live apply."""
+        return bool(self._live_fetched) and result_is_plan_gated(result)
+
+    def _mark_live_applied(self) -> None:
+        self._live_fetched = True
+
+
+def unwrap_info_row(row: Optional[dict]) -> dict:
+    """Flatten shipped ``info`` JSON (``miner.status`` / pools / boards)."""
+    if not isinstance(row, dict):
+        return {}
+    flat = dict(row)
+    miner = row.get("miner") if isinstance(row.get("miner"), dict) else {}
+    status = miner.get("status") if isinstance(miner.get("status"), dict) else {}
+    for key in (
+        "hashrate_ghs",
+        "accepted",
+        "rejected",
+        "hw_errors",
+        "uptime",
+        "temps",
+        "fan_speeds",
+        "power_w",
+    ):
+        if key in status and (key not in row or row.get(key) in (None, "", [])):
+            flat[key] = status[key]
+    if not flat.get("pools") and miner.get("pools"):
+        flat["pools"] = miner["pools"]
+    if not flat.get("boards") and miner.get("boards"):
+        flat["boards"] = miner["boards"]
+    if not flat.get("model") and miner.get("model"):
+        flat["model"] = miner["model"]
+    pools = flat.get("pools") or []
+    if pools and isinstance(pools[0], dict):
+        flat.setdefault("primary_pool_url", pools[0].get("url") or "")
+        flat.setdefault("primary_pool_worker", pools[0].get("worker") or "")
+    return flat
+
+
+def unwrap_fan_row(row: Optional[dict]) -> dict:
+    """Flatten shipped ``fan-get`` JSON (``status.fan_speeds_rpm``)."""
+    if not isinstance(row, dict):
+        return {}
+    flat = dict(row)
+    status = row.get("status") if isinstance(row.get("status"), dict) else {}
+    if not flat.get("mode") and not flat.get("fan_mode"):
+        flat["mode"] = status.get("mode") or "auto"
+    if not flat.get("fans") and not flat.get("fan_speeds"):
+        rpms = status.get("fan_speeds_rpm") or []
+        pwm = status.get("fan_percent")
+        flat["fans"] = [
+            {"rpm": rpm, "pwm": pwm, "status": "ok"} for rpm in rpms
+        ]
+        flat["fan_speeds"] = list(rpms)
+    temps = status.get("temps_c") or []
+    if flat.get("max_temp") is None and temps:
+        try:
+            flat["max_temp"] = max(float(t) for t in temps)
+        except (TypeError, ValueError):
+            pass
+    return flat
+
+
+def unwrap_tune_row(row: Optional[dict]) -> dict:
+    """Flatten shipped ``tune-get`` JSON (``tuning`` / frequency / voltage)."""
+    if not isinstance(row, dict):
+        return {}
+    flat = dict(row)
+    tuning = row.get("tuning") if isinstance(row.get("tuning"), dict) else {}
+    freq = (
+        flat.get("freq_mhz")
+        or flat.get("frequency")
+        or tuning.get("frequency")
+        or tuning.get("freq")
+        or tuning.get("freq_mhz")
+    )
+    volt = (
+        flat.get("voltage_mv")
+        or flat.get("voltage")
+        or tuning.get("voltage")
+        or tuning.get("voltage_mv")
+    )
+    if not flat.get("profile") and not flat.get("current_profile"):
+        flat["profile"] = tuning.get("profile") or "custom"
+    if not flat.get("autotuner"):
+        flat["autotuner"] = tuning.get("autotuner") or flat.get("autotuner_state") or "—"
+    if not flat.get("chains") and not flat.get("per_chain"):
+        if isinstance(tuning.get("chains"), list) and tuning["chains"]:
+            flat["chains"] = tuning["chains"]
+        elif freq or volt:
+            flat["chains"] = [
+                {
+                    "id": 0,
+                    "freq_mhz": freq or "—",
+                    "voltage_mv": volt or "—",
+                    "status": "—",
+                }
+            ]
+    return flat
+
+
+def unwrap_audit_findings(row: Optional[dict]) -> list:
+    """Pull findings from shipped ``audit`` JSON (``report.findings``)."""
+    if not isinstance(row, dict):
+        return []
+    raw = row.get("findings")
+    if not isinstance(raw, list):
+        report = row.get("report") if isinstance(row.get("report"), dict) else {}
+        raw = report.get("findings") if isinstance(report.get("findings"), list) else []
+    out: list = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        finding = dict(item)
+        if not finding.get("detail"):
+            finding["detail"] = (
+                finding.get("description") or finding.get("evidence") or ""
+            )
+        out.append(finding)
+    return out
+
+
+def result_is_plan_gated(result) -> bool:
+    """True when a ToolResult must not be painted as a live observation."""
+    if result is None:
+        return True
+    contact = getattr(result, "device_contact", None)
+    state = str(getattr(result, "proof_ladder_state", "") or "")
+    return contact == "none" or state in {"dry_run_ready", "cancelled"}
+
+
+def extract_diagnose_log_lines(result) -> list[str]:
+    """Pull log lines from a diagnose ToolResult. Empty when plan-gated.
+
+    Live diagnose rows use ``detail`` / ``report.results[].output``.
+    ``ok`` may be False when checks failed; that is still a live fetch.
+    """
+
+    if result is None:
+        return []
+    contact = getattr(result, "device_contact", None)
+    state = str(getattr(result, "proof_ladder_state", "") or "")
+    if contact == "none" or state in {"dry_run_ready", "cancelled"}:
+        return []
+    rows = getattr(result, "rows", None) or []
+    first = rows[0] if rows else {}
+    lines: list[str] = []
+    excerpts = first.get("log_excerpts") or first.get("logs")
+    if isinstance(excerpts, list):
+        lines.extend(str(item) for item in excerpts)
+    elif isinstance(excerpts, str) and excerpts.strip():
+        lines.extend(excerpts.splitlines())
+    report = first.get("report") or {}
+    if isinstance(report, dict):
+        for check in report.get("results") or ():
+            if not isinstance(check, dict):
+                continue
+            name = check.get("name") or check.get("check") or "check"
+            status = "OK" if check.get("success") else "FAIL"
+            lines.append(f"[{name}] {status}")
+            output = check.get("output") or ""
+            if output:
+                lines.extend(f"  {ln}" for ln in str(output).splitlines()[:16])
+    if not lines:
+        detail = first.get("detail")
+        if detail:
+            lines.append(str(detail))
+    if not lines:
+        raw = getattr(result, "raw_output", "") or ""
+        if raw and not str(raw).lstrip().startswith("{"):
+            lines.extend(str(raw).splitlines())
+    return lines
 
 
 def _slugify_ip(ip: str) -> str:
@@ -168,5 +386,13 @@ def _slugify_ip(ip: str) -> str:
     )
 
 
-__all__ = ["DetailTab"]
+__all__ = [
+    "DetailTab",
+    "extract_diagnose_log_lines",
+    "result_is_plan_gated",
+    "unwrap_info_row",
+    "unwrap_fan_row",
+    "unwrap_tune_row",
+    "unwrap_audit_findings",
+]
 

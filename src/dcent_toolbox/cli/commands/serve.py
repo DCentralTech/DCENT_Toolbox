@@ -60,9 +60,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     p.add_argument(
         "--scan",
-        default="192.168.1.0/24",
+        default="",
         metavar="CIDR",
-        help="Discovery range when no --targets given (default: 192.168.1.0/24)",
+        help="Optional CIDR presence-probe fallback when no --targets. Empty = neighbour-first.",
     )
     p.add_argument(
         "--targets",
@@ -125,7 +125,7 @@ def run(args: argparse.Namespace) -> None:
     cfg = ServeConfig(
         bind=bind,
         port=port,
-        scan_network=getattr(args, "scan", "192.168.1.0/24"),
+        scan_network=getattr(args, "scan", "") or "",
         targets=targets,
         poll_interval_s=float(getattr(args, "interval", 30.0)),
         discovery_interval_s=float(getattr(args, "discovery_interval", 900.0)),

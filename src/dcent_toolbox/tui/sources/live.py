@@ -82,7 +82,7 @@ DEFAULT_AUTO_SCAN = False
 class _LiveConfig:
     """Frozen-at-construction config bundle for the live source."""
 
-    scan_range: Optional[str] = DEFAULT_CIDR
+    scan_range: Optional[str] = ""
     targets: tuple[str, ...] = ()
     poll_interval_s: float = DEFAULT_POLL_INTERVAL_S
     scan_timeout_s: float = DEFAULT_SCAN_TIMEOUT_S
@@ -137,7 +137,7 @@ class LiveMinerDataSource:
     ) -> None:
         target_tuple = tuple(t for t in (targets or ()) if t)
         self._cfg = _LiveConfig(
-            scan_range=None if target_tuple else (scan_range or DEFAULT_CIDR),
+            scan_range=None if target_tuple else (scan_range or ""),
             targets=target_tuple,
             poll_interval_s=poll_interval_s,
             scan_timeout_s=scan_timeout_s,
@@ -239,8 +239,8 @@ class LiveMinerDataSource:
         else:
             self._push_log(
                 "dcent_toolbox tui — live data source ready. "
-                "Auto-discovery is OFF — press R to scan the network "
-                f"({self._cfg.scan_range or DEFAULT_CIDR})."
+                "Auto-discovery is OFF — press R to scan neighbours "
+                f"({self._cfg.scan_range or 'ARP/UDP, then presence-probe'})."
             )
 
     # ------------------------------------------------------------------
@@ -537,22 +537,37 @@ class LiveMinerDataSource:
                 self._discovered_ips = ips
             return
 
-        cidr = self._cfg.scan_range or DEFAULT_CIDR
-        self._push_log(f"scanning {cidr} ...")
+        from dcent_toolbox.core.lan_discovery import neighbour_first_identify
+        from dcent_toolbox.utils.network import local_default_cidr
+
+        cidr = self._cfg.scan_range
+        if not cidr or cidr == DEFAULT_CIDR:
+            cidr = local_default_cidr()
         self._scanning = True
-        self._scan_target = cidr
         try:
-            scan_fn = self._resolve_scanner()
-            miners = await scan_fn(
-                cidr,
-                timeout=self._cfg.scan_timeout_s,
-                concurrency=self._cfg.scan_concurrency,
-                identify=True,
-                # Only surface positively-fingerprinted miners — a bare
-                # open port (router / NAS / printer on 80/22) is not a
-                # miner and shouldn't clutter the DEVICES list.
-                miners_only=True,
-            )
+            if self._scanner is not None:
+                scan_fn = self._resolve_scanner()
+                self._scan_target = cidr
+                miners = await scan_fn(
+                    cidr,
+                    timeout=self._cfg.scan_timeout_s,
+                    concurrency=self._cfg.scan_concurrency,
+                    identify=True,
+                    miners_only=True,
+                )
+            else:
+                miners, found = await neighbour_first_identify(
+                    fallback_cidr=cidr,
+                    timeout=self._cfg.scan_timeout_s,
+                    concurrency=self._cfg.scan_concurrency,
+                    identify=True,
+                    miners_only=True,
+                )
+                ips = list(found.ips())
+                self._scan_target = (
+                    ",".join(ips) if ips else f"presence-probe:{cidr}"
+                )
+                self._push_log(f"neighbour-first discover ({found.reason})")
         except Exception as exc:  # noqa: BLE001
             self._push_log(f"scan failed: {exc}", kind="error")
             return

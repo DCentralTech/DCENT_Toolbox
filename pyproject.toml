@@ -187,6 +187,10 @@ where = ["src"]
 # Vendored standalone helper scripts (asic-RE engines, Stratum proxy, SSH node
 # fallback) — bundled so the wheel / standalone checkout is self-contained.
 "dcent_toolbox._tools" = ["*.py", "*.js"]
+# Canaan K230 SPI-NAND stage loader (official k230_flash 1.3.0 prebuilt, MIT)
+# + provenance record. Bundled so `dcent flash --k230` can leave BROM mode
+# without a network fetch; see _loaders/PROVENANCE.md.
+"dcent_toolbox._loaders" = ["loader_spi_nand.bin", "PROVENANCE.md"]
 
 [tool.ruff]
 # Production lint gate. Scoped to the *bug class* — undefined names,

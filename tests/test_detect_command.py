@@ -115,6 +115,20 @@ def test_run_dry_run_emits_dry_run_ready_rows_without_contacting_miners(capsys, 
         assert "miner" not in row
 
 
+def test_run_dry_run_capabilities_attaches_incomplete_profile(capsys, monkeypatch):
+    miners = [Miner(ip="192.168.1.10")]
+    monkeypatch.setattr(detect, "get_targets", lambda args: miners)
+
+    detect.run(_detect_args(dry_run=True, capabilities=True))
+
+    payload = json.loads(capsys.readouterr().out)
+    row = payload["results"][0]
+    assert row["detect_state"] == "dry_run_ready"
+    assert "capability" in row
+    assert row["capability"]["status"] == "incomplete"
+    assert row["capability"]["identity"]["board_target"] == ""
+
+
 def test_run_firmware_detected_emits_detected_proof_scope_with_full_miner(capsys, monkeypatch):
     miner = Miner(ip="192.168.1.10")
     monkeypatch.setattr(detect, "get_targets", lambda args: [miner])

@@ -183,17 +183,32 @@ class MiningProofVerification:
 # --- helpers ---------------------------------------------------------------
 
 
+def _looks_like_s19k(*parts: str) -> bool:
+    blob = " ".join(str(p or "") for p in parts).lower()
+    return "s19k" in blob.replace("-", "").replace("_", "").replace(" ", "")
+
+
 def _resolve_yield_floor(
     board_family: str,
     board_target: str,
     platform: str,
     override: Optional[int],
-) -> int:
+) -> Optional[int]:
+    s19k = _looks_like_s19k(board_family, board_target, platform)
     if override is not None and override > 0:
+        if s19k and override == DEFAULT_PARTIAL_YIELD_FLOORS.get("amlogic"):
+            return None
         return override
     for key in (board_target, board_family, platform):
-        if key and key in DEFAULT_PARTIAL_YIELD_FLOORS:
-            return DEFAULT_PARTIAL_YIELD_FLOORS[key]
+        if not key or key not in DEFAULT_PARTIAL_YIELD_FLOORS:
+            continue
+        if s19k and key in {"amlogic", "am3-aml"}:
+            continue
+        return DEFAULT_PARTIAL_YIELD_FLOORS[key]
+    if s19k:
+        return None
+    if not (board_target or board_family or platform):
+        return None
     return DEFAULT_PARTIAL_YIELD_FLOORS["am2"]  # conservative default
 
 
@@ -493,8 +508,17 @@ def verify_mining_proof(
             comparator_value = chips or 0
             comparator_name = "unique_chip_replies"
 
-        # Check yield against floor first
-        if comparator_value < yield_floor:
+        if yield_floor is None:
+            chain_check = MiningProofCheck(
+                name="chain_enum",
+                outcome=CheckOutcome.UNVERIFIABLE,
+                detail=(
+                    "No S19k yield floor is pinned; the S21/Amlogic 80-chip "
+                    "floor is refused."
+                ),
+                budget_seconds=chain_enum_budget_s,
+            )
+        elif comparator_value < yield_floor:
             chain_check = MiningProofCheck(
                 name="chain_enum",
                 outcome=CheckOutcome.FAIL,
@@ -615,6 +639,35 @@ def verify_mining_proof(
         # Should be unreachable given the boolean fan-out above, but
         # keep the verdict conservative.
         out.status = MiningProofStatus.UNVERIFIABLE
+
+    # Always admit. Blank identity used to skip this gate and inherit the
+    # AM2 yield floor, so green timestamps could be certified PROVEN.
+    from dcent_toolbox.core.device_capabilities import observations_from_mapping
+    from dcent_toolbox.core.verify_admission import (
+        VERIFY_STATUS_BLOCKED,
+        plan_verify_admission,
+    )
+
+    model = ""
+    if isinstance(state, dict):
+        for key in ("model", "miner_model", "sku"):
+            raw = state.get(key)
+            if isinstance(raw, str) and raw.strip():
+                model = raw.strip()
+                break
+    admit = plan_verify_admission(
+        observations_from_mapping(
+            {
+                "board_target": out.board_target,
+                "board_family": out.board_family,
+                "model": model,
+                "platform": out.platform,
+            }
+        )
+    )
+    if admit.status == VERIFY_STATUS_BLOCKED or not admit.mining_proof_allowed:
+        out.status = MiningProofStatus.UNVERIFIABLE
+        out.parse_errors.append(admit.reason)
 
     return out
 

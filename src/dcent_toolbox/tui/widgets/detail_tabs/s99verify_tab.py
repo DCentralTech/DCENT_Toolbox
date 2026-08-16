@@ -3,9 +3,10 @@
 
 """Tab 8 — S99verify V1-V14 panel.
 
-Pulls ``/tmp/s99verify.json`` from the target via SSH, parses the
-schema-v2 contract produced by the on-miner Phase 4A S99verify init
-script, and renders:
+Tab refresh is plan-only (no silent SSH). Live read of
+``/tmp/s99verify.json`` happens only after Y / ProofLadderConfirm via
+the ``s99verify-fetch`` tool. Parses the schema-v2 contract produced
+by the on-miner Phase 4A S99verify init script, and renders:
 
 * Status line — target IP + last-mining-proof timestamp + verdict
   (color-coded PROVEN / PARTIAL / FAILED / UNVERIFIABLE).
@@ -39,11 +40,9 @@ Schema-v2 canonical fields:
   Tolerates synonym keys observed in older artifacts
   (``chain_enum_seconds``, etc.).
 
-The tab is transport-explicit: it does the SSH fetch itself rather
-than going through ``run_tool``. This keeps it independent of the
-``verify-mining`` CLI flow (which would consume a 180-s budget on
-every tab activation). Bounded retry: 2 attempts, 2 s timeout each
-(per task contract).
+Live fetch uses ``s99verify-fetch`` (one-shot cat, not the 180s
+``verify-mining`` wait). Bounded retry: 2 attempts, 2 s timeout each
+on the authorized path only.
 
 Honors ``--no-fx`` and per-tab activation lazy-load contract from
 :class:`DetailTab`.
@@ -126,6 +125,7 @@ class S99VerifyTab(DetailTab):
     BINDINGS = [
         # Tab-scoped refresh. Does NOT trigger any fleet rescan.
         Binding("r", "refresh_now", "Refresh", show=False),
+        Binding("y", "fetch_live", "Fetch live proof", show=False),
     ]
 
     DEFAULT_CSS = ""
@@ -165,6 +165,7 @@ class S99VerifyTab(DetailTab):
         self._last_timestamp: str = ""
         self._last_fetch_attempts: int = 0
         self._last_fetch_error: str = ""
+        self._live_fetched: bool = False
 
     # ------------------------------------------------------------------
     # Compose
@@ -201,99 +202,94 @@ class S99VerifyTab(DetailTab):
     # ------------------------------------------------------------------
 
     async def _do_refresh(self) -> None:
+        """Tab refresh is plan-only. Live SSH only after Confirm (Y)."""
+        if self._live_fetched and self._last_envelope is not None:
+            return
+        self._render_plan_gated()
+
+    async def _do_live_fetch(self) -> None:
+        """Authorized live path — SSH-reads /tmp/s99verify.json."""
         text, attempts, err = await self._fetch_remote(
             S99VERIFY_JSON_REMOTE_PATH
         )
         self._last_fetch_attempts = attempts
         self._last_fetch_error = err or ""
+        self._apply_live_text(text, err)
+
+    def action_fetch_live(self) -> None:
+        """Y — ProofLadderConfirm then apply live s99verify into this tab."""
+        self.request_authorized_live("s99verify-fetch")
+
+    def _apply_authorized_live(self, name: str, result) -> None:
+        if name != "s99verify-fetch":
+            return
+        if result is None:
+            return
+        text = extract_s99verify_text(result)
         if not text:
+            if self._live_fetched and self._last_envelope is not None:
+                return
+            contact = getattr(result, "device_contact", None)
+            state = str(getattr(result, "proof_ladder_state", "") or "")
+            if contact == "none" or state in {"dry_run_ready", "cancelled"}:
+                self._render_plan_gated()
+                return
+            err = None
+            rows = getattr(result, "rows", None) or []
+            first = rows[0] if rows else {}
+            if isinstance(first, dict):
+                err = first.get("error") or "file not found or empty"
+            self._apply_live_text(None, err)
+            return
+        self._apply_live_text(text)
+
+    def _apply_live_text(
+        self, text: Optional[str], err: Optional[str] = None
+    ) -> None:
+        if not text:
+            if self._live_fetched and self._last_envelope is not None:
+                return
             self._render_empty_state(err)
             return
-
         try:
             envelope = json.loads(text)
         except json.JSONDecodeError as exc:
             _LOG.debug("s99verify.json malformed for %s: %s", self.ip, exc)
+            if self._live_fetched and self._last_envelope is not None:
+                return
             self._render_parse_error(f"malformed JSON: {exc}")
             return
         if not isinstance(envelope, dict):
+            if self._live_fetched and self._last_envelope is not None:
+                return
             self._render_parse_error(
                 f"not a JSON object (got {type(envelope).__name__})"
             )
             return
-
+        self._live_fetched = True
         self._last_envelope = envelope
         self._render_envelope(envelope)
+
+    def _render_plan_gated(self) -> None:
+        if self._summary is not None:
+            self._summary.update(
+                "[yellow]Live s99verify fetch is plan-gated on this tab.[/yellow] "
+                "Press [bold]Y[/bold] to authorise a live read of "
+                f"{S99VERIFY_JSON_REMOTE_PATH}."
+            )
 
     async def _fetch_remote(
         self, path: str
     ) -> tuple[Optional[str], int, Optional[str]]:
-        """Fetch ``path`` from the target via SSH with bounded retry.
-
-        Returns ``(text_or_None, attempts_made, last_error_or_None)``.
-        """
-        attempts = 0
-        last_err: Optional[str] = None
-        # Each retry is also bounded by ``_ssh_timeout_s`` via
-        # :func:`asyncio.wait_for`.
-        for _ in range(self._ssh_retries):
-            attempts += 1
-            try:
-                text = await asyncio.wait_for(
-                    self._fetch_once(path),
-                    timeout=self._ssh_timeout_s,
-                )
-                if text:
-                    return text, attempts, None
-                # text is None / empty — treat as "file missing".
-                last_err = "file not found or empty"
-            except asyncio.TimeoutError:
-                last_err = f"ssh timeout after {self._ssh_timeout_s}s"
-            except Exception as exc:  # noqa: BLE001
-                last_err = f"ssh error: {exc}"
-        return None, attempts, last_err
-
-    async def _fetch_once(self, path: str) -> Optional[str]:
-        """One SSH read of ``path``. Goes through the injected fetcher
-        when present (used by tests), otherwise the real transport.
-
-        The injected ``ssh_fetch`` callable receives ``(path, timeout_s,
-        retries)`` where ``retries`` is the *total* retry budget kept by
-        :meth:`_fetch_remote` — it is informational context only.  The
-        fetcher MUST NOT implement its own retry loop; doing so would
-        produce ``retries^2`` total attempts.
-        """
-        if self._ssh_fetch is not None:
-            return await self._ssh_fetch(
-                path, self._ssh_timeout_s, self._ssh_retries
-            )
-        # Lazy import — keeps the test path free of transport imports.
-        # Path math: this module is at dcent_toolbox.tui.widgets.detail_tabs.
-        # ``...tools`` = dcent_toolbox.tui.tools (peer module at
-        # dcent_toolbox.tui), so four dots reaches dcent_toolbox.
-        try:
-            from ....transport.ssh import ssh_command
-            from ....core.credentials import get_credentials
-            from ....core.miner import Miner
-        except Exception as exc:  # noqa: BLE001
-            _LOG.debug("transport import failed: %s", exc)
-            return None
-        fake = Miner(ip=self.ip)
-        cmd = f"cat {path} 2>/dev/null"
-        # Try each (user,pwd) once with the per-cred fast timeout. We
-        # don't loop forever — credential cycling is bounded by the
-        # outer :meth:`_fetch_remote` retry envelope.
-        for user, pwd in get_credentials(fake.firmware, password=self._password):
-            try:
-                out = await ssh_command(
-                    self.ip, user, pwd, cmd,
-                    timeout=self._ssh_timeout_s,
-                )
-            except Exception:  # noqa: BLE001
-                continue
-            if out and out.strip():
-                return out
-        return None
+        """Fetch ``path`` from the target via the shared helper."""
+        return await fetch_s99verify_text(
+            self.ip,
+            path=path,
+            password=self._password,
+            timeout_s=self._ssh_timeout_s,
+            retries=self._ssh_retries,
+            ssh_fetch=self._ssh_fetch,
+        )
 
     # ------------------------------------------------------------------
     # Rendering
@@ -464,8 +460,7 @@ class S99VerifyTab(DetailTab):
     # ------------------------------------------------------------------
 
     def action_refresh_now(self) -> None:
-        """``r`` keybind — re-pull s99verify.json. Tab-scoped; never
-        triggers the fleet rescan that ``MainScreen.action_rescan`` runs."""
+        """``r`` keybind — plan-only refresh. Live SSH is Y / Confirm."""
         try:
             self.run_worker(
                 self.refresh_data(),
@@ -491,6 +486,101 @@ class S99VerifyTab(DetailTab):
     @property
     def fetch_attempts(self) -> int:
         return self._last_fetch_attempts
+
+
+async def fetch_s99verify_text(
+    ip: str,
+    *,
+    path: str = S99VERIFY_JSON_REMOTE_PATH,
+    password: Optional[str] = None,
+    timeout_s: float = DEFAULT_SSH_TIMEOUT_S,
+    retries: int = DEFAULT_SSH_RETRIES,
+    ssh_fetch: Optional[Callable[[str, float, int], Awaitable[Optional[str]]]] = None,
+) -> tuple[Optional[str], int, Optional[str]]:
+    """SSH-read ``path`` with bounded retry. Used by the tab and the tool.
+
+    Returns ``(text_or_None, attempts_made, last_error_or_None)``.
+    """
+    attempts = 0
+    last_err: Optional[str] = None
+    budget = max(1, int(retries))
+    for _ in range(budget):
+        attempts += 1
+        try:
+            text = await asyncio.wait_for(
+                _fetch_s99verify_once(
+                    ip,
+                    path=path,
+                    password=password,
+                    timeout_s=timeout_s,
+                    retries=budget,
+                    ssh_fetch=ssh_fetch,
+                ),
+                timeout=timeout_s,
+            )
+            if text:
+                return text, attempts, None
+            last_err = "file not found or empty"
+        except asyncio.TimeoutError:
+            last_err = f"ssh timeout after {timeout_s}s"
+        except Exception as exc:  # noqa: BLE001
+            last_err = f"ssh error: {exc}"
+    return None, attempts, last_err
+
+
+async def _fetch_s99verify_once(
+    ip: str,
+    *,
+    path: str,
+    password: Optional[str],
+    timeout_s: float,
+    retries: int,
+    ssh_fetch: Optional[Callable[[str, float, int], Awaitable[Optional[str]]]],
+) -> Optional[str]:
+    if ssh_fetch is not None:
+        return await ssh_fetch(path, timeout_s, retries)
+    try:
+        from ....transport.ssh import ssh_command
+        from ....core.credentials import get_credentials
+        from ....core.miner import Miner
+    except Exception as exc:  # noqa: BLE001
+        _LOG.debug("transport import failed: %s", exc)
+        return None
+    fake = Miner(ip=ip)
+    cmd = f"cat {path} 2>/dev/null"
+    for user, pwd in get_credentials(fake.firmware, password=password):
+        try:
+            out = await ssh_command(
+                ip, user, pwd, cmd,
+                timeout=timeout_s,
+            )
+        except Exception:  # noqa: BLE001
+            continue
+        if out and out.strip():
+            return out
+    return None
+
+
+def extract_s99verify_text(result) -> str:
+    """Pull s99verify JSON text from a ToolResult. Empty when plan-gated."""
+    if result is None:
+        return ""
+    contact = getattr(result, "device_contact", None)
+    state = str(getattr(result, "proof_ladder_state", "") or "")
+    if contact == "none" or state in {"dry_run_ready", "cancelled"}:
+        return ""
+    rows = getattr(result, "rows", None) or []
+    first = rows[0] if rows else {}
+    for key in ("s99verify_json", "text", "envelope_text"):
+        val = first.get(key) if isinstance(first, dict) else None
+        if isinstance(val, dict):
+            return json.dumps(val)
+        if isinstance(val, str) and val.strip():
+            return val
+    raw = getattr(result, "raw_output", "") or ""
+    if str(raw).lstrip().startswith("{"):
+        return str(raw)
+    return ""
 
 
 # --- parse helpers (public so tests can import them) -----------------------
@@ -739,6 +829,8 @@ __all__ = [
     "DEFAULT_SSH_TIMEOUT_S",
     "DEFAULT_SSH_RETRIES",
     "S99VERIFY_JSON_REMOTE_PATH",
+    "fetch_s99verify_text",
+    "extract_s99verify_text",
     "parse_checks",
     "classify_verdict",
     "extract_timestamp",

@@ -54,8 +54,8 @@ BAKED_VOLTAGE_RANGE = {
 
 VENDOR_BAKED_CHIP_VOLTAGE_RANGE = {
     # Vendor JSON voltages are mV/1000 = chip-rail volts.
-    "bm1362": (1.30, 1.40),  # BHB426xx S19j Pro family
-    "bm1366": (1.20, 1.65),  # BHB427xx + BHB428xx S19 XP/S19k Pro family
+    "bm1362": (1.20, 1.65),  # exact BHB426/BHB427/BHB428 BM1362 rows
+    "bm1366": (1.20, 1.65),  # exact BHB568/BHB569 BM1366 rows
 }
 
 

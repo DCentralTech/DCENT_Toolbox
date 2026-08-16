@@ -7,7 +7,8 @@ Persona target: fleet operators bringing a batch of new units online.
 
 Steps:
 
-1. Discover via CIDR (uses ``core.scanner.scan_network``).
+1. Discover neighbour-first (ARP/UDP, optional CIDR as port-80 presence
+   fallback). Never a 6-port /24 identify.
 2. Show table of discovered miners with firmware + fingerprint hints.
 3. Multi-select which miners to onboard (Space to toggle, A to select-all).
 4. Bulk unlock (parallel; uses ``unlock`` ToolSpec via the registry, or
@@ -79,7 +80,7 @@ class FleetOnboardingWizard(ModalScreen[Optional[ToolResult]]):
     ) -> None:
         super().__init__(classes="fleet-onboarding-wizard")
         self._step: str = _STEP_CIDR
-        self._cidr: str = initial_cidr or "192.168.1.0/24"
+        self._cidr: str = initial_cidr or ""
         self._discovered: list[dict[str, Any]] = []
         # Set of selected IPs.
         self._selected_ips: set[str] = set()
@@ -204,14 +205,15 @@ class FleetOnboardingWizard(ModalScreen[Optional[ToolResult]]):
         self._body.mount(
             Static(
                 "[bold]Fleet onboarding[/]: discover → unlock → harden → save.\n\n"
-                "Enter the CIDR (or single IP) to scan:",
+                "Leave blank for neighbour-first (ARP/UDP). Optional CIDR is a "
+                "port-80 presence fallback, not a 6-port identify sweep.",
                 classes="fleet-onboard-help",
             )
         )
         self._body.mount(
             Input(
                 value=self._cidr,
-                placeholder="192.168.1.0/24",
+                placeholder="(empty = neighbours)",
                 id="fleet-onboard-cidr",
             )
         )
@@ -219,10 +221,7 @@ class FleetOnboardingWizard(ModalScreen[Optional[ToolResult]]):
     @on(Input.Submitted, "#fleet-onboard-cidr")
     def _on_cidr_submitted(self, event: Input.Submitted) -> None:
         event.stop()
-        cidr = (event.value or "").strip()
-        if not cidr:
-            return
-        self._cidr = cidr
+        self._cidr = (event.value or "").strip()
         self._advance(_STEP_DISCOVER)
         self._run_discovery()
 
@@ -232,21 +231,33 @@ class FleetOnboardingWizard(ModalScreen[Optional[ToolResult]]):
 
     @work(exclusive=True)
     async def _run_discovery(self) -> None:
-        self._log_line(f"[cyan]scanning {self._cidr}…[/]")
+        self._log_line(
+            "[cyan]neighbour-first: ARP/UDP, then presence-probe responders only…[/]"
+        )
         try:
-            from ...core.scanner import scan_network
-            miners = await scan_network(self._cidr)
-            self._discovered = [
-                {
-                    "ip": getattr(m, "ip", str(m)),
-                    "name": getattr(m, "name", ""),
-                    "firmware": str(
-                        getattr(getattr(m, "firmware_type", None), "value", "unknown")
-                    ),
-                    "model": getattr(m, "model", ""),
-                }
-                for m in (miners or [])
-            ]
+            from ...core.fleet_discovery import enrich_fleet_row
+            from ...core.lan_discovery import neighbour_first_identify
+            from ...utils.network import local_default_cidr
+
+            miners, found = await neighbour_first_identify(
+                fallback_cidr=self._cidr or local_default_cidr(),
+                timeout=1.0,
+            )
+            self._discovered = []
+            for m in miners or []:
+                ip = getattr(m, "ip", str(m))
+                model = getattr(m, "model", "") or ""
+                firmware = str(
+                    getattr(getattr(m, "firmware_type", None), "value", "")
+                    or getattr(m, "firmware", "")
+                    or ""
+                )
+                row = enrich_fleet_row(ip, model=model, firmware=firmware)
+                row["name"] = getattr(m, "name", "")
+                self._discovered.append(row)
+            self._log_line(
+                f"[dim]{found.reason}[/]"
+            )
             self._log_line(
                 f"[green]discovered {len(self._discovered)} miner(s)[/]"
             )

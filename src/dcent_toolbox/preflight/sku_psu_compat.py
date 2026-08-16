@@ -1,20 +1,18 @@
 # SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""SKU x PSU-class compatibility preflight (W13.B7, 2026-05-10).
+"""SKU x PSU-class compatibility preflight (W13.B7, corrected 2026-08-09).
 
-Wave-13 EE+Thermal converged finding: BHB42xxx high-bin SKUs
-(BHB42801 / 42811 / 42821 / 42831 / 42803) run at 1530-1600 mV /
-615-675 MHz / 88 ASICs x 4 chains, drawing ~4000 W+ at the wall.
-The W11.2 ``psu_apw12_smbus`` driver tops out at the standard APW12
-power envelope (~3000 W); only the W11.4 ``psu_apw12_plus`` driver
-(register-based, S21/S21 Pro/S21 XP) handles the 4000 W+ envelope.
+Exact held ePIC jig/page evidence proves that BHB42701 and the six exact
+BHB428 SKUs are BM1362 identities. It does *not* bind those SKU strings to a
+marketing model, PSU protocol, control board, cooling topology, or safe power
+envelope. The former ``BHB428xx == 4000 W == APW12+`` rule was inferred from
+co-location in a multi-model ``levels.json`` and is retracted.
 
-Mismatch == brown-out at the 12 V rail: the SMBus PSU asserts CV/CC
-fault, ASIC supply collapses, BM1362 chains lose UART RX, the daemon
-sees zero nonces and falls back into thermal recovery while the wall
-power keeps climbing. Chronic mismatch can melt the AWG12 PCIe pigtail
-and the connector lugs on the splitter board.
+Those seven exact identities are therefore fail-closed for installation on
+every PSU class. Neither APW12+, APW12 SMBus, nor am2 dsPIC is authorized from
+the SKU alone, and ``--accept-sku-psu-mismatch`` cannot upgrade missing model
+and electrical evidence into writer authority.
 
 This gate is host-side and ``device_contact: none`` — it consumes the
 SKU + PSU classification produced by the existing ``GATHER_STATE``
@@ -24,30 +22,8 @@ preflight (EEPROM probe + topol.conf parse) and returns
 ``--accept-sku-psu-mismatch`` (lab/research only, parallel to
 ``--accept-degraded-hardware`` / ``--accept-breaker-risk``).
 
-Cross-references:
-
-- RE_DELIVERABLES/RE_DELIVERABLES/` —
-  topol.conf ``"version": [113, 114, 116, 117, 118, 119]`` is the
-  APW12 SMBus FW range. APW12+ ships disjoint FW IDs (W11.4 catalog).
-- ``RE_DELIVERABLES/RE_DELIVERABLES/levels_json_pvt_validation.md`` —
-  per-SKU PVT envelopes confirming the 4000 W+ class.
-- Memory rules (W13.A) and
-   (W13.A2).
-- Memory rule —
-  both PSUs sit at I²C 0x10; gate on Pic1704Authorized vs dsPIC marker
-  rather than I²C address.
-
-The classifier is intentionally *strict on known-bad*: when the SKU
-is unknown we emit a single INFO row and return so install can
-proceed. But a *positively*-classified high-bin BHB428xx SKU whose
-PSU class cannot be verified now FAILS CLOSED (BLOCKER) rather than
-merely warning — an unverifiable PSU could be an under-rated APW12
-SMBus / am2 dsPIC that browns out the rail, and that is a P0
-voltage/power-safety risk (CE-223). A known-good pairing (high-bin +
-APW12+) is never blocked, and an unknown SKU never blocks. The
-``--accept-sku-psu-mismatch`` override (operator owns the rail)
-downgrades every high-bin fail-closed case, unknown PSU included, to
-a WARNING.
+The PSU classifiers remain useful for model-bound BHB426/BHB569 lanes, but a
+PSU firmware ID never promotes an identity-only BHB427/BHB428 row.
 """
 
 from __future__ import annotations
@@ -67,8 +43,8 @@ from dcent_toolbox.core.preflight import MinerState, PreflightCheck, Severity
 class SkuClass(str, Enum):
     """High-level SKU envelope class.
 
-    HIGH_BIN_4000W   — BHB428xx high-bin family (BM1362, S19j Pro Hyd /
-                       S19 XP+ Hydro / similar 4000 W+ wall draw).
+    IDENTITY_ONLY    — exact BM1362 SKU identity, with no model/PSU/install
+                       authority. Always blocks install.
     STANDARD_3250W   — BHB42601 / 42611 mid-bin (S19j Pro / S19j Pro+).
     LEGACY_2200W     — BHB561xx and earlier; not relevant to this gate
                        but enumerated so the classifier can return a
@@ -77,23 +53,23 @@ class SkuClass(str, Enum):
                        SKU string not in our table.
     """
 
-    HIGH_BIN_4000W = "high_bin_4000w"
+    IDENTITY_ONLY = "identity_only"
     STANDARD_3250W = "standard_3250w"
     LEGACY_2200W = "legacy_2200w"
     UNKNOWN = "unknown"
 
 
-# Canonical high-bin BHB428xx family. Per W13.A2 memory rule + R4
-# levels_json_pvt_validation.md: these SKUs run 1530-1600 mV and
-# require APW12+ (register-based) PSU. SMBus APW12 cannot deliver
-# the rail current at the high-bin V/F/A point.
-HIGH_BIN_SKUS: frozenset[str] = frozenset(
+# Exact identity-only BM1362 SKUs. The held evidence does not authorize any
+# model, PSU, control-board, cooling, transport, or install binding.
+IDENTITY_ONLY_SKUS: frozenset[str] = frozenset(
     {
+        "BHB42701",
         "BHB42801",
         "BHB42803",
         "BHB42811",
         "BHB42821",
         "BHB42831",
+        "BHB42841",
     }
 )
 
@@ -133,8 +109,8 @@ def classify_sku(raw_sku: Optional[str]) -> SkuClass:
     sku = _normalise_sku(raw_sku)
     if not sku:
         return SkuClass.UNKNOWN
-    if sku in HIGH_BIN_SKUS:
-        return SkuClass.HIGH_BIN_4000W
+    if sku in IDENTITY_ONLY_SKUS:
+        return SkuClass.IDENTITY_ONLY
     if sku in STANDARD_BIN_SKUS:
         return SkuClass.STANDARD_3250W
     if sku in LEGACY_BIN_SKUS:
@@ -359,10 +335,7 @@ def verify_sku_psu_compatibility(
 
       SKU                 | PSU                 | Default       | Override
       --------------------+---------------------+---------------+-----------
-      HIGH_BIN_4000W      | APW12_SMBUS         | BLOCKER       | WARNING
-      HIGH_BIN_4000W      | APW12_PLUS          | INFO          | INFO
-      HIGH_BIN_4000W      | DSPIC_AM2           | BLOCKER       | WARNING
-      HIGH_BIN_4000W      | UNKNOWN             | BLOCKER       | WARNING
+      IDENTITY_ONLY       | *                    | BLOCKER       | BLOCKER
       STANDARD_3250W      | APW12_SMBUS         | INFO          | INFO
       STANDARD_3250W      | APW12_PLUS          | WARNING (over-prov)
       STANDARD_3250W      | DSPIC_AM2           | INFO          | INFO
@@ -370,10 +343,7 @@ def verify_sku_psu_compatibility(
       LEGACY_2200W        | *                   | INFO          | INFO
       UNKNOWN             | *                   | INFO          | INFO
 
-    The ``--accept-sku-psu-mismatch`` override downgrades the
-    HIGH_BIN_4000W BLOCKERs — including the fail-closed UNKNOWN-PSU
-    case — to WARNING. The over-provisioning WARNING is informational
-    regardless.
+    The legacy override never downgrades an ``IDENTITY_ONLY`` blocker.
     """
     out: list[PreflightCheck] = []
 
@@ -406,85 +376,20 @@ def verify_sku_psu_compatibility(
         )
         return out
 
-    # --- HIGH_BIN_4000W gate ----------------------------------------------
-    if sku == SkuClass.HIGH_BIN_4000W:
-        if psu == PsuClass.APW12_PLUS:
-            out.append(
-                PreflightCheck(
-                    Severity.INFO,
-                    "SKU x PSU compatibility OK (high-bin)",
-                    f"{facts.sku_raw} (high-bin BHB428xx, ~4000 W+ "
-                    f"envelope) paired with APW12+ register-protocol "
-                    f"PSU. Compatible.",
-                )
+    # --- Exact identity-only gate -----------------------------------------
+    if sku == SkuClass.IDENTITY_ONLY:
+        out.append(
+            PreflightCheck(
+                Severity.BLOCKER,
+                f"SKU install evidence incomplete ({facts.sku_raw})",
+                f"{facts.sku_raw} is proven only as an exact BM1362 SKU "
+                f"identity. No marketing-model, PSU protocol, control-board, "
+                f"cooling, chain-topology, electrical-transport, or install "
+                f"binding is held. PSU classification {psu.value!r} cannot "
+                f"authorize this lane. --accept-sku-psu-mismatch does not "
+                f"override missing writer authority.",
             )
-            return out
-        if psu in (PsuClass.APW12_SMBUS, PsuClass.DSPIC_AM2):
-            psu_label = "APW12 SMBus (~3000 W envelope)" if psu == PsuClass.APW12_SMBUS else "Apw121215a am2 dsPIC PSU"
-            detail = (
-                f"{facts.sku_raw} is a high-bin BHB428xx hashboard "
-                f"(1530-1600 mV, 615-675 MHz, ~4000 W+ wall draw) "
-                f"paired with {psu_label}. The SMBus / am2 dsPIC PSU "
-                f"cannot sustain the high-bin rail current — install "
-                f"would brown-out the 12 V rail at first heavy load, "
-                f"crash chains, and risk melting the AWG12 pigtail / "
-                f"splitter board. Required PSU class: APW12+ "
-                f"(register protocol, W11.4 driver). "
-                f"Override (lab/research only): "
-                f"--accept-sku-psu-mismatch."
-            )
-            if accept_sku_psu_mismatch:
-                out.append(
-                    PreflightCheck(
-                        Severity.WARNING,
-                        f"OVERRIDDEN: SKU x PSU mismatch ({facts.sku_raw} on {psu_label})",
-                        f"--accept-sku-psu-mismatch acknowledged. {detail}",
-                    )
-                )
-            else:
-                out.append(
-                    PreflightCheck(
-                        Severity.BLOCKER,
-                        f"SKU x PSU mismatch ({facts.sku_raw} on {psu_label})",
-                        detail,
-                    )
-                )
-            return out
-        # PSU UNKNOWN with high-bin SKU -> FAIL CLOSED by DEFAULT.
-        # A positively-classified high-bin BHB428xx board whose PSU
-        # class cannot be proven from topol.conf must not be flashed
-        # without an explicit operator acknowledgement: we cannot rule
-        # out an under-rated APW12 SMBus / am2 dsPIC PSU that would
-        # brown out the 12 V rail. The existing --accept-sku-psu-mismatch
-        # override (operator owns the rail) downgrades this to a WARNING.
-        detail = (
-            f"{facts.sku_raw} is a high-bin BHB428xx hashboard "
-            f"(1530-1600 mV, 615-675 MHz, ~4000 W+ wall draw); PSU "
-            f"class could not be determined from topol.conf. Refusing "
-            f"to flash a high-bin SKU onto an unverified PSU — an "
-            f"APW12 SMBus (~3000 W) or am2 dsPIC PSU would brown out "
-            f"the 12 V rail at first heavy load, crash the chains, and "
-            f"risk melting the AWG12 pigtail / splitter board. Required "
-            f"PSU class: APW12+ (register protocol, W11.4 driver); "
-            f"confirm it before flashing. Override (lab/research only): "
-            f"--accept-sku-psu-mismatch."
         )
-        if accept_sku_psu_mismatch:
-            out.append(
-                PreflightCheck(
-                    Severity.WARNING,
-                    f"OVERRIDDEN: SKU x PSU compatibility unverified ({facts.sku_raw})",
-                    f"--accept-sku-psu-mismatch acknowledged. {detail}",
-                )
-            )
-        else:
-            out.append(
-                PreflightCheck(
-                    Severity.BLOCKER,
-                    f"SKU x PSU compatibility unverified ({facts.sku_raw})",
-                    detail,
-                )
-            )
         return out
 
     # --- STANDARD_3250W gate ---------------------------------------------
@@ -497,10 +402,8 @@ def verify_sku_psu_compatibility(
                     f"SKU x PSU over-provisioned ({facts.sku_raw} on APW12+)",
                     f"{facts.sku_raw} is a standard BHB426xx hashboard "
                     f"(~3250 W envelope) paired with APW12+ "
-                    f"(~4000 W+). Not dangerous — PSU has headroom "
-                    f"— but you're paying for capacity you can't use. "
-                    f"Consider re-tasking the APW12+ to a high-bin "
-                    f"chassis.",
+                    f"(higher capacity). The pairing is over-provisioned "
+                    f"but remains model-bound and non-blocking.",
                 )
             )
             return out
@@ -543,7 +446,7 @@ __all__ = [
     "APW12_PLUS_FW_VERSIONS",
     "APW12_SMBUS_FW_VERSIONS",
     "APW121215A_FW_VERSIONS",
-    "HIGH_BIN_SKUS",
+    "IDENTITY_ONLY_SKUS",
     "LEGACY_BIN_SKUS",
     "PsuClass",
     "STANDARD_BIN_SKUS",

@@ -28,15 +28,15 @@ Family map (mirrors Rust ``Bm1362HashboardSku::flags()``)
 ---------------------------------------------------------
 - Standard:              BHB42601 / BHB42603 / BHB42621 / BHB42641
 - Extended-low:          BHB42631 / BHB42632 / BHB42651
-- High-bin:              BHB42801 / BHB42811 / BHB42821 (APW12+ required)
-- High-bin extended:     BHB42831 (APW12+ required)
-- Fixed-V repair-class:  BHB42803 (voltage_fixed=True; APW12+ required;
+- High-bin:              BHB42801 / BHB42811 / BHB42821 (PSU unresolved)
+- High-bin extended:     BHB42831 (PSU unresolved)
+- Fixed-V preset:        BHB42803 (voltage_fixed=True; PSU unresolved;
                          3 chains, 84 ASICs/chain)
 - Mid-band mixable:      BHB42611 (mix_levels=True; W13 ships
                          symmetric-only dispatch — per-chain asymmetric
                          dispatch deferred to W14+)
-- Efficiency-optimised:  BHB42701 (lowest voltage floor in the line)
-- Low-power salvage:     BHB42841 (inverted_curve=True — freq down
+- Efficiency-optimised:  BHB42701 (PSU unresolved)
+- Low-power salvage:     BHB42841 (PSU unresolved; inverted_curve=True — freq down
                          requires volt up)
 """
 
@@ -67,7 +67,10 @@ class PvtEnvelope:
     volt_max: int
     voltage_fixed: bool
     mix_levels_supported: bool
-    requires_apw12_plus: bool
+    # True/False only when exact evidence settles the PSU binding. None is
+    # deliberately distinct: it means unresolved and remains an install
+    # blocker for identity-only BHB427/BHB428 rows.
+    requires_apw12_plus: Optional[bool]
     inverted_curve: bool
     chain_count: int
     asics_per_chain: int
@@ -198,8 +201,7 @@ def _extended_low_family(name: str) -> PvtEnvelope:
 
 
 def _high_bin_family(name: str) -> PvtEnvelope:
-    # High-bin: requires APW12+ (4000 W envelope); see
-    #.
+    # The held ePIC evidence proves SKU/ASIC identity, not a PSU binding.
     return PvtEnvelope(
         name=name,
         freq_min=615,
@@ -208,7 +210,7 @@ def _high_bin_family(name: str) -> PvtEnvelope:
         volt_max=1600,
         voltage_fixed=False,
         mix_levels_supported=False,
-        requires_apw12_plus=True,
+        requires_apw12_plus=None,
         inverted_curve=False,
         chain_count=4,
         asics_per_chain=88,
@@ -230,11 +232,11 @@ PVT_ENVELOPES: dict[str, PvtEnvelope] = {
     "BHB42631": _extended_low_family("BHB42631"),
     "BHB42632": _extended_low_family("BHB42632"),
     "BHB42651": _extended_low_family("BHB42651"),
-    # --- High-bin family (APW12+ required) ---
+    # --- High-bin family (PSU binding unresolved) ---
     "BHB42801": _high_bin_family("BHB42801"),
     "BHB42811": _high_bin_family("BHB42811"),
     "BHB42821": _high_bin_family("BHB42821"),
-    # --- High-bin extended (APW12+ required) ---
+    # --- High-bin extended (PSU binding unresolved) ---
     "BHB42831": PvtEnvelope(
         name="BHB42831",
         freq_min=585,
@@ -243,14 +245,14 @@ PVT_ENVELOPES: dict[str, PvtEnvelope] = {
         volt_max=1600,
         voltage_fixed=False,
         mix_levels_supported=False,
-        requires_apw12_plus=True,
+        requires_apw12_plus=None,
         inverted_curve=False,
         chain_count=4,
         asics_per_chain=88,
         grade=True,
         levels=_BHB42831_LEVELS,
     ),
-    # --- Fixed-voltage repair-class (APW12+ required) ---
+    # --- Fixed-voltage preset (PSU binding unresolved) ---
     # voltage_fixed=True → autotuner MUST short-circuit voltage_search
     # per. 3 chains (NOT 4),
     # 84 ASICs/chain. grade_support=False (no per-chip binning at fixed V).
@@ -262,7 +264,7 @@ PVT_ENVELOPES: dict[str, PvtEnvelope] = {
         volt_max=1530,
         voltage_fixed=True,
         mix_levels_supported=False,
-        requires_apw12_plus=True,
+        requires_apw12_plus=None,
         inverted_curve=False,
         chain_count=3,
         asics_per_chain=84,
@@ -299,7 +301,7 @@ PVT_ENVELOPES: dict[str, PvtEnvelope] = {
         volt_max=1260,
         voltage_fixed=False,
         mix_levels_supported=False,
-        requires_apw12_plus=False,
+        requires_apw12_plus=None,
         inverted_curve=False,
         chain_count=4,
         asics_per_chain=108,
@@ -318,7 +320,7 @@ PVT_ENVELOPES: dict[str, PvtEnvelope] = {
         volt_max=1480,
         voltage_fixed=False,
         mix_levels_supported=False,
-        requires_apw12_plus=False,
+        requires_apw12_plus=None,
         inverted_curve=True,
         chain_count=4,
         asics_per_chain=126,

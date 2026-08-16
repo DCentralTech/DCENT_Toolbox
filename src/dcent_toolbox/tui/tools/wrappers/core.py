@@ -63,8 +63,8 @@ _SCAN_SPEC = ToolSpec(
     supports_bulk=False,
     has_plan_mode=True,
     args=(
-        ArgSpec("range", "cidr", required=False, default="192.168.1.0/24",
-                description="Network range, CIDR, or single IP"),
+        ArgSpec("range", "cidr", required=False, default="",
+                description="Optional CIDR presence fallback. Empty = neighbour-first."),
         ArgSpec("timeout", "float", default=1.0, description="Per-port timeout (s)"),
         ArgSpec("concurrency", "int", default=50, description="Concurrent scan slots"),
         ArgSpec("no_identify", "bool", default=False, description="Skip firmware fingerprint"),
@@ -82,7 +82,7 @@ async def _run_scan(
     plan_only: bool,
     on_log: Optional[Callable[[str], None]],
 ) -> ToolResult:
-    range_spec = args.get("range") or (targets[0] if targets else "192.168.1.0/24")
+    range_spec = args.get("range", "") or (targets[0] if targets else "")
     ns = build_namespace(
         range=range_spec,
         timeout=float(args.get("timeout", 1.0)),
@@ -219,17 +219,45 @@ _POOLS_GET_SPEC = ToolSpec(
     risk="read",
     requires_target=True,
     supports_bulk=True,
-    has_plan_mode=False,
-    description="Read the current pool configuration for the given target(s).",
+    has_plan_mode=True,
+    description=(
+        "Read the current pool configuration for the given target(s). "
+        "Plan mode does not SSH."
+    ),
     category="core",
     applies_to_firmware=_BITMAIN_FAMILY,
 )
 
 
 async def _run_pools_get(*, targets, args, plan_only, on_log):
+    if plan_only:
+        targets_list = list(targets)
+        if on_log:
+            on_log(
+                f"Plan: would read pools on {len(targets_list)} target(s)"
+            )
+        return make_result(
+            ok=True,
+            proof_ladder_state="dry_run_ready",
+            proof_scope="not_target_contacted",
+            summary="Plan: would read pool configuration (no SSH)",
+            rows=[
+                {
+                    "ip": ip,
+                    "success": True,
+                    "detail": "would read pools",
+                    "pools": [],
+                }
+                for ip in targets_list
+            ],
+            raw_output="",
+            device_contact="none",
+            targets=targets_list,
+        )
     ns = build_namespace(
         targets=list(targets),
         pools_action="get",
+        dry_run=False,
         password=args.get("password"),
     )
     captured = await call_cli_handler(cli_pools.run, ns, on_log=on_log)

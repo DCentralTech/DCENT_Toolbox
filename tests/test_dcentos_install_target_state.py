@@ -68,6 +68,16 @@ def test_board_catalog_and_support_matrix_share_install_target_state():
     )
     assert board_catalog.device_family_for_board_target("innosilicon-t2tz") == "innosilicon"
 
+    from dcent_toolbox.core.am2_xilinx_held_media_census import (
+        held_xilinx_media_profiles,
+    )
+
+    for profile in held_xilinx_media_profiles():
+        assert (
+            board_catalog.install_target_state_for_board_target(profile.board_target)
+            == "disabled_coming_later"
+        )
+
     support_rows = {
         row["route_id"]: row
         for row in build_support_matrix_dict()["rows"]

@@ -101,29 +101,54 @@ class InstallWizardScreenMixin:
             devices = list(ds.devices())
         except Exception:  # noqa: BLE001
             return {}
+        core = getattr(ds, "_miners", None)
+        from dcent_toolbox.core.wizard_identity import identity_from_device_rows
+
         for ip in targets:
+            ident = identity_from_device_rows([ip], devices, core)
             ctx: dict[str, Any] = {}
+            if ident.get("model"):
+                ctx["model"] = ident["model"]
+            if ident.get("board_target"):
+                ctx["board_target"] = ident["board_target"]
+            if ident.get("family"):
+                ctx["family"] = ident["family"]
+            if ident.get("soc"):
+                ctx["soc"] = ident["soc"]
+            if ident.get("firmware") and not ctx.get("firmware_type"):
+                ctx["firmware_type"] = ident["firmware"]
+            if ident.get("ssh_port_open") is not None:
+                ctx["ssh_port_open"] = ident["ssh_port_open"]
+            if ident.get("ssh_authenticated") is not None:
+                ctx["ssh_authenticated"] = ident["ssh_authenticated"]
             for m in devices:
                 name = getattr(m, "name", "")
                 if not isinstance(name, str):
                     continue
-                if not (name == ip or name.startswith(ip + " ")):
+                if not (
+                    name == ip
+                    or name.startswith(ip + " ")
+                    or name.startswith(ip + " ·")
+                ):
                     continue
-                ctx["firmware_type"] = _extract_firmware_type(m)
-                family = _extract_family(m)
-                if family:
-                    ctx["family"] = family
+                fw = _extract_firmware_type(m)
+                if fw:
+                    ctx["firmware_type"] = fw
+                board = _extract_field(
+                    m, ("control_board", "ctrl_bd", "board")
+                )
+                if board:
+                    ctx["control_board"] = board
+                if not ctx.get("family") and board:
+                    family = _extract_family(m, control_board=board)
+                    if family:
+                        ctx["family"] = family
                 asic = _extract_field(m, ("asic", "chip", "asic_family"))
                 if asic:
                     ctx["asic"] = asic
                 sku = _extract_field(m, ("hashboard_sku", "hb_sku", "sku"))
                 if sku:
                     ctx["hashboard_sku"] = sku
-                board = _extract_field(
-                    m, ("control_board", "ctrl_bd", "board")
-                )
-                if board:
-                    ctx["control_board"] = board
                 break
             out[ip] = ctx
         return out
@@ -145,7 +170,7 @@ def _extract_firmware_type(miner: Any) -> str:
     return ""
 
 
-def _extract_family(miner: Any) -> str:
+def _extract_family(miner: Any, *, control_board: str = "") -> str:
     """Best-effort family extraction from common miner attributes."""
     family = _extract_field(
         miner, ("family", "board_family", "platform")
@@ -155,18 +180,60 @@ def _extract_family(miner: Any) -> str:
     model = getattr(miner, "model", "") or getattr(miner, "name", "")
     if isinstance(model, str):
         model_l = model.lower()
+        board = control_board or _extract_field(
+            miner, ("control_board", "ctrl_bd", "board")
+        )
+        board_token = "".join(char for char in board.lower() if char.isalnum())
+        is_amlogic = any(
+            token in board_token
+            for token in ("amlogic", "a113", "c76", "c81", "c83", "cbe")
+        )
+        is_cv1835 = any(token in board_token for token in ("cv1835", "cvitek", "c88", "cb8"))
+        is_bb = any(token in board_token for token in ("am335", "beaglebone", "bb18"))
+        compact = "".join(char for char in model_l if char.isalnum() or char == "+")
+
+        if is_amlogic:
+            exact_amlogic = (
+                ("s19jpro+", "am3-aml-s19jproplus"),
+                ("s19jproplus", "am3-aml-s19jproplus"),
+                ("s19jxp", "am3-aml-s19jxp"),
+                ("s19xp", "am3-aml-s19xp"),
+                ("s19jpro", "am3-aml-s19jpro"),
+                ("s19k", "am3-aml-s19kpro"),
+                ("s21pro", "am3-aml-s21pro"),
+                ("s21xp", "am3-aml-s21xp"),
+                ("s21", "am3-aml-s21"),
+                ("t21", "am3-aml-t21"),
+            )
+            for token, exact_family in exact_amlogic:
+                if token in compact:
+                    return exact_family
+            return ""
+        if is_cv1835:
+            if "s19jpro" in compact:
+                return "cv1835-s19jpro"
+            if "s19k" in compact:
+                return "cv1835-s19kpro"
+            if "s19xp" in compact:
+                return "cv1835-s19xp"
+            if "t21" in compact:
+                return "cv1835-t21"
+            return ""
+        if is_bb and "s19jpro" in compact:
+            return "am3-bb-s19jpro"
         if "s9" in model_l:
             return "am1-s9"
+        if "s17 pro" in model_l or "s17pro" in model_l:
+            return "am2-s17p"
         if "s17" in model_l:
             return "am2-s17"
         if "s19j pro" in model_l or "s19jpro" in model_l:
-            return "am2-s19jpro"  # default to am2; Amlogic carrier flagged via control_board
+            # XIL / BB / AML / CV — marketing name is not a control board.
+            return ""
         if "s19 pro" in model_l or "s19pro" in model_l:
             return "am2-s19pro"
-        if "s21" in model_l:
-            return "am3-aml-s21"
-        if "s19k" in model_l:
-            return "am3-aml-s19kpro"
+        # Modern S19/S21/T21 models span several controller families. Do not
+        # infer Amlogic from the product label when the cached controller is absent.
     return ""
 
 

@@ -463,6 +463,24 @@ def test_backup_save_dispatch(monkeypatch) -> None:
     )
     assert seen["namespace"].backup_action == "save"
     assert seen["namespace"].output_dir == "out"
+    assert seen["namespace"].dry_run is False
+
+
+def test_backup_save_plan_only_is_dry_run(monkeypatch) -> None:
+    seen = install_handler_mock(
+        monkeypatch,
+        "dcent_toolbox.cli.commands.backup",
+        "run",
+        state="dry_run_ready",
+        scope="not_target_contacted",
+    )
+    result = asyncio.run(
+        run_tool("backup-save", ["10.0.0.20"], {"output_dir": "out"}, plan_only=True)
+    )
+    assert seen["namespace"].backup_action == "save"
+    assert seen["namespace"].dry_run is True
+    assert result.device_contact == "none"
+    assert result.proof_ladder_state == "dry_run_ready"
 
 
 def test_backup_restore_dispatch(monkeypatch) -> None:
@@ -489,6 +507,25 @@ def test_backup_nand_dispatch(monkeypatch) -> None:
     )
     asyncio.run(run_tool("backup-nand", ["10.0.0.1"], {}))
     assert seen["namespace"].backup_action == "nand"
+    assert seen["namespace"].dry_run is False
+
+
+def test_backup_nand_plan_only_is_dry_run(monkeypatch) -> None:
+    seen = install_handler_mock(
+        monkeypatch,
+        "dcent_toolbox.cli.commands.backup",
+        "run",
+        state="dry_run_ready",
+        scope="not_target_contacted",
+    )
+    result = asyncio.run(
+        run_tool("backup-nand", ["10.0.0.20"], {}, plan_only=True)
+    )
+    assert seen["namespace"].backup_action == "nand"
+    assert seen["namespace"].dry_run is True
+    assert result.device_contact == "none"
+    assert result.proof_ladder_state == "dry_run_ready"
+    assert result.proof_scope == "not_target_contacted"
 
 
 def test_diagnose_dispatch(monkeypatch) -> None:

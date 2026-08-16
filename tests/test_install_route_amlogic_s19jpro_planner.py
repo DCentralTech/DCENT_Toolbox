@@ -202,8 +202,8 @@ def test_create_install_plan_amlogic_s19jpro_restore_verified_picks_s19jpro_rout
     assert "no reboot was sent" in stage["observed"]
 
 
-def test_create_install_plan_amlogic_s21_restore_verified_keeps_legacy_route(monkeypatch, tmp_path):
-    """No-regression: S21 carrier still resolves to the legacy route_id."""
+def test_create_install_plan_amlogic_s21_restore_verified_picks_s21_route(monkeypatch, tmp_path):
+    """S21 carrier resolves to its exact package-ready route_id."""
     async def _ssh_port_open(ip: str, timeout: float = 3.0):
         return True
 
@@ -238,8 +238,7 @@ def test_create_install_plan_amlogic_s21_restore_verified_keeps_legacy_route(mon
 
     assert plan.method == installer.InstallMethod.AMLOGIC_ROOTFS_WINDOW
     assert plan.planner_outcome == "supported"
-    # No-regression: S21 still gets the legacy route_id.
-    assert plan.route_id == "stock-amlogic-stock-rootfs_window_lab"
+    assert plan.route_id == "amlogic-s21-stock-rootfs_window_lab"
     assert install_command._proof_scope_for_plan(plan) == "exact_target_lab_only"
 
 
@@ -295,19 +294,34 @@ def test_install_route_keys_distinct_for_s19j_vs_s21_with_same_method():
         f for f in facts if f.install_method == "amlogic_rootfs_window"
     ]
     route_ids = {f.route_id for f in rootfs_window_facts}
-    # Phase v2-2A (2026-05-15) added a 3rd rootfs-window route for
-    # VNish-on-Amlogic (`amlogic-vnish-rootfs_window_lab`). All three
-    # share the same writer + 40 MiB rootfs-window safety contract; they
-    # are discriminated by route_id + source_firmware + product_family.
+    # Later exact Amlogic promotions add S19j XP and S19j Pro+ lanes with
+    # the same writer + 40 MiB rootfs-window safety contract. They are
+    # discriminated by route_id + source_firmware + product_family.
     assert route_ids == {
         "stock-amlogic-stock-rootfs_window_lab",
+        "amlogic-s19xp-stock-rootfs_window_lab",
         "amlogic-s19jpro-stock-rootfs_window_lab",
+        "amlogic-s19jxp-stock-rootfs_window_lab",
+        "amlogic-s19jproplus-stock-rootfs_window_lab",
+        "amlogic-s19k-stock-rootfs_window_lab",
+        "amlogic-s21-stock-rootfs_window_lab",
+        "amlogic-s21pro-stock-rootfs_window_lab",
+        "amlogic-s21xp-stock-rootfs_window_lab",
+        "amlogic-t21-stock-rootfs_window_lab",
         "amlogic-vnish-rootfs_window_lab",
     }
     # The new fact carries the s19j product_family hint; the legacy fact
     # leaves it blank (matches any product family as a fallback).
     by_route = {f.route_id: f for f in rootfs_window_facts}
     assert by_route["amlogic-s19jpro-stock-rootfs_window_lab"].product_family == "s19j"
+    assert by_route["amlogic-s19xp-stock-rootfs_window_lab"].product_family == "s19xp"
+    assert by_route["amlogic-s19jxp-stock-rootfs_window_lab"].product_family == "s19jxp"
+    assert by_route["amlogic-s19jproplus-stock-rootfs_window_lab"].product_family == "s19jproplus"
+    assert by_route["amlogic-s19k-stock-rootfs_window_lab"].product_family == "s19k"
+    assert by_route["amlogic-s21-stock-rootfs_window_lab"].product_family == "s21"
+    assert by_route["amlogic-s21pro-stock-rootfs_window_lab"].product_family == "s21pro"
+    assert by_route["amlogic-s21xp-stock-rootfs_window_lab"].product_family == "s21xp"
+    assert by_route["amlogic-t21-stock-rootfs_window_lab"].product_family == "t21"
     assert by_route["stock-amlogic-stock-rootfs_window_lab"].product_family == ""
     assert by_route["amlogic-vnish-rootfs_window_lab"].product_family == "s19j"
     assert by_route["amlogic-vnish-rootfs_window_lab"].source_firmware == "vnish"

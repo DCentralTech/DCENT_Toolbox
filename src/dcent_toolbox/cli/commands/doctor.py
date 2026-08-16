@@ -47,6 +47,7 @@ from rich.console import Console
 
 from dcent_toolbox.core.doctor import (
     DoctorReport,
+    doctor_exit_code,
     run_doctor,
     run_doctor_batch,
 )
@@ -253,13 +254,8 @@ def _render(
 
 
 def _exit_code(reports: list[DoctorReport]) -> int:
-    """Return 0 unless any report carries a BLOCKER. The doctor is
-    diagnostic; ``error`` rows alone don't mark a failure — the
-    operator may have intentionally pointed it at an offline host."""
-    for r in reports:
-        if r.severity_counts.blocker > 0:
-            return 2
-    return 0
+    """Fail-closed: blockers are 2; unverifiable mining-proof is 1."""
+    return doctor_exit_code(reports)
 
 
 def run(args: argparse.Namespace) -> None:

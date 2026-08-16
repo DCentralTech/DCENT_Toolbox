@@ -158,6 +158,25 @@ def test_parse_levels_json_at_least_5_hashboards(parser_module):
     assert len(records) >= 5
 
 
+def test_hashboard_chip_identity_is_exact_and_unknown_suffixes_fail_closed(parser_module):
+    for sku in (
+        "BHB42701",
+        "BHB42801",
+        "BHB42803",
+        "BHB42811",
+        "BHB42821",
+        "BHB42831",
+        "BHB42841",
+    ):
+        assert parser_module._hashboard_to_chip(sku) == "bm1362"
+
+    for sku in ("BHB42799", "BHB42899", "BHB68123", "A3HB79999"):
+        assert parser_module._hashboard_to_chip(sku) == "unknown"
+
+    assert parser_module._hashboard_to_chip("BHB42699") == "bm1362"
+    assert parser_module._hashboard_to_chip("BHB56999") == "bm1366"
+
+
 # ---------------------------------------------------------------------------
 # 4. ProfileBundle byte-equivalence with W5-D output
 # ---------------------------------------------------------------------------

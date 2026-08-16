@@ -108,7 +108,7 @@ SQUASHFS_MAGIC = b"hsqs"
 
 # uImage magic: 0x27051956 big-endian — used by am3-aml builds where the
 # rootfs is a uImage-wrapped gzip CPIO ramdisk (per lab unit live RE: Bitmain
-# Amlogic boots its rootfs as a uImage at mtd5 offset 0x05700000).
+# Amlogic boots its rootfs as a uImage at mtd5 offset 0x05100000).
 # Both formats are accepted; the toolbox post-detect routes the chosen
 # format to the platform's actual install path.
 UIMAGE_MAGIC = b"\x27\x05\x19\x56"

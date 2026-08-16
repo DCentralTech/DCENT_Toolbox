@@ -143,6 +143,50 @@ def test_wizard_bulk_select_narrows_to_intersection():
     assert w.state["route_plans"] == []
 
 
+def test_admit_wizard_artifacts_uses_expected_names_not_first_catalog():
+    from dcent_toolbox.core.wizard_identity import admit_wizard_artifacts
+
+    s9 = FirmwareArtifact(
+        path=Path("/tmp/dcentos-sysupgrade-am1-s9.tar"),
+        family="am1-s9",
+        kind="dcentos-sysupgrade",
+        version="0.5.0",
+        sha256="x" * 64,
+        size_bytes=1,
+        signed=False,
+        supported_routes=("am1-sysupgrade-ab",),
+    )
+    s21 = FirmwareArtifact(
+        path=Path("/tmp/dcentos-sysupgrade-am3-s21.tar"),
+        family="am3-aml-s21",
+        kind="dcentos-sysupgrade",
+        version="0.5.0",
+        sha256="y" * 64,
+        size_bytes=1,
+        signed=False,
+        supported_routes=("am3-control-board-replacement",),
+    )
+    shared = {
+        "status": "experimental",
+        "board_target": "am1-s9",
+        "artifact": {
+            "status": "missing",
+            "expected_filenames": ["dcentos-sysupgrade-am1-s9.tar"],
+        },
+    }
+    decision = admit_wizard_artifacts([s21, s9], shared)
+    assert [item.path.name for item in decision["admitted"]] == [
+        "dcentos-sysupgrade-am1-s9.tar"
+    ]
+    assert decision["chosen_path"].endswith("dcentos-sysupgrade-am1-s9.tar")
+    blocked = admit_wizard_artifacts(
+        [s21, s9],
+        {"status": "ambiguous", "board_target": "", "artifact": {"expected_filenames": []}},
+    )
+    assert blocked["admitted"] == []
+    assert blocked["chosen_path"] is None
+
+
 def test_wizard_artifact_filter_matches_family():
     fake_artifact = FirmwareArtifact(
         path=Path("/tmp/dcentos-sysupgrade-am1-s9.tar"),
@@ -176,6 +220,128 @@ def test_wizard_artifact_filter_matches_family():
     filtered = w.state["filtered_artifacts"]
     assert len(filtered) == 1
     assert filtered[0].family == "am1-s9"
+    assert filtered[0].path.name == "dcentos-sysupgrade-am1-s9.tar"
+
+
+def test_wizard_ambiguous_identity_admits_no_package():
+    from dcent_toolbox.tui.install.wizard_steps.artifact import ArtifactStep
+
+    s9 = FirmwareArtifact(
+        path=Path("/tmp/dcentos-sysupgrade-am1-s9.tar"),
+        family="am1-s9",
+        kind="dcentos-sysupgrade",
+        version="0.5.0",
+        sha256="x" * 64,
+        size_bytes=22_000_000,
+        signed=False,
+        supported_routes=("am1-sysupgrade-ab",),
+    )
+    s21 = FirmwareArtifact(
+        path=Path("/tmp/dcentos-sysupgrade-am3-s21.tar"),
+        family="am3-aml-s21",
+        kind="dcentos-sysupgrade",
+        version="0.5.0",
+        sha256="y" * 64,
+        size_bytes=42_000_000,
+        signed=False,
+        supported_routes=("am3-control-board-replacement",),
+    )
+    w = InstallWizard(
+        targets=["10.0.0.1"],
+        contexts={"10.0.0.1": {"model": "Antminer S19j Pro"}},
+        run_tool_async=_MockBridge(),
+        catalog_scanner=lambda: [s9, s21],
+    )
+    w._scan_catalog()
+    w._refresh_filtered_artifacts()
+    shared = (w.state.get("shared_profiles") or {}).get("10.0.0.1") or {}
+    assert shared.get("status") == "ambiguous"
+    assert ((shared.get("artifact") or {}).get("expected_filenames") or []) == []
+    assert w.state["filtered_artifacts"] == []
+    assert w.state.get("chosen_artifact_path") is None
+    assert ArtifactStep.can_advance(w.state) is False
+
+
+def test_wizard_s19k_refuses_s21_package():
+    s21 = FirmwareArtifact(
+        path=Path("/tmp/dcentos-sysupgrade-am3-s21.tar"),
+        family="am3-aml-s21",
+        kind="dcentos-sysupgrade",
+        version="0.5.0",
+        sha256="y" * 64,
+        size_bytes=42_000_000,
+        signed=False,
+        supported_routes=("am3-control-board-replacement",),
+    )
+    w = InstallWizard(
+        targets=["10.0.0.1"],
+        contexts={
+            "10.0.0.1": {
+                "firmware_type": "stock",
+                "family": "amlogic-s19k",
+                "board_target": "amlogic-s19k",
+            }
+        },
+        run_tool_async=_MockBridge(),
+        catalog_scanner=lambda: [s21],
+    )
+    w._scan_catalog()
+    w._refresh_filtered_artifacts()
+    names = [item.path.name for item in w.state["filtered_artifacts"]]
+    assert "dcentos-sysupgrade-am3-s21.tar" not in names
+    assert w.state.get("chosen_artifact_path") is None
+    expected = (
+        ((w.state.get("shared_profiles") or {}).get("10.0.0.1") or {})
+        .get("artifact") or {}
+    ).get("expected_filenames") or []
+    assert expected
+    assert not any("s21" in str(name).lower() for name in expected)
+    w.state["chosen_artifact_path"] = str(s21.path)
+    w.state["all_artifacts"] = [s21]
+    from dcent_toolbox.tui.install.wizard_steps.artifact import ArtifactStep
+
+    assert ArtifactStep.can_advance(w.state) is False
+
+
+def test_admit_braiins_ssh_only_for_unique_s9_stock_route():
+    from dcent_toolbox.core.wizard_identity import admit_wizard_artifacts
+
+    ssh = FirmwareArtifact(
+        path=Path("/tmp/braiins-os-2019-06-05-0-dev-ssh.tar"),
+        family="am1-s9",
+        kind="braiinsos-ssh",
+        version="2019-06-05",
+        sha256="z" * 64,
+        size_bytes=1,
+        signed=False,
+        supported_routes=("stock-s9-two-reboot",),
+    )
+    s9 = {
+        "status": "experimental",
+        "board_target": "am1-s9",
+        "artifact": {
+            "status": "missing",
+            "expected_filenames": ["dcentos-sysupgrade-am1-s9.tar"],
+        },
+    }
+    ok = admit_wizard_artifacts([ssh], s9, chosen_route_key="stock-s9-two-reboot")
+    assert [item.path.name for item in ok["admitted"]] == [
+        "braiins-os-2019-06-05-0-dev-ssh.tar"
+    ]
+    none = admit_wizard_artifacts([ssh], s9, chosen_route_key=None)
+    assert none["admitted"] == []
+    s19k = {
+        "status": "experimental",
+        "board_target": "amlogic-s19k",
+        "artifact": {
+            "status": "missing",
+            "expected_filenames": ["dcentos-sysupgrade-am3-s19k.tar"],
+        },
+    }
+    blocked = admit_wizard_artifacts(
+        [ssh], s19k, chosen_route_key="stock-s9-two-reboot"
+    )
+    assert blocked["admitted"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +386,578 @@ async def test_step_execute_calls_run_tool_with_plan_only_false():
     exec_calls = [c for c in bridge.calls if c["plan_only"] is False]
     assert exec_calls
     assert exec_calls[0]["name"] == "install"
+    assert exec_calls[0]["args"].get("yes") is True
     assert w.state["execute_result"].ok is True
+
+
+@pytest.mark.asyncio
+async def test_wizard_execute_refuses_s19k_before_install_tool():
+    from dcent_toolbox.core.wizard_identity import wizard_execute_block
+
+    bridge = _MockBridge()
+    w = InstallWizard(
+        targets=["10.0.0.1"],
+        contexts={
+            "10.0.0.1": {
+                "firmware_type": "stock",
+                "family": "amlogic-s19k",
+                "board_target": "amlogic-s19k",
+            }
+        },
+        run_tool_async=bridge,
+        catalog_scanner=_empty_catalog,
+    )
+    reason = wizard_execute_block(w.state)
+    assert reason
+    assert "s19k" in reason.lower()
+    w.state["plan_result"] = ToolResult(
+        ok=True,
+        proof_ladder_state="dry_run_ready",
+        proof_scope="not_target_contacted",
+        summary="plan",
+        targets=["10.0.0.1"],
+    )
+    w.state["authorised"] = True
+    assert PlanStep.can_advance(w.state) is False
+    await w._run_execute.__wrapped__(w)  # type: ignore[attr-defined]
+    assert bridge.calls == []
+    assert w.state["execute_result"].ok is False
+    assert w.state["execute_result"].device_contact == "none"
+
+
+def test_wizard_execute_block_ambiguous_s19j_and_unique_s9():
+    from dcent_toolbox.core.wizard_identity import (
+        attach_shared_profiles,
+        wizard_execute_block,
+    )
+
+    amb = {"targets": ["10.0.0.1"], "contexts": {"10.0.0.1": {"model": "Antminer S19j Pro"}}}
+    attach_shared_profiles(amb)
+    assert wizard_execute_block(amb)
+    s9 = {"targets": ["10.0.0.1"], "contexts": {"10.0.0.1": {"firmware_type": "stock", "family": "am1-s9"}}}
+    attach_shared_profiles(s9)
+    assert wizard_execute_block(s9) is None
+
+
+@pytest.mark.asyncio
+async def test_wizard_execute_refuses_ambiguous_s19j_and_base_s19():
+    bridge = _MockBridge()
+    s19j = InstallWizard(
+        targets=["10.0.0.1"],
+        contexts={"10.0.0.1": {"model": "Antminer S19j Pro"}},
+        run_tool_async=bridge,
+        catalog_scanner=_empty_catalog,
+    )
+    await s19j._run_execute.__wrapped__(s19j)  # type: ignore[attr-defined]
+    assert bridge.calls == []
+    assert s19j.state["execute_result"].device_contact == "none"
+
+    base = InstallWizard(
+        targets=["10.0.0.1"],
+        contexts={
+            "10.0.0.1": {
+                "firmware_type": "stock",
+                "family": "am2-s19",
+                "board_target": "am2-s19",
+            }
+        },
+        run_tool_async=bridge,
+        catalog_scanner=_empty_catalog,
+    )
+    await base._run_execute.__wrapped__(base)  # type: ignore[attr-defined]
+    assert bridge.calls == []
+    assert base.state["execute_result"].ok is False
+    assert "evidence-gap" in (base.state["execute_result"].summary or "")
+
+
+def test_g51_wizard_bulk_mixed_identities_refuse():
+    from dcent_toolbox.core.wizard_identity import (
+        attach_shared_profiles,
+        wizard_artifact_can_advance,
+        wizard_execute_block,
+    )
+
+    mixed = {
+        "targets": ["10.0.0.1", "10.0.0.2"],
+        "contexts": {
+            "10.0.0.1": {"firmware_type": "stock", "family": "am1-s9"},
+            "10.0.0.2": {
+                "firmware_type": "stock",
+                "family": "am2-s19jpro-zynq",
+                "board_target": "am2-s19jpro-zynq",
+            },
+        },
+    }
+    attach_shared_profiles(mixed)
+    reason = wizard_execute_block(mixed)
+    assert reason and "mixed" in reason.lower()
+    mixed["chosen_artifact_path"] = "/tmp/xil1.tar"
+    assert wizard_artifact_can_advance(mixed) is False
+
+    twins = {
+        "targets": ["10.0.0.1", "10.0.0.2"],
+        "contexts": {
+            "10.0.0.1": {"firmware_type": "stock", "family": "am1-s9"},
+            "10.0.0.2": {"firmware_type": "stock", "family": "am1-s9"},
+        },
+    }
+    attach_shared_profiles(twins)
+    assert wizard_execute_block(twins) is None
+
+
+@pytest.mark.asyncio
+async def test_g51_wizard_execute_refuses_s9_plus_zynq():
+    bridge = _MockBridge()
+    w = InstallWizard(
+        targets=["10.0.0.1", "10.0.0.2"],
+        contexts={
+            "10.0.0.1": {"firmware_type": "stock", "family": "am1-s9"},
+            "10.0.0.2": {
+                "firmware_type": "stock",
+                "family": "am2-s19jpro-zynq",
+                "board_target": "am2-s19jpro-zynq",
+            },
+        },
+        run_tool_async=bridge,
+        catalog_scanner=_empty_catalog,
+    )
+    await w._run_execute.__wrapped__(w)  # type: ignore[attr-defined]
+    assert bridge.calls == []
+    assert w.state["execute_result"].ok is False
+    assert w.state["execute_result"].device_contact == "none"
+    assert "mixed" in (w.state["execute_result"].summary or "").lower()
+
+
+def test_confirm_install_execute_block_helper():
+    from dcent_toolbox.core.wizard_identity import confirm_install_execute_block
+
+    assert confirm_install_execute_block("reboot", ["10.0.0.1"], {}) is None
+    assert confirm_install_execute_block("install", ["10.0.0.1"], {}) is None
+    assert confirm_install_execute_block(
+        "install",
+        ["10.0.0.1"],
+        {"source": "auto", "runtime_only": False, "skip_backup": False},
+    ) is None
+    assert confirm_install_execute_block(
+        "install", ["10.0.0.1"], {"board": "am1-s9", "source": "auto"}
+    ) is None
+    s19k = confirm_install_execute_block(
+        "install",
+        ["10.0.0.1"],
+        {"board": "amlogic-s19k", "source": "auto"},
+    )
+    assert s19k and "s19k" in s19k.lower()
+    s19j = confirm_install_execute_block(
+        "install", ["10.0.0.1"], {"model": "Antminer S19j Pro"}
+    )
+    assert s19j
+    base = confirm_install_execute_block(
+        "install", ["10.0.0.1"], {"board": "am2-s19"}
+    )
+    assert base and "evidence-gap" in base
+
+
+@pytest.mark.asyncio
+async def test_confirm_install_s19k_does_not_stream(monkeypatch):
+    from dcent_toolbox.tui.tools import ToolSpec
+    from dcent_toolbox.tui.widgets.confirm import ProofLadderConfirm
+
+    streamed: list[str] = []
+
+    async def boom(name, targets, args, plan_only=False):
+        streamed.append(name)
+        if False:
+            yield "no"
+
+    monkeypatch.setattr(
+        "dcent_toolbox.tui.widgets.confirm.stream_tool", boom
+    )
+    spec = ToolSpec(
+        name="install",
+        title="Install",
+        risk="destructive",
+        requires_target=True,
+        supports_bulk=True,
+        has_plan_mode=True,
+        args=(),
+        description="install",
+        category="install",
+    )
+    modal = ProofLadderConfirm(
+        spec, ["10.0.0.1"], {"board": "amlogic-s19k"}
+    )
+    modal._phase = "plan-ready"
+    await modal._run_execute_phase.__wrapped__(modal)
+    assert streamed == []
+    assert modal._final_result is not None
+    assert modal._final_result.ok is False
+    assert modal._final_result.device_contact == "none"
+    assert "s19k" in (modal._final_result.summary or "").lower()
+
+
+# ---------------------------------------------------------------------------
+# G50 — palette / device-menu / fleet thread miner identity into Confirm
+# ---------------------------------------------------------------------------
+
+
+def _argprompt_install_defaults() -> dict:
+    """Real ArgPrompt shape: source=auto plus shipped bool defaults."""
+
+    from dcent_toolbox.tui.tools.wrappers.install import _INSTALL_SPEC
+
+    out: dict = {}
+    for arg in _INSTALL_SPEC.args:
+        if arg.default is not None:
+            out[arg.name] = arg.default
+    assert out.get("source") == "auto"
+    return out
+
+
+def _core_miner(ip: str, model: str, board: str = "", family: str = ""):
+    from dcent_toolbox.core.miner import FirmwareType, Miner, PlatformProfile
+
+    return Miner(
+        ip=ip,
+        model=model,
+        firmware=FirmwareType.STOCK_BITMAIN,
+        platform=PlatformProfile(
+            board_target=board or "unknown",
+            board_family=family or "unknown",
+        ),
+    )
+
+
+class _DisplayRow:
+    def __init__(self, ip: str, model: str) -> None:
+        self.name = f"{ip} · {model}"
+        self.ip = ip
+        self.model = ""
+        self.firmware = "stock"
+
+
+def test_g50_bind_argprompt_identity_s19k_s19j_am2_s19_s9():
+    from dcent_toolbox.core.wizard_identity import (
+        bind_install_identity_args,
+        confirm_install_execute_block,
+    )
+
+    defaults = _argprompt_install_defaults()
+    ip = "10.0.0.50"
+
+    s19k = bind_install_identity_args(
+        defaults,
+        [ip],
+        devices=[_DisplayRow(ip, "Antminer S19k Pro")],
+        core_miners={
+            ip: _core_miner(ip, "Antminer S19k Pro", "amlogic-s19k", "amlogic-s19k")
+        },
+    )
+    assert s19k["source"] == "auto"
+    assert s19k["model"] == "Antminer S19k Pro"
+    assert s19k["board"] == "amlogic-s19k"
+    s19k_block = confirm_install_execute_block("install", [ip], s19k)
+    assert s19k_block and "s19k" in s19k_block.lower()
+
+    s19j = bind_install_identity_args(
+        defaults,
+        [ip],
+        devices=[_DisplayRow(ip, "Antminer S19j Pro")],
+        core_miners={ip: _core_miner(ip, "Antminer S19j Pro")},
+    )
+    assert s19j["model"] == "Antminer S19j Pro"
+    assert not s19j.get("board")
+    assert confirm_install_execute_block("install", [ip], s19j)
+
+    base = bind_install_identity_args(
+        defaults,
+        [ip],
+        devices=[_DisplayRow(ip, "Antminer S19")],
+        core_miners={ip: _core_miner(ip, "Antminer S19", "am2-s19", "am2-s19")},
+    )
+    base_block = confirm_install_execute_block("install", [ip], base)
+    assert base_block and "evidence-gap" in base_block
+
+    s9 = bind_install_identity_args(
+        defaults,
+        [ip],
+        devices=[_DisplayRow(ip, "Antminer S9")],
+        core_miners={ip: _core_miner(ip, "Antminer S9", "am1-s9", "am1-s9")},
+    )
+    assert s9["board"] == "am1-s9"
+    assert confirm_install_execute_block("install", [ip], s9) is None
+
+
+def test_g50_display_name_only_model_s19k_and_s9():
+    from dcent_toolbox.core.wizard_identity import (
+        bind_install_identity_args,
+        confirm_install_execute_block,
+    )
+
+    defaults = _argprompt_install_defaults()
+    ip = "10.0.0.51"
+    s19k = bind_install_identity_args(
+        defaults, [ip], devices=[_DisplayRow(ip, "Antminer S19k Pro")]
+    )
+    assert s19k["model"] == "Antminer S19k Pro"
+    assert confirm_install_execute_block("install", [ip], s19k)
+    s9 = bind_install_identity_args(
+        defaults, [f"{ip} · Antminer S9"], devices=[_DisplayRow(ip, "Antminer S9")]
+    )
+    assert s9["model"] == "Antminer S9"
+    assert confirm_install_execute_block("install", [ip], s9) is None
+
+
+def test_g50_after_args_and_fleet_thread_identity_into_confirm():
+    from dcent_toolbox.tui.screens.main import MainScreen
+    from dcent_toolbox.tui.tools.wrappers.install import _INSTALL_SPEC
+    from dcent_toolbox.tui.wave4_fleet_screen_mixin import _after_fleet_args
+    from dcent_toolbox.tui.widgets.confirm import ProofLadderConfirm
+    from dcent_toolbox.tui.widgets.fleet_plan import FleetPlanTable
+    from dcent_toolbox.core.wizard_identity import confirm_install_execute_block
+
+    ip = "10.0.0.52"
+    defaults = _argprompt_install_defaults()
+
+    class _App:
+        def __init__(self) -> None:
+            self.pushed: list[object] = []
+
+        def push_screen(self, modal, _cb=None):
+            self.pushed.append(modal)
+
+    class _Data:
+        def __init__(self) -> None:
+            self._miners = {
+                ip: _core_miner(ip, "Antminer S19k Pro", "amlogic-s19k", "amlogic-s19k")
+            }
+
+        def devices(self):
+            return [_DisplayRow(ip, "Antminer S19k Pro")]
+
+    class _Host:
+        def __init__(self) -> None:
+            self.app = _App()
+            self._enable_fx = False
+            self._data = _Data()
+            self.direct: list[str] = []
+
+        def _start_output_panel(self, spec, targets):
+            return None
+
+        def _run_tool_direct(self, spec, targets, args):
+            self.direct.append(spec.name)
+
+    host = _Host()
+    MainScreen._after_args(host, _INSTALL_SPEC, [ip], dict(defaults))  # type: ignore[arg-type]
+    assert host.direct == []
+    assert isinstance(host.app.pushed[0], ProofLadderConfirm)
+    confirm_args = host.app.pushed[0]._args
+    assert confirm_args["source"] == "auto"
+    assert confirm_args["board"] == "amlogic-s19k"
+    assert confirm_install_execute_block("install", [ip], confirm_args)
+
+    fleet = _Host()
+    _after_fleet_args(fleet, _INSTALL_SPEC, [ip], dict(defaults))
+    assert isinstance(fleet.app.pushed[0], FleetPlanTable)
+    fleet_args = fleet.app.pushed[0]._args
+    assert fleet_args["board"] == "amlogic-s19k"
+    assert confirm_install_execute_block("install", [ip], fleet_args)
+
+
+def test_g50_after_args_unique_s9_not_blocked():
+    from dcent_toolbox.tui.screens.main import MainScreen
+    from dcent_toolbox.tui.tools.wrappers.install import _INSTALL_SPEC
+    from dcent_toolbox.tui.widgets.confirm import ProofLadderConfirm
+    from dcent_toolbox.core.wizard_identity import confirm_install_execute_block
+
+    ip = "10.0.0.53"
+    defaults = _argprompt_install_defaults()
+
+    class _App:
+        def __init__(self) -> None:
+            self.pushed: list[object] = []
+
+        def push_screen(self, modal, _cb=None):
+            self.pushed.append(modal)
+
+    class _Data:
+        def __init__(self) -> None:
+            self._miners = {ip: _core_miner(ip, "Antminer S9", "am1-s9", "am1-s9")}
+
+        def devices(self):
+            return [_DisplayRow(ip, "Antminer S9")]
+
+    class _Host:
+        def __init__(self) -> None:
+            self.app = _App()
+            self._enable_fx = False
+            self._data = _Data()
+            self.direct: list[str] = []
+
+        def _start_output_panel(self, spec, targets):
+            return None
+
+        def _run_tool_direct(self, spec, targets, args):
+            self.direct.append(spec.name)
+
+    host = _Host()
+    MainScreen._after_args(host, _INSTALL_SPEC, [ip], dict(defaults))  # type: ignore[arg-type]
+    assert isinstance(host.app.pushed[0], ProofLadderConfirm)
+    assert confirm_install_execute_block(
+        "install", [ip], host.app.pushed[0]._args
+    ) is None
+
+
+def test_g50_wizard_contexts_use_core_board_target():
+    from dcent_toolbox.tui.wave4_install_screen_mixin import InstallWizardScreenMixin
+
+    ip = "10.0.0.54"
+
+    class _Data:
+        def __init__(self) -> None:
+            self._miners = {
+                ip: _core_miner(ip, "Antminer S19", "am2-s19", "am2-s19")
+            }
+
+        def devices(self):
+            return [_DisplayRow(ip, "Antminer S19")]
+
+    class _Host(InstallWizardScreenMixin):
+        def __init__(self) -> None:
+            self._data = _Data()
+
+    ctx = _Host()._build_install_contexts([ip])
+    assert ctx[ip]["model"] == "Antminer S19"
+    assert ctx[ip]["board_target"] == "am2-s19"
+
+
+@pytest.mark.asyncio
+async def test_g50_confirm_execute_refuses_merged_s19k_not_s9(monkeypatch):
+    from dcent_toolbox.core.wizard_identity import bind_install_identity_args
+    from dcent_toolbox.tui.tools.wrappers.install import _INSTALL_SPEC
+    from dcent_toolbox.tui.widgets.confirm import ProofLadderConfirm
+
+    streamed: list[str] = []
+
+    async def boom(name, targets, args, plan_only=False):
+        streamed.append(name)
+        if False:
+            yield "no"
+
+    monkeypatch.setattr("dcent_toolbox.tui.widgets.confirm.stream_tool", boom)
+    defaults = _argprompt_install_defaults()
+    ip = "10.0.0.55"
+    s19k_args = bind_install_identity_args(
+        defaults,
+        [ip],
+        core_miners={
+            ip: _core_miner(ip, "Antminer S19k Pro", "amlogic-s19k", "amlogic-s19k")
+        },
+    )
+    modal = ProofLadderConfirm(_INSTALL_SPEC, [ip], s19k_args)
+    modal._phase = "plan-ready"
+    await modal._run_execute_phase.__wrapped__(modal)
+    assert streamed == []
+    assert modal._final_result is not None
+    assert modal._final_result.ok is False
+    assert modal._final_result.device_contact == "none"
+
+    streamed.clear()
+    s9_args = bind_install_identity_args(
+        defaults,
+        [ip],
+        core_miners={ip: _core_miner(ip, "Antminer S9", "am1-s9", "am1-s9")},
+    )
+    s9_modal = ProofLadderConfirm(_INSTALL_SPEC, [ip], s9_args)
+    s9_modal._phase = "plan-ready"
+    await s9_modal._run_execute_phase.__wrapped__(s9_modal)
+    assert streamed == ["install"]
+
+
+def test_g50_bulk_s9_plus_s19k_refuses_confirm():
+    from dcent_toolbox.core.wizard_identity import (
+        bind_install_identity_args,
+        confirm_install_execute_block,
+    )
+
+    defaults = _argprompt_install_defaults()
+    s9 = "10.0.0.60"
+    s19k = "10.0.0.61"
+    cores = {
+        s9: _core_miner(s9, "Antminer S9", "am1-s9", "am1-s9"),
+        s19k: _core_miner(s19k, "Antminer S19k Pro", "amlogic-s19k", "amlogic-s19k"),
+    }
+    merged = bind_install_identity_args(defaults, [s9, s19k], core_miners=cores)
+    blocked = confirm_install_execute_block("install", [s9, s19k], merged)
+    assert blocked
+    assert "s19k" in blocked.lower()
+    inverse = bind_install_identity_args(defaults, [s19k, s9], core_miners=cores)
+    assert confirm_install_execute_block("install", [s19k, s9], inverse)
+
+    twins = bind_install_identity_args(
+        defaults,
+        [s9, "10.0.0.62"],
+        core_miners={
+            s9: cores[s9],
+            "10.0.0.62": _core_miner("10.0.0.62", "Antminer S9", "am1-s9", "am1-s9"),
+        },
+    )
+    assert confirm_install_execute_block(
+        "install", [s9, "10.0.0.62"], twins
+    ) is None
+
+    mixed_ok = bind_install_identity_args(
+        defaults,
+        [s9, "10.0.0.63"],
+        core_miners={
+            s9: cores[s9],
+            "10.0.0.63": _core_miner(
+                "10.0.0.63", "Antminer S19j Pro", "am2-s19jpro-zynq", "am2-s19jpro-zynq"
+            ),
+        },
+    )
+    mixed_reason = confirm_install_execute_block(
+        "install", [s9, "10.0.0.63"], mixed_ok
+    )
+    assert mixed_reason and "mixed" in mixed_reason.lower()
+
+    unbound = confirm_install_execute_block(
+        "install", [s9, s19k], dict(defaults)
+    )
+    assert unbound and "bulk" in unbound.lower()
+
+
+@pytest.mark.asyncio
+async def test_g50_confirm_execute_refuses_s9_plus_s19k(monkeypatch):
+    from dcent_toolbox.core.wizard_identity import bind_install_identity_args
+    from dcent_toolbox.tui.tools.wrappers.install import _INSTALL_SPEC
+    from dcent_toolbox.tui.widgets.confirm import ProofLadderConfirm
+
+    streamed: list[str] = []
+
+    async def boom(name, targets, args, plan_only=False):
+        streamed.append(name)
+        if False:
+            yield "no"
+
+    monkeypatch.setattr("dcent_toolbox.tui.widgets.confirm.stream_tool", boom)
+    s9 = "10.0.0.70"
+    s19k = "10.0.0.71"
+    args = bind_install_identity_args(
+        _argprompt_install_defaults(),
+        [s9, s19k],
+        core_miners={
+            s9: _core_miner(s9, "Antminer S9", "am1-s9", "am1-s9"),
+            s19k: _core_miner(s19k, "Antminer S19k Pro", "amlogic-s19k", "amlogic-s19k"),
+        },
+    )
+    modal = ProofLadderConfirm(_INSTALL_SPEC, [s9, s19k], args)
+    modal._phase = "plan-ready"
+    await modal._run_execute_phase.__wrapped__(modal)
+    assert streamed == []
+    assert modal._final_result is not None
+    assert modal._final_result.ok is False
+    assert modal._final_result.device_contact == "none"
 
 
 # ---------------------------------------------------------------------------

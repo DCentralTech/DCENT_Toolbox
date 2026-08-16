@@ -3,10 +3,9 @@
 
 """Tab 5 — Boards (per-hashboard detail).
 
-Calls ``fingerprint`` (for hashboard SKU) and ``info`` (for live status)
-and renders a per-board table: chain ID, SKU, chip count, freq, status,
-errors. Press ``R`` from the screen refreshes; ``P`` triggers a
-``probe`` for fresh data.
+Tab refresh is plan-only. Live ``info`` (hashboard table) is Y after
+Confirm. SKU comes from the info envelope when present. ``P`` probes
+through ProofLadderConfirm.
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.widgets import DataTable, Static
 
-from .base import DetailTab
+from .base import DetailTab, result_is_plan_gated, unwrap_info_row
 
 
 class BoardsTab(DetailTab):
@@ -25,6 +24,7 @@ class BoardsTab(DetailTab):
 
     BINDINGS = [
         Binding("p", "probe_board", "Probe", show=False),
+        Binding("y", "fetch_live", "Fetch live boards", show=False),
     ]
 
     DEFAULT_CSS = ""
@@ -66,32 +66,43 @@ class BoardsTab(DetailTab):
         yield self._eeprom_excerpt
 
     async def _do_refresh(self) -> None:
-        # Pull info (boards), then fingerprint (SKU). Fingerprint is
-        # tolerant of failure — boards rendering survives without it.
         info_result = await self._invoke("info")
-        self.last_result = info_result
-        fp_result = None
-        try:
-            fp_result = await self._invoke("fingerprint")
-        except Exception:  # noqa: BLE001
-            fp_result = None
-
-        sku = self._extract_sku(fp_result) if fp_result else None
-        rows = info_result.rows or []
-        first = rows[0] if rows else {}
-        boards = first.get("boards") or []
-        if not info_result.ok and not boards:
-            if self._summary is not None:
-                self._summary.update(
-                    f"[red]info failed:[/red] {info_result.summary}"
-                )
+        if self._keep_authorized_live(info_result):
             return
+        self.last_result = info_result
+        if result_is_plan_gated(info_result):
+            if self._summary is not None:
+                self._summary.update(self._plan_gated_markup("info"))
+            return
+        self._apply_boards_result(info_result)
+
+    def action_fetch_live(self) -> None:
+        self.request_authorized_live("info")
+
+    def _apply_authorized_live(self, name: str, result) -> None:
+        if name != "info" or result is None:
+            return
+        if result_is_plan_gated(result):
+            if self._live_fetched:
+                return
+            if self._summary is not None:
+                self._summary.update(self._plan_gated_markup("info"))
+            return
+        self.last_result = result
+        self._apply_boards_result(result)
+
+    def _apply_boards_result(self, info_result) -> None:
+        self._mark_live_applied()
+        sku = self._extract_sku(info_result)
+        rows = getattr(info_result, "rows", None) or []
+        first = unwrap_info_row(rows[0] if rows else {})
+        boards = first.get("boards") or []
         if self._summary is not None:
             self._summary.update(
                 "[bold]── BOARDS ──[/bold]   "
                 f"{len(boards)} hashboard(s)   "
                 f"[dim]SKU hint: {sku or '—'}[/dim]   "
-                "press [bold]P[/bold] to probe"
+                "press [bold]P[/bold] to probe · [bold]Y[/bold] live fetch"
             )
         if self._table is None:
             return
@@ -115,7 +126,6 @@ class BoardsTab(DetailTab):
                 str(status),
                 str(errors),
             )
-        # Tiny read-only EEPROM excerpt — only show summary, never raw.
         if self._eeprom_excerpt is not None:
             self._eeprom_excerpt.update(
                 "[dim]EEPROM read is opt-in via the eeprom CLI tool — "
@@ -123,15 +133,18 @@ class BoardsTab(DetailTab):
             )
 
     def _extract_sku(self, result) -> Optional[str]:
-        if result is None or not result.ok:
+        if result is None:
             return None
-        rows = result.rows or []
+        rows = getattr(result, "rows", None) or []
         if not rows:
             return None
-        first = rows[0]
+        first = unwrap_info_row(rows[0])
         for key in ("sku", "hashboard_sku", "board_sku", "board"):
             if key in first and first[key]:
                 return str(first[key])
+        boards = first.get("boards") or []
+        if boards and isinstance(boards[0], dict) and boards[0].get("sku"):
+            return str(boards[0]["sku"])
         return None
 
     # ------------------------------------------------------------------
@@ -149,29 +162,11 @@ class BoardsTab(DetailTab):
         )
         if spec is None:
             return
-        # probe is read-risk → no ProofLadderConfirm, but we still push
-        # the confirm so the operator sees the result panel.
-        if spec.risk == "read":
-            # Worker fires directly — kick refresh after.
-            self.app.run_worker(
-                self._direct_probe(),
-                exclusive=False,
-                name=f"detail-probe-{self.ip}",
-            )
-            return
         confirm = ProofLadderConfirm(spec, [self.ip], {})
         try:
             self.app.push_screen(confirm)
         except Exception:  # noqa: BLE001
             pass
-
-    async def _direct_probe(self) -> None:
-        try:
-            await self._invoke("probe")
-        except Exception:  # noqa: BLE001
-            return
-        # Re-pull boards after a successful probe.
-        await self.refresh_data()
 
 
 __all__ = ["BoardsTab"]

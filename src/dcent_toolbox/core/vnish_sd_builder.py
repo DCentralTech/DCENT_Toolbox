@@ -18,10 +18,10 @@ anything — it treats the VNish image as a boot-chain donor.
 
 Behaviour per control-board family
 ==================================
-* **xil-class** (S19 / S19j / S21-Hydro / T21 on Zynq 7007S) — SUPPORTED.
-  Reuse the VNish Zynq ``boot.bin`` chain (loaded to ``0x1000000`` and
-  entered via ``go``) and substitute the DCENT_OS payload for VNish's
-  ``update.image.gz``.
+* **xil-class** (S19 / S19j / S21-Hydro / T21 on Zynq 7007S) — ANALYSIS ONLY.
+  A pinned donor can be substituted for local reverse engineering, but the
+  custom container/XOR and detached-signature contract remains unresolved.
+  The resulting file is quarantined and cannot be written by Toolbox.
 * **bb-class** (S19j / S19j Pro on TI AM335x) — SUPPORTED via delegation.
   The byte-exact ``boot.bin + go 0x88000000`` flow is owned by the
   Phase 2G builder dcentos/scripts/build_am3_bb_sd_vnish_bootbin_image.sh.
@@ -50,9 +50,9 @@ stage and what its expected hash is.
 Read-only / no-network scope
 ============================
 This module never contacts a miner, never writes to a block device, and
-never decrypts. The final raw write is delegated to the existing
-``dcent_toolbox.core.sdcard_writer`` (``dcent sdcard write``). The VNish
-container framing is sanity-checked with the existing
+never decrypts. XIL substitution produces a quarantined local analysis
+artifact only; the generic ``sdcard_writer`` refuses its mandatory sidecar.
+The VNish container framing is sanity-checked with the existing
 ``dcent_toolbox.bmu`` helpers where they apply (RSA-2048 ``.sig``
 detached-signature size + the U-Boot legacy magic family).
 """
@@ -60,8 +60,10 @@ detached-signature size + the U-Boot legacy magic family).
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import struct
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Optional
@@ -314,7 +316,7 @@ class FromVnishPlan:
     """Result of a ``sdcard install --from-vnish`` attempt.
 
     This is a *plan + outcome* object. For xil-class with the donor
-    staged it includes the path to the written DCENT_OS image; for
+    staged it may include a quarantined local-analysis artifact path; for
     bb-class it carries the exact Phase 2G delegation command; for
     aml/cv1835 it carries an actionable structural-refusal message and
     the alternate route to use instead.
@@ -416,6 +418,80 @@ def _sha256_and_read_via_one_fd(
             h.update(blk)
             buf.extend(blk)
     return h.hexdigest(), buf
+
+
+def _analysis_sidecar_path(output_path: Path) -> Path:
+    return Path(f"{output_path}.analysis.json")
+
+
+def _unsafe_analysis_output_reason(
+    output_path: Path, *, donor: Path, payload: Path
+) -> str:
+    """Return a refusal reason for any overwrite/alias-prone output."""
+
+    sidecar = _analysis_sidecar_path(output_path)
+    if output_path.is_symlink() or sidecar.is_symlink():
+        return "analysis output and sidecar must not be symlinks"
+    if output_path.exists() or sidecar.exists():
+        return "analysis output and sidecar must both be new paths"
+    try:
+        resolved = output_path.resolve(strict=False)
+        if resolved in {donor.resolve(strict=True), payload.resolve(strict=True)}:
+            return "analysis output aliases a protected donor or payload input"
+    except OSError as exc:
+        return f"cannot resolve analysis output safely: {exc}"
+    return ""
+
+
+def _write_quarantined_analysis_artifact(
+    *,
+    output_path: Path,
+    image_bytes: bytearray,
+    sku: str,
+    donor_sha256: str,
+    payload_sha256: str,
+) -> None:
+    """Exclusively create an analysis image plus a fail-closed policy sidecar."""
+
+    image_sha256 = hashlib.sha256(image_bytes).hexdigest()
+    sidecar = _analysis_sidecar_path(output_path)
+    document = {
+        "schema": "dcent.vnish_xil_analysis.v1",
+        "sku": sku,
+        "image_path": output_path.name,
+        "image_sha256": image_sha256,
+        "donor_sha256": donor_sha256,
+        "payload_sha256": payload_sha256,
+        "proof_scope": "local_artifact_only",
+        "write_authorized": False,
+        "boot_proven": False,
+        "persistent_install_authorized": False,
+        "blockers": [
+            "XIL update.image.gz XOR/container semantics are unresolved",
+            "the paired detached signature would be stale after substitution",
+        ],
+    }
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar_created = False
+    output_created = False
+    try:
+        with sidecar.open("x", encoding="utf-8", newline="\n") as handle:
+            sidecar_created = True
+            json.dump(document, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        with output_path.open("xb") as handle:
+            output_created = True
+            handle.write(image_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except (OSError, ValueError):
+        if output_created:
+            output_path.unlink(missing_ok=True)
+        if sidecar_created:
+            sidecar.unlink(missing_ok=True)
+        raise
 
 
 def _batch_root(repo_root: Path) -> Path:
@@ -725,12 +801,29 @@ def build_from_vnish(
 
     # --- bb-class: delegate to Phase 2G (do NOT duplicate logic) ----
     if src.family is VnishFamily.BB:
+        if resolved != "s19jpro-bb":
+            return FromVnishPlan(
+                sku=sku,
+                resolved_sku=resolved,
+                family=src.family.value,
+                outcome=BuildOutcome.REFUSED_STRUCTURAL.value,
+                supported=False,
+                message=(
+                    "REFUSED: the machine-checked AM3-BB boot contract is exact "
+                    "to S19j Pro BB. The non-Pro boot.bin/DTB/carrier identity "
+                    "cannot inherit that authorization."
+                ),
+                source_rel_path=src.rel_path,
+                source_sha256_expected=src.sha256,
+                bootbin_sha256_expected=src.bootbin_sha256 or "",
+                detail="No image built, no device contacted.",
+            )
         script = repo_root / PHASE_2G_SCRIPT_REL
-        # Default donor boot.bin path the Phase 2G script expects.
+        # Exact held boot.bin path the Phase 2G script now consumes by default.
         default_bootbin = (
             repo_root
-            / "dcentos/output/vnish-extracted-artifacts"
-            / f"boot.bin-{resolved}-v1.2.6"
+            / VNISH_BATCH_REL_ROOT
+            / "s19jpro-bb-v1.2.6/_partitions/p1_fat/boot.bin"
         )
         delegate_cmd = ["bash", str(script), "--label", VNISH_P1_LABEL]
         if payload_path is not None:
@@ -745,14 +838,14 @@ def build_from_vnish(
             resolved_sku=resolved,
             family=src.family.value,
             outcome=BuildOutcome.DELEGATED.value,
-            supported=True,
+            supported=script.is_file() and default_bootbin.is_file(),
             message=(
-                f"DELEGATED: bb-class '{resolved}' uses the byte-exact "
+                f"EXPERIMENTAL DELEGATE: bb-class '{resolved}' uses the byte-exact "
                 "VNish `boot.bin + go 0x88000000` flow owned by the "
                 "Phase 2G builder. This subcommand does NOT duplicate "
-                "that logic — run the delegate command below. The Phase "
-                "2G script embeds the VNish boot.bin verbatim and swaps "
-                "the DCENT_OS initramfs payload (sd-image-batch.md §3.1)."
+                "that logic. The exact pinned blob statically proves a runtime "
+                "RSAVerify patch-to-success before boot dispatch; physical cold "
+                "boot remains unwitnessed and lab-only."
             ),
             source_rel_path=src.rel_path,
             source_sha256_expected=src.sha256,
@@ -762,7 +855,8 @@ def build_from_vnish(
                 f"Phase 2G script: {PHASE_2G_SCRIPT_REL}. Expected donor "
                 f"boot.bin (pinned SHA256 {src.bootbin_sha256}) at "
                 f"{default_bootbin if not default_bootbin.is_file() else default_bootbin} "
-                f"(present={default_bootbin.is_file()}). No device "
+                f"(present={default_bootbin.is_file()}); behavior analyzer and "
+                f"builder present={script.is_file()}. No device "
                 "contacted by this subcommand; the Phase 2G script writes "
                 "only a regular .img — physical SD write is a separate "
                 "`dcent sdcard write` step."
@@ -835,12 +929,12 @@ def build_from_vnish(
             resolved_sku=resolved,
             family=src.family.value,
             outcome=BuildOutcome.SOURCE_MISSING.value,
-            supported=True,
+            supported=False,
             message=(
                 f"PLAN: donor verified for '{resolved}'. Supply "
-                "--payload <dcentos-payload> and --output <img> to build "
-                "the DCENT_OS SD image (VNish Zynq boot.bin chain + "
-                "DCENT_OS payload swapped for update.image.gz)."
+                "--payload <dcentos-payload> and --output <img> to create "
+                "a quarantined local-analysis artifact. This does not produce "
+                "authorized, bootable, or installable SD media."
             ),
             source_rel_path=str(Path(VNISH_BATCH_REL_ROOT) / src.rel_path),
             source_sha256_expected=src.sha256,
@@ -868,7 +962,57 @@ def build_from_vnish(
             detail="No image built, no device contacted.",
         )
 
-    payload_bytes = payload_path.read_bytes()
+    unsafe_output = _unsafe_analysis_output_reason(
+        output_path, donor=donor, payload=payload_path
+    )
+    if unsafe_output:
+        return FromVnishPlan(
+            sku=sku,
+            resolved_sku=resolved,
+            family=src.family.value,
+            outcome=BuildOutcome.FAILED.value,
+            supported=False,
+            message=f"ANALYSIS OUTPUT REFUSED: {unsafe_output}.",
+            source_rel_path=str(Path(VNISH_BATCH_REL_ROOT) / src.rel_path),
+            source_sha256_expected=src.sha256,
+            source_sha256_actual=actual,
+            detail="No output was created, removed, or overwritten; no device was contacted.",
+        )
+
+    try:
+        if payload_path.stat().st_size > VNISH_SD_IMAGE_SIZE_BYTES:
+            payload_bytes = b""
+            payload_oversized = True
+        else:
+            with payload_path.open("rb") as handle:
+                payload_bytes = handle.read(VNISH_SD_IMAGE_SIZE_BYTES + 1)
+            payload_oversized = len(payload_bytes) > VNISH_SD_IMAGE_SIZE_BYTES
+    except OSError as exc:
+        return FromVnishPlan(
+            sku=sku,
+            resolved_sku=resolved,
+            family=src.family.value,
+            outcome=BuildOutcome.PAYLOAD_INVALID.value,
+            supported=False,
+            message=f"PAYLOAD READ REFUSED: {exc}",
+            source_rel_path=str(Path(VNISH_BATCH_REL_ROOT) / src.rel_path),
+            source_sha256_expected=src.sha256,
+            source_sha256_actual=actual,
+            detail="No output was created and no device was contacted.",
+        )
+    if payload_oversized:
+        return FromVnishPlan(
+            sku=sku,
+            resolved_sku=resolved,
+            family=src.family.value,
+            outcome=BuildOutcome.PAYLOAD_INVALID.value,
+            supported=False,
+            message="PAYLOAD REFUSED: candidate exceeds the bounded donor image size.",
+            source_rel_path=str(Path(VNISH_BATCH_REL_ROOT) / src.rel_path),
+            source_sha256_expected=src.sha256,
+            source_sha256_actual=actual,
+            detail="No output was created and no device was contacted.",
+        )
     if not payload_bytes:
         return FromVnishPlan(
             sku=sku,
@@ -907,10 +1051,8 @@ def build_from_vnish(
         )
 
     # Splice: work entirely on the already-verified in-memory donor
-    # bytes (Security-F3 — no path re-open). The output file is written
-    # ONLY after the FAT region is located AND the payload fits, so a
-    # splice-refused outcome never leaves a verbatim VNish copy on disk
-    # (SE-F4 — the message used to claim removal that never happened).
+    # bytes (Security-F3 — no path re-open). Output and quarantine sidecar are
+    # exclusive-create only; validation failures never remove an existing path.
     try:
         img = bytearray(donor_bytes)
         part_offset = VNISH_P1_LBA * 512
@@ -929,16 +1071,6 @@ def build_from_vnish(
                 )
                 spliced = True
         if not spliced:
-            # SE-F4: defensively ensure NO file exists at output_path.
-            # (We no longer pre-copy the donor here, so normally there
-            # is nothing to remove — but a stale prior run or a caller
-            # that pre-created the path must not be mistaken for a
-            # usable DCENT_OS image. The message claims removal; honour
-            # it literally.)
-            try:
-                output_path.unlink(missing_ok=True)
-            except OSError:
-                pass
             return FromVnishPlan(
                 sku=sku,
                 resolved_sku=resolved,
@@ -957,29 +1089,28 @@ def build_from_vnish(
                         else "(could not locate the file in the donor "
                         "root directory — donor layout unexpected)"
                     )
-                    + ". Failing closed; the partial output is removed."
+                    + ". Failing closed; no output was created."
                 ),
                 source_rel_path=str(Path(VNISH_BATCH_REL_ROOT) / src.rel_path),
                 source_sha256_expected=src.sha256,
                 source_sha256_actual=actual,
                 detail="No usable image produced; no device contacted.",
             )
-        # Splice succeeded — only now do we create the output file.
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(bytes(img))
+        # Splice succeeded — only now create the quarantined artifact pair.
+        _write_quarantined_analysis_artifact(
+            output_path=output_path,
+            image_bytes=img,
+            sku=resolved,
+            donor_sha256=actual,
+            payload_sha256=hashlib.sha256(payload_bytes).hexdigest(),
+        )
     except OSError as exc:
-        # Best-effort cleanup of a partial output.
-        try:
-            if output_path.exists():
-                output_path.unlink()
-        except OSError:
-            pass
         return FromVnishPlan(
             sku=sku,
             resolved_sku=resolved,
             family=src.family.value,
             outcome=BuildOutcome.FAILED.value,
-            supported=True,
+            supported=False,
             message=f"BUILD FAILED: {exc}",
             source_rel_path=str(Path(VNISH_BATCH_REL_ROOT) / src.rel_path),
             source_sha256_expected=src.sha256,
@@ -992,12 +1123,11 @@ def build_from_vnish(
         resolved_sku=resolved,
         family=src.family.value,
         outcome=BuildOutcome.BUILT.value,
-        supported=True,
+        supported=False,
         message=(
-            f"BUILT: DCENT_OS SD image for '{resolved}' written using the "
-            "verified VNish Zynq boot.bin chain with the DCENT_OS payload "
-            "swapped for update.image.gz. Write it to physical media with "
-            "`dcent sdcard write`."
+            f"ANALYSIS ARTIFACT BUILT for '{resolved}' from a verified donor. "
+            "The update.image.gz substitution is quarantined by a mandatory "
+            ".analysis.json sidecar and is not authorized for physical media."
         ),
         source_rel_path=str(Path(VNISH_BATCH_REL_ROOT) / src.rel_path),
         source_sha256_expected=src.sha256,
@@ -1007,8 +1137,8 @@ def build_from_vnish(
         detail=(
             f"Donor verified (SHA256 {actual}). DCENT_OS payload "
             f"{len(payload_bytes):,} B spliced into the FAT16 "
-            f"`{VNISH_PAYLOAD_FILENAME}` region. No device contacted; the "
-            "raw write is a separate `dcent sdcard write` step."
+            f"`{VNISH_PAYLOAD_FILENAME}` region. XOR/container/signature and "
+            "boot semantics remain unresolved; no device was contacted."
         ),
     )
 

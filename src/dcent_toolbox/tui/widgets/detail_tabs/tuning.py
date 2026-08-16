@@ -23,7 +23,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.widgets import DataTable, Static
 
-from .base import DetailTab
+from .base import DetailTab, result_is_plan_gated, unwrap_tune_row
 
 
 _PROFILES = ("silent", "eco", "stock", "turbo")
@@ -35,6 +35,7 @@ class TuningTab(DetailTab):
     BINDINGS = [
         Binding("e", "edit_tune", "Edit tune", show=False),
         Binding("p", "cycle_profile", "Cycle profile", show=False),
+        Binding("y", "fetch_live", "Fetch live tune", show=False),
     ]
 
     DEFAULT_CSS = ""
@@ -72,15 +73,34 @@ class TuningTab(DetailTab):
 
     async def _do_refresh(self) -> None:
         result = await self._invoke("tune-get")
-        self.last_result = result
-        if not result.ok:
-            if self._profile_line is not None:
-                self._profile_line.update(
-                    f"[red]tune-get failed:[/red] {result.summary}"
-                )
+        if self._keep_authorized_live(result):
             return
-        rows = result.rows or []
-        first = rows[0] if rows else {}
+        self.last_result = result
+        if result_is_plan_gated(result):
+            if self._profile_line is not None:
+                self._profile_line.update(self._plan_gated_markup("tune-get"))
+            return
+        self._apply_tune_result(result)
+
+    def action_fetch_live(self) -> None:
+        self.request_authorized_live("tune-get")
+
+    def _apply_authorized_live(self, name: str, result) -> None:
+        if name != "tune-get" or result is None:
+            return
+        if result_is_plan_gated(result):
+            if self._live_fetched:
+                return
+            if self._profile_line is not None:
+                self._profile_line.update(self._plan_gated_markup("tune-get"))
+            return
+        self.last_result = result
+        self._apply_tune_result(result)
+
+    def _apply_tune_result(self, result) -> None:
+        self._mark_live_applied()
+        rows = getattr(result, "rows", None) or []
+        first = unwrap_tune_row(rows[0] if rows else {})
         profile = (
             first.get("profile")
             or first.get("current_profile")
@@ -93,7 +113,7 @@ class TuningTab(DetailTab):
                 "[bold]── TUNING ──[/bold]\n"
                 f"Profile:    [bold cyan]{profile}[/bold cyan]   "
                 f"(press [bold]P[/bold] to cycle profile · "
-                f"[bold]E[/bold] for advanced)\n"
+                f"[bold]E[/bold] for advanced · [bold]Y[/bold] live fetch)\n"
                 f"Autotuner:  {autotuner}"
             )
         chains = first.get("chains") or first.get("per_chain") or []

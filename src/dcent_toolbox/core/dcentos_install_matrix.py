@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-ENABLEMENT_SCHEMA_VERSION = 3
+ENABLEMENT_SCHEMA_VERSION = 4
 _MATRIX_FILENAME = "hardware_enablement_matrix.json"
 _ROW_FIELDS = frozenset(
     {
@@ -32,6 +32,10 @@ _ROW_FIELDS = frozenset(
         "recovery_maturity",
         "artifact_kind",
         "artifact_maturity",
+        "external_media_mode",
+        "external_media_maturity",
+        "external_media_authorization",
+        "external_media_write_allowed",
         "public_beta_install",
         "persistent_update_allowed",
         "transport",
@@ -69,6 +73,16 @@ _ARTIFACT_KINDS = frozenset(
 _ARTIFACT_MATURITIES = frozenset(
     {"not_implemented", "experimental", "production"}
 )
+_EXTERNAL_MEDIA_MODES = frozenset({"none", "boot_only", "installer", "recovery"})
+_EXTERNAL_MEDIA_MATURITIES = frozenset(
+    {
+        "not_implemented",
+        "artifact_generated",
+        "media_written",
+        "boot_witnessed",
+        "production",
+    }
+)
 
 
 class EnablementMatrixError(ValueError):
@@ -86,6 +100,10 @@ class HardwareEnablementRow:
     recovery_maturity: str
     artifact_kind: str
     artifact_maturity: str
+    external_media_mode: str
+    external_media_maturity: str
+    external_media_authorization: str
+    external_media_write_allowed: bool
     public_beta_install: bool
     persistent_update_allowed: bool
     transport: str
@@ -146,7 +164,12 @@ def _parse_row(raw: Any, row_index: int) -> HardwareEnablementRow:
 
     strings = {
         field: _required_string(raw, field, row_index)
-        for field in _ROW_FIELDS - {"public_beta_install", "persistent_update_allowed"}
+        for field in _ROW_FIELDS
+        - {
+            "external_media_write_allowed",
+            "public_beta_install",
+            "persistent_update_allowed",
+        }
     }
     _require_member(strings["family"], _BOARD_FAMILIES, "family", row_index)
     _require_member(strings["transport"], _TRANSPORTS, "transport", row_index)
@@ -166,9 +189,30 @@ def _parse_row(raw: Any, row_index: int) -> HardwareEnablementRow:
     _require_member(
         strings["artifact_maturity"], _ARTIFACT_MATURITIES, "artifact_maturity", row_index
     )
+    _require_member(
+        strings["external_media_mode"],
+        _EXTERNAL_MEDIA_MODES,
+        "external_media_mode",
+        row_index,
+    )
+    _require_member(
+        strings["external_media_maturity"],
+        _EXTERNAL_MEDIA_MATURITIES,
+        "external_media_maturity",
+        row_index,
+    )
+    _require_member(
+        strings["external_media_authorization"],
+        _INSTALL_AUTHORIZATIONS,
+        "external_media_authorization",
+        row_index,
+    )
 
     row = HardwareEnablementRow(
         **strings,
+        external_media_write_allowed=_required_bool(
+            raw, "external_media_write_allowed", row_index
+        ),
         public_beta_install=_required_bool(raw, "public_beta_install", row_index),
         persistent_update_allowed=_required_bool(raw, "persistent_update_allowed", row_index),
     )
@@ -187,6 +231,25 @@ def _parse_row(raw: Any, row_index: int) -> HardwareEnablementRow:
     if row.persistent_update_allowed != derived_persistent_update:
         raise EnablementMatrixError(
             f"targets[{row_index}] persistent_update_allowed contradicts typed policy facets"
+        )
+    external_media_exists = row.external_media_mode != "none"
+    external_media_implemented = row.external_media_maturity != "not_implemented"
+    if external_media_exists != external_media_implemented:
+        raise EnablementMatrixError(
+            f"targets[{row_index}] external-media mode and maturity contradict each other"
+        )
+    if not external_media_exists and row.external_media_authorization != "denied":
+        raise EnablementMatrixError(
+            f"targets[{row_index}] absent external-media lane carries writer authority"
+        )
+    derived_external_media_write = (
+        external_media_exists
+        and external_media_implemented
+        and row.external_media_authorization != "denied"
+    )
+    if row.external_media_write_allowed != derived_external_media_write:
+        raise EnablementMatrixError(
+            f"targets[{row_index}] external_media_write_allowed contradicts typed policy facets"
         )
     if row.public_beta_install and row.install_authorization not in {
         "public_beta",
@@ -246,3 +309,17 @@ def persistent_update_allowed(
 ) -> bool:
     row = policy_for(board_target, rows)
     return bool(row and row.persistent_update_allowed)
+
+
+def external_media_write_allowed(
+    board_target: str, rows: Iterable[HardwareEnablementRow] | None = None
+) -> bool:
+    """Return the independent removable-media writer authority for a target.
+
+    This says only that Toolbox may write the declared external-media image to
+    a removable device under the row's lab/public policy. It never authorizes
+    NAND/eMMC mutation or target-side installation.
+    """
+
+    row = policy_for(board_target, rows)
+    return bool(row and row.external_media_write_allowed)

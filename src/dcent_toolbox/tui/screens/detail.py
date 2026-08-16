@@ -179,11 +179,14 @@ class MinerDetailScreen(Screen):
     # in the detail footer is the only place an operator learns the write
     # actions exist on a given tab. Keep in sync with the tab BINDINGS.
     _TAB_FOOTER_ACTIONS: dict[str, str] = {
-        "tab-pools": "E Edit pools",
-        "tab-tuning": "E Edit tune · P Cycle profile",
-        "tab-thermal": "E Edit fan",
-        "tab-boards": "P Probe board",
-        "tab-security": "C Clean · H Harden",
+        "tab-overview": "Y Fetch live info",
+        "tab-pools": "E Edit pools · Y Fetch live pools",
+        "tab-tuning": "E Edit tune · P Cycle profile · Y Fetch live tune",
+        "tab-thermal": "E Edit fan · Y Fetch live fans",
+        "tab-boards": "P Probe board · Y Fetch live boards",
+        "tab-security": "C Clean · H Harden · Y Fetch live audit",
+        "tab-logs": "Y Fetch live logs",
+        "tab-s99verify": "Y Fetch live proof",
     }
 
     def _footer_text(self, tab_id: str | None) -> str:

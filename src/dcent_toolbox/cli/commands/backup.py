@@ -82,6 +82,12 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--output", dest="output_file", default=None,
         help="Output file path (single target only, overrides --output-dir)",
     )
+    p_save.add_argument(
+        "--dry-run",
+        "--plan",
+        action="store_true",
+        help="Show backup save plan only; do not contact miners or write files",
+    )
 
     # backup restore
     p_restore = sub.add_parser("restore", help="Restore miner config from file")
@@ -95,6 +101,12 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     # backup nand
     p_nand = sub.add_parser("nand", help="List NAND partitions")
     p_nand.add_argument("targets", nargs="+", help="Target IPs")
+    p_nand.add_argument(
+        "--dry-run",
+        "--plan",
+        action="store_true",
+        help="Show backup nand plan only; do not contact miners or read MTD",
+    )
 
     # backup amlogic-backup
     p_ab = sub.add_parser("amlogic-backup", help="Lab-only backup of Amlogic rootfs window")
@@ -272,6 +284,35 @@ def _run_save(args: argparse.Namespace, console: Console) -> None:
     miners = get_targets(args)
     if not miners:
         console.print("[red]No targets specified[/red]")
+        return
+
+    if getattr(args, "dry_run", False):
+        rows = [
+            {
+                "ip": miner.ip,
+                "success": True,
+                "proof_ladder_state": "dry_run_ready",
+                "proof_scope": "not_target_contacted",
+                "detail": (
+                    "backup save --plan: would snapshot miner config "
+                    "(no SSH/HTTP, no files written)"
+                ),
+            }
+            for miner in miners
+        ]
+        fmt = getattr(args, "output_format", "table")
+        if fmt == "json":
+            print(json.dumps({"results": rows}, indent=2))
+        else:
+            console.print(
+                "[yellow]backup save --plan: config snapshot only. "
+                "No SSH, no HTTP, no files written.[/yellow]"
+            )
+            for miner in miners:
+                console.print(
+                    f"  {miner.ip}: would save config snapshot. "
+                    "Re-run without --plan to execute."
+                )
         return
 
     password = getattr(args, "password", None)
@@ -517,13 +558,42 @@ def _run_restore_ssh(
 
 
 # ---------------------------------------------------------------------------
-# NAND (SSH-only, unchanged)
+# NAND (/proc/mtd listing; --plan does not SSH)
 # ---------------------------------------------------------------------------
 
 def _run_nand(args: argparse.Namespace, console: Console) -> None:
     miners = get_targets(args)
     if not miners:
         console.print("[red]No targets specified[/red]")
+        return
+
+    if getattr(args, "dry_run", False):
+        rows = [
+            {
+                "ip": miner.ip,
+                "success": True,
+                "proof_ladder_state": "dry_run_ready",
+                "proof_scope": "not_target_contacted",
+                "detail": (
+                    "backup nand --plan: would SSH-read /proc/mtd "
+                    "(no NAND write)"
+                ),
+            }
+            for miner in miners
+        ]
+        fmt = getattr(args, "output_format", "table")
+        if fmt == "json":
+            print(json.dumps({"results": rows}, indent=2))
+        else:
+            console.print(
+                "[yellow]backup nand --plan: partition-map inventory only. "
+                "No SSH, no NAND write.[/yellow]"
+            )
+            for miner in miners:
+                console.print(
+                    f"  {miner.ip}: would SSH-read /proc/mtd (no NAND write). "
+                    "Re-run without --plan to execute the listing."
+                )
         return
 
     password = getattr(args, "password", None)
@@ -700,7 +770,7 @@ def _run_amlogic_write(args: argparse.Namespace, console: Console) -> None:
     console.print(f"  Backup SHA:  {backup_manifest.get('backup_sha256', 'unknown')}")
     console.print(f"  Restore SHA: {restore_manifest.get('actual_sha256', 'unknown')}")
     console.print(f"  Image SHA:   {image_sha}")
-    console.print("  NAND target: /dev/mtd5 @ 0x5700000 window 0x2800000")
+    console.print("  NAND target: /dev/mtd5 @ 0x05100000 window 0x2800000")
     console.print("  No reboot will be sent by this command.")
     console.print("  Artifact guidance: backup.uimage, manifest.json, and restore_manifest.json must stay together for this exact miner.")
 

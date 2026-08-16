@@ -119,6 +119,48 @@ def tool_applies_to(spec: "ToolSpec", firmware: Optional[str]) -> bool:
     return firmware in spec.applies_to_firmware
 
 
+_SSH_READ_PLAN_FIRST = frozenset(
+    {
+        "backup-nand",
+        "diagnose",
+        "backup-save",
+        "s99verify-fetch",
+        "info",
+        "pools-get",
+        "fan-get",
+        "tune-get",
+        "audit",
+        "fingerprint",
+        "probe",
+    }
+)
+
+
+def ssh_read_requires_plan(name: str) -> bool:
+    """True when a tool name must not live-SSH from a silent invoke."""
+
+    return str(name or "") in _SSH_READ_PLAN_FIRST
+
+
+def tui_click_requires_confirm(spec: "ToolSpec") -> bool:
+    """True when palette/click must go through ProofLadderConfirm.
+
+    Non-read tools always confirm. Read tools historically executed
+    immediately. SSH-contacting diagnostic tools that advertise plan
+    mode (``backup-nand``, ``diagnose``, ``backup-save``) must plan
+    first (``backup-nand``, ``diagnose``, ``backup-save``,
+    ``s99verify-fetch``).
+    """
+
+    risk = getattr(spec, "risk", "read")
+    if risk != "read":
+        return True
+    name = getattr(spec, "name", "")
+    return ssh_read_requires_plan(name) and bool(
+        getattr(spec, "has_plan_mode", False)
+    )
+
+
 @dataclass
 class ToolResult:
     """Structured result returned by ``run_tool``.
@@ -158,4 +200,6 @@ __all__ = [
     "run_tool",
     "stream_tool",
     "tool_applies_to",
+    "tui_click_requires_confirm",
+    "ssh_read_requires_plan",
 ]
