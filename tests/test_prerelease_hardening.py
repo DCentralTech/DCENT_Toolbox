@@ -35,7 +35,7 @@ def test_vnish_weaken_signature_call_is_alive(monkeypatch):
     signature + str|None unpacked as a tuple). It must now run and return the
     (bool, str) contract."""
     import dcent_toolbox.transport.ssh as ssh_mod
-    from dcent_toolbox.exploits import vnish_api_install
+    from dcent_toolbox.unlocks import vnish_api_install
 
     async def fake_ok(ip, user, password, cmd, timeout=10.0):
         return "KEYS_REMOVED"
@@ -71,7 +71,7 @@ def _capture_ssh(monkeypatch, module):
 
 
 def test_hardener_password_is_shell_quoted(monkeypatch):
-    from dcent_toolbox.exploits import miner_hardener
+    from dcent_toolbox.unlocks import miner_hardener
 
     seen = _capture_ssh(monkeypatch, miner_hardener)
     evil = "p'; rm -rf / #"
@@ -86,7 +86,7 @@ def test_hardener_password_is_shell_quoted(monkeypatch):
 
 
 def test_vnish_cleaner_password_is_shell_quoted(monkeypatch):
-    from dcent_toolbox.exploits import vnish_cleaner
+    from dcent_toolbox.unlocks import vnish_cleaner
 
     seen = _capture_ssh(monkeypatch, vnish_cleaner)
     evil = "p'; reboot #"
@@ -99,7 +99,7 @@ def test_vnish_cleaner_password_is_shell_quoted(monkeypatch):
 
 def test_vnish_cleaner_payload_quotes_password():
     """The web-upload cleaner payload must quote the embedded credential too."""
-    from dcent_toolbox.exploits import vnish_cleaner
+    from dcent_toolbox.unlocks import vnish_cleaner
 
     payload = vnish_cleaner.build_vnish_cleaner_payload(new_password="p'; reboot #")
     # build_runme_tar returns bytes; the quoted credential must be embedded.

@@ -9,7 +9,7 @@ sick — talk me through it" orchestrator. The contract:
   * The umbrella chains 5 steps:
       1. ``doctor`` (read-only triage)
       2. ``fingerprint`` (read-only control-board ID)
-      3. ``unlock`` plan (if firmware is locked stock and exploit allowed)
+      3. ``unlock`` plan (if firmware is locked stock and unlock allowed)
       4. ``backup`` plan (config + NAND backup)
       5. ``install`` plan (target firmware → DCENT_OS)
   * The envelope MUST carry ``proof_ladder_state`` in the RALPH 9H set:

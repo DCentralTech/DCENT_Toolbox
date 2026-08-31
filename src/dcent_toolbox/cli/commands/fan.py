@@ -56,7 +56,7 @@ from dcent_toolbox.core.home_units import (
     HOME_UNIT_FAN_MAX_PERCENT,
 )
 from dcent_toolbox.core.miner import FirmwareType, Miner
-from dcent_toolbox.exploits.fan_controller import (
+from dcent_toolbox.unlocks.fan_controller import (
     get_fan_status, set_fan_speed, set_fan_auto,
 )
 

@@ -72,16 +72,15 @@ def _merge_bmu_blob(
     struct.pack_into("<I", blob, 0x10, PARTITION_TABLE_STRIDE)
     struct.pack_into("<I", blob, 0x14, data_start)
     struct.pack_into("<I", blob, 0x18, 0)
-    blob[40:50] = b"update.bmu"
-
     record = PARTITION_TABLE_OFFSET
     variant_bytes = variant.encode("ascii")
     model_bytes = model.encode("ascii")
-    blob[record + 0x08 : record + 0x08 + len(variant_bytes)] = variant_bytes
-    blob[record + 0x28 : record + 0x28 + len(model_bytes)] = model_bytes
-    struct.pack_into("<I", blob, record + 0x48, data_start)
-    struct.pack_into("<I", blob, record + 0x4C, len(nested))
-    blob[record + 0x54 : record + 0x5E] = b"update.bmu"
+    blob[record] = len(b"update.bmu")
+    blob[record + 0x04 : record + 0x0E] = b"update.bmu"
+    blob[record + 0x64 : record + 0x64 + len(variant_bytes)] = variant_bytes
+    blob[record + 0x84 : record + 0x84 + len(model_bytes)] = model_bytes
+    struct.pack_into("<I", blob, record + 0xA4, data_start)
+    struct.pack_into("<I", blob, record + 0xA8, len(nested))
     blob[data_start:] = nested
 
     checksum = zlib.crc32(blob) & 0xFFFFFFFF
@@ -212,7 +211,7 @@ _HELD_CORPUS = _REPO_ROOT / "Latest Bitmain FW"
 def test_exact_operator_held_bmu_corpus_census_and_s21e_evidence():
     rendered = render_held_bitmain_bmu_manifest(_HELD_CORPUS)
     assert hashlib.sha256(rendered.encode("ascii")).hexdigest() == (
-        "5b3fd81cd50c9fa6e5642a9878ddb4d407ace9b6ffc182f59f4dcdee6edc7ebf"
+        "f35ee0aca2c67e5daa3f414977926f8c935eda0fdf6c36a38d3062510451331c"
     )
     manifest = json.loads(rendered)
     summary = manifest["summary"]
@@ -244,5 +243,17 @@ def test_exact_operator_held_bmu_corpus_census_and_s21e_evidence():
     assert xilinx["tuple"]["controller"] == "zynq7007"
     assert xilinx["tuple"]["hashboard"] == "HHB70801"
     assert xilinx["integrity"]["signature_chain_status"] == "verified"
+    t21 = by_path["FR-1.20(251113-T21).bmu"]
+    assert [child["partition"]["filename"] for child in t21["children"]] == [
+        "update.bmu",
+        "update.bmu",
+        "update.bmu",
+    ]
+    s19 = by_path["Antminer-S19-merge-release-20221227070716.bmu"]
+    assert [child["partition"]["filename"] for child in s19["children"][-3:]] == [
+        "Antminer-BHB42XXX-release-202212261709.bmu",
+        "Antminer-BHB42XXX-BB-release-202212261719.bmu",
+        "Antminer-BHB42XXX-AML-release-202212261710.bmu",
+    ]
     assert manifest["proof_scope"]["install_authority"] is False
     assert manifest["proof_scope"]["device_contact"] == "none"

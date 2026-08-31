@@ -75,6 +75,8 @@ class RouteInfo:
     product_family: str
     is_dcent_os_install: bool
     install_target_state: str
+    install_availability: str
+    install_maturity: str
     notes: str
     proof: tuple[str, ...]
 
@@ -118,6 +120,8 @@ class RouteInfo:
                 fact.install_target_state
                 or install_target_state_for_board_family(fact.board_family)
             ),
+            install_availability=fact.install_availability,
+            install_maturity=fact.install_maturity,
             notes=fact.notes,
             proof=tuple(fact.proof),
         )
@@ -139,6 +143,13 @@ class RouteInfo:
             "is_dcent_os_install": self.is_dcent_os_install,
             "install_target_state": self.install_target_state,
             "install_enabled": self.install_target_state == "enabled",
+            "install_availability": self.install_availability,
+            "install_maturity": self.install_maturity,
+            "experimental_acknowledgement": (
+                "Required: type yes interactively or supply --yes after reviewing the plan."
+                if self.install_maturity == "experimental"
+                else "not_required"
+            ),
             "notes": self.notes,
             "proof": list(self.proof),
             "route_class": self.route_class,
@@ -418,6 +429,8 @@ _COLUMN_ACCESSORS: dict[str, Callable[["RouteInfo"], str]] = {
     "proof_scope": lambda r: r.proof_scope,
     "method": lambda r: r.install_method or "-",
     "install_state": lambda r: r.install_target_state,
+    "availability": lambda r: r.install_availability,
+    "maturity": lambda r: r.install_maturity,
 }
 
 # Full fidelity (always used by csv/md/json and by the ``--wide`` table).
@@ -429,6 +442,8 @@ ROUTE_TABLE_COLUMNS_FULL: tuple[str, ...] = (
     "target",
     "outcome",
     "install_state",
+    "availability",
+    "maturity",
     "proof_scope",
     "method",
 )
@@ -442,7 +457,8 @@ ROUTE_TABLE_COLUMNS_COMPACT: tuple[str, ...] = (
     "class",
     "target",
     "outcome",
-    "install_state",
+    "availability",
+    "maturity",
     "proof_scope",
 )
 

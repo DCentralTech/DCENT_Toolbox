@@ -14,8 +14,8 @@ from datetime import date
 
 import pytest
 
-from dcent_toolbox.exploits import amlogic_unlock as orch_mod
-from dcent_toolbox.exploits.amlogic_unlock import (
+from dcent_toolbox.unlocks import amlogic_unlock as orch_mod
+from dcent_toolbox.unlocks.amlogic_unlock import (
     AML_IMAGE_V2_MAGIC,
     AmlogicUnlockOrchestration,
     BurnToolAvailability,
@@ -281,7 +281,7 @@ def test_orchestrate_cross_model_image_is_blocked(tmp_path):
     orch = orchestrate_amlogic_unlock(
         ip="10.0.0.7", board_type="amlogic", firmware="stock",
         stock_fw_date=date(2024, 7, 1),
-        miner_model="S21", recovery_image_model="S19k Pro",
+        miner_model="S21", recovery_image_model="S19j Pro",
         recovery_image_path=img,
         tool_availability=BurnToolAvailability(available=True),
     )
@@ -295,7 +295,7 @@ def test_orchestrate_card_flash_does_not_need_tool(tmp_path):
     orch = orchestrate_amlogic_unlock(
         ip="10.0.0.8", board_type="amlogic", firmware="stock",
         stock_fw_date=date(2024, 7, 1),
-        miner_model="S19k Pro", recovery_image_model="S19k Pro",
+        miner_model="S19j Pro", recovery_image_model="S19j Pro",
         recovery_image_path=img,
         tool_availability=BurnToolAvailability(available=False),
         confirm=True,
@@ -312,7 +312,7 @@ def test_orchestrate_world_mode_blocks_without_tool(tmp_path):
     orch = orchestrate_amlogic_unlock(
         ip="10.0.0.9", board_type="amlogic", firmware="stock",
         stock_fw_date=date(2024, 7, 1),
-        miner_model="S19k Pro", recovery_image_model="S19k Pro",
+        miner_model="S21", recovery_image_model="S21",
         recovery_image_path=img,
         burn_image_parts=(("bootloader", "u-boot.bin"),),
         tool_availability=BurnToolAvailability(available=False),
@@ -328,7 +328,7 @@ def test_orchestrate_confirm_only_dry_run_ready_never_executes(tmp_path):
     orch = orchestrate_amlogic_unlock(
         ip="10.0.0.10", board_type="amlogic", firmware="stock",
         stock_fw_date=date(2024, 7, 1),
-        miner_model="S19k Pro", recovery_image_model="S19k Pro",
+        miner_model="S19j Pro", recovery_image_model="S19j Pro",
         recovery_image_path=img,
         tool_availability=BurnToolAvailability(available=True),
         confirm=True,
@@ -346,7 +346,7 @@ def test_orchestration_to_dict_is_serializable_and_names_boundary(tmp_path):
     orch = orchestrate_amlogic_unlock(
         ip="10.0.0.11", board_type="amlogic", firmware="stock",
         stock_fw_date=date(2024, 7, 1),
-        miner_model="S19k Pro", recovery_image_model="S19k Pro",
+        miner_model="S21", recovery_image_model="S21",
         recovery_image_path=img,
         tool_availability=BurnToolAvailability(available=True),
         confirm=True,
@@ -400,10 +400,9 @@ def test_cli_dry_run_is_default_plan_only_json(capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["results"][0]["ip"] == "10.0.0.21"
     assert out["results"][0]["device_contact"] == "none"
-    # dry-run without --yes → no image supplied → confirmation_required blocker
-    assert out["results"][0]["proof_ladder_state"] in (
-        PROOF_CONFIRMATION_REQUIRED, PROOF_DRY_RUN_READY,
-    )
+    # Marketing identity plus confirmation is not A113D media authority.
+    assert out["results"][0]["proof_ladder_state"] == PROOF_EVIDENCE_GAP
+    assert out["results"][0]["plan"]["chains_into"] == ""
 
 
 def test_cli_refuses_non_amlogic_via_override_json(capsys):
@@ -428,7 +427,7 @@ def test_cli_execute_requires_valid_image_csv(tmp_path, capsys):
     args = parser.parse_args([
         "amlogic-unlock", "10.0.0.23",
         "--board-type", "amlogic", "--fw-date", "2024-07-01",
-        "--model", "S19k Pro", "--recovery-model", "S19k Pro",
+        "--model", "S21", "--recovery-model", "S21",
         "--recovery-image", img, "--csv",
     ])
     args.output_format = "csv"
@@ -449,7 +448,7 @@ def test_cli_relaxed_magic_requires_expected_sha256_csv(tmp_path, capsys):
     args = parser.parse_args([
         "amlogic-unlock", "10.0.0.25",
         "--board-type", "amlogic", "--fw-date", "2024-07-01",
-        "--model", "S19k Pro", "--recovery-model", "S19k Pro",
+        "--model", "S21", "--recovery-model", "S21",
         "--recovery-image", img, "--no-image-magic", "--csv",
     ])
     args.output_format = "csv"

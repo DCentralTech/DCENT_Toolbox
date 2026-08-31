@@ -42,7 +42,7 @@ from dcent_toolbox.core.preflight import (
     detect_board_family,
     detect_board_target,
 )
-from dcent_toolbox.exploits.board_fingerprint import SOC_PATTERNS, BoardType
+from dcent_toolbox.unlocks.board_fingerprint import SOC_PATTERNS, BoardType
 
 
 # ---------------------------------------------------------------------------

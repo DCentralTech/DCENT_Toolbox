@@ -101,6 +101,12 @@ class TestProfiles:
         assert get_model_key("S19") == "s19"
         assert get_model_key("Antminer S19j Pro") == "s19k"
         assert get_model_key("S21") == "s21"
+        assert get_model_key("Antminer S21 XP") == "s21xp"
+        assert profiles_for_model("Antminer S21 XP") == ()
+        assert get_model_key("Antminer S19 XP") == "s19xp"
+        assert profiles_for_model("Antminer S19 XP") == ()
+        assert get_model_key("Antminer S19j XP") == "s19jxp"
+        assert profiles_for_model("Antminer S19j XP") == ()
         assert get_model_key("BitAxe") == "bitaxe"
 
     def test_get_model_key_unknown_falls_back_to_s19(self):
@@ -122,6 +128,9 @@ class TestProfiles:
         from dcent_toolbox.core.autopilot.profiles import DEFAULT_PROFILES
 
         for model, profiles in DEFAULT_PROFILES.items():
+            if model in {"s19xp", "s19jxp", "s21xp"}:
+                assert profiles == ()
+                continue
             rates = [p.hashrate_ths for p in profiles]
             assert rates == sorted(rates), f"{model} not ascending: {rates}"
 
@@ -141,10 +150,13 @@ class TestProfiles:
         from dcent_toolbox.core.autopilot.profiles import DEFAULT_PROFILES
 
         for model, profiles in DEFAULT_PROFILES.items():
+            if model in {"s19xp", "s19jxp", "s21xp"}:
+                assert profiles == ()
+                continue
             compliant = [
-                p for p in profiles
-                if p.voltage_mv <= HOME_VOLTAGE_CAP_MV
-                and p.fan_pwm <= HOME_FAN_CAP_PWM
+                p
+                for p in profiles
+                if p.voltage_mv <= HOME_VOLTAGE_CAP_MV and p.fan_pwm <= HOME_FAN_CAP_PWM
             ]
             assert compliant, f"{model} has no home-mode-compliant profile"
 
@@ -158,7 +170,7 @@ class TestConfig:
     def test_minimal_toml_round_trip(self, tmp_path: Path):
         path = _write_config(
             tmp_path,
-            'power_price_kwh = 0.12\nhome_mode = true\nloop_interval_s = 300\n',
+            "power_price_kwh = 0.12\nhome_mode = true\nloop_interval_s = 300\n",
         )
         cfg = load_config(path)
         assert cfg.power_price_kwh == 0.12
@@ -191,10 +203,10 @@ class TestConfig:
 
     def test_per_miner_override(self, tmp_path: Path):
         body = (
-            'power_price_kwh = 0.10\n'
+            "power_price_kwh = 0.10\n"
             '[per_miner."192.168.1.100"]\n'
-            'exclude = true\n'
-            'penalty_knob_usd = 0.50\n'
+            "exclude = true\n"
+            "penalty_knob_usd = 0.50\n"
         )
         path = _write_config(tmp_path, body)
         cfg = load_config(path)
@@ -248,10 +260,16 @@ class TestConfig:
 class TestProfitMath:
     def test_revenue_minus_power_cost(self):
         p = MinerProfile(
-            name="stock", hashrate_ths=100.0, watts=3250,
-            voltage_mv=14000, frequency_mhz=550, fan_pwm=80,
+            name="stock",
+            hashrate_ths=100.0,
+            watts=3250,
+            voltage_mv=14000,
+            frequency_mhz=550,
+            fan_pwm=80,
         )
-        score = profile_profit_usd_per_day(p, hashprice_usd_per_th_per_day=0.10, power_price_usd_per_kwh=0.10)
+        score = profile_profit_usd_per_day(
+            p, hashprice_usd_per_th_per_day=0.10, power_price_usd_per_kwh=0.10
+        )
         assert score.revenue_usd_per_day == pytest.approx(10.0)
         assert score.power_cost_usd_per_day == pytest.approx(7.8, abs=0.01)
         assert score.profit_usd_per_day == pytest.approx(2.2, abs=0.01)
@@ -362,8 +380,22 @@ class TestEvaluateDecision:
         # Choose profile candidates where the deltas are tiny.
         # We construct a custom profile set so we can pin the math.
         custom_profiles = [
-            MinerProfile("stock", hashrate_ths=100.0, watts=1000, voltage_mv=14000, frequency_mhz=500, fan_pwm=20),
-            MinerProfile("eco", hashrate_ths=100.05, watts=1000, voltage_mv=14000, frequency_mhz=500, fan_pwm=20),
+            MinerProfile(
+                "stock",
+                hashrate_ths=100.0,
+                watts=1000,
+                voltage_mv=14000,
+                frequency_mhz=500,
+                fan_pwm=20,
+            ),
+            MinerProfile(
+                "eco",
+                hashrate_ths=100.05,
+                watts=1000,
+                voltage_mv=14000,
+                frequency_mhz=500,
+                fan_pwm=20,
+            ),
         ]
         d = evaluate_decision(
             ip="1.2.3.4",
@@ -382,8 +414,22 @@ class TestEvaluateDecision:
 
     def test_penalty_knob_allows_switch_above_threshold(self):
         custom_profiles = [
-            MinerProfile("stock", hashrate_ths=100.0, watts=2000, voltage_mv=14000, frequency_mhz=500, fan_pwm=20),
-            MinerProfile("eco", hashrate_ths=100.0, watts=500, voltage_mv=14000, frequency_mhz=400, fan_pwm=20),
+            MinerProfile(
+                "stock",
+                hashrate_ths=100.0,
+                watts=2000,
+                voltage_mv=14000,
+                frequency_mhz=500,
+                fan_pwm=20,
+            ),
+            MinerProfile(
+                "eco",
+                hashrate_ths=100.0,
+                watts=500,
+                voltage_mv=14000,
+                frequency_mhz=400,
+                fan_pwm=20,
+            ),
         ]
         # eco uses 1500W less → saves ~$3.60/day at $0.10/kWh → >> $0.10 knob.
         d = evaluate_decision(
@@ -649,11 +695,13 @@ class TestHashprice:
                 200, {"bitcoin": {"usd": 60000.0}}
             ),
             "https://mempool.space/api/v1/mining/hashrate/3d": _MockResponse(
-                200, {"currentHashrate": 6.0e20}  # ~600 EH/s
+                200,
+                {"currentHashrate": 6.0e20},  # ~600 EH/s
             ),
             "https://mempool.space/api/blocks/tip/height": _MockResponse(200, 850000),
             "https://mempool.space/api/v1/blocks/": _MockResponse(
-                200, [{"extras": {"reward": 312500000}}]  # 3.125 BTC in sats
+                200,
+                [{"extras": {"reward": 312500000}}],  # 3.125 BTC in sats
             ),
         }
         client = HashpriceClient(http_client_factory=lambda: _MockClient(routes))

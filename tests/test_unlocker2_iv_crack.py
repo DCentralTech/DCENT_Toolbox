@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from dcent_toolbox.exploits import unlocker2_decrypt as u2
+from dcent_toolbox.unlocks import unlocker2_decrypt as u2
 from dcent_toolbox.locked_install.zynq_unlock_state import (
     unlocker2_iv_derivation_closed,
 )

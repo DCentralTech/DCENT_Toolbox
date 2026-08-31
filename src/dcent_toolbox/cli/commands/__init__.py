@@ -12,12 +12,35 @@ from dcent_toolbox.cli.commands import (
     # topic-aware structured help (registered first
     # so `dcent help` is the most-discoverable subcommand).
     help as help_cmd,
-    scan, detect, info, pools, config,
-    flash, unlock, prepare, artifact, diagnose, reboot, build, execute,
-    # v2.1 — exploit/diagnostic commands
-    backup, eeprom, password, probe, audit,
-    # v2.2 — new exploit arsenal
-    clean, harden, fingerprint, fan, tune, unpack, sdcard,
+    scan,
+    detect,
+    info,
+    pools,
+    config,
+    discover,
+    flash,
+    k230,
+    unlock,
+    prepare,
+    artifact,
+    diagnose,
+    reboot,
+    build,
+    execute,
+    # v2.1 — unlock/diagnostic commands
+    backup,
+    eeprom,
+    password,
+    probe,
+    audit,
+    # v2.2 — new unlock arsenal
+    clean,
+    harden,
+    fingerprint,
+    fan,
+    tune,
+    unpack,
+    sdcard,
     # v2.3 — SSH NAND install pipeline
     install,
     # v2.4 — BitAxe OTA flashing
@@ -29,7 +52,8 @@ from dcent_toolbox.cli.commands import (
     # at the live-execution boundary (never opens a port or writes NAND).
     uart,
     # v2.5 — Serial monitor + NVS tools
-    monitor, nvs,
+    monitor,
+    nvs,
     # v2.5 — Dev loop
     build_flash,
     # v2.5 — Live terminal dashboard
@@ -37,17 +61,20 @@ from dcent_toolbox.cli.commands import (
     # raw SSH passthrough (exec / put / get) wrapping transport/ssh.py
     ssh,
     # v2.5 — DCENT_axe fun commands
-    achievements, creature,
+    achievements,
+    creature,
     # v2.6 — BitAxe remote autotuner
     autotune,
     # v2.7 — Version / changelog commands
-    diff, changelog,
+    diff,
+    changelog,
     # v2.8 — generated support matrix
     support,
     # Experimental CV1835 already-open-runtime /nvdata candidate transaction
     cv1835_runtime,
     # v2.8 — Fleet management + leaderboard
-    fleet, leaderboard,
+    fleet,
+    leaderboard,
     # v2.9 — Local package inspection
     package,
     # vendor profile importer
@@ -57,7 +84,8 @@ from dcent_toolbox.cli.commands import (
     # Bitmain BMU container parser + verifier (read-only)
     bmu,
     # PVT envelope show/validate + boot-phase fetch/watch
-    pvt, boot_phase,
+    pvt,
+    boot_phase,
     # TUI — keygen-vibes Textual dashboard
     tui,
     # post-install mining-proof verifier
@@ -121,6 +149,12 @@ from dcent_toolbox.cli.commands import (
     # OTA transition-capsule contract + inspector + staged plan (Wave 4).
     # Offline-only and plan-only; never authorizes a write.
     bb_nand_first_install,
+    # `dcent s19k-aml-first-install` typed S19k Pro Amlogic (A113D/AXG)
+    # NAND first-install capsule contract + inspector + staged plan +
+    # refuse-by-default run-dry apply gate (geometry pinned to the
+    # dcentos s19k contract modules). Offline-only; never authorizes a
+    # write and never contacts a miner.
+    s19k_aml_first_install,
     # `dcent stock-nand-writer` decoded stock NAND maps (XIL 7-partition,
     # BB 12-partition dtb-pinned) + mechanical /proc/mtd matcher + the
     # stage1 WRITER contract. Offline-only and plan-only.
@@ -198,24 +232,42 @@ COMMANDS = [
     # `dcent help <topic>` first for discoverability
     help_cmd,
     # Core commands
-    scan, detect, info, pools, config,
-    # Exploit commands
-    flash, unlock, prepare, artifact, execute,
+    scan,
+    detect,
+    info,
+    pools,
+    config,
+    discover,
+    # Unlock commands
+    flash,
+    k230,
+    unlock,
+    prepare,
+    artifact,
+    execute,
     # OTA — ESP32 WiFi firmware update
     ota,
     # UART rescue / advanced flashing (Developer Preview, default-OFF)
     uart,
     # Security — audit, clean, harden
-    audit, clean, harden,
+    audit,
+    clean,
+    harden,
     # Recon — fingerprint
     fingerprint,
     # Tuning — fan, frequency/voltage
-    fan, tune,
+    fan,
+    tune,
     # Diagnostic commands
     # doctor is the canonical first-step orchestrator.
     # Goes alphabetically before eeprom in the diagnostic block.
     doctor,
-    diagnose, probe, eeprom, password, backup, reboot,
+    diagnose,
+    probe,
+    eeprom,
+    password,
+    backup,
+    reboot,
     # DCENT_* env-gate registry CLI (alphabetical near `eeprom`)
     env_vars,
     # Stratum V1 swiss-knife parent
@@ -250,6 +302,10 @@ COMMANDS = [
     # Typed AM335x/BB S19j Pro NAND OTA first-install capsule contract +
     # staged plan (offline, plan-only).
     bb_nand_first_install,
+    # Typed S19k Pro Amlogic NAND first-install capsule contract +
+    # inspector + staged plan + run-dry apply gate (offline,
+    # refuse-by-default).
+    s19k_aml_first_install,
     # Decoded stock NAND maps + /proc/mtd matcher + stage1 writer
     # contract for the two decoded families (offline, plan-only).
     stock_nand_writer,
@@ -267,31 +323,37 @@ COMMANDS = [
     # `dcent forensics anomaly` reverse-engineering corpus expert system
     forensics,
     # Firmware tools — unpack, sdcard
-    unpack, sdcard,
+    unpack,
+    sdcard,
     # Install — SSH NAND flash pipeline
     install,
     # Build tools
     build,
     # BitAxe / ESP32 serial tools
-    monitor, nvs,
+    monitor,
+    nvs,
     # Dev loop — build + flash + monitor
     build_flash,
     # Live terminal dashboard
     stats,
     # DCENT_axe fun commands
-    achievements, creature,
+    achievements,
+    creature,
     # BitAxe remote autotuner
     autotune,
     # Version / changelog
-    diff, changelog,
+    diff,
+    changelog,
     # raw SSH passthrough (exec / put / get) wrapping transport/ssh.py
     ssh,
     # Support matrix
-    support, cv1835_runtime,
+    support,
+    cv1835_runtime,
     # Package inspection
     package,
     # Fleet management + leaderboard
-    fleet, leaderboard,
+    fleet,
+    leaderboard,
     # vendor profile importer
     import_profile,
     # support-safe diagnostic bundle (redacted log archive)
@@ -299,7 +361,8 @@ COMMANDS = [
     # Bitmain BMU container parser + verifier (read-only)
     bmu,
     # PVT envelope inspection + boot-phase observer
-    pvt, boot_phase,
+    pvt,
+    boot_phase,
     # TUI — keygen-vibes Textual dashboard
     tui,
     # post-install mining-proof verifier
@@ -326,7 +389,8 @@ COMMANDS = [
     ipreport,
     # host-side fleet daemon (/metrics + /status + rules) and the
     # physical rack/position heatmap renderer.
-    serve, sitemap,
+    serve,
+    sitemap,
     # Smart-PDU / Home-Assistant outlet power control (real AC cut).
     pdu,
     # curtail / sleep / wake (grid/demand-response). curtail.register()

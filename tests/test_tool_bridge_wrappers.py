@@ -646,7 +646,7 @@ def test_build_local_only(monkeypatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Exploit handlers: unlock, execute, password
+# Unlock handlers: unlock, execute, password
 # ---------------------------------------------------------------------------
 
 

@@ -6,10 +6,10 @@ Read-only command — same shape as audit. Distinguishes:
 - target_unreachable — exception.
 - not_target_contacted — dry-run.
 
-The applicable exploit list is REFERENCE data for the board type — not
-proof any exploit will succeed on this specific unit. The detail strings
+The applicable unlock list is REFERENCE data for the board type — not
+proof any unlock will succeed on this specific unit. The detail strings
 include this caveat so automation cannot promote `target_observed_identified`
-to "this miner can be exploited via X".
+to "this miner can be unlocked via X".
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ class _FakeFeasibility:
         self.value = value
 
 
-class _FakeExploit:
+class _FakeUnlock:
     def __init__(self, name: str, method: str, feasibility: str):
         self.name = name
         self.method = method
@@ -59,7 +59,7 @@ class _FakeFingerprint:
         storage_type: str = "nand",
         boot_source: str = "nand",
         efuse_status: str = "unprogrammed",
-        exploits: list[_FakeExploit] | None = None,
+        unlocks: list[_FakeUnlock] | None = None,
         feasibility: str = "easy",
     ):
         self.ip = ip
@@ -74,7 +74,7 @@ class _FakeFingerprint:
         self.memory_mb = memory_mb
         self.storage_type = storage_type
         self.miner_model = miner_model
-        self.exploits = exploits or []
+        self.unlocks = unlocks or []
         self._feasibility = _FakeFeasibility(feasibility)
 
     @property
@@ -90,9 +90,9 @@ class _FakeFingerprint:
             "architecture": self.architecture,
             "kernel": self.kernel,
             "miner_model": self.miner_model,
-            "exploits": [
+            "unlocks": [
                 {"name": e.name, "method": e.method, "feasibility": e.feasibility.value, "notes": ""}
-                for e in self.exploits
+                for e in self.unlocks
             ],
             "overall_feasibility": self.feasibility.value,
         }
@@ -166,10 +166,10 @@ def test_run_dry_run_emits_dry_run_ready_rows_without_contacting_miners(capsys, 
         assert row["proof_scope"] == "not_target_contacted"
         assert row["board_type"] == ""
         assert row["board_variant"] == ""
-        assert row["exploits_count"] == 0
+        assert row["unlocks_count"] == 0
         assert row["success"] is True
-        # Caveat that exploit list is reference data, not proof.
-        assert "applicable exploit list is reference data" in row["detail"]
+        # Caveat that unlock list is reference data, not proof.
+        assert "applicable unlock list is reference data" in row["detail"]
 
 
 def test_run_identified_board_emits_target_observed_identified_proof_scope(capsys, monkeypatch):
@@ -186,9 +186,9 @@ def test_run_identified_board_emits_target_observed_identified_proof_scope(capsy
             board_variant="C55",
             soc="Zynq-7010",
             miner_model="S9",
-            exploits=[
-                _FakeExploit("CGI overwrite", "POST upload", "easy"),
-                _FakeExploit("ping injection", "POST CGI", "moderate"),
+            unlocks=[
+                _FakeUnlock("CGI overwrite", "POST upload", "easy"),
+                _FakeUnlock("ping injection", "POST CGI", "moderate"),
             ],
             feasibility="easy",
         )
@@ -208,11 +208,11 @@ def test_run_identified_board_emits_target_observed_identified_proof_scope(capsy
     assert row["soc"] == "Zynq-7010"
     assert row["miner_model"] == "S9"
     assert row["overall_feasibility"] == "easy"
-    assert row["exploits_count"] == 2
-    # Detail must call out that exploit list is reference data, not proof.
+    assert row["unlocks_count"] == 2
+    # Detail must call out that unlock list is reference data, not proof.
     assert "reference data" in row["detail"] or "Caveat" in row["detail"]
     assert "report" in row
-    assert len(row["report"]["exploits"]) == 2
+    assert len(row["report"]["unlocks"]) == 2
 
 
 def test_run_unknown_board_emits_target_observed_unidentified_proof_scope(capsys, monkeypatch):
@@ -229,7 +229,7 @@ def test_run_unknown_board_emits_target_observed_unidentified_proof_scope(capsys
             board_variant="",
             soc="",
             miner_model="",
-            exploits=[],
+            unlocks=[],
             feasibility="blocked",
         )
 
@@ -245,7 +245,7 @@ def test_run_unknown_board_emits_target_observed_unidentified_proof_scope(capsys
     assert row["proof_scope"] == "target_observed_unidentified"
     assert row["board_type"] == "unknown"
     assert row["board_variant"] == ""
-    assert row["exploits_count"] == 0
+    assert row["unlocks_count"] == 0
     assert "not recognized" in row["detail"]
 
 
@@ -290,7 +290,7 @@ def test_run_csv_mode_emits_csv_with_first_class_columns(capsys, monkeypatch):
             soc="A113D",
             architecture="aarch64",
             miner_model="S19j Pro",
-            exploits=[_FakeExploit("rootfs window write", "NAND mtd5", "moderate")],
+            unlocks=[_FakeUnlock("rootfs window write", "NAND mtd5", "moderate")],
             feasibility="moderate",
         )
 
@@ -312,7 +312,7 @@ def test_run_csv_mode_emits_csv_with_first_class_columns(capsys, monkeypatch):
     assert row["architecture"] == "aarch64"
     assert row["miner_model"] == "S19j Pro"
     assert row["overall_feasibility"] == "moderate"
-    assert row["exploits_count"] == "1"
+    assert row["unlocks_count"] == "1"
 
 
 def test_run_table_mode_keeps_legacy_panel_output(capsys, monkeypatch):
@@ -329,7 +329,7 @@ def test_run_table_mode_keeps_legacy_panel_output(capsys, monkeypatch):
             board_variant="C55",
             soc="Zynq-7010",
             miner_model="S9",
-            exploits=[_FakeExploit("CGI overwrite", "POST upload", "easy")],
+            unlocks=[_FakeUnlock("CGI overwrite", "POST upload", "easy")],
             feasibility="easy",
         )
 

@@ -58,6 +58,8 @@ class SupportMatrixRow:
     install_method: str = ""
     is_dcent_os_install: bool = False
     install_target_state: str = ""
+    install_availability: str = ""
+    install_maturity: str = ""
     capabilities: tuple[str, ...] = ()
     transports: tuple[str, ...] = ()
     local_inputs: tuple[str, ...] = ()
@@ -79,6 +81,8 @@ class SupportMatrixRow:
             "install_method": self.install_method,
             "is_dcent_os_install": self.is_dcent_os_install,
             "install_target_state": self.install_target_state,
+            "install_availability": self.install_availability,
+            "install_maturity": self.install_maturity,
             "capabilities": list(self.capabilities),
             "transports": list(self.transports),
             "local_inputs": list(self.local_inputs),
@@ -120,6 +124,8 @@ def build_support_matrix() -> tuple[SupportMatrixRow, ...]:
                 fact.install_target_state
                 or install_target_state_for_board_family(fact.board_family)
             ),
+            install_availability=fact.install_availability,
+            install_maturity=fact.install_maturity,
             capabilities=fact.required_capabilities,
             transports=fact.transports,
             local_inputs=fact.local_inputs,
@@ -146,6 +152,6 @@ def build_support_matrix_dict() -> dict[str, object]:
     """Return machine-readable support matrix document."""
     rows = build_support_matrix()
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "rows": [row.to_dict() for row in rows],
     }

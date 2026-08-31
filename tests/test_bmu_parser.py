@@ -9,6 +9,7 @@ point.
 
 from __future__ import annotations
 
+import hashlib
 import struct
 from pathlib import Path
 
@@ -33,6 +34,7 @@ _SAMPLE_BMU = (
     / "FIRMWARE_BMU"
     / "s19j_firmware.bmu"
 )
+_HELD_T21_BMU = _REPO_ROOT / "Latest Bitmain FW" / "FR-1.20(251113-T21).bmu"
 
 _EXPECTED_VARIANTS = {
     "CVCtrl_BHB42XXX",
@@ -52,6 +54,41 @@ _requires_live_bmu = pytest.mark.skipif(
     not _SAMPLE_BMU.is_file(),
     reason=f"sample BMU not available at {_SAMPLE_BMU}",
 )
+_requires_held_t21 = pytest.mark.skipif(
+    not _HELD_T21_BMU.is_file(),
+    reason=f"held T21 BMU not available at {_HELD_T21_BMU}",
+)
+
+
+@_requires_held_t21
+def test_held_t21_descriptor_filenames_are_not_shifted():
+    """Exact raw 0x24 descriptor bases bind all three filenames correctly."""
+    raw = _HELD_T21_BMU.read_bytes()
+    assert len(raw) == 46_856_380
+    assert hashlib.sha256(raw).hexdigest() == (
+        "d08a617223c8916c717f1aa1474e116782726d5c4f9667bfd2c28a170dca9edd"
+    )
+    assert struct.unpack_from("<I", raw, 0x08)[0] == PARTITION_TABLE_OFFSET == 0x24
+    assert struct.unpack_from("<I", raw, 0x0C)[0] == 3
+
+    expected = (
+        (0x24, "update.bmu", "AMLCtrl_BHB6870X", 0x4000, 15_938_560),
+        (0xD0, "update.bmu", "zynq7007_BHB6870X", 0xF37400, 18_160_450),
+        (0x17C, "update.bmu", "CVCtrl_BHB6870X", 0x2088F42, 12_740_986),
+    )
+    for base, filename, variant, offset, size in expected:
+        assert raw[base + 0x04 : base + 0x04 + len(filename)] == filename.encode()
+        assert raw[base + 0x64 : base + 0x64 + len(variant)] == variant.encode()
+        assert struct.unpack_from("<I", raw, base + 0xA4)[0] == offset
+        assert struct.unpack_from("<I", raw, base + 0xA8)[0] == size
+
+    parsed = parse_bmu(_HELD_T21_BMU)
+    assert [part.filename for part in parsed.partitions] == ["update.bmu"] * 3
+    assert [part.variant_name for part in parsed.partitions] == [
+        "AMLCtrl_BHB6870X",
+        "zynq7007_BHB6870X",
+        "CVCtrl_BHB6870X",
+    ]
 
 
 @_requires_live_bmu
@@ -228,51 +265,50 @@ def _build_synthetic_bmu(
     """Build a minimal valid BMU container in memory.
 
     ``partitions`` is a list of ``(variant_name, payload_bytes)`` tuples.
-    Each partition is recorded at 0xAC stride starting at offset 0x80,
+    Each partition is recorded at 0xAC stride starting at offset 0x24,
     and payloads are placed sequentially starting at ``data_start``.
     """
     part_count = len(partitions)
-    # Layout: 64 B global header + (part_count * 0xAC) at 0x80 + payloads at 0x4000.
+    # Layout: 0x24-byte header + (part_count * 0xAC) + payloads at 0x4000.
     table_size = part_count * PARTITION_TABLE_STRIDE
     if PARTITION_TABLE_OFFSET + table_size > data_start:
         raise ValueError("synthetic BMU: partition table overflows data_start")
 
-    # Global header (64 B). Fields per parser.BmuGlobalHeader.from_bytes.
-    header = bytearray(64)
-    struct.pack_into("<I", header, 0x00, BMU_MAGIC)          # magic
-    struct.pack_into("<I", header, 0x04, 0x0000000A)         # version
-    struct.pack_into("<I", header, 0x08, 0x24)               # header_len
-    struct.pack_into("<I", header, 0x0C, part_count)         # part_count
+    # Fixed header. The first descriptor starts at header_len and supplies the
+    # bytes historically read as the tail of a 64-byte global-header window.
+    header = bytearray(PARTITION_TABLE_OFFSET)
+    struct.pack_into("<I", header, 0x00, BMU_MAGIC)  # magic
+    struct.pack_into("<I", header, 0x04, 0x0000000A)  # version
+    struct.pack_into("<I", header, 0x08, 0x24)  # header_len
+    struct.pack_into("<I", header, 0x0C, part_count)  # part_count
     struct.pack_into("<I", header, 0x10, PARTITION_TABLE_STRIDE)  # 0xAC
-    struct.pack_into("<I", header, 0x14, data_start)         # data_start
-    struct.pack_into("<I", header, 0x18, 0x67000000)         # timestamp
-    struct.pack_into("<I", header, 0x24, 0x110F000A)         # body_flags
-    header[40:54] = b"update.bmu\x00\x00\x00\x00"
-
-    # Partition table (entries at 0xAC stride starting at 0x80).
+    struct.pack_into("<I", header, 0x14, data_start)  # data_start
+    struct.pack_into("<I", header, 0x18, 0x67000000)  # timestamp
+    # Partition table (entries at 0xAC stride starting at 0x24).
     table = bytearray(table_size)
     payload_blob = bytearray()
     cursor = data_start
     for i, (variant_name, payload) in enumerate(partitions):
         entry = bytearray(PARTITION_TABLE_STRIDE)
-        # +0x08: VariantName (32 B, null-padded)
+        # byte 0 length +0x04: Filename (64 B, null-padded)
+        fname = f"{variant_name}.bin".encode("ascii")[:64]
+        entry[0] = len(fname)
+        entry[0x04 : 0x04 + len(fname)] = fname
+        # +0x64: VariantName (32 B, null-padded)
         name_bytes = variant_name.encode("ascii")[:32]
-        entry[0x08:0x08 + len(name_bytes)] = name_bytes
-        # +0x28: HWVersion
+        entry[0x64 : 0x64 + len(name_bytes)] = name_bytes
+        # +0x84: HWVersion
         hw = b"Antminer S19j Pro"
-        entry[0x28:0x28 + len(hw)] = hw
-        # +0x48: BMUOffset (LE u32)
-        struct.pack_into("<I", entry, 0x48, cursor)
-        # +0x4C: PartSize (LE u32)
-        struct.pack_into("<I", entry, 0x4C, len(payload))
-        # +0x54: Filename
-        fname = f"{variant_name}.bin".encode("ascii")[:32]
-        entry[0x54:0x54 + len(fname)] = fname
-        table[i * PARTITION_TABLE_STRIDE:(i + 1) * PARTITION_TABLE_STRIDE] = entry
+        entry[0x84 : 0x84 + len(hw)] = hw
+        # +0xA4: BMUOffset (LE u32)
+        struct.pack_into("<I", entry, 0xA4, cursor)
+        # +0xA8: PartSize (LE u32)
+        struct.pack_into("<I", entry, 0xA8, len(payload))
+        table[i * PARTITION_TABLE_STRIDE : (i + 1) * PARTITION_TABLE_STRIDE] = entry
         payload_blob.extend(payload)
         cursor += len(payload)
 
-    # Assemble: header (0x00..0x40) + zero-fill to 0x80 + table + zero-fill to data_start + payloads.
+    # Assemble: header + table + zero-fill to data_start + payloads.
     blob = bytearray()
     blob.extend(header)
     blob.extend(b"\x00" * (PARTITION_TABLE_OFFSET - len(blob)))
@@ -296,10 +332,10 @@ def _build_2601_payload(algorithm_flags: int = 0x0000FE01, body_len: int = 64) -
     """
     head = bytearray()
     head.extend(struct.pack(">H", SIGNED_PARTITION_MAGIC))  # 0x2601 BE
-    head.extend(b"\x8b\x73\xfe\x69\x5d\x7c\x3b\x88")        # AES IV (8 B)
-    head.extend(struct.pack("<I", algorithm_flags))         # alg flags LE
-    head.extend(b"\x00" * 8)                                 # reserved
-    head.extend(struct.pack("<H", 0xC301))                  # trailer marker
+    head.extend(b"\x8b\x73\xfe\x69\x5d\x7c\x3b\x88")  # AES IV (8 B)
+    head.extend(struct.pack("<I", algorithm_flags))  # alg flags LE
+    head.extend(b"\x00" * 8)  # reserved
+    head.extend(struct.pack("<H", 0xC301))  # trailer marker
     # Synthetic PEM block (parser only requires marker presence).
     pem = (
         b"-----BEGIN PUBLIC KEY-----\n"
@@ -313,7 +349,7 @@ def _build_2601_payload(algorithm_flags: int = 0x0000FE01, body_len: int = 64) -
         head.extend(b"\x00" * pad_needed)
     elif pad_needed < 0:
         head = head[:476]
-    head.extend(b"\xAA" * body_len)  # encrypted body placeholder
+    head.extend(b"\xaa" * body_len)  # encrypted body placeholder
     return bytes(head)
 
 
@@ -349,6 +385,11 @@ def test_bmu_partition_stride_is_0xAC(tmp_path):
         "AMLCtrl_BHB42XXX",
         "BBCtrl_BHB42XXX",
     ]
+    assert [p.filename for p in container.partitions] == [
+        "zynq7007_BHB42XXX.bin",
+        "AMLCtrl_BHB42XXX.bin",
+        "BBCtrl_BHB42XXX.bin",
+    ]
     # bmu_offsets must be monotonically increasing past data_start.
     offsets = [p.bmu_offset for p in container.partitions]
     assert offsets[0] == 0x4000
@@ -356,6 +397,87 @@ def test_bmu_partition_stride_is_0xAC(tmp_path):
     assert offsets[2] > offsets[1]
     # Each partition's payload starts with the 0x2601 magic.
     assert all(p.is_signed for p in container.partitions)
+
+
+def test_bmu_descriptor_uses_declared_64_byte_filename_field(tmp_path):
+    """Filenames longer than 32 bytes must not be truncated or shifted."""
+    long_variant = "AMLCtrl_" + "X" * 36
+    blob = _build_synthetic_bmu([(long_variant, _build_2601_payload())])
+    fixture = tmp_path / "long-filename.bmu"
+    fixture.write_bytes(blob)
+
+    partition = parse_bmu(fixture).partitions[0]
+    assert partition.filename == f"{long_variant}.bin"
+    assert len(partition.filename.encode("utf-8")) > 32
+
+
+def test_bmu_descriptor_rejects_filename_length_above_field(tmp_path):
+    blob = bytearray(_build_synthetic_bmu([("AMLCtrl", _build_2601_payload())]))
+    blob[PARTITION_TABLE_OFFSET] = 65
+    fixture = tmp_path / "bad-filename-length.bmu"
+    fixture.write_bytes(blob)
+
+    with pytest.raises(ValueError, match="filename length 65 exceeds 64"):
+        parse_bmu(fixture)
+
+
+def test_bmu_rejects_header_or_table_geometry_outside_file(tmp_path):
+    bad_header = bytearray(64)
+    struct.pack_into("<I", bad_header, 0x00, BMU_MAGIC)
+    struct.pack_into("<I", bad_header, 0x08, 0x1000)
+    header_fixture = tmp_path / "bad-header-len.bmu"
+    header_fixture.write_bytes(bad_header)
+    with pytest.raises(ValueError, match="header_len 4096 exceeds file size 64"):
+        parse_bmu(header_fixture)
+
+    bad_stride = bytearray(_build_synthetic_bmu([("AMLCtrl", _build_2601_payload())]))
+    struct.pack_into("<I", bad_stride, 0x10, 0x80)
+    stride_fixture = tmp_path / "bad-stride.bmu"
+    stride_fixture.write_bytes(bad_stride)
+    with pytest.raises(ValueError, match="partition stride 128 does not equal 172"):
+        parse_bmu(stride_fixture)
+
+    bad_data_start = bytearray(_build_synthetic_bmu([("AMLCtrl", _build_2601_payload())]))
+    struct.pack_into(
+        "<I",
+        bad_data_start,
+        0x14,
+        PARTITION_TABLE_OFFSET + PARTITION_TABLE_STRIDE - 1,
+    )
+    data_fixture = tmp_path / "bad-data-start.bmu"
+    data_fixture.write_bytes(bad_data_start)
+    with pytest.raises(ValueError, match="does not follow table end"):
+        parse_bmu(data_fixture)
+
+
+def test_bmu_rejects_partition_ranges_outside_data_or_overlapping(tmp_path):
+    payload = _build_2601_payload()
+    before_data = bytearray(_build_synthetic_bmu([("AMLCtrl", payload)]))
+    struct.pack_into("<I", before_data, PARTITION_TABLE_OFFSET + 0xA4, 0x4000 - 1)
+    before_fixture = tmp_path / "partition-before-data.bmu"
+    before_fixture.write_bytes(before_data)
+    with pytest.raises(ValueError, match="outside data region"):
+        parse_bmu(before_fixture)
+
+    past_end = bytearray(_build_synthetic_bmu([("AMLCtrl", payload)]))
+    struct.pack_into("<I", past_end, PARTITION_TABLE_OFFSET + 0xA8, len(past_end))
+    end_fixture = tmp_path / "partition-past-end.bmu"
+    end_fixture.write_bytes(past_end)
+    with pytest.raises(ValueError, match="outside data region"):
+        parse_bmu(end_fixture)
+
+    overlapping = bytearray(_build_synthetic_bmu([("AMLCtrl", payload), ("CVCtrl", payload)]))
+    first_offset = struct.unpack_from("<I", overlapping, PARTITION_TABLE_OFFSET + 0xA4)[0]
+    struct.pack_into(
+        "<I",
+        overlapping,
+        PARTITION_TABLE_OFFSET + PARTITION_TABLE_STRIDE + 0xA4,
+        first_offset,
+    )
+    overlap_fixture = tmp_path / "overlapping-partitions.bmu"
+    overlap_fixture.write_bytes(overlapping)
+    with pytest.raises(ValueError, match="partitions 0 and 1 overlap"):
+        parse_bmu(overlap_fixture)
 
 
 def test_bmu_cvctrl_partition_has_0x2601_header(tmp_path):
@@ -372,9 +494,7 @@ def test_bmu_cvctrl_partition_has_0x2601_header(tmp_path):
     cv = container.partitions[0]
     assert cv.variant_name == "CVCtrl_BHB42XXX"
     # The whole point of the RE3 erratum 2: CVCtrl IS signed.
-    assert cv.is_signed is True, (
-        "RE3 errata_corrections.md erratum 2: CVCtrl carries 0x2601 header"
-    )
+    assert cv.is_signed is True, "RE3 errata_corrections.md erratum 2: CVCtrl carries 0x2601 header"
     assert cv.signed_header is not None
     assert cv.signed_header.magic == SIGNED_PARTITION_MAGIC
     assert cv.signed_header.algorithm_flags == 0x12345678

@@ -31,6 +31,7 @@ from dcent_toolbox.transport.k230_kburn import (
     HEADER_SIZE,
     K230_PID,
     K230_VID,
+    MAX_READ_LBA_BYTES,
     MAX_DATA_SIZE,
     MEDIUM_SPI_NAND,
     PACKET_SIZE,
@@ -56,6 +57,36 @@ def _open_transport(mode: str = "loader", **kwargs) -> tuple[K230Kburn, KBurnMoc
     tp = K230Kburn(dev=dev)
     tp.open()
     return tp, dev
+
+
+def _topology_device(
+    mode: str, *, bus: int, ports: tuple[int, ...], address: int
+) -> KBurnMockDevice:
+    dev = KBurnMockDevice(mode=mode)
+    dev.bus = bus
+    dev.port_numbers = ports
+    dev.address = address
+    return dev
+
+
+class _FakeUsbCore:
+    def __init__(self, batches: list[list[KBurnMockDevice]]):
+        self._batches = batches
+        self._calls = 0
+
+    def find(self, *, find_all=False, **_kwargs):
+        index = min(self._calls, len(self._batches) - 1)
+        devices = self._batches[index]
+        self._calls += 1
+        if find_all:
+            return list(devices)
+        return devices[0] if devices else None
+
+
+def _install_fake_usb(monkeypatch, batches: list[list[KBurnMockDevice]]) -> None:
+    monkeypatch.setattr(k, "HAVE_PYUSB", True)
+    monkeypatch.setattr(k, "_usb_core", _FakeUsbCore(batches))
+    monkeypatch.setattr(k, "_get_backend", lambda: None)
 
 
 # ---------------------------------------------------------------------------
@@ -301,6 +332,104 @@ def test_get_capacity_convenience():
 
 
 # ---------------------------------------------------------------------------
+# bounded READ_LBA
+# ---------------------------------------------------------------------------
+
+
+def test_read_lba_exact_sequence_and_sparse_bytes():
+    expected = bytes(range(256)) * 16
+    tp, dev = _open_transport(
+        capacity=0x10000,
+        in_chunk=2048,
+        nand_ranges={0x4000: expected},
+    )
+    tp.probe()
+    tp.get_info()
+    seen = []
+    result = tp.read_lba(
+        0x4000,
+        0x1000,
+        on_chunk=lambda current, total: seen.append((current, total)),
+    )
+    assert result == expected
+    assert dev.nand_reads == [(0x4000, 0x1000)]
+    assert seen == [(2048, 4096), (4096, 4096)]
+    commands = [frame[0] for frame in dev.written_frames]
+    assert commands[-2:] == [CMD_NONE, k.CMD_READ_LBA]
+    assert not dev._reply_queue
+    assert dev.erases == []
+    assert dev.nand_writes == []
+
+
+def test_read_lba_requires_info_before_command():
+    tp, dev = _open_transport(capacity=0x10000)
+    tp.probe()
+    with pytest.raises(K230ProtocolError, match="DEV_GET_INFO first"):
+        tp.read_lba(0, 0x800)
+    assert dev.nand_reads == []
+
+
+@pytest.mark.parametrize(
+    ("offset", "size", "match"),
+    [
+        (-1, 0x800, "offset >= 0"),
+        (0, 0, "size > 0"),
+        (1, 0x800, "not aligned"),
+        (0, 0x801, "not aligned"),
+        (0xF800, 0x1000, "exceeds capacity"),
+        (0, MAX_READ_LBA_BYTES + 0x800, "bounded maximum"),
+    ],
+)
+def test_read_lba_range_guards_fire_before_read(offset, size, match):
+    tp, dev = _open_transport(capacity=0x10000)
+    tp.probe()
+    tp.get_info()
+    with pytest.raises(K230ProtocolError, match=match):
+        tp.read_lba(offset, size)
+    assert dev.nand_reads == []
+
+
+def test_read_lba_rejects_invalid_in_chunk_before_command():
+    tp, dev = _open_transport(capacity=0x10000, in_chunk=0x10000)
+    tp.probe()
+    tp.get_info()
+    with pytest.raises(K230ProtocolError, match="uint16"):
+        tp.read_lba(0, 0x800)
+    assert dev.nand_reads == []
+
+
+def test_read_lba_rejects_chunk_error_and_never_mutates():
+    tp, dev = _open_transport(
+        capacity=0x10000,
+        bad_result_cmds={k.CMD_READ_LBA},
+    )
+    tp.probe()
+    tp.get_info()
+    with pytest.raises(K230ProtocolError, match="chunk device error"):
+        tp.read_lba(0, 0x800)
+    assert dev.erases == []
+    assert dev.nand_writes == []
+
+
+def test_read_lba_rejects_short_completion_packet():
+    class ShortCompletionDevice(KBurnMockDevice):
+        def _handle_command(self, cmd, payload):
+            super()._handle_command(cmd, payload)
+            if cmd == k.CMD_READ_LBA:
+                self._reply_queue[-1] = self._reply_queue[-1][:HEADER_SIZE]
+
+    dev = ShortCompletionDevice(capacity=0x10000)
+    tp = K230Kburn(dev=dev)
+    tp.open()
+    tp.probe()
+    tp.get_info()
+    with pytest.raises(K230ProtocolError, match="completion transfer"):
+        tp.read_lba(0, 0x800)
+    assert dev.erases == []
+    assert dev.nand_writes == []
+
+
+# ---------------------------------------------------------------------------
 # EP0 control helpers
 # ---------------------------------------------------------------------------
 
@@ -347,6 +476,102 @@ def test_list_devices_without_pyusb_returns_empty():
     if k.HAVE_PYUSB:
         pytest.skip("pyusb is installed in this environment")
     assert k.list_devices() == []
+
+
+def test_read_only_find_preserves_first_match_behavior(monkeypatch):
+    first = _topology_device("brom", bus=1, ports=(2, 1), address=4)
+    second = _topology_device("loader", bus=1, ports=(2, 2), address=5)
+    _install_fake_usb(monkeypatch, [[first, second]])
+
+    tp = K230Kburn()
+    assert tp.find() is first
+
+
+def test_destructive_find_rejects_two_attached_k230s(monkeypatch):
+    first = _topology_device("brom", bus=1, ports=(2, 1), address=4)
+    second = _topology_device("loader", bus=1, ports=(2, 2), address=5)
+    _install_fake_usb(monkeypatch, [[first, second]])
+
+    tp = K230Kburn()
+    with pytest.raises(K230Error, match="requires exactly one attached"):
+        tp.find(require_unique=True, require_topology=True)
+    assert tp.dev is None
+
+
+def test_destructive_find_rejects_missing_physical_topology(monkeypatch):
+    dev = KBurnMockDevice(mode="brom")
+    _install_fake_usb(monkeypatch, [[dev]])
+
+    tp = K230Kburn()
+    with pytest.raises(K230Error, match=r"stable USB bus \+ port_numbers"):
+        tp.find(require_unique=True, require_topology=True)
+    assert tp.dev is None
+
+
+def test_strict_reenum_accepts_same_topology_despite_new_address(monkeypatch):
+    brom = _topology_device("brom", bus=1, ports=(2, 3), address=4)
+    loader = _topology_device("loader", bus=1, ports=(2, 3), address=11)
+    _install_fake_usb(monkeypatch, [[loader]])
+    expected = k.usb_topology_for_device(brom)
+    assert expected is not None
+
+    fresh = K230Kburn(brom).wait_for_reenum(
+        timeout_s=0.1,
+        poll_s=0.001,
+        expected_topology=expected,
+        require_unique=True,
+    )
+    assert fresh.dev is loader
+    assert fresh.require_usb_topology() == expected
+
+
+def test_strict_reenum_rejects_swapped_physical_port(monkeypatch):
+    brom = _topology_device("brom", bus=1, ports=(2, 3), address=4)
+    swapped = _topology_device("loader", bus=1, ports=(2, 4), address=11)
+    _install_fake_usb(monkeypatch, [[swapped]])
+    expected = k.usb_topology_for_device(brom)
+    assert expected is not None
+
+    with pytest.raises(K230Error, match="foreign/swapped"):
+        K230Kburn(brom).wait_for_reenum(
+            timeout_s=0.1,
+            poll_s=0.001,
+            expected_topology=expected,
+            require_unique=True,
+        )
+
+
+def test_strict_reenum_rejects_missing_physical_topology(monkeypatch):
+    brom = _topology_device("brom", bus=1, ports=(2, 3), address=4)
+    loader = KBurnMockDevice(mode="loader")
+    _install_fake_usb(monkeypatch, [[loader]])
+    expected = k.usb_topology_for_device(brom)
+    assert expected is not None
+
+    with pytest.raises(K230Error, match="without stable USB topology"):
+        K230Kburn(brom).wait_for_reenum(
+            timeout_s=0.1,
+            poll_s=0.001,
+            expected_topology=expected,
+            require_unique=True,
+        )
+
+
+def test_strict_reenum_rejects_preexisting_or_foreign_loader(monkeypatch):
+    brom = _topology_device("brom", bus=1, ports=(2, 3), address=4)
+    expected_loader = _topology_device("loader", bus=1, ports=(2, 3), address=11)
+    foreign_loader = _topology_device("loader", bus=1, ports=(2, 7), address=12)
+    _install_fake_usb(monkeypatch, [[expected_loader, foreign_loader]])
+    expected = k.usb_topology_for_device(brom)
+    assert expected is not None
+
+    with pytest.raises(K230Error, match="foreign/swapped"):
+        K230Kburn(brom).wait_for_reenum(
+            timeout_s=0.1,
+            poll_s=0.001,
+            expected_topology=expected,
+            require_unique=True,
+        )
 
 
 # ---------------------------------------------------------------------------

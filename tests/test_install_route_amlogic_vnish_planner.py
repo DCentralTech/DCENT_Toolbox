@@ -214,7 +214,7 @@ def test_install_support_facts_register_amlogic_vnish_rootfs_window_lab():
 
 
 def test_install_support_facts_rootfs_window_routes_are_distinct():
-    """All three rootfs-window routes share the writer but have
+    """All admitted rootfs-window routes share the writer but have
     distinct route_ids + product_family / source_firmware
     discriminators. Sanity guard against drift."""
     facts = list(installer.iter_install_support_facts())
@@ -223,15 +223,15 @@ def test_install_support_facts_rootfs_window_routes_are_distinct():
     ]
     by_route = {f.route_id: f for f in rootfs_window_facts}
     assert set(by_route) == {
-        "stock-amlogic-stock-rootfs_window_lab",
         "amlogic-s19jpro-stock-rootfs_window_lab",
+        "amlogic-s19jproplus-stock-rootfs_window_lab",
+        "amlogic-s21-stock-rootfs_window_lab",
+        "amlogic-s21pro-stock-rootfs_window_lab",
         "amlogic-vnish-rootfs_window_lab",
     }
-    # Source-firmware discriminator separates VNish from the two stock
-    # facts.
+    # Source-firmware and product-family discriminators separate the facts.
     assert by_route["amlogic-vnish-rootfs_window_lab"].source_firmware == "vnish"
     assert by_route["amlogic-s19jpro-stock-rootfs_window_lab"].source_firmware == "stock"
-    assert by_route["stock-amlogic-stock-rootfs_window_lab"].source_firmware == "stock"
 
 
 # ---------------------------------------------------------------------------

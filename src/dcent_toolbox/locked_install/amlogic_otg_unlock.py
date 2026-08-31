@@ -23,16 +23,22 @@ The working answer is a *rail shift to USB-OTG*, NOT a signature defeat:
   1. The A113D exposes a micro-USB OTG port on the front panel. On Mar-2024 →
      Aug-2025 firmware that port is still live (BootROM / U-Boot world-mode +
      SD/OTG card-flash recovery).
-  2. Flashing a **pre-lock recovery image** (publicly: an *older S19k-Pro stock
-     firmware* on the unlock kit's USB stick) over OTG **downgrades the stock
-     firmware date** below the lock cutover.
+  2. Flashing a **pre-lock recovery image** over OTG may downgrade the stock
+     firmware date below the lock cutover, but only when the recovery artifact
+     is independently proven to be for the exact A113D board/model.
   3. A pre-lock stock build no longer enforces the firmware lock → its web-UI
      again accepts an unsigned/third-party upgrade, and SSH/the signature-free
      upgrade path are restored.
-  4. From there you chain straight into the existing ``AMLOGIC_ROOTFS_WINDOW``
-     writer (40 MiB Amlogic rootfs window, uImage rootfs payload) to flash
-     DCENT_OS — exactly the route the install planner already models as
-     ``stock-amlogic-stock-rootfs_window_lab``.
+  4. Persistent installation is a separate target capability decision. This
+     module never chains an OTG result into a generic rootfs writer.
+
+The held ``sd-recover-bmu-s19k-pro`` archive is a Zynq recovery image despite
+its S19k filename and is therefore a negative sibling discriminator, not an
+A113D recovery artifact. The held ``AML-19k-Pro`` package is an encrypted
+vendor factory-SD full-erasure package; it is evidence/plan-only and is not a
+validated input to this live burn driver. Consequently S19k-family OTG
+downgrade/burn remains fail-closed until a dedicated validator proves an exact
+A113D AML recovery bundle and its board compatibility.
 
 There are TWO publicly-attested pre-lock recovery windows a board can be
 downgraded INTO (ePIC's own microSD recovery guide publishes both): a
@@ -110,11 +116,16 @@ DOES (pure, unit-testable, no I/O):
     any device.
   * Emit proof-ladder states + a confirmation gate.
 
-DOES NOT (the LIVE EXECUTION BOUNDARY):
-  * Drive a real USB burn, open a real serial/USB handle, or contact the miner.
-  * Decide a unit is unlocked. "OTG burn accepted" is NOT "unlocked"; "stock
-    web-UI accepts unsigned upload again" is the real downgrade proof, and that
-    is gathered by a separate live step that has not landed.
+LIVE EXECUTION BOUNDARY:
+  * The pure classifier/plan builders above do not contact a unit. This module
+    also exposes the bounded ``probe_maskrom_mode`` / ``drive_otg_burn`` driver,
+    reached only through the separately gated orchestration layer.
+  * S19k is refused before argv construction because no exact validated A113D
+    recovery bundle is admitted; the held Zynq sibling and encrypted factory-SD
+    full-erase package are not live-driver inputs.
+  * A burn-tool success is NOT an unlocked-unit proof. The orchestration layer
+    must separately observe a pre-lock firmware date and unsigned-upload
+    acceptance; no S19k instance of that proof exists.
 
 D-Central Technologies, 2026 — Wave-3 PB-8/T3.
 """
@@ -335,6 +346,12 @@ def classify_otg_unlock(ctx: AmlogicUnlockContext) -> OtgUnlockVerdict:
     normal install path (``UNLOCKABLE_OTG``-equivalent — the downgrade rail is
     still available to it).
     """
+    # S19k media/architecture authority is not established for this driver.
+    # Apply the same refusal at the reusable classifier boundary so consumers
+    # cannot advertise UNLOCKABLE_OTG while bypassing the plan builder.
+    if _s19k_context_requires_validated_aml_bundle(ctx):
+        return OtgUnlockVerdict.EVIDENCE_GAP
+
     if not ctx.micro_usb_present:
         # Explicitly known fused-off (e.g. CBE Sept-2025+ evidence) → no rail.
         return OtgUnlockVerdict.BLOCKED_USB_FUSED
@@ -366,6 +383,24 @@ def classify_otg_unlock(ctx: AmlogicUnlockContext) -> OtgUnlockVerdict:
 #: real recovery rail is world-mode (maskrom/eMMC). ``CBE`` is the slot-less
 #: S19-late/S21-class carrier; the older SD-equipped class is C76/C81/C83.
 _SLOTLESS_A113D_VARIANTS = frozenset({"cbe"})
+
+
+def _is_s19k_family_model(value: str) -> bool:
+    """Recognize S19k labels only so the unproven path can be refused.
+
+    A marketing string is not device identity or recovery-media authority.
+    """
+    normalized = "".join(ch for ch in (value or "").lower() if ch.isalnum())
+    if normalized.startswith("antminer"):
+        normalized = normalized[len("antminer"):]
+    return "s19k" in normalized or normalized.startswith("19k")
+
+
+def _s19k_context_requires_validated_aml_bundle(ctx: AmlogicUnlockContext) -> bool:
+    """Whether either side of the proposed burn names the sealed S19k family."""
+    return _is_s19k_family_model(ctx.miner_model) or _is_s19k_family_model(
+        ctx.recovery_image_model
+    )
 
 
 def _is_slotless_a113d(ctx: AmlogicUnlockContext) -> bool:
@@ -431,6 +466,12 @@ def build_aml_burn_tool_argv(
     ``wipe`` maps to the tool's full-erase flag; default False keeps the
     operator opted-out of a destructive whole-eMMC wipe unless they ask.
     """
+    if _s19k_context_requires_validated_aml_bundle(ctx):
+        raise ValueError(
+            "S19k Amlogic live burn is evidence-only: no exact validated A113D "
+            "AML recovery bundle is admitted; Zynq sibling and encrypted "
+            "factory-erasure packages are not burn-driver inputs"
+        )
     if not ctx.recovery_image_path:
         raise ValueError(
             "world-mode burn requires ctx.recovery_image_path (a local "
@@ -464,6 +505,31 @@ def plan_amlogic_otg_unlock(
     NOT execute anything. There is no live driver behind this function; the
     plan stops at :data:`LIVE_EXECUTION_BOUNDARY`.
     """
+    if _s19k_context_requires_validated_aml_bundle(ctx):
+        return AmlogicUnlockPlan(
+            ip=ctx.ip,
+            verdict=OtgUnlockVerdict.EVIDENCE_GAP,
+            sub_rail=None,
+            proof_ladder_state=PROOF_EVIDENCE_GAP,
+            confirmation_state="not_required",
+            chains_into="",
+            caveats=(
+                "S19k live burn is not admitted: no exact model-bound A113D AML "
+                "recovery bundle validator exists.",
+                "The held S19k-named sd-recover-bmu archive is Zynq, not AML; "
+                "cross-architecture media must be refused.",
+                "The held AML-19k-Pro encrypted factory-SD package performs a "
+                "vendor full erase and remains plan-only; it is not a pre-lock "
+                "OTG burn-driver input.",
+                "Persistent installation remains independently denied; an OTG "
+                "observation must not chain into a retired generic writer.",
+            ),
+            detail=(
+                "S19k A113D recovery-media architecture/identity is not proven "
+                "for this driver: EVIDENCE_GAP, no device contact or write."
+            ),
+        )
+
     verdict = classify_otg_unlock(ctx)
 
     if verdict is OtgUnlockVerdict.NOT_LOCKED:
@@ -473,11 +539,12 @@ def plan_amlogic_otg_unlock(
             sub_rail=None,
             proof_ladder_state=PROOF_PLAN_ONLY,
             confirmation_state="not_required",
-            chains_into="stock-amlogic-stock-rootfs_window_lab (web/SD rail)",
+            chains_into="",
             detail=(
                 "Pre-lock Amlogic stock (firmware date < 2024-03-01): NOT locked. "
-                "No OTG downgrade needed — route directly to the unsigned web-UI "
-                "/ rootfs-window rail. Reported so the planner redirects."
+                "No OTG downgrade needed. Persistent installation remains a "
+                "separate target-capability decision; this planner does not "
+                "select a writer."
             ),
         )
 
@@ -629,14 +696,14 @@ def plan_amlogic_otg_unlock(
 
     steps.append(UnlockPlanStep(
         order=5,
-        title=f"Chain into AMLOGIC_ROOTFS_WINDOW writer ({LIVE_EXECUTION_BOUNDARY})",
+        title=f"Stop at the persistent-install boundary ({LIVE_EXECUTION_BOUNDARY})",
         detail=(
-            "Hand off to the existing stock-amlogic-stock-rootfs_window_lab route: "
-            "write the DCENT_OS uImage rootfs into the 40 MiB Amlogic rootfs "
-            "window, readback-verify, no auto-reboot. This is the existing, "
-            "separately-gated executor — not driven from here."
+            "Record the downgrade evidence, then stop. Persistent installation "
+            "requires a separately admitted exact-target package, backup, "
+            "rollback, and recovery contract. This plan does not select or "
+            "chain into a generic rootfs writer."
         ),
-        completion_signal="rootfs-window writer's own proof ladder takes over",
+        completion_signal="downgrade evidence recorded; no install route selected",
     ))
 
     confirmation_state = (
@@ -650,7 +717,7 @@ def plan_amlogic_otg_unlock(
         sub_rail=sub_rail,
         proof_ladder_state=proof_state,
         confirmation_state=confirmation_state,
-        chains_into="stock-amlogic-stock-rootfs_window_lab",
+        chains_into="",
         steps=tuple(steps),
         caveats=(
             "DESTRUCTIVE: this downgrades the stock firmware over USB-OTG. "
@@ -669,7 +736,7 @@ def plan_amlogic_otg_unlock(
         detail=(
             f"Locked Amlogic ({ctx.board_variant or 'A113D'}, fw "
             f"{ctx.stock_fw_date}) — OTG downgrade-unlock via "
-            f"{sub_rail.value}, then chain into the rootfs-window writer. "
+            f"{sub_rail.value}; persistent installation remains separate. "
             f"{'Acknowledged (dry-run ready).' if confirm else 'Confirmation required.'}"
         ),
     )
@@ -685,7 +752,7 @@ def plan_amlogic_otg_unlock(
 # into USB-OTG / maskrom (world) mode. It runs ONLY when:
 #
 #   * the operator passed an explicit ``--yes`` / ``confirm=True`` AND
-#   * the orchestration layer (``exploits/amlogic_unlock.py``) has already
+#   * the orchestration layer (``unlocks/amlogic_unlock.py``) has already
 #     validated the recovery image (exact model + genuinely pre-lock) and the
 #     lock-window verdict is UNLOCKABLE_OTG.
 #

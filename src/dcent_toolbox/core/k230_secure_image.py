@@ -19,13 +19,12 @@ public k230 SDK image generator:
   RSA (type 2): modulus[256] + exponent[4] + signature[256];
 * 0x210 payload.
 
-On the miner line every shipped type-0 image additionally carries a
-**vendor inner layer**: the payload begins with a 0x20-byte header
-(version u32 ``0``, inner magic LE ``0x56190527``, per-image field,
-per-build field, size, flags) followed by AES-GCM ciphertext. The key
-for that layer lives in SoC OTP/eFuse and is not present in any shipped
-file, so the inner body is opaque offline (verified: the public EVB
-development key does not decrypt it).
+The type-0 U-Boot and Linux payloads used by the miner line are not wrapped
+in a second encryption layer. They begin with the SDK's four-byte version
+prefix followed by a standard 64-byte legacy U-Boot ``uImage`` header. The
+bytes ``27 05 19 56`` at payload offset four are the big-endian uImage magic
+``0x27051956``; interpreting those bytes as a little-endian integer produces
+``0x56190527`` and was the source of an earlier false encryption finding.
 
 ``AUP format`` v2 (the ``asic_miner_e`` RT blob decrypted at boot by the
 stock ``rtt_decrypt`` loader):
@@ -65,9 +64,11 @@ K230_ENC_NAMES = {
     K230_ENC_AES_RSA: "aes-gcm+rsa2048",
 }
 
-# Vendor inner layer (miner line) observed at the start of the payload.
-INNER_HEADER_SIZE = 0x20
-INNER_MAGIC = 0x56190527
+K230_VERSION_PREFIX_SIZE = 4
+UIMAGE_HEADER_OFFSET = K230_VERSION_PREFIX_SIZE
+UIMAGE_HEADER_SIZE = 64
+UIMAGE_DATA_OFFSET = UIMAGE_HEADER_OFFSET + UIMAGE_HEADER_SIZE
+UIMAGE_MAGIC = 0x27051956
 
 AUP2_MAGIC = b"AUP format\x00"
 AUP2_HEADER_SIZE = 0xB8
@@ -94,22 +95,52 @@ def _cstr(raw: bytes) -> str:
 
 
 @dataclass
-class K230InnerLayer:
-    """Vendor inner header prepended to encrypted miner-line payloads."""
+class K230UImageHeader:
+    """SDK version prefix plus a legacy U-Boot uImage header."""
 
     version: int
     magic: int
-    field08: int
+    header_crc32: int
     timestamp: int
-    size_field: int
-    flags14: int
-    flags18: int
-    field1c: int
-    ciphertext_offset: int = INNER_HEADER_SIZE
+    data_size: int
+    load_address: int
+    entry_point: int
+    data_crc32: int
+    os: int
+    architecture: int
+    image_type: int
+    compression: int
+    name: str
+    header_offset: int = UIMAGE_HEADER_OFFSET
+    data_offset: int = UIMAGE_DATA_OFFSET
 
-    @property
-    def is_inner(self) -> bool:
-        return self.magic == INNER_MAGIC
+    def verify(self, payload: bytes) -> None:
+        """Verify the legacy uImage header and data CRCs."""
+        if self.magic != UIMAGE_MAGIC:
+            raise K230SecureImageError(f"bad uImage magic {self.magic:#010x}")
+        if self.data_offset + self.data_size > len(payload):
+            raise K230SecureImageError(
+                f"uImage data length {self.data_size} overruns payload"
+            )
+
+        header = bytearray(
+            payload[self.header_offset : self.header_offset + UIMAGE_HEADER_SIZE]
+        )
+        struct.pack_into(">I", header, 4, 0)
+        calc_header = zlib.crc32(header) & 0xFFFFFFFF
+        if calc_header != self.header_crc32:
+            raise K230SecureImageError(
+                f"uImage header CRC32 mismatch: {self.header_crc32:#010x} "
+                f"!= {calc_header:#010x}"
+            )
+
+        data = payload[self.data_offset : self.data_offset + self.data_size]
+        calc_data = zlib.crc32(data) & 0xFFFFFFFF
+        if calc_data != self.data_crc32:
+            raise K230SecureImageError(
+                f"uImage data CRC32 mismatch: {self.data_crc32:#010x} "
+                f"!= {calc_data:#010x}"
+            )
 
 
 @dataclass
@@ -123,7 +154,7 @@ class K230SecureImage:
     rsa_modulus: Optional[bytes] = None
     rsa_exponent: Optional[int] = None
     rsa_signature: Optional[bytes] = None
-    inner: Optional[K230InnerLayer] = None
+    uimage: Optional[K230UImageHeader] = None
 
     @property
     def enc_name(self) -> str:
@@ -156,6 +187,8 @@ class K230SecureImage:
                 raise K230SecureImageError(
                     f"SHA-256 mismatch: header {self.header_sha256.hex()} != {calc.hex()}"
                 )
+        if self.uimage is not None:
+            self.uimage.verify(self.payload)
 
 
 def parse_k230_secure_image(data: bytes) -> K230SecureImage:
@@ -176,10 +209,42 @@ def parse_k230_secure_image(data: bytes) -> K230SecureImage:
         img.rsa_signature = data[0x110:K230_DATA_OFFSET]
     else:
         raise K230SecureImageError(f"unsupported encryption type {enc_type}")
-    payload = data[K230_DATA_OFFSET : K230_DATA_OFFSET + min(data_len, INNER_HEADER_SIZE)]
-    if len(payload) == INNER_HEADER_SIZE and payload[4:8] == struct.pack("<I", INNER_MAGIC):
-        vals = struct.unpack_from("<IIIIIIII", payload, 0)
-        img.inner = K230InnerLayer(*vals)
+    payload = data[K230_DATA_OFFSET : K230_DATA_OFFSET + data_len]
+    if (
+        len(payload) >= UIMAGE_DATA_OFFSET
+        and struct.unpack_from("<I", payload, 0)[0] == 0
+        and struct.unpack_from(">I", payload, UIMAGE_HEADER_OFFSET)[0]
+        == UIMAGE_MAGIC
+    ):
+        (
+            magic,
+            header_crc32,
+            timestamp,
+            uimage_data_size,
+            load_address,
+            entry_point,
+            data_crc32,
+            os_id,
+            architecture,
+            image_type,
+            compression,
+            raw_name,
+        ) = struct.unpack_from(">7I4B32s", payload, UIMAGE_HEADER_OFFSET)
+        img.uimage = K230UImageHeader(
+            version=0,
+            magic=magic,
+            header_crc32=header_crc32,
+            timestamp=timestamp,
+            data_size=uimage_data_size,
+            load_address=load_address,
+            entry_point=entry_point,
+            data_crc32=data_crc32,
+            os=os_id,
+            architecture=architecture,
+            image_type=image_type,
+            compression=compression,
+            name=_cstr(raw_name),
+        )
     return img
 
 

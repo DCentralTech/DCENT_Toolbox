@@ -124,3 +124,58 @@ def test_dcent_os_install_tools_do_not_apply_to_disabled_vendor_firmware():
         and not tool.is_dcent_os_install
     }
     assert "info" in vendor_management
+
+
+# ── K210 Avalon industrial surface (2026-08-23, additive) ──────────────────
+# Exact A1246/A1246N stock-canaan routes + the coarse avalon-stock fallback
+# for unmapped AvalonMiner product strings. Same pure-signpost shape as the
+# disabled routes above; per-gate blockers come from the K210 gauntlet
+# snapshot. Full detection/planner coverage lives in
+# tests/test_avalon_k210_install_route.py.
+
+K210_AVALON_DISABLED_ROUTE_IDS = {
+    "stock-avalon-k210-a1246-evidence-gap": "avalon",
+    "stock-avalon-k210-a1246n-evidence-gap": "avalon",
+    "stock-avalon-unmapped-evidence-gap": "avalon",
+}
+
+
+def test_dcent_os_k210_avalon_install_targets_are_visible():
+    rows = {
+        route.route_id: route for route in map(find_route_by_id, K210_AVALON_DISABLED_ROUTE_IDS)
+    }
+    assert set(rows) == set(K210_AVALON_DISABLED_ROUTE_IDS)
+
+    for route_id, expected_family in K210_AVALON_DISABLED_ROUTE_IDS.items():
+        route = rows[route_id]
+        assert route is not None
+        payload = route.to_dict()
+        assert payload["is_dcent_os_install"] is True
+        assert payload["install_enabled"] is False
+        assert payload["install_target_state"] == "disabled_coming_later"
+        assert route.required_capabilities == ()
+        assert route.transports == ()
+        assert route.install_method == ""
+        assert expected_family in route.board_family or expected_family in route.board_target
+
+    table = render_route_table(list(rows.values()), fmt="table")
+    assert "install_state" in table.splitlines()[0]
+    assert "disabled_coming_later" in table
+
+
+def test_board_catalog_and_support_matrix_share_k210_avalon_target_state():
+    for target in ("avalon-k210-a1246", "avalon-k210-a1246n", "avalon-stock"):
+        assert board_catalog.device_family_for_board_target(target) == "avalon"
+        assert (
+            board_catalog.install_target_state_for_board_target(target)
+            == "disabled_coming_later"
+        )
+
+    support_rows = {
+        row["route_id"]: row
+        for row in build_support_matrix_dict()["rows"]
+        if row["kind"] == "install"
+    }
+    for route_id in K210_AVALON_DISABLED_ROUTE_IDS:
+        assert support_rows[route_id]["device_family"] == "avalon"
+        assert support_rows[route_id]["install_target_state"] == "disabled_coming_later"

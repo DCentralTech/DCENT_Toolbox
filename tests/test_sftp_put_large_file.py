@@ -260,7 +260,7 @@ def test_executor_node_direct_upload_path_is_size_verified(tmp_path):
 
     from dcent_toolbox.core import installer
     from dcent_toolbox.core.miner import Miner
-    from dcent_toolbox.exploits import firmware_backup
+    from dcent_toolbox.unlocks import firmware_backup
 
     image = tmp_path / "dcentos-sysupgrade-am2-s19jpro.tar"
     image.write_bytes(b"P" * 26439680)

@@ -222,7 +222,9 @@ def test_run_profile_acknowledged_emits_command_acknowledged(capsys, monkeypatch
 
     async def fake_apply(miner, profile, password=None, restart=False):
         return _FakeTuneResult(
-            "192.168.1.10", True, "profile applied",
+            "192.168.1.10",
+            True,
+            "profile applied",
             profile=profile.value,
             applied={"freq": "500", "voltage": "0850"},
             needs_restart=True,
@@ -256,7 +258,8 @@ def test_run_profile_rejected_emits_command_failed(capsys, monkeypatch):
 
     async def fake_apply(miner, profile, password=None, restart=False):
         return _FakeTuneResult(
-            "192.168.1.10", False,
+            "192.168.1.10",
+            False,
             "Profile 'eco' not available for unknown",
             profile=profile.value,
         )
@@ -339,7 +342,9 @@ def test_run_set_acknowledged_uses_not_attempted_verification(capsys, monkeypatc
 
     async def fake_apply(miner, frequency=None, voltage=None, password=None, restart=False):
         return _FakeTuneResult(
-            "192.168.1.10", True, "custom tuning written",
+            "192.168.1.10",
+            True,
+            "custom tuning written",
             applied={"freq": frequency, "voltage": voltage},
             needs_restart=False,
         )
@@ -397,6 +402,32 @@ def test_run_list_profiles_unknown_model_falls_back_to_s9(capsys):
     assert {"silent", "eco", "stock", "turbo"} <= profiles
 
 
+def test_run_list_profiles_s21xp_refuses_base_s21_inheritance(capsys):
+    args = argparse.Namespace(model="Antminer S21 XP", output_format="json")
+
+    tune.run_list_profiles(args)
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["model_key"] == "s21xp"
+    assert payload["profiles"] == []
+    assert "No profiles available" in payload["detail"]
+
+
+@pytest.mark.parametrize(
+    ("model", "model_key"),
+    [("Antminer S19 XP", "s19xp"), ("Antminer S19j XP", "s19jxp")],
+)
+def test_run_list_profiles_x19xp_refuses_s19_inheritance(capsys, model, model_key):
+    args = argparse.Namespace(model=model, output_format="json")
+
+    tune.run_list_profiles(args)
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["model_key"] == model_key
+    assert payload["profiles"] == []
+    assert "No profiles available" in payload["detail"]
+
+
 def test_run_list_profiles_csv_emits_csv_table(capsys):
     args = argparse.Namespace(model="s9", output_format="csv")
 
@@ -437,13 +468,18 @@ def _patch_for_tuner_mode(
 
     async def fake_apply_custom(miner, frequency=None, voltage=None, password=None, restart=False):
         return custom_result or _FakeTuneResult(
-            "192.168.1.10", True, "custom tuning written",
+            "192.168.1.10",
+            True,
+            "custom tuning written",
             applied={"freq": frequency, "voltage": voltage},
         )
 
     async def fake_apply_tuner_mode(miner, mode, **kwargs):
         return tm_result or _FakeTunerModeResult(
-            "192.168.1.10", True, f"[autotune] mode written: {mode}", mode=mode,
+            "192.168.1.10",
+            True,
+            f"[autotune] mode written: {mode}",
+            mode=mode,
         )
 
     monkeypatch.setattr(tune, "detect_firmware", fake_detect)
@@ -454,9 +490,13 @@ def _patch_for_tuner_mode(
 
 def test_tuner_mode_performance_happy_path(capsys, monkeypatch):
     _patch_for_tuner_mode(monkeypatch)
-    tune.run_set(_set_args(
-        freq=None, voltage=None, tuner_mode="performance",
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            tuner_mode="performance",
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is True
@@ -469,12 +509,19 @@ def test_tuner_mode_performance_rejected_by_apply(capsys, monkeypatch):
     _patch_for_tuner_mode(
         monkeypatch,
         tm_result=_FakeTunerModeResult(
-            "192.168.1.10", False, "TunerMode is DCENT_OS-only", mode="performance",
+            "192.168.1.10",
+            False,
+            "TunerMode is DCENT_OS-only",
+            mode="performance",
         ),
     )
-    tune.run_set(_set_args(
-        freq=None, voltage=None, tuner_mode="performance",
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            tuner_mode="performance",
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is False
@@ -486,9 +533,7 @@ def test_tuner_mode_performance_rejected_by_apply(capsys, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_hashrate_quota_sugar_auto_selects_mode_and_passes_fraction(
-    capsys, monkeypatch
-):
+def test_hashrate_quota_sugar_auto_selects_mode_and_passes_fraction(capsys, monkeypatch):
     """`--hashrate-quota 0.6` (no explicit --tuner-mode) must auto-select
     mode=hashrate-quota and forward the fraction to apply_tuner_mode."""
     captured: dict[str, Any] = {}
@@ -502,17 +547,23 @@ def test_hashrate_quota_sugar_auto_selects_mode_and_passes_fraction(
         captured["mode"] = mode
         captured.update(kwargs)
         return _FakeTunerModeResult(
-            "192.168.1.10", True, f"[autotune] mode written: {mode}",
+            "192.168.1.10",
+            True,
+            f"[autotune] mode written: {mode}",
             mode=mode,
         )
 
     monkeypatch.setattr(tune, "detect_firmware", fake_detect)
     monkeypatch.setattr(tune, "apply_tuner_mode", fake_apply_tuner_mode)
 
-    tune.run_set(_set_args(
-        freq=None, voltage=None, tuner_mode=None,
-        hashrate_quota=0.6,
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            tuner_mode=None,
+            hashrate_quota=0.6,
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     assert payload["results"][0]["success"] is True
     # Sugar must have auto-selected the mode...
@@ -535,16 +586,25 @@ def test_hashrate_quota_absolute_ths_passthrough(capsys, monkeypatch):
         captured["mode"] = mode
         captured.update(kwargs)
         return _FakeTunerModeResult(
-            "192.168.1.10", True, "ok", mode=mode,
+            "192.168.1.10",
+            True,
+            "ok",
+            mode=mode,
         )
 
     monkeypatch.setattr(tune, "detect_firmware", fake_detect)
     monkeypatch.setattr(tune, "apply_tuner_mode", fake_apply_tuner_mode)
 
-    tune.run_set(_set_args(
-        freq=None, voltage=None, tuner_mode=None,
-        quota_absolute_ths=42.5, rated_max_ths=110.0, rated_max_watts=3250,
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            tuner_mode=None,
+            quota_absolute_ths=42.5,
+            rated_max_ths=110.0,
+            rated_max_watts=3250,
+        )
+    )
     json.loads(capsys.readouterr().out)
     assert captured["mode"] == "hashrate-quota"
     assert captured["quota_absolute_ths"] == 42.5
@@ -554,7 +614,8 @@ def test_hashrate_quota_absolute_ths_passthrough(capsys, monkeypatch):
 
 def test_tuner_mode_power_target_happy_path(capsys, monkeypatch):
     monkeypatch.setattr(
-        tune, "apply_power_target",
+        tune,
+        "apply_power_target",
         # Pretend the [autotune.power_target] block was also written
         # so the chained call doesn't downgrade success.
         lambda *a, **kw: _async_ok_power_target(),
@@ -563,17 +624,25 @@ def test_tuner_mode_power_target_happy_path(capsys, monkeypatch):
     # Need the helper to be awaitable.
 
     async def fake_pt(miner, target_watts=0, home_mode=False, password=None):
-        from dcent_toolbox.exploits.power_target_config import PowerTargetResult
+        from dcent_toolbox.unlocks.power_target_config import PowerTargetResult
+
         return PowerTargetResult(
-            ip=miner.ip, success=True, message="pt ok",
-            target_watts=target_watts, home_mode=home_mode,
+            ip=miner.ip,
+            success=True,
+            message="pt ok",
+            target_watts=target_watts,
+            home_mode=home_mode,
         )
 
     monkeypatch.setattr(tune, "apply_power_target", fake_pt)
-    tune.run_set(_set_args(
-        freq=None, voltage=None,
-        tuner_mode="power-target", target_watts=1000,
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            tuner_mode="power-target",
+            target_watts=1000,
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is True
@@ -590,22 +659,33 @@ def test_tuner_mode_power_target_rejected(capsys, monkeypatch):
     _patch_for_tuner_mode(
         monkeypatch,
         tm_result=_FakeTunerModeResult(
-            "192.168.1.10", False, "power-target requires --target-watts >= 0",
+            "192.168.1.10",
+            False,
+            "power-target requires --target-watts >= 0",
             mode="power-target",
         ),
     )
 
     async def fake_pt(miner, target_watts=0, home_mode=False, password=None):
-        from dcent_toolbox.exploits.power_target_config import PowerTargetResult
+        from dcent_toolbox.unlocks.power_target_config import PowerTargetResult
+
         return PowerTargetResult(
-            ip=miner.ip, success=True, message="pt ok",
-            target_watts=target_watts, home_mode=home_mode,
+            ip=miner.ip,
+            success=True,
+            message="pt ok",
+            target_watts=target_watts,
+            home_mode=home_mode,
         )
+
     monkeypatch.setattr(tune, "apply_power_target", fake_pt)
-    tune.run_set(_set_args(
-        freq=None, voltage=None,
-        tuner_mode="power-target", target_watts=1000,
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            tuner_mode="power-target",
+            target_watts=1000,
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is False
@@ -614,10 +694,14 @@ def test_tuner_mode_power_target_rejected(capsys, monkeypatch):
 
 def test_tuner_mode_hashrate_target_happy_path(capsys, monkeypatch):
     _patch_for_tuner_mode(monkeypatch)
-    tune.run_set(_set_args(
-        freq=None, voltage=None,
-        tuner_mode="hashrate-target", target_ths=14.0,
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            tuner_mode="hashrate-target",
+            target_ths=14.0,
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is True
@@ -628,14 +712,20 @@ def test_tuner_mode_hashrate_target_rejected(capsys, monkeypatch):
     _patch_for_tuner_mode(
         monkeypatch,
         tm_result=_FakeTunerModeResult(
-            "192.168.1.10", False, "hashrate-target requires --target-ths > 0",
+            "192.168.1.10",
+            False,
+            "hashrate-target requires --target-ths > 0",
             mode="hashrate-target",
         ),
     )
-    tune.run_set(_set_args(
-        freq=None, voltage=None,
-        tuner_mode="hashrate-target", target_ths=14.0,
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            tuner_mode="hashrate-target",
+            target_ths=14.0,
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is False
@@ -644,9 +734,13 @@ def test_tuner_mode_hashrate_target_rejected(capsys, monkeypatch):
 
 def test_tuner_mode_manual_happy_path(capsys, monkeypatch):
     _patch_for_tuner_mode(monkeypatch)
-    tune.run_set(_set_args(
-        freq="525", voltage="13500", tuner_mode="manual",
-    ))
+    tune.run_set(
+        _set_args(
+            freq="525",
+            voltage="13500",
+            tuner_mode="manual",
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is True
@@ -657,12 +751,19 @@ def test_tuner_mode_manual_rejected(capsys, monkeypatch):
     _patch_for_tuner_mode(
         monkeypatch,
         tm_result=_FakeTunerModeResult(
-            "192.168.1.10", False, "manual requires --freq > 0", mode="manual",
+            "192.168.1.10",
+            False,
+            "manual requires --freq > 0",
+            mode="manual",
         ),
     )
-    tune.run_set(_set_args(
-        freq="525", voltage="13500", tuner_mode="manual",
-    ))
+    tune.run_set(
+        _set_args(
+            freq="525",
+            voltage="13500",
+            tuner_mode="manual",
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is False
@@ -671,9 +772,13 @@ def test_tuner_mode_manual_rejected(capsys, monkeypatch):
 
 def test_tuner_mode_efficiency_happy_path(capsys, monkeypatch):
     _patch_for_tuner_mode(monkeypatch)
-    tune.run_set(_set_args(
-        freq=None, voltage=None, tuner_mode="efficiency",
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            tuner_mode="efficiency",
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is True
@@ -684,12 +789,19 @@ def test_tuner_mode_efficiency_rejected(capsys, monkeypatch):
     _patch_for_tuner_mode(
         monkeypatch,
         tm_result=_FakeTunerModeResult(
-            "192.168.1.10", False, "TunerMode is DCENT_OS-only", mode="efficiency",
+            "192.168.1.10",
+            False,
+            "TunerMode is DCENT_OS-only",
+            mode="efficiency",
         ),
     )
-    tune.run_set(_set_args(
-        freq=None, voltage=None, tuner_mode="efficiency",
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            tuner_mode="efficiency",
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is False
@@ -697,10 +809,14 @@ def test_tuner_mode_efficiency_rejected(capsys, monkeypatch):
 
 def test_tuner_mode_heater_happy_path(capsys, monkeypatch):
     _patch_for_tuner_mode(monkeypatch)
-    tune.run_set(_set_args(
-        freq=None, voltage=None,
-        tuner_mode="heater", target_watts=800,
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            tuner_mode="heater",
+            target_watts=800,
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is True
@@ -711,14 +827,20 @@ def test_tuner_mode_heater_rejected(capsys, monkeypatch):
     _patch_for_tuner_mode(
         monkeypatch,
         tm_result=_FakeTunerModeResult(
-            "192.168.1.10", False, "heater requires --target-watts > 0",
+            "192.168.1.10",
+            False,
+            "heater requires --target-watts > 0",
             mode="heater",
         ),
     )
-    tune.run_set(_set_args(
-        freq=None, voltage=None,
-        tuner_mode="heater", target_watts=800,
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            tuner_mode="heater",
+            target_watts=800,
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is False
@@ -734,10 +856,14 @@ def test_tuner_mode_dry_run_does_not_write(capsys, monkeypatch):
 
     monkeypatch.setattr(tune, "apply_tuner_mode", fail_apply)
 
-    tune.run_set(_set_args(
-        freq=None, voltage=None, dry_run=True,
-        tuner_mode="efficiency",
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            dry_run=True,
+            tuner_mode="efficiency",
+        )
+    )
 
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
@@ -748,9 +874,14 @@ def test_tuner_mode_dry_run_does_not_write(capsys, monkeypatch):
 def test_run_set_no_freq_voltage_power_or_tuner_mode_fails(capsys, monkeypatch):
     miners = [Miner(ip="192.168.1.10")]
     monkeypatch.setattr(tune, "get_targets", lambda args: miners)
-    tune.run_set(_set_args(
-        freq=None, voltage=None, tuner_mode=None, power_target=None,
-    ))
+    tune.run_set(
+        _set_args(
+            freq=None,
+            voltage=None,
+            tuner_mode=None,
+            power_target=None,
+        )
+    )
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is False

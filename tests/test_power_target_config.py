@@ -11,7 +11,7 @@ import asyncio
 import pytest
 
 from dcent_toolbox.core.miner import Miner, FirmwareType
-from dcent_toolbox.exploits import power_target_config as ptc
+from dcent_toolbox.unlocks import power_target_config as ptc
 
 
 # ---------------------------------------------------------------------------

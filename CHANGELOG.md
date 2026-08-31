@@ -11,6 +11,35 @@ SemVer point releases (it ships as one continuously-developed tool).
 
 ## [Unreleased]
 
+### Terminology normalization: "unlocks and enablers" (2026-08-25)
+
+Public-framing pass that completes the unlock/enabler vocabulary adoption
+across the whole surface — code, CLI, TUI, and docs — with **zero change to
+capability behavior** (every unlock path, payload, and install rail is
+functionally identical):
+
+- Renamed the internal package `src/dcent_toolbox/exploits/` →
+  `src/dcent_toolbox/unlocks/` (import path `dcent_toolbox.unlocks`; all
+  imports updated repo-wide). The TUI wrapper module
+  `tui/tools/wrappers/exploit.py` → `unlock.py`; the TUI tool category
+  `exploit` → `unlock`; test modules `test_exploits.py`/`test_new_exploits.py`
+  → `test_unlocks.py`/`test_new_unlocks.py`.
+- Renamed public identifiers to match: `ExploitFeasibility` →
+  `UnlockFeasibility`, `ApplicableExploit` → `ApplicableUnlock`, and the
+  `dcent fingerprint` flag `--runnable-exploits` → `--runnable-unlocks`
+  (JSON field `exploits_count` → `unlocks_count`). Automation consumers
+  should switch to the new names; the tool is pre-PyPI, so no deprecation
+  window is provided.
+- Swept all operator-facing prose (README, SECURITY, FAQ, CAPABILITIES,
+  DEVELOPMENT, THIRD_PARTY_NOTICES, and active planning docs) from
+  "exploit" wording to **unlock / enabler** wording. Historical wave
+  evidence under `docs/dev/` and `docs/reviews/` deliberately retains the
+  original wording — those are immutable evidence records, not product
+  language.
+- The authorization banner now reads "unlock/enabler, credential-recovery,
+  EEPROM, and firmware-audit capabilities" (same scope, same authorized-use
+  terms).
+
 ### Pre-public-release hardening (2026-06-02)
 
 Full production-readiness review ahead of the public GitHub release (20-slice
@@ -124,7 +153,7 @@ expert audit → 243 findings → per-file verify-then-fix):
 
 ### For hackers & researchers
 
-- `dcent fingerprint --runnable-exploits`: copy-pasteable exploit
+- `dcent fingerprint --runnable-unlocks`: copy-pasteable unlock
   lines per board.
 - Destructive runnables prefixed with
   `# DESTRUCTIVE — confirm before running:` so a paste lands as a
@@ -199,7 +228,7 @@ expert audit → 243 findings → per-file verify-then-fix):
   unpack diff` table/csv output never ran and `dcent unpack
   whatsminer` table mode raised `NameError`. Both printer functions
   reconstructed.
-- `exploits/firmware_unpacker.py`: duplicate magic-signature dict key
+- `unlocks/firmware_unpacker.py`: duplicate magic-signature dict key
   (`b"\x55\x42\x49\x23"` ≡ `b"UBI#"`) silently mis-detected every UBI
   image as `ubi_ec`. Deduplicated.
 - `dcent --version` (was unrecognized).
@@ -233,7 +262,7 @@ expert audit → 243 findings → per-file verify-then-fix):
 
 - **2.x** — multi-vendor backends (Bitmain/BraiinsOS/VNish/DCENT_OS/
   LuxOS/BitAxe/WhatsMiner), SSH NAND install pipeline, proof-
-  ladder truth-state contracts, exploit/unlock arsenal, Textual keygen
+  ladder truth-state contracts, unlock/unlock arsenal, Textual keygen
   TUI (waves 1–7).
 - **1.x** — original single-file S9 management tool
   (`dcent_toolbox_v1.py`, retained as a test/reference fixture).

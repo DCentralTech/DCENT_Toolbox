@@ -848,7 +848,7 @@ async def test_default_executor_config_only_routes_to_backup_full_config(
         return True
 
     monkeypatch.setattr(
-        "dcent_toolbox.exploits.firmware_backup.backup_full_config",
+        "dcent_toolbox.unlocks.firmware_backup.backup_full_config",
         _fake_backup_full_config,
     )
 
@@ -885,11 +885,11 @@ async def test_default_executor_full_nand_iterates_mtds(tmp_path, monkeypatch):
         return True
 
     monkeypatch.setattr(
-        "dcent_toolbox.exploits.firmware_backup.list_mtd_partitions",
+        "dcent_toolbox.unlocks.firmware_backup.list_mtd_partitions",
         _fake_list,
     )
     monkeypatch.setattr(
-        "dcent_toolbox.exploits.firmware_backup.backup_nand_partition",
+        "dcent_toolbox.unlocks.firmware_backup.backup_nand_partition",
         _fake_backup,
     )
 

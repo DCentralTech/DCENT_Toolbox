@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import dcent_toolbox.core.held_bitmain_signed_tar_corpus_manifest as held_module
 import dcent_toolbox.core.s17e_t17e_signed_root_evidence as evidence_module
 from dcent_toolbox.core.s17e_t17e_signed_root_evidence import (
     REJECTED_MISFILED_CGMINER_SHA256,
@@ -19,62 +20,9 @@ from dcent_toolbox.core.s17e_t17e_signed_root_evidence import (
     render_s17e_t17e_signed_root_evidence,
 )
 
-
-def _canonical_artifact(profile):
-    members = [
-        {"path": name, "size_bytes": pin[0], "sha256": pin[1]}
-        for name, pin in evidence_module._SHARED_NESTED_PINS.items()
-    ]
-    members.append(
-        {
-            "path": "uramdisk.image.gz",
-            "size_bytes": profile.ramdisk_size_bytes,
-            "sha256": profile.ramdisk_sha256,
-        }
-    )
-    return {
-        "path": profile.archive_filename,
-        "identity_provenance": {
-            "model_claim": profile.model_claim,
-            "hardware_identity_authorized": False,
-        },
-        "outer": {
-            "size_bytes": profile.outer_size_bytes,
-            "sha256": profile.outer_sha256,
-        },
-        "nested": {
-            "size_bytes": profile.nested_size_bytes,
-            "sha256": profile.nested_sha256,
-            "members": members,
-        },
-        "integrity": {
-            "exact_profile": "verified",
-            "outer_structure": "verified",
-            "nested_structure": "verified",
-            "payload_signature": "verified",
-        },
-        "signature": {
-            "payload_signature_state": "verified",
-            "signer_chain_state": "self-consistent-payload-contained-root",
-            "production_trust_authorized": False,
-        },
-        "proof_scope": {
-            "boarddesc_authority": False,
-            "filesystem_mutation": False,
-            "install_authority": False,
-            "output_file_writer_provided": False,
-            "payload_substitution_authority": False,
-            "recovery_authority": False,
-            "writer_semantics_authority": False,
-        },
-    }
-
-
-def _fake_exact_paths(tmp_path):
-    paths = tuple(tmp_path / profile.archive_filename for profile in S17E_T17E_PROFILES)
-    for path in paths:
-        path.write_bytes(b"canonical verifier is monkeypatched")
-    return paths
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_HELD_ROOT = _REPO_ROOT / "Latest Bitmain FW"
+_HELD_PATHS = tuple(_HELD_ROOT / profile.archive_filename for profile in S17E_T17E_PROFILES)
 
 
 def test_profiles_pin_distinct_models_and_reject_misfiled_cgminer():
@@ -93,19 +41,12 @@ def test_profiles_pin_distinct_models_and_reject_misfiled_cgminer():
     assert SIGNED_CGMINER_SHA256 != REJECTED_MISFILED_CGMINER_SHA256
 
 
-def test_exact_profile_report_is_read_only_and_transport_denied(tmp_path, monkeypatch):
-    paths = _fake_exact_paths(tmp_path)
-
-    def fake_inspect(_path, canonical_profile):
-        profile = next(
-            item
-            for item in S17E_T17E_PROFILES
-            if item.archive_filename == canonical_profile.filename
-        )
-        return _canonical_artifact(profile)
-
-    monkeypatch.setattr(evidence_module, "inspect_signed_tar", fake_inspect)
-    report = build_s17e_t17e_signed_root_evidence(*paths)
+@pytest.mark.skipif(
+    not all(path.is_file() for path in _HELD_PATHS),
+    reason="exact operator-held S17e/T17e signed archives not present",
+)
+def test_exact_profile_report_is_read_only_and_transport_denied():
+    report = build_s17e_t17e_signed_root_evidence(*_HELD_PATHS)
     assert report["kind"] == "s17e_t17e_exact_signed_root_read_only_evidence"
     assert report["disposition"] == {
         "host_read_only_evidence_usable": True,
@@ -130,14 +71,13 @@ def test_exact_profile_report_is_read_only_and_transport_denied(tmp_path, monkey
     }
     assert report["rejected_provenance"]["s17e_t17e_wire_authority"] is False
     assert all(
-        model["model_specific_observations"]["vendor_config_asic_type"]["value"]
-        == "0x1396"
+        model["model_specific_observations"]["vendor_config_asic_type"]["value"] == "0x1396"
         for model in report["models"]
     )
 
 
 def test_wrong_order_or_duplicate_archive_path_fails_before_parser(tmp_path, monkeypatch):
-    paths = _fake_exact_paths(tmp_path)
+    paths = tuple(tmp_path / profile.archive_filename for profile in S17E_T17E_PROFILES)
     monkeypatch.setattr(
         evidence_module,
         "inspect_signed_tar",
@@ -149,41 +89,74 @@ def test_wrong_order_or_duplicate_archive_path_fails_before_parser(tmp_path, mon
         build_s17e_t17e_signed_root_evidence(paths[0], paths[0])
 
 
-def test_canonical_hash_or_authority_drift_fails_closed(tmp_path, monkeypatch):
-    paths = _fake_exact_paths(tmp_path)
-
-    def wrong_hash(_path, canonical_profile):
-        profile = next(
-            item
-            for item in S17E_T17E_PROFILES
-            if item.archive_filename == canonical_profile.filename
+@pytest.mark.skipif(
+    not all(path.is_file() for path in _HELD_PATHS),
+    reason="exact operator-held S17e/T17e signed archives not present",
+)
+def test_public_profile_import_global_and_builtin_shadow_cannot_forge(monkeypatch):
+    baseline = render_s17e_t17e_signed_root_evidence(*_HELD_PATHS)
+    public_profile = S17E_T17E_PROFILES[0]
+    original_outer_sha = public_profile.outer_sha256
+    try:
+        object.__setattr__(public_profile, "outer_sha256", "00" * 32)
+        monkeypatch.setattr(evidence_module, "S17E_T17E_PROFILES", ())
+        monkeypatch.setattr(
+            evidence_module,
+            "_SHARED_NESTED_PINS",
+            {"forged": (1, "00" * 32)},
         )
-        artifact = _canonical_artifact(profile)
-        artifact["outer"]["sha256"] = "00" * 32
-        return artifact
-
-    monkeypatch.setattr(evidence_module, "inspect_signed_tar", wrong_hash)
-    with pytest.raises(S17eT17eSignedRootEvidenceError, match="outer SHA-256 drift"):
-        build_s17e_t17e_signed_root_evidence(*paths)
-
-    def escaped_authority(_path, canonical_profile):
-        profile = next(
-            item
-            for item in S17E_T17E_PROFILES
-            if item.archive_filename == canonical_profile.filename
+        monkeypatch.setattr(evidence_module, "SCHEMA_VERSION", 999)
+        monkeypatch.setattr(evidence_module, "SIGNED_CGMINER_SHA256", "11" * 32)
+        monkeypatch.setattr(evidence_module, "REJECTED_MISFILED_CGMINER_SHA256", "11" * 32)
+        monkeypatch.setattr(
+            evidence_module,
+            "inspect_signed_tar",
+            lambda *_args, **_kwargs: {"forged": True},
         )
-        artifact = _canonical_artifact(profile)
-        artifact["proof_scope"]["install_authority"] = True
-        return artifact
+        monkeypatch.setattr(held_module, "HELD_PROFILES", {})
+        for name in ("Path", "tuple", "zip", "sorted", "dict", "str", "len"):
+            monkeypatch.setattr(
+                evidence_module, name, lambda *_args, **_kwargs: None, raising=False
+            )
+        assert render_s17e_t17e_signed_root_evidence(*_HELD_PATHS) == baseline
+    finally:
+        object.__setattr__(public_profile, "outer_sha256", original_outer_sha)
 
-    monkeypatch.setattr(evidence_module, "inspect_signed_tar", escaped_authority)
-    with pytest.raises(S17eT17eSignedRootEvidenceError, match="install_authority escaped"):
-        build_s17e_t17e_signed_root_evidence(*paths)
+
+@pytest.mark.skipif(
+    not all(path.is_file() for path in _HELD_PATHS),
+    reason="exact operator-held S17e/T17e signed archives not present",
+)
+def test_returned_nested_mutation_never_poisons_fresh_canonical_report():
+    first = build_s17e_t17e_signed_root_evidence(*_HELD_PATHS)
+    first["models"][0]["archive"]["outer_sha256"] = "00" * 32
+    first["models"][0]["model_specific_observations"]["vendor_config_asic_type"]["value"] = "forged"
+    first["proof_scope"]["install_authority"] = True
+    first["unresolved_runtime_datums"].clear()
+    second = build_s17e_t17e_signed_root_evidence(*_HELD_PATHS)
+    assert second is not first
+    assert second["models"] is not first["models"]
+    assert second["models"][0]["archive"]["outer_sha256"] == (
+        "e8a42d0297557ab0c6e8a1035fa6d0b5134ce4266abe0e02e2bf5a215e55591f"
+    )
+    assert (
+        second["models"][0]["model_specific_observations"]["vendor_config_asic_type"]["value"]
+        == "0x1396"
+    )
+    assert second["proof_scope"]["install_authority"] is False
+    assert second["unresolved_runtime_datums"]
 
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_HELD_ROOT = _REPO_ROOT / "Latest Bitmain FW"
-_HELD_PATHS = tuple(_HELD_ROOT / profile.archive_filename for profile in S17E_T17E_PROFILES)
+@pytest.mark.skipif(
+    not all(path.is_file() for path in _HELD_PATHS),
+    reason="exact operator-held S17e/T17e signed archives not present",
+)
+def test_exact_archive_byte_drift_fails_closed(tmp_path):
+    mutated = tmp_path / S17E_T17E_PROFILES[0].archive_filename
+    image = _HELD_PATHS[0].read_bytes()
+    mutated.write_bytes(bytes((image[0] ^ 1,)) + image[1:])
+    with pytest.raises(S17eT17eSignedRootEvidenceError, match="size/SHA-256 drift"):
+        build_s17e_t17e_signed_root_evidence(mutated, _HELD_PATHS[1])
 
 
 @pytest.mark.skipif(

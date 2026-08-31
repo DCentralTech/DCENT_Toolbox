@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""fingerprint command - identify control board type and map applicable exploits.
+"""fingerprint command - identify control board type and map applicable unlocks.
 
 Read-only board identification: probes /proc/cpuinfo, /proc/mtd, and other
 sysfs paths to recognize Zynq / BBB / Amlogic / CVitek control boards and
-map known exploits. Reports a per-target proof scope:
+map known unlocks. Reports a per-target proof scope:
 
 - target_observed_identified — board fingerprint completed; board_type
   was recognized (one of zynq, bbb, amlogic, cvitek).
@@ -15,9 +15,9 @@ map known exploits. Reports a per-target proof scope:
 - not_target_contacted — `--dry-run/--plan` only.
 
 Note: `target_observed_identified` describes board recognition, not
-exploit success. The applicable exploit list represents reference
-exploits known to work on the board type — actual exploitability on this
-specific unit still requires running the exploit.
+unlock success. The applicable unlock list represents reference
+unlocks known to work on the board type — actual unlockability on this
+specific unit still requires running the unlock.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from rich.panel import Panel
 from dcent_toolbox.cli.common import get_targets, print_doctor_next_step
 from dcent_toolbox.core.detector import detect_firmware
 from dcent_toolbox.core.batch import run_batch, BatchResult
-from dcent_toolbox.exploits.board_fingerprint import fingerprint_board, ExploitFeasibility
+from dcent_toolbox.unlocks.board_fingerprint import fingerprint_board, UnlockFeasibility
 
 
 FEASIBILITY_COLORS = {
@@ -57,8 +57,8 @@ FINGERPRINT_PROOF_TARGET_OBSERVED_UNIDENTIFIED = "target_observed_unidentified"
 FINGERPRINT_PROOF_TARGET_UNREACHABLE = "target_unreachable"
 
 FINGERPRINT_OBSERVATION_CAVEAT = (
-    "applicable exploit list is reference data for the board type, not proof "
-    "the exploit will succeed on this unit"
+    "applicable unlock list is reference data for the board type, not proof "
+    "the unlock will succeed on this unit"
 )
 
 _FIELDNAMES = (
@@ -73,13 +73,13 @@ _FIELDNAMES = (
     "architecture",
     "miner_model",
     "overall_feasibility",
-    "exploits_count",
+    "unlocks_count",
     "detail",
 )
 
 
-# Runnable-command mapping. Keys MUST match `ApplicableExploit.name` values
-# produced by `exploits.board_fingerprint` (case-sensitive). The placeholder
+# Runnable-command mapping. Keys MUST match `ApplicableUnlock.name` values
+# produced by `unlocks.board_fingerprint` (case-sensitive). The placeholder
 # `{ip}` is interpolated at render time. ``destructive=True`` means the
 # rendered line is prefixed with the ``# DESTRUCTIVE — confirm before
 # running:`` comment marker so a copy-paste lands as a comment first; the
@@ -88,7 +88,7 @@ _FIELDNAMES = (
 # DO NOT auto-execute any entry here — this table is a copy-paste helper
 # only. Read-only weapons (probe / audit / fingerprint / fan get / tune
 # get / backup save / etc.) stay un-prefixed for ergonomics.
-_RUNNABLE_EXPLOITS: dict[str, dict[str, object]] = {
+_RUNNABLE_UNLOCKS: dict[str, dict[str, object]] = {
     # ----- Zynq -----
     "SD Card Boot": {
         "command": "dcent sdcard matrix",
@@ -185,7 +185,7 @@ _RUNNABLE_EXPLOITS: dict[str, dict[str, object]] = {
 _DESTRUCTIVE_PREFIX = "# DESTRUCTIVE — confirm before running:"
 
 
-def _runnable_command_for(exploit_name: str, ip: str) -> tuple[str, bool, bool]:
+def _runnable_command_for(unlock_name: str, ip: str) -> tuple[str, bool, bool]:
     """Return (rendered_command, destructive, has_real_subcommand).
 
     ``rendered_command`` is the final, copy-pasteable string (with the
@@ -194,10 +194,10 @@ def _runnable_command_for(exploit_name: str, ip: str) -> tuple[str, bool, bool]:
     ``has_real_subcommand`` is False when the entry is a placeholder
     comment (physical / 3rd-party / research-only).
     """
-    entry = _RUNNABLE_EXPLOITS.get(exploit_name)
+    entry = _RUNNABLE_UNLOCKS.get(unlock_name)
     if entry is None:
         return (
-            f"# no canonical dcent subcommand mapped for: {exploit_name}",
+            f"# no canonical dcent subcommand mapped for: {unlock_name}",
             False,
             False,
         )
@@ -213,15 +213,15 @@ def _runnable_command_for(exploit_name: str, ip: str) -> tuple[str, bool, bool]:
 def register(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "fingerprint",
-        help="Identify control board and list applicable exploits",
+        help="Identify control board and list applicable unlocks",
         description=(
             "Read-only board identification. Reports a per-target proof "
             "scope: target_observed_identified (board recognized), "
             "target_observed_unidentified (completed but unknown), "
             "target_unreachable (op failed), or not_target_contacted "
             "(--dry-run only). Identification IS proof of board type — but "
-            "the listed applicable exploits are reference data, not proof "
-            "any exploit will succeed on this specific unit."
+            "the listed applicable unlocks are reference data, not proof "
+            "any unlock will succeed on this specific unit."
         ),
     )
     p.add_argument("targets", nargs="+", help="Target IPs, CIDR ranges, or CSV files")
@@ -231,12 +231,12 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="Show fingerprint plan only; do not contact miners",
     )
     p.add_argument(
-        "--runnable-exploits",
+        "--runnable-unlocks",
         action="store_true",
         default=False,
         help=(
             "Also emit a copy-pasteable `dcent <subcommand> <ip> ...` line per "
-            "applicable exploit. Destructive runnables are prefixed with a "
+            "applicable unlock. Destructive runnables are prefixed with a "
             "`# DESTRUCTIVE` comment line so a copy-paste lands as a comment "
             "first. Does NOT auto-execute anything."
         ),
@@ -276,7 +276,7 @@ def _fingerprint_row(
     architecture: str,
     miner_model: str,
     overall_feasibility: str,
-    exploits_count: int,
+    unlocks_count: int,
     detail: str,
 ) -> dict[str, object]:
     return {
@@ -291,28 +291,28 @@ def _fingerprint_row(
         "architecture": architecture,
         "miner_model": miner_model,
         "overall_feasibility": overall_feasibility,
-        "exploits_count": exploits_count,
+        "unlocks_count": unlocks_count,
         "detail": detail,
     }
 
 
-def _exploits_payload(fp, *, with_runnables: bool) -> list[dict[str, object]]:
-    """Serialize the per-exploit list for JSON envelopes.
+def _unlocks_payload(fp, *, with_runnables: bool) -> list[dict[str, object]]:
+    """Serialize the per-unlock list for JSON envelopes.
 
-    When ``with_runnables`` is True each exploit dict carries a
+    When ``with_runnables`` is True each unlock dict carries a
     ``runnable_command`` (copy-pasteable, prefixed with the destructive
     comment marker when applicable) and a ``destructive`` boolean.
     """
     payload: list[dict[str, object]] = []
-    for exploit in getattr(fp, "exploits", []) or []:
+    for unlock in getattr(fp, "unlocks", []) or []:
         entry: dict[str, object] = {
-            "name": exploit.name,
-            "feasibility": exploit.feasibility.value,
-            "method": exploit.method,
-            "notes": getattr(exploit, "notes", "") or "",
+            "name": unlock.name,
+            "feasibility": unlock.feasibility.value,
+            "method": unlock.method,
+            "notes": getattr(unlock, "notes", "") or "",
         }
         if with_runnables:
-            cmd, destructive, has_real = _runnable_command_for(exploit.name, fp.ip)
+            cmd, destructive, has_real = _runnable_command_for(unlock.name, fp.ip)
             entry["runnable_command"] = cmd
             entry["destructive"] = destructive
             entry["has_dcent_subcommand"] = has_real
@@ -334,7 +334,7 @@ def _print_fingerprint_rows(
             payload = dict(row)
             if result.data is not None:
                 payload["report"] = result.data.to_dict()
-                payload["exploits"] = _exploits_payload(
+                payload["unlocks"] = _unlocks_payload(
                     result.data, with_runnables=with_runnables
                 )
             envelope_results.append(payload)
@@ -342,13 +342,13 @@ def _print_fingerprint_rows(
         return
     if fmt == "csv":
         if with_runnables:
-            # Wide CSV: one row per (target × exploit), runnable_command column
-            # appended. Targets with zero exploits still emit a single summary
+            # Wide CSV: one row per (target × unlock), runnable_command column
+            # appended. Targets with zero unlocks still emit a single summary
             # row so the per-target proof_scope is preserved.
             wide_fields = _FIELDNAMES + (
-                "exploit_name",
-                "exploit_feasibility",
-                "exploit_method",
+                "unlock_name",
+                "unlock_feasibility",
+                "unlock_method",
                 "destructive",
                 "has_dcent_subcommand",
                 "runnable_command",
@@ -358,24 +358,24 @@ def _print_fingerprint_rows(
             writer.writeheader()
             for result, row in zip(results, rows):
                 fp = result.data
-                exploits = getattr(fp, "exploits", None) if fp is not None else None
-                if not exploits:
+                unlocks = getattr(fp, "unlocks", None) if fp is not None else None
+                if not unlocks:
                     writer.writerow({**row,
-                                     "exploit_name": "",
-                                     "exploit_feasibility": "",
-                                     "exploit_method": "",
+                                     "unlock_name": "",
+                                     "unlock_feasibility": "",
+                                     "unlock_method": "",
                                      "destructive": "",
                                      "has_dcent_subcommand": "",
                                      "runnable_command": ""})
                     continue
-                for exploit in exploits:
+                for unlock in unlocks:
                     cmd, destructive, has_real = _runnable_command_for(
-                        exploit.name, fp.ip
+                        unlock.name, fp.ip
                     )
                     writer.writerow({**row,
-                                     "exploit_name": exploit.name,
-                                     "exploit_feasibility": exploit.feasibility.value,
-                                     "exploit_method": exploit.method,
+                                     "unlock_name": unlock.name,
+                                     "unlock_feasibility": unlock.feasibility.value,
+                                     "unlock_method": unlock.method,
                                      "destructive": destructive,
                                      "has_dcent_subcommand": has_real,
                                      "runnable_command": cmd})
@@ -403,28 +403,28 @@ def _print_fingerprint_rows(
             f"  Overall hackability: [{feas_style}]{fp.feasibility.value.upper()}[/{feas_style}]",
             title="[bold]Control Board Fingerprint[/bold]",
         ))
-        if fp.exploits:
-            table = Table(show_header=True, title="Applicable Exploits")
-            table.add_column("Exploit", width=30)
+        if fp.unlocks:
+            table = Table(show_header=True, title="Applicable Unlocks")
+            table.add_column("Unlock", width=30)
             table.add_column("Feasibility", width=12)
             if with_runnables:
                 table.add_column("Method", width=40)
                 table.add_column("Runnable command", overflow="fold")
             else:
                 table.add_column("Method")
-            for exploit in fp.exploits:
-                f_style = FEASIBILITY_COLORS.get(exploit.feasibility.value, "")
+            for unlock in fp.unlocks:
+                f_style = FEASIBILITY_COLORS.get(unlock.feasibility.value, "")
                 method_cell = (
-                    exploit.method[:70] + "..." if len(exploit.method) > 70 else exploit.method
+                    unlock.method[:70] + "..." if len(unlock.method) > 70 else unlock.method
                 )
-                feas_cell = f"[{f_style}]{exploit.feasibility.value}[/{f_style}]"
+                feas_cell = f"[{f_style}]{unlock.feasibility.value}[/{f_style}]"
                 if with_runnables:
                     cmd, destructive, has_real = _runnable_command_for(
-                        exploit.name, fp.ip
+                        unlock.name, fp.ip
                     )
                     if destructive and has_real:
                         feas_cell = (
-                            f"[{f_style}]{exploit.feasibility.value}[/{f_style}] "
+                            f"[{f_style}]{unlock.feasibility.value}[/{f_style}] "
                             f"[bold red]DESTRUCTIVE[/bold red]"
                         )
                         runnable_cell = f"[red]{cmd}[/red]"
@@ -433,14 +433,14 @@ def _print_fingerprint_rows(
                     else:
                         runnable_cell = f"[green]{cmd}[/green]"
                     table.add_row(
-                        exploit.name,
+                        unlock.name,
                         feas_cell,
                         method_cell,
                         runnable_cell,
                     )
                 else:
                     table.add_row(
-                        exploit.name,
+                        unlock.name,
                         feas_cell,
                         method_cell,
                     )
@@ -450,7 +450,7 @@ def _print_fingerprint_rows(
                     "  [dim]Destructive runnables are prefixed with "
                     "`# DESTRUCTIVE — confirm before running:` — un-comment "
                     "manually before executing. `dcent fingerprint` never "
-                    "auto-executes any exploit.[/dim]"
+                    "auto-executes any unlock.[/dim]"
                 )
         console.print()
     fingerprinted = [r.miner.ip for r in results if r.data]
@@ -504,10 +504,10 @@ def run(args: argparse.Namespace) -> int:
                 architecture="",
                 miner_model="",
                 overall_feasibility="",
-                exploits_count=0,
+                unlocks_count=0,
                 detail=(
                     "Plan only; would probe /proc/cpuinfo, /proc/mtd, and sysfs paths "
-                    "to identify board type and map applicable exploits. "
+                    "to identify board type and map applicable unlocks. "
                     "No miner contact, no SSH commands. "
                     f"Caveat on execute: {FINGERPRINT_OBSERVATION_CAVEAT}."
                 ),
@@ -561,7 +561,7 @@ def run(args: argparse.Namespace) -> int:
                 architecture="",
                 miner_model="",
                 overall_feasibility="",
-                exploits_count=0,
+                unlocks_count=0,
                 detail=r.error or "Fingerprint failed",
             ))
             continue
@@ -576,17 +576,17 @@ def run(args: argparse.Namespace) -> int:
             architecture=fp.architecture or "",
             miner_model=fp.miner_model or "",
             overall_feasibility=fp.feasibility.value,
-            exploits_count=len(fp.exploits),
+            unlocks_count=len(fp.unlocks),
             detail=(
                 f"Identified as {fp.board_variant or fp.board_type.value} "
-                f"({len(fp.exploits)} reference exploit(s) listed). "
+                f"({len(fp.unlocks)} reference unlock(s) listed). "
                 f"Caveat: {FINGERPRINT_OBSERVATION_CAVEAT}."
                 if fingerprint_state == FINGERPRINT_STATE_IDENTIFIED
                 else "Board type not recognized; no signatures matched."
             ),
         ))
 
-    with_runnables = bool(getattr(args, "runnable_exploits", False))
+    with_runnables = bool(getattr(args, "runnable_unlocks", False))
     _print_fingerprint_rows(
         console, results, rows, fmt=fmt, with_runnables=with_runnables
     )

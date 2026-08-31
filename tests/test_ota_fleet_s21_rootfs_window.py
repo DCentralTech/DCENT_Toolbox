@@ -2,7 +2,7 @@
 
 2026-08-15: the fleet OTA rail was A/B-sysupgrade-only
 (``FLEET_OTA_INSTALL_METHODS = {"target_sysupgrade"}``), so every
-S21 / S21 Pro / S21 XP / T21 / S19k-class Amlogic plan was refused with
+S21 / S21 Pro / S21 XP / S19k-class Amlogic plan was refused with
 ``ota_state=blocked`` even though the guarded rootfs-window writer
 (``write_amlogic_rootfs_window`` behind root SSH + restore-verified
 artifact + signed package) is fully wired through
@@ -151,10 +151,10 @@ def test_package_ota_rail_detects_amlogic_board_targets():
     ) == "rootfs_window"
     assert ota._package_ota_rail(
         _FakePackage(manifest=_FakeManifest(board_target="am3-t21"))
-    ) == "rootfs_window"
+    ) == "blocked"
     assert ota._package_ota_rail(
         _FakePackage(manifest=_FakeManifest(board_target="am3-s19k"))
-    ) == "rootfs_window"
+    ) == "blocked"
     # Zynq A/B and BB SD-card packages are NOT rootfs-window packages.
     assert (
         ota._package_ota_rail(_FakePackage(manifest=_FakeManifest(board_target="am2-s19j")))
@@ -419,6 +419,40 @@ def test_fleet_dry_run_amlogic_copy_mentions_rootfs_window(tmp_path, monkeypatch
     assert "reboot" in row["detail"]
 
 
+@pytest.mark.parametrize(
+    ("board_target", "model"),
+    [("am3-t21", "T21"), ("am3-s19k", "S19k Pro")],
+)
+def test_policy_denied_amlogic_fleet_ota_stops_before_plan_or_contact(
+    tmp_path, monkeypatch, capsys, board_target, model
+):
+    pkg_file = tmp_path / f"dcentos-sysupgrade-{board_target}.tar"
+    pkg_file.write_bytes(b"x")
+    manifest = _FakeManifest(version="1.0.0", board_target=board_target, model=model)
+    _patch_package(monkeypatch, _FakePackage(manifest=manifest))
+    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.21")])
+
+    args = _ns(
+        output_format="json",
+        package=str(pkg_file),
+        artifact_dir="",
+        accept_am2_persistent_beta=False,
+        accept_vnish_aml_rootfs_window=False,
+        accept_unsigned_package_lab_only=False,
+        dry_run=True,
+    )
+    ota.run_update_fleet(args)
+
+    payload = json.loads(capsys.readouterr().out)
+    row = payload["results"][0]
+    assert row["ota_state"] == ota.OTA_STATE_BLOCKED
+    assert row["confirmation_state"] == (
+        ota.CONFIRMATION_STATE_NOT_APPLICABLE_POLICY_DENIED
+    )
+    assert row["success"] is False
+    assert "no SSH, plan, write, reboot, or verification" in row["detail"]
+
+
 def test_fleet_confirmation_required_amlogic_copy_is_honest(tmp_path, monkeypatch, capsys):
     pkg_file = tmp_path / "dcentos-sysupgrade-am3-s21.tar"
     pkg_file.write_bytes(b"x")
@@ -528,12 +562,24 @@ def test_write_block_guarded_route_still_honors_customer_writable_false():
 
 def test_plan_committed_guarded_amlogic_route_helper():
     from dcent_toolbox.core.installer import (
+        InstallPlan,
         InstallMethod,
         _plan_committed_guarded_amlogic_route,
     )
+    from dcent_toolbox.core.miner import FirmwareType
 
-    committed = _FakePlan(method="amlogic_rootfs_window")
-    committed.artifact_state = "restore_verified"
+    miner = Miner(ip="192.0.2.21")
+    miner.model = "Antminer S21"
+    miner.firmware = FirmwareType.STOCK_BITMAIN
+    committed = InstallPlan(
+        miner=miner,
+        method=InstallMethod.AMLOGIC_ROOTFS_WINDOW,
+        source_firmware="stock",
+        board_family="amlogic",
+        board_target="amlogic-s21",
+        artifact_state="restore_verified",
+        route_id="amlogic-s21-stock-rootfs_window_lab",
+    )
     assert _plan_committed_guarded_amlogic_route(committed) is True
 
     no_artifact = _FakePlan(method="amlogic_rootfs_window")

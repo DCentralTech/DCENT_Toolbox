@@ -355,7 +355,7 @@ def test_source_census_paths_exist_and_cover_programmer_drift_families() -> None
         "src/dcent_toolbox/locked_install/amlogic_otg_unlock.py",
         "src/dcent_toolbox/transport/k230_kburn.py",
         "src/dcent_toolbox/transport/esptool_flash.py",
-        "src/dcent_toolbox/exploits/sd_card_builder.py",
+        "src/dcent_toolbox/unlocks/sd_card_builder.py",
         "src/dcent_toolbox/core/sdcard_writer.py",
         "dcentos/dcentrald/pic-recovery/src/main.rs",
         "dcentos/dcentrald/pic-recovery/src/dspic_flash_main.rs",

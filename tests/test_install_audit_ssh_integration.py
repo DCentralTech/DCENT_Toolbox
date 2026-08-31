@@ -23,7 +23,7 @@ from __future__ import annotations
 import pytest
 
 from dcent_toolbox.cli.commands import install as install_command
-from dcent_toolbox.exploits.vnish_security_audit import (
+from dcent_toolbox.unlocks.vnish_security_audit import (
     AuditReport,
     SecurityFinding,
 )

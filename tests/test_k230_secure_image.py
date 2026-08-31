@@ -14,10 +14,10 @@ import pytest
 from dcent_toolbox.core.k230_secure_image import (
     AUP2_DATA_OFFSET,
     AUP2_HEADER_SIZE,
-    INNER_MAGIC,
     K230_ENC_AES_RSA,
     K230_ENC_HASH,
     K230SecureImageError,
+    UIMAGE_MAGIC,
     parse_aup2,
     parse_k230_secure_image,
 )
@@ -31,11 +31,27 @@ def build_k230_hash_image(body: bytes) -> bytes:
     return bytes(header) + body
 
 
-def build_inner_body(ciphertext: bytes, timestamp: int = 0x69CDE23E) -> bytes:
-    inner = struct.pack(
-        "<IIIIIIII", 0, INNER_MAGIC, 0xDEADBEEF, timestamp, len(ciphertext), 1, 1, 0
+def build_uimage_body(data: bytes, timestamp: int = 0x69CDE23E) -> bytes:
+    header = bytearray(64)
+    struct.pack_into(
+        ">7I4B32s",
+        header,
+        0,
+        UIMAGE_MAGIC,
+        0,
+        timestamp,
+        len(data),
+        0x08000000,
+        0x08000000,
+        zlib.crc32(data) & 0xFFFFFFFF,
+        5,
+        26,
+        5,
+        1,
+        b"linux".ljust(32, b"\x00"),
     )
-    return inner + ciphertext
+    struct.pack_into(">I", header, 4, zlib.crc32(header) & 0xFFFFFFFF)
+    return struct.pack("<I", 0) + bytes(header) + data
 
 
 class TestK230SecureImage:
@@ -46,7 +62,7 @@ class TestK230SecureImage:
         assert img.enc_name == "sha256"
         assert img.data_len == len(body)
         assert img.payload == body
-        assert img.inner is None
+        assert img.uimage is None
         img.verify()
 
     def test_hash_image_sha_mismatch(self):
@@ -94,17 +110,30 @@ class TestK230SecureImage:
         with pytest.raises(K230SecureImageError, match="unsupported encryption type"):
             parse_k230_secure_image(bytes(header))
 
-    def test_inner_layer_detected(self):
-        ct = bytes((i * 7 + 3) % 256 for i in range(0x200))
-        img = parse_k230_secure_image(build_k230_hash_image(build_inner_body(ct)))
-        assert img.inner is not None and img.inner.is_inner
-        assert img.inner.timestamp == 0x69CDE23E
-        assert img.inner.size_field == len(ct)
-        assert img.payload[img.inner.ciphertext_offset :] == ct
+    def test_legacy_uimage_detected_and_verified(self):
+        body = bytes((i * 7 + 3) % 256 for i in range(0x200))
+        img = parse_k230_secure_image(build_k230_hash_image(build_uimage_body(body)))
+        assert img.uimage is not None
+        assert img.uimage.magic == UIMAGE_MAGIC
+        assert img.uimage.timestamp == 0x69CDE23E
+        assert img.uimage.data_size == len(body)
+        assert img.uimage.name == "linux"
+        assert img.payload[img.uimage.data_offset :] == body
+        img.verify()
 
-    def test_no_inner_layer_for_plain_body(self):
+    def test_uimage_data_crc_mismatch(self):
+        blob = bytearray(build_k230_hash_image(build_uimage_body(b"x" * 128)))
+        blob[-1] ^= 1
+        # Keep the outer K230 hash valid so the failure is specifically the
+        # standard uImage data CRC, not the outer SHA-256.
+        blob[0x0C:0x2C] = hashlib.sha256(blob[0x210:]).digest()
+        img = parse_k230_secure_image(bytes(blob))
+        with pytest.raises(K230SecureImageError, match="uImage data CRC32"):
+            img.verify()
+
+    def test_no_uimage_for_plain_body(self):
         img = parse_k230_secure_image(build_k230_hash_image(b"\x00" * 0x40))
-        assert img.inner is None
+        assert img.uimage is None
 
 
 def build_aup2(payload: bytes, name: bytes = b"miner") -> bytes:

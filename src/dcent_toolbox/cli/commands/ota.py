@@ -13,8 +13,8 @@ Two rails live under ``dcent ota``:
   extended (2026-08-15) to the S21-class Amlogic guarded rootfs-window writer.
   It REUSES ``core.installer.create_install_plan`` + ``execute_install``
   (which in turn call the AM2-proven ``firmware_backup.write_target_sysupgrade``
-  writer on A/B targets, or ``write_amlogic_rootfs_window`` on
-  am3-s21/s21pro/s21xp/t21/s19k targets) — this module NEVER reimplements a
+  writer on A/B targets, or ``write_amlogic_rootfs_window`` on admitted
+  am3-s21/s21pro targets) — this module NEVER reimplements a
   flash path and NEVER bypasses the installer's safety gates (root SSH +
   restore-verified ``--artifact-dir`` + signed package). The A/B proof ladder
   can climb to ``expected_version_observed``; the Amlogic rail honestly
@@ -64,6 +64,7 @@ OTA_UPLOAD_NOT_STARTED = "not_started"
 OTA_VERIFICATION_NOT_ATTEMPTED = "not_attempted"
 
 CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN = "not_required_dry_run"
+CONFIRMATION_STATE_NOT_APPLICABLE_POLICY_DENIED = "not_applicable_policy_denied"
 CONFIRMATION_STATE_REQUIRED = "required"
 CONFIRMATION_STATE_ACKNOWLEDGED_YES = "acknowledged_yes"
 
@@ -141,8 +142,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "Promote the PROVEN on-device A/B sysupgrade + fw_setenv slot-swap "
             "(live on lab unit/.109) from a single-unit lab route to a batch fleet "
             "OTA rail, and extend the same fan-out to the S21-class Amlogic "
-            "rootfs-window writer (am3-s21 / am3-s21pro / am3-s21xp / am3-t21 / "
-            "am3-s19k packages). Routes every target through "
+            "rootfs-window writer (am3-s21 / am3-s21pro packages). "
+            "S19k packages remain policy-denied while CLEAR_FOR_FLASH=false. "
+            "Routes every target through "
             "core.installer.create_install_plan + execute_install — no flash "
             "path is duplicated and NO installer gate is relaxed (A/B rail: "
             "write_target_sysupgrade; Amlogic rail: write_amlogic_rootfs_window "
@@ -888,7 +890,7 @@ def _print_otawww_rows(
 #   - blocked : the installer planner refused (gate/blocker) before any write.
 OTA_STATE_FLASH_VERIFIED = "flash_verified"
 OTA_STATE_BLOCKED = "blocked"
-# S21/S19k-class Amlogic rootfs-window rail: the host-driven writer wrote the
+# Admitted S21-class Amlogic rootfs-window rail: the host-driven writer wrote the
 # mtd5 rootfs window and the READBACK matched (execute_install's own success
 # boundary for InstallMethod.AMLOGIC_ROOTFS_WINDOW). The writer deliberately
 # does NOT reboot, so expected_version_observed is impossible by construction
@@ -898,26 +900,29 @@ OTA_STATE_WRITE_VERIFIED = "write_verified_readback"
 # Both planner-executable persistent writers the fleet rail fans out over.
 # target_sysupgrade: on-device A/B slot swap (am1/am2 Zynq).
 # amlogic_rootfs_window: host-driven mtd5 rootfs window write + readback, no
-# auto-reboot (am3-aml S21/S21 Pro/S21 XP/T21/S19k-class, root SSH +
+# auto-reboot (currently admitted am3-aml S21/S21 Pro, root SSH +
 # restore-verified artifact gates live in create_install_plan/execute_install
 # and are NEVER relaxed here).
 FLEET_OTA_INSTALL_METHODS = frozenset({"target_sysupgrade", "amlogic_rootfs_window"})
 # Manifest board_target prefixes that identify an Amlogic A113D rootfs-window
 # package (used ONLY for human-facing copy — the per-plan install_method check
 # below remains the authority on what actually executes).
-_AMLOGIC_ROOTFS_WINDOW_TARGET_PREFIXES = ("am3-s", "am3-t")
+_AMLOGIC_ROOTFS_WINDOW_TARGET_PREFIXES = ("am3-s",)
+_OTA_POLICY_DENIED_TARGETS = frozenset({"am3-t21", "am3-s19k"})
 
 
 def _package_ota_rail(package: Any) -> str:
     """Human-facing rail label for a package's manifest board_target.
 
-    Returns ``"rootfs_window"`` for Amlogic A113D packages (am3-s21,
-    am3-s21pro, am3-s21xp, am3-t21, am3-s19k, ...), ``"ab_sysupgrade"``
-    otherwise (am1/am2 Zynq A/B). Copy-only: the planner's per-target
-    ``install_method`` decides what executes.
+    Returns ``"rootfs_window"`` for admitted Amlogic A113D package families,
+    ``"blocked"`` for an exact policy-denied package target, and
+    ``"ab_sysupgrade"`` otherwise (am1/am2 Zynq A/B). Copy-only: the planner's
+    per-target ``install_method`` remains the execution authority.
     """
 
     board_target = str(getattr(getattr(package, "manifest", None), "board_target", "") or "")
+    if board_target in _OTA_POLICY_DENIED_TARGETS:
+        return "blocked"
     if board_target.startswith(_AMLOGIC_ROOTFS_WINDOW_TARGET_PREFIXES):
         return "rootfs_window"
     return "ab_sysupgrade"
@@ -1005,6 +1010,30 @@ def run_update_fleet(args: argparse.Namespace) -> None:
 
     dry_run = getattr(args, "dry_run", False)
     rail = _package_ota_rail(package)
+    if rail == "blocked":
+        rows = [
+            _fleet_plan_row(
+                miner.ip,
+                package_path=package_path,
+                expected_metadata=expected_metadata,
+                signature_status=signature_status,
+                confirmation_state=CONFIRMATION_STATE_NOT_APPLICABLE_POLICY_DENIED,
+                ota_state=OTA_STATE_BLOCKED,
+                success=False,
+                detail_suffix=(
+                    "Package target is policy-denied for fleet OTA; no SSH, plan, "
+                    "write, reboot, or verification was attempted."
+                ),
+            )
+            for miner in miners
+        ]
+        _print_ota_update_rows_fleet(
+            console,
+            rows,
+            fmt=fmt,
+            title="DCENT_OS Fleet OTA Policy Denied",
+        )
+        return
     if dry_run:
         if rail == "rootfs_window":
             no_contact_detail = (
@@ -1139,7 +1168,7 @@ async def _run_fleet_ota(
     For each target: ``create_install_plan`` (SSH recon, route selection,
     safety gates) → if executable, ``execute_install`` (drives the
     ``write_target_sysupgrade`` dual-slot writer on A/B targets, or the
-    ``write_amlogic_rootfs_window`` guarded lab writer on S21/S19k-class
+    ``write_amlogic_rootfs_window`` guarded lab writer on admitted S21-class
     Amlogic targets) → optional post-flash telemetry observation to climb
     to ``expected_version_observed`` (A/B rail only — the rootfs-window
     writer never reboots, so version observation is impossible at command
@@ -1273,7 +1302,7 @@ async def _classify_fleet_result(
       matches the package manifest version/board/model. A failed/empty
       telemetry read stays at ``flash_verified`` (we do not fabricate a
       version match from a successful flash alone).
-    * ``install_method == "amlogic_rootfs_window"`` (S21/S19k-class Amlogic):
+    * ``install_method == "amlogic_rootfs_window"`` (admitted S21-class Amlogic):
       a successful execute boundary is the writer's OWN readback proof — the
       mtd5 rootfs window was written and read back byte-verified, and the
       writer deliberately NEVER reboots. So the honest terminal

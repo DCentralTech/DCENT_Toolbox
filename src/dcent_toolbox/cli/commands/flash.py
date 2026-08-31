@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import hashlib
 import io
 import json
 import sys
@@ -16,13 +17,41 @@ from pathlib import Path
 
 from rich.console import Console
 
+from dcent_toolbox import __version__ as DCENT_TOOLBOX_VERSION
 from dcent_toolbox.cli.common import get_targets
+from dcent_toolbox.core import k230_execution_contract as k230_execution_contract_module
+from dcent_toolbox.core import k230_factory_recovery as k230_factory_recovery_module
+from dcent_toolbox.core import (
+    k230_factory_recovery_consumption as k230_factory_recovery_consumption_module,
+)
+from dcent_toolbox.core import k230_fingerprint as k230_fingerprint_module
+from dcent_toolbox.core import k230_flasher as k230_flasher_module
+from dcent_toolbox.core import kdimg as kdimg_module
 from dcent_toolbox.core.artifact_contract import (
     ArtifactInspectionError,
     inspect_archive_contract,
     web_upload_rejection,
 )
 from dcent_toolbox.core.batch import run_batch, BatchResult
+from dcent_toolbox.core.k230_fingerprint import (
+    K230FingerprintError,
+    K230FingerprintResult,
+    load_trusted_read_lba_loader,
+)
+from dcent_toolbox.core.k230_factory_recovery import (
+    K230_FACTORY_RECOVERY_MIN_REMAINING_BEFORE_USB_SECONDS,
+    K230FactoryRecoveryError,
+    NANO3_FACTORY_RECOVERY_DONOR_REVISION,
+    NANO3_FACTORY_RECOVERY_EXECUTION_PROFILE,
+    NANO3_FACTORY_RECOVERY_FINGERPRINT_PROFILE,
+    k230_factory_recovery_component_identity,
+    reverify_k230_factory_recovery_authorization,
+    verify_k230_factory_recovery_bundle,
+)
+from dcent_toolbox.core.k230_factory_recovery_consumption import (
+    K230FactoryRecoveryConsumptionError,
+    consume_k230_factory_recovery_once,
+)
 from dcent_toolbox.core.k230_flasher import (
     K230FlashError,
     K230_MODELS,
@@ -30,8 +59,34 @@ from dcent_toolbox.core.k230_flasher import (
     find_loader_file,
     flash_image,
     load_and_plan,
+    plan_flash,
 )
-from dcent_toolbox.core.kdimg import KdimgError
+from dcent_toolbox.core.k230_release_manifest import (
+    K230ReleaseManifestError,
+    verify_k230_release_bundle,
+)
+from dcent_toolbox.core.kdimg import KdImage, KdimgError
+from dcent_toolbox.core.nano3_deployment_permit import (
+    NANO3_DEPLOYMENT_PERMIT_MAX_BYTES,
+    NANO3_DEPLOYMENT_PERMIT_SIGNATURE_BYTES,
+    Nano3DeploymentPermitError,
+    verify_nano3_deployment_permit,
+)
+from dcent_toolbox.core.nano3_permit_consumption import (
+    Nano3PermitConsumptionError,
+    consume_nano3_deployment_permit_once,
+)
+from dcent_toolbox.core.nano3_fixture_erase_boundary import (
+    NANO3_FIXTURE_ERASE_BOUNDARY_SCHEMA,
+)
+from dcent_toolbox.core.nano3_runtime_schema_policy import (
+    Nano3RuntimeSchemaPolicyError,
+    build_nano3_runtime_schema_selector,
+    require_nano3_runtime_schema,
+)
+from dcent_toolbox.core.nano3_production_qualification import (
+    NANO3_PROTECTED_COEXISTENCE_SCOPE,
+)
 from dcent_toolbox.transport import k230_kburn
 from dcent_toolbox.transport.web_upload import (
     WEB_UPLOAD_ACCEPTED,
@@ -72,10 +127,22 @@ PROOF_LADDER_MINING_PROOF_OBSERVED = "mining_proof_observed"
 PROOF_SCOPE_NOT_TARGET_CONTACTED = "not_target_contacted"
 PROOF_SCOPE_LOCAL_ARTIFACT_ONLY = "local_artifact_only"
 PROOF_SCOPE_IMAGE_WRITTEN_ONLY = "image_written_only"
+PROOF_SCOPE_TARGET_CONTACTED_NO_NAND_MUTATION = (
+    "target_contacted_no_nand_mutation"
+)
+PROOF_SCOPE_TARGET_CONTACTED_NAND_OUTCOME_UNKNOWN = (
+    "target_contacted_nand_outcome_unknown"
+)
 
 CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN = "not_required_dry_run"
 CONFIRMATION_STATE_REQUIRED = "required"
 CONFIRMATION_STATE_ACKNOWLEDGED_YES = "acknowledged_yes"
+
+# K230 is the only flash route in this module with a synchronous, single-target
+# result contract.  Keep its validation/admission/runtime failures on one stable
+# CLI status so scripts cannot mistake a rendered BLOCKED row for success.
+K230_EXIT_FAILURE = 2
+NANO3_DEPLOYMENT_PERMIT_MIN_REMAINING_BEFORE_ERASE_S = 300
 
 ESP_IMAGE_MAGIC = 0xE9
 ESP_FLASH_SIZES = {
@@ -503,6 +570,153 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="SPI-NAND stage loader (loader_spi_nand.bin) for a device in BROM mode (Canaan SDK prebuilt)",
     )
     p.add_argument(
+        "--k230-release-manifest",
+        metavar="FILE",
+        help=(
+            "Signed release sidecar (default: <firmware>.release.json). "
+            "Required before a destructive K230 flash."
+        ),
+    )
+    p.add_argument(
+        "--k230-release-signature",
+        metavar="FILE",
+        help=(
+            "Raw detached Ed25519 signature (default: <manifest>.sig). "
+            "Verified against the pinned D-Central release key."
+        ),
+    )
+    p.add_argument(
+        "--k230-rollback-artifact",
+        metavar="FILE",
+        help=(
+            "Factory rollback KDIMG (default: manifest-declared sibling). "
+            "Its identity and donor-exact changed-slot coverage are verified locally."
+        ),
+    )
+    p.add_argument(
+        "--k230-factory-recovery-bundle",
+        metavar="DIR",
+        help=(
+            "Exact four-file bundle: purpose-separated engineering recovery "
+            "manifest/signature plus independent operator acknowledgement/"
+            "signature. This selects recovery instead of mutation-release."
+        ),
+    )
+    p.add_argument(
+        "--k230-factory-recovery-unit-asset-id",
+        metavar="ID",
+        help="Exact operator-custodied unit identity bound by recovery authorization.",
+    )
+    p.add_argument(
+        "--k230-factory-recovery-operator-id",
+        metavar="ID",
+        help=(
+            "Exact operator identity bound by the independent, domain-separated "
+            "operator acknowledgement signature."
+        ),
+    )
+    p.add_argument(
+        "--k230-factory-recovery-fingerprint-sha256",
+        metavar="SHA256",
+        help=(
+            "Expected exact-unit stock-chain fingerprint bound by recovery "
+            "authorization and checked read-only again before NAND mutation."
+        ),
+    )
+    p.add_argument(
+        "--k230-safety-qualification",
+        metavar="FILE",
+        help="Canonical, separately signed Nano 3 physical-safety qualification record.",
+    )
+    p.add_argument(
+        "--k230-safety-signature",
+        metavar="FILE",
+        help="Raw detached Ed25519 signature over the exact safety qualification bytes.",
+    )
+    p.add_argument(
+        "--k230-safety-public-key",
+        metavar="FILE",
+        help="Independent safety-authority Ed25519 public key (raw hex or PEM).",
+    )
+    p.add_argument(
+        "--k230-safety-evidence-root",
+        metavar="DIR",
+        help="Directory containing every typed evidence file named by the qualification.",
+    )
+    p.add_argument(
+        "--k230-live-proof",
+        metavar="FILE",
+        help=(
+            "Production-promotion live-proof record; it must be the exact signed "
+            "manifest sibling. First-deployment manifests do not accept one."
+        ),
+    )
+    p.add_argument(
+        "--k230-live-proof-evidence-root",
+        metavar="DIR",
+        help=(
+            "Directory containing every typed evidence file named by the protected "
+            "coexistence live proof."
+        ),
+    )
+    p.add_argument(
+        "--k230-live-proof-signature",
+        metavar="FILE",
+        help=(
+            "Raw detached safety-authority Ed25519 signature over the exact "
+            "production live-proof record."
+        ),
+    )
+    p.add_argument(
+        "--k230-authorization-class",
+        choices=(NANO3_PROTECTED_COEXISTENCE_SCOPE,),
+        help=(
+            "Exact signed safety scope expected by this operation. Native production "
+            "remains unavailable until final-runtime attestation is implemented."
+        ),
+    )
+    p.add_argument(
+        "--k230-deployment-permit",
+        metavar="FILE",
+        help=(
+            "Canonical safety-signed, short-lived attended deployment permit. "
+            "Required for a destructive Nano 3 protected-coexistence flash."
+        ),
+    )
+    p.add_argument(
+        "--k230-deployment-permit-signature",
+        metavar="FILE",
+        help="Raw detached Ed25519 signature over the exact deployment permit bytes.",
+    )
+    p.add_argument(
+        "--k230-unit-asset-id",
+        metavar="ID",
+        help=(
+            "Exact physical Nano 3 asset ID confirmed by the attended preflight; "
+            "this is permit-attested, not USB-observed."
+        ),
+    )
+    data_policy = p.add_mutually_exclusive_group()
+    data_policy.add_argument(
+        "--erase-data",
+        action="store_true",
+        help=(
+            "Explicit destructive opt-in: erase/reset the model's persistent-data "
+            "region and write data partitions from the image. This removes saved "
+            "Wi-Fi and device configuration and requires evidenced model geometry."
+        ),
+    )
+    data_policy.add_argument(
+        "--no-data-erase",
+        action="store_true",
+        help=(
+            "Explicitly attest that persistent data is preserved by default. "
+            "Optional on the mutation-release rail, but "
+            "mandatory on the factory-recovery rail. Cannot be combined with "
+            "--erase-data."
+        ),
+    )
+    p.add_argument(
         "--accept-unsigned-esp-lab-only",
         action="store_true",
         help=(
@@ -538,7 +752,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p.set_defaults(func=run)
 
 
-def run(args: argparse.Namespace) -> None:
+def run(args: argparse.Namespace) -> int | None:
     console = Console()
     fmt = getattr(args, "output_format", "table")
     dry_run = getattr(args, "dry_run", False)
@@ -556,8 +770,7 @@ def run(args: argparse.Namespace) -> None:
     # Handle --k230 (Canaan K230 / Avalon USB flash via KBURN)
     k230_model = getattr(args, "k230", None)
     if k230_model:
-        _k230_flash(console, args, k230_model, fmt=fmt, dry_run=dry_run)
-        return
+        return _k230_flash(console, args, k230_model, fmt=fmt, dry_run=dry_run)
 
     # Handle --serial (USB flash)
     serial_port = getattr(args, "serial", None)
@@ -787,6 +1000,81 @@ def _k230_target_label(dev) -> str:
     return f"usb:{bus}:{addr}"
 
 
+def _read_bounded_local_file(path_value: str, *, maximum: int, label: str) -> bytes:
+    """Read one authorization file into bounded, retained memory."""
+
+    try:
+        with Path(path_value).open("rb") as stream:
+            data = stream.read(maximum + 1)
+    except OSError as exc:
+        raise Nano3DeploymentPermitError(f"cannot read {label}: {exc}") from exc
+    if not data or len(data) > maximum:
+        raise Nano3DeploymentPermitError(
+            f"{label} size is outside the admitted 1..{maximum} byte bound"
+        )
+    return data
+
+
+def _sha256_exact_local_file(
+    path_value: str | Path, *, expected_size: int, label: str
+) -> str:
+    """Re-hash one previously admitted file with an exact signed size bound."""
+
+    if (
+        not isinstance(expected_size, int)
+        or isinstance(expected_size, bool)
+        or expected_size <= 0
+    ):
+        raise K230FlashError(f"{label} has an invalid verified size bound")
+    digest = hashlib.sha256()
+    remaining = expected_size
+    try:
+        with Path(path_value).open("rb") as stream:
+            while remaining:
+                chunk = stream.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    raise K230FlashError(
+                        f"{label} changed after admission (truncated before "
+                        f"{expected_size} bytes)"
+                    )
+                digest.update(chunk)
+                remaining -= len(chunk)
+            if stream.read(1):
+                raise K230FlashError(
+                    f"{label} changed after admission (grew beyond "
+                    f"{expected_size} bytes)"
+                )
+    except OSError as exc:
+        raise K230FlashError(
+            f"cannot re-hash {label} at destructive boundary: {exc}"
+        ) from exc
+    return digest.hexdigest()
+
+
+def _read_exact_local_file(
+    path_value: str | Path, *, expected_size: int, label: str
+) -> bytes:
+    """Retain one exact-size recovery artifact as immutable session bytes."""
+
+    if (
+        not isinstance(expected_size, int)
+        or isinstance(expected_size, bool)
+        or expected_size <= 0
+    ):
+        raise K230FlashError(f"{label} has an invalid verified size bound")
+    try:
+        with Path(path_value).open("rb") as stream:
+            data = stream.read(expected_size + 1)
+    except OSError as exc:
+        raise K230FlashError(f"cannot retain {label}: {exc}") from exc
+    if len(data) != expected_size:
+        raise K230FlashError(
+            f"{label} changed after admission (expected exactly "
+            f"{expected_size} bytes, retained {len(data)})"
+        )
+    return data
+
+
 def _k230_completion_row(
     *,
     target: str,
@@ -823,6 +1111,23 @@ def _k230_open_first():
     return tp
 
 
+def _k230_open_destructive() -> tuple[
+    k230_kburn.K230Kburn, k230_kburn.K230UsbTopology
+]:
+    """Open one unambiguous K230 and retain its stable physical USB path.
+
+    This enforces fail-closed topology continuity inside the trusted toolbox
+    process. It is not a cryptographic capability against hostile in-process
+    code or a substitute for independently custodied fixture enforcement.
+    """
+
+    tp = k230_kburn.K230Kburn()
+    tp.find(require_unique=True, require_topology=True)
+    topology = tp.require_usb_topology()
+    tp.open()
+    return tp, topology
+
+
 def _k230_list(console: Console, fmt: str) -> None:
     """Read-only enumeration of K230 USB devices (no erase/write path)."""
     devices = k230_kburn.list_devices()
@@ -857,28 +1162,173 @@ def _k230_print_plan(console: Console, plan: dict) -> None:
         f"({plan['image_info']} / {plan['board_info'] or 'no board id'}, "
         f"kdimg v{plan['kdimg_version']}, {plan['partition_count']} partitions)"
     )
-    for e in plan["erase_set"]:
-        console.print(f"  erase  {e['offset']} +{e['size']:#x}")
-    for w in plan["write_set"]:
-        console.print(
-            f"  write  {w['nand_offset']} {w['name']} "
-            f"({w['content_size']:#x} content -> {w['write_size']:#x} padded)"
-        )
+    execution = plan["execution"]
+    if execution["readback"]["required"]:
+        writes = {write["name"]: write for write in plan["write_set"]}
+        erases = {erase["offset"]: erase for erase in plan["erase_set"]}
+        for name in execution["write_order"]:
+            write = writes[name]
+            erase = erases[write["nand_offset"]]
+            console.print(f"  erase  {erase['offset']} +{erase['size']:#x} ({name})")
+            console.print(
+                f"  write  {write['nand_offset']} {name} "
+                f"({write['content_size']:#x} content -> "
+                f"{write['write_size']:#x} padded)"
+            )
+            console.print(
+                f"  verify {write['nand_offset']} {name} byte-exact read-back "
+                f"(requests <= {execution['readback']['maximum_request_bytes']:#x})"
+            )
+    else:
+        for e in plan["erase_set"]:
+            console.print(f"  erase  {e['offset']} +{e['size']:#x}")
+        for w in plan["write_set"]:
+            console.print(
+                f"  write  {w['nand_offset']} {w['name']} "
+                f"({w['content_size']:#x} content -> {w['write_size']:#x} padded)"
+            )
     console.print(
         f"  capacity required: {plan['capacity_required']:#x} bytes | "
         f"stream: {plan['bytes_to_stream']:#x} bytes | medium: {plan['medium']}"
     )
+    fingerprint = plan["fingerprint"]
+    console.print(
+        f"  admission: pinned loader + {fingerprint['profile_revision']} "
+        f"({fingerprint['bytes_to_read']:#x} read-only bytes before erase)"
+    )
+    console.print(
+        f"  executor: {execution['profile']} ({execution['destructive_order']})"
+    )
+    release = plan.get("release_manifest")
+    if release:
+        mutations = ", ".join(release["mutation_slots"])
+        console.print(
+            f"  release: Ed25519 verified; {release['model_profile_revision']}; "
+            f"donor {release['donor_revision']}; mutations {mutations}; "
+            f"rollback {release['rollback_sha256']}; executor "
+            f"{release['execution_profile']}"
+        )
+    data_policy = plan["persistent_data"]
+    if data_policy == "erase_requested":
+        console.print(
+            "  [bold red]persistent data: ERASE REQUESTED "
+            "(--erase-data; Wi-Fi/config will be reset)[/bold red]"
+        )
+    else:
+        preserved = ", ".join(plan["preserved_partitions"]) or "model data region"
+        console.print(f"  persistent data: preserved ({preserved})")
     console.print(f"  anti-brick: {plan['anti_brick']}")
 
 
-def _k230_flash(
-    console: Console, args: argparse.Namespace, model: str, *, fmt: str, dry_run: bool
-) -> None:
-    firmware = getattr(args, "firmware", None)
-    firmware_name = Path(firmware).name if firmware else ""
-    target = "usb:29F1:0230"
+def _nano3_destructive_runtime_refusal() -> str:
+    """Return the fail-closed reason for the unimplemented mutation runtime.
 
-    def _fail(detail: str, *, state: str = FLASH_STATE_FAILED) -> None:
+    A runtime schema selector proves only which contract was presented.  It is
+    deliberately never treated as a capability to contact or mutate a unit.
+    """
+    try:
+        require_nano3_runtime_schema(
+            record_bytes=build_nano3_runtime_schema_selector(
+                schema=NANO3_FIXTURE_ERASE_BOUNDARY_SCHEMA
+            ),
+            intended_role="fixture-erase-boundary",
+        )
+    except Nano3RuntimeSchemaPolicyError as exc:
+        return (
+            "Nano 3 destructive runtime is disabled before USB contact: "
+            "fixture-erase boundary v2 is structurally verified but no "
+            f"non-bypassable runtime implementation exists ({exc})"
+        )
+    return (
+        "Nano 3 destructive runtime policy returned only a schema "
+        "classification, never a verified mutation capability; refusing "
+        "before USB contact"
+    )
+
+
+_K230_FACTORY_RECOVERY_IMPORT_COMPONENTS: tuple[dict, ...] = ()
+
+
+def _collect_factory_recovery_components() -> tuple[dict, ...]:
+    modules = (
+        sys.modules[__name__],
+        k230_factory_recovery_module,
+        k230_factory_recovery_consumption_module,
+        k230_execution_contract_module,
+        k230_fingerprint_module,
+        k230_flasher_module,
+        kdimg_module,
+        k230_kburn,
+    )
+    return tuple(
+        sorted(
+            (
+                k230_factory_recovery_component_identity(module)
+                for module in modules
+            ),
+            key=lambda item: item["module"],
+        )
+    )
+
+
+def _current_flasher_identity() -> tuple[str, int, tuple[dict, ...]]:
+    """Return the retained import-time source/runtime identity receipt."""
+
+    if not _K230_FACTORY_RECOVERY_IMPORT_COMPONENTS:
+        raise K230FactoryRecoveryError(
+            "factory-recovery import identity receipt was not initialized"
+        )
+    flash_identity = next(
+        component
+        for component in _K230_FACTORY_RECOVERY_IMPORT_COMPONENTS
+        if component["module"] == __name__
+    )
+    return (
+        str(flash_identity["source_sha256"]),
+        int(flash_identity["source_size_bytes"]),
+        _K230_FACTORY_RECOVERY_IMPORT_COMPONENTS,
+    )
+
+
+def _revalidate_factory_recovery_components_before_usb() -> None:
+    """Refuse source replacement or executing-code drift after import."""
+
+    current = _collect_factory_recovery_components()
+    if current != _K230_FACTORY_RECOVERY_IMPORT_COMPONENTS:
+        raise K230FactoryRecoveryError(
+            "factory-recovery safety-critical component identity changed after import"
+        )
+
+
+def _k230_factory_recovery(
+    console: Console,
+    args: argparse.Namespace,
+    model: str,
+    *,
+    fmt: str,
+    dry_run: bool,
+) -> int:
+    """Run the purpose-separated Nano 3 factory-recovery authorization rail."""
+
+    firmware_value = getattr(args, "firmware", None)
+    firmware_name = Path(firmware_value).name if firmware_value else ""
+    target = "usb:29F1:0230"
+    target_contacted = False
+    mutation_boundary_admitted = False
+    authorization_consumed = False
+
+    def fail(detail: str, *, state: str = FLASH_STATE_FAILED) -> int:
+        if mutation_boundary_admitted:
+            proof_scope = PROOF_SCOPE_TARGET_CONTACTED_NAND_OUTCOME_UNKNOWN
+        elif target_contacted:
+            proof_scope = PROOF_SCOPE_TARGET_CONTACTED_NO_NAND_MUTATION
+        else:
+            proof_scope = PROOF_SCOPE_NOT_TARGET_CONTACTED
+        if authorization_consumed:
+            detail += (
+                "; recovery authorization is consumed in the operator-local "
+                "ledger; a newly signed authorization is required before retry"
+            )
         row = _k230_completion_row(
             target=target,
             firmware_name=firmware_name,
@@ -886,30 +1336,145 @@ def _k230_flash(
             flash_state=state,
             transfer_state=TRANSFER_STATE_FAILED,
             proof_ladder_state=state,
-            proof_scope=PROOF_SCOPE_NOT_TARGET_CONTACTED,
+            proof_scope=proof_scope,
             confirmation_state=CONFIRMATION_STATE_REQUIRED,
             detail=detail,
         )
+        row["operation"] = "k230_factory_recovery"
         _print_flash_rows(console, [row], fmt=fmt)
+        return K230_EXIT_FAILURE
 
-    if not firmware:
-        _fail("--firmware/-f (a .kdimg image) is required for --k230 flashing")
-        return
-    firmware_path = Path(firmware)
-    if not firmware_path.exists():
-        _fail(f"Firmware file not found: {firmware}")
-        return
+    if model != "nano3":
+        return fail("factory-recovery authorization is restricted to model nano3")
+    mutation_authority_options = (
+        "k230_release_manifest",
+        "k230_release_signature",
+        "k230_rollback_artifact",
+        "k230_safety_qualification",
+        "k230_safety_signature",
+        "k230_safety_public_key",
+        "k230_safety_evidence_root",
+        "k230_live_proof",
+        "k230_live_proof_signature",
+        "k230_live_proof_evidence_root",
+        "k230_authorization_class",
+        "k230_deployment_permit",
+        "k230_deployment_permit_signature",
+        "k230_unit_asset_id",
+    )
+    mixed = [
+        "--" + name.replace("_", "-")
+        for name in mutation_authority_options
+        if getattr(args, name, None)
+    ]
+    if mixed:
+        return fail(
+            "factory-recovery and mutation-release authority inputs are mutually "
+            "exclusive; remove " + ", ".join(mixed)
+        )
+    if getattr(args, "k230_probe_only", False):
+        return fail(
+            "factory-recovery authorization cannot be combined with probe-only mode"
+        )
+    erase_data = bool(getattr(args, "erase_data", False))
+    no_data_erase = bool(getattr(args, "no_data_erase", False))
+    if erase_data or not no_data_erase:
+        return fail(
+            "factory recovery requires explicit --no-data-erase and forbids --erase-data"
+        )
+    if not firmware_value:
+        return fail("--firmware/-f is required for factory recovery")
+    firmware_path = Path(firmware_value)
+    if not firmware_path.is_file():
+        return fail("factory-recovery artifact is not a regular local file")
 
-    # Local parse + FULL verification (header CRC, table CRC, every payload
-    # SHA-256) before any device contact.
+    bundle_root = getattr(args, "k230_factory_recovery_bundle", None)
+    unit_asset_id = getattr(
+        args, "k230_factory_recovery_unit_asset_id", None
+    )
+    operator_id = getattr(args, "k230_factory_recovery_operator_id", None)
+    expected_fingerprint_sha256 = getattr(
+        args, "k230_factory_recovery_fingerprint_sha256", None
+    )
+    missing = [
+        option
+        for option, value in (
+            ("--k230-factory-recovery-bundle", bundle_root),
+            ("--k230-factory-recovery-unit-asset-id", unit_asset_id),
+            ("--k230-factory-recovery-operator-id", operator_id),
+            (
+                "--k230-factory-recovery-fingerprint-sha256",
+                expected_fingerprint_sha256,
+            ),
+        )
+        if not value
+    ]
+    if missing:
+        return fail("factory-recovery admission requires " + ", ".join(missing))
+
     try:
-        plan = load_and_plan(firmware_path, model, verify=True)
-    except (KdimgError, K230FlashError) as exc:
-        _fail(f"kdimg rejected: {exc}")
-        return
+        # Retain the exact payload used for parsing and execution. Path changes
+        # after this point cannot alter the bytes written by this process.
+        artifact_bytes = firmware_path.read_bytes()
+        image = KdImage(artifact_bytes)
+        image.verify_all()
+        plan = plan_flash(image, model, erase_data=False)
+        (
+            flasher_sha256,
+            flasher_size_bytes,
+            flasher_components,
+        ) = _current_flasher_identity()
+        verification = verify_k230_factory_recovery_bundle(
+            artifact_bytes=artifact_bytes,
+            bundle_root=bundle_root,
+            model=model,
+            no_data_erase=no_data_erase,
+            erase_data=erase_data,
+            unit_asset_id=unit_asset_id,
+            operator_id=operator_id,
+            expected_fingerprint_sha256=expected_fingerprint_sha256,
+            flasher_version=DCENT_TOOLBOX_VERSION,
+            flasher_sha256=flasher_sha256,
+            flasher_size_bytes=flasher_size_bytes,
+            flasher_components=flasher_components,
+            loader_sha256=plan["loader_sha256"],
+        )
+    except (OSError, KdimgError, K230FlashError, K230FactoryRecoveryError) as exc:
+        return fail(f"signed factory-recovery bundle rejected: {exc}")
 
-    probe_only = getattr(args, "k230_probe_only", False)
-    yes = bool(getattr(args, "yes", False))
+    plan["execution"] = {
+        "profile": NANO3_FACTORY_RECOVERY_EXECUTION_PROFILE,
+        "model": "nano3",
+        "destructive_order": "canonical-system-erases-then-12-stock-slot-writes",
+        "write_order": [write["name"] for write in plan["write_set"]],
+        "readback": {
+            "required": False,
+            "comparison": "post-rollback-stock-proof-required-after-reboot",
+            "maximum_request_bytes": None,
+        },
+        "active_slot_disturbance_gate": None,
+        "selector_commit": "none",
+        "automatic_fallback_proven": False,
+        "live_power_loss_atomicity_proven": False,
+    }
+    plan["factory_recovery"] = {
+        "signature_verified": True,
+        "manifest_sha256": verification.manifest_sha256,
+        "signature_sha256": verification.signature_sha256,
+        "authorization_id": verification.authorization_id,
+        "expires_at_utc": verification.expires_at_utc,
+        "key_id": verification.key_id,
+        "unit_asset_id": verification.unit_asset_id,
+        "expected_fingerprint_sha256": verification.fingerprint_sha256,
+        "artifact_sha256": verification.artifact_sha256,
+        "persistent_data_interval": "[0x06400000,0x08000000)",
+        "operator_authorization": True,
+        "operator_id": verification.operator_id,
+        "operator_key_id": verification.operator_key_id,
+        "operator_ack_sha256": verification.operator_ack_sha256,
+        "authorization_a_granted": False,
+        "mutation_release_authorized": False,
+    }
 
     if dry_run:
         if fmt == "table":
@@ -924,13 +1489,411 @@ def _k230_flash(
             proof_scope=PROOF_SCOPE_LOCAL_ARTIFACT_ONLY,
             confirmation_state=CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
             detail=(
-                f"kdimg verified locally (CRC32 x2 + per-partition SHA-256); "
+                "signed factory-recovery authorization verified locally "
+                "(purpose-separated Ed25519); exact historical stock artifact; "
+                "12 canonical slots in [0x00000000,0x06400000); persistent data "
+                "preserved at [0x06400000,0x08000000); explicit --no-data-erase; "
+                f"unit {verification.unit_asset_id}; fingerprint "
+                f"{verification.fingerprint_sha256}; flasher "
+                f"{verification.flasher_version}/{verification.flasher_sha256}; "
+                f"independent operator acknowledgement {verification.operator_id}/"
+                f"{verification.operator_ack_sha256}; Authorization A not granted; "
+                "authorization not consumed; no device contacted"
+            ),
+        )
+        row["operation"] = "k230_factory_recovery"
+        _print_flash_rows(console, [row], fmt=fmt)
+        return 0
+
+    if not bool(getattr(args, "yes", False)):
+        row = _k230_completion_row(
+            target=target,
+            firmware_name=firmware_name,
+            success=False,
+            flash_state=FLASH_STATE_CONFIRMATION_REQUIRED,
+            transfer_state=TRANSFER_STATE_NOT_STARTED,
+            proof_ladder_state=FLASH_STATE_CONFIRMATION_REQUIRED,
+            proof_scope=PROOF_SCOPE_NOT_TARGET_CONTACTED,
+            confirmation_state=CONFIRMATION_STATE_REQUIRED,
+            detail=(
+                "factory-recovery plan verified locally; awaiting -y/--yes; "
+                "authorization not consumed; no device contacted"
+            ),
+        )
+        row["operation"] = "k230_factory_recovery"
+        _print_flash_rows(console, [row], fmt=fmt)
+        return K230_EXIT_FAILURE
+
+    loader_path = (
+        Path(args.k230_loader)
+        if getattr(args, "k230_loader", None)
+        else find_loader_file()
+    )
+    if loader_path is None or not loader_path.is_file():
+        return fail(
+            "no trusted SPI-NAND loader was found; supply the pinned loader locally"
+        )
+    try:
+        loader_bytes = load_trusted_read_lba_loader(loader_path)
+        _revalidate_factory_recovery_components_before_usb()
+        final_verification = reverify_k230_factory_recovery_authorization(
+            verification,
+            artifact_bytes=artifact_bytes,
+            model=model,
+            no_data_erase=no_data_erase,
+            erase_data=erase_data,
+            unit_asset_id=unit_asset_id,
+            operator_id=operator_id,
+            expected_fingerprint_sha256=expected_fingerprint_sha256,
+        )
+    except (K230FingerprintError, K230FactoryRecoveryError) as exc:
+        return fail(f"factory-recovery final local admission rejected: {exc}")
+    if final_verification.manifest_sha256 != verification.manifest_sha256:
+        return fail("factory-recovery authorization identity changed before USB")
+    remaining = (
+        final_verification.expires_at_utc
+        - final_verification.verification_time_utc
+    )
+    if remaining < K230_FACTORY_RECOVERY_MIN_REMAINING_BEFORE_USB_SECONDS:
+        return fail(
+            "factory-recovery authorization has insufficient validity remaining "
+            "before USB contact"
+        )
+    try:
+        consume_k230_factory_recovery_once(
+            operation_nonce=verification.operation_nonce,
+            authorization_manifest_sha256=verification.manifest_sha256,
+            artifact_sha256=verification.artifact_sha256,
+            unit_asset_id=verification.unit_asset_id,
+            fingerprint_sha256=verification.fingerprint_sha256,
+        )
+        authorization_consumed = True
+    except K230FactoryRecoveryConsumptionError as exc:
+        return fail(f"factory-recovery replay gate rejected before USB: {exc}")
+
+    try:
+        tp, initial_usb_topology = _k230_open_destructive()
+        target_contacted = True
+    except (k230_kburn.K230DependencyError, k230_kburn.K230Error) as exc:
+        return fail(str(exc))
+
+    try:
+        mode = tp.detect_mode()
+        if mode == k230_kburn.DEV_UBOOT:
+            return fail(
+                "factory recovery refuses an already-running loader because its "
+                "code identity cannot be attested"
+            )
+        if mode != k230_kburn.DEV_BROM:
+            return fail("device is not in the required K230 BootROM mode")
+        tp, loader_uploaded = ensure_loader_mode(
+            tp,
+            loader_bytes,
+            reenum=lambda: tp.wait_for_reenum(
+                expected_topology=initial_usb_topology,
+                require_unique=True,
+            ),
+        )
+        if not loader_uploaded:
+            raise K230FlashError(
+                "attested loader upload did not occur; refusing factory recovery"
+            )
+
+        def before_first_erase(fingerprint: K230FingerprintResult) -> None:
+            nonlocal mutation_boundary_admitted
+
+            expected = verification
+            if (
+                not fingerprint.accepted
+                or fingerprint.model != "nano3"
+                or fingerprint.profile_revision
+                != NANO3_FACTORY_RECOVERY_FINGERPRINT_PROFILE
+                or fingerprint.accepted_revision
+                != NANO3_FACTORY_RECOVERY_DONOR_REVISION
+                or fingerprint.fingerprint_sha256 != expected.fingerprint_sha256
+                or fingerprint.capacity != 0x08000000
+                or fingerprint.block_size != 0x800
+                or fingerprint.erase_size != 0x20000
+            ):
+                raise K230FlashError(
+                    "read-only device fingerprint does not match the exact signed "
+                    "Nano 3 recovery target; refusing before NAND mutation"
+                )
+            try:
+                _revalidate_factory_recovery_components_before_usb()
+                boundary = reverify_k230_factory_recovery_authorization(
+                    expected,
+                    artifact_bytes=artifact_bytes,
+                    model=model,
+                    no_data_erase=no_data_erase,
+                    erase_data=erase_data,
+                    unit_asset_id=unit_asset_id,
+                    operator_id=operator_id,
+                    expected_fingerprint_sha256=expected_fingerprint_sha256,
+                )
+            except K230FactoryRecoveryError as exc:
+                raise K230FlashError(
+                    f"factory-recovery authorization expired or changed before "
+                    f"NAND mutation: {exc}"
+                ) from exc
+            if boundary.manifest_sha256 != expected.manifest_sha256:
+                raise K230FlashError(
+                    "factory-recovery authorization identity changed before NAND mutation"
+                )
+            mutation_boundary_admitted = True
+
+        result = flash_image(
+            tp,
+            image,
+            model,
+            before_erase=before_first_erase,
+            erase_data=False,
+            loader_attested=True,
+        )
+        row = _k230_completion_row(
+            target=_k230_target_label(getattr(tp, "dev", None)),
+            firmware_name=firmware_name,
+            success=True,
+            flash_state=FLASH_STATE_COMPLETED,
+            transfer_state=TRANSFER_STATE_ACCEPTED,
+            proof_ladder_state=PROOF_LADDER_UPLOAD_ACCEPTED,
+            proof_scope=PROOF_SCOPE_IMAGE_WRITTEN_ONLY,
+            confirmation_state=CONFIRMATION_STATE_ACKNOWLEDGED_YES,
+            detail=(
+                f"factory recovery wrote {len(result.partitions_written)} exact "
+                "stock slots; persistent data preserved; authorization consumed; "
+                "post-reboot stock identity, boot, persistence, and intended-pool "
+                "proof remain required"
+            ),
+        )
+        row["operation"] = "k230_factory_recovery"
+        _print_flash_rows(console, [row], fmt=fmt)
+        return 0
+    except (K230FlashError, K230FingerprintError, k230_kburn.K230Error) as exc:
+        return fail(f"factory recovery failed: {exc}")
+    finally:
+        try:
+            tp.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _k230_flash(
+    console: Console, args: argparse.Namespace, model: str, *, fmt: str, dry_run: bool
+) -> int:
+    if any(
+        getattr(args, name, None)
+        for name in (
+            "k230_factory_recovery_bundle",
+            "k230_factory_recovery_unit_asset_id",
+            "k230_factory_recovery_operator_id",
+            "k230_factory_recovery_fingerprint_sha256",
+        )
+    ):
+        return _k230_factory_recovery(
+            console, args, model, fmt=fmt, dry_run=dry_run
+        )
+
+    firmware = getattr(args, "firmware", None)
+    firmware_name = Path(firmware).name if firmware else ""
+    target = "usb:29F1:0230"
+    target_contacted = False
+    mutation_boundary_admitted = False
+    permit_consumed = False
+    permit_consumption_receipt = None
+
+    def _fail(detail: str, *, state: str = FLASH_STATE_FAILED) -> int:
+        if mutation_boundary_admitted:
+            proof_scope = PROOF_SCOPE_TARGET_CONTACTED_NAND_OUTCOME_UNKNOWN
+        elif target_contacted:
+            proof_scope = PROOF_SCOPE_TARGET_CONTACTED_NO_NAND_MUTATION
+        else:
+            proof_scope = PROOF_SCOPE_NOT_TARGET_CONTACTED
+        if permit_consumed:
+            receipt = (
+                f"; receipt {permit_consumption_receipt}"
+                if permit_consumption_receipt is not None
+                else ""
+            )
+            detail += (
+                "; deployment permit is consumed"
+                f"{receipt}; a new safety permit is required before retry"
+            )
+        row = _k230_completion_row(
+            target=target,
+            firmware_name=firmware_name,
+            success=False,
+            flash_state=state,
+            transfer_state=TRANSFER_STATE_FAILED,
+            proof_ladder_state=state,
+            proof_scope=proof_scope,
+            confirmation_state=CONFIRMATION_STATE_REQUIRED,
+            detail=detail,
+        )
+        _print_flash_rows(console, [row], fmt=fmt)
+        return K230_EXIT_FAILURE
+
+    erase_data = bool(getattr(args, "erase_data", False))
+    if erase_data and bool(getattr(args, "no_data_erase", False)):
+        return _fail("--erase-data and --no-data-erase are mutually exclusive")
+
+    if not firmware:
+        return _fail("--firmware/-f (a .kdimg image) is required for --k230 flashing")
+    firmware_path = Path(firmware)
+    if not firmware_path.exists():
+        return _fail(f"Firmware file not found: {firmware}")
+
+    # Read the candidate exactly once and retain that immutable in-memory
+    # object through the flash.  The later signed-manifest result is compared
+    # to these same bytes, closing path-replacement/TOCTOU races before USB.
+    try:
+        firmware_bytes = firmware_path.read_bytes()
+        image = KdImage(firmware_bytes)
+        image.verify_all()
+        plan = plan_flash(
+            image,
+            model,
+            erase_data=erase_data,
+        )
+    except (OSError, KdimgError, K230FlashError) as exc:
+        return _fail(f"kdimg rejected: {exc}")
+
+    probe_only = getattr(args, "k230_probe_only", False)
+    yes = bool(getattr(args, "yes", False))
+
+    # A release KDIMG is not self-authenticating: its internal SHA/CRC fields
+    # detect corruption but do not prove publisher, model, donor provenance,
+    # intended mutation set, preserved-data policy, or rollback coverage.
+    # Require the signed sidecar bundle for every non-probe path, including a
+    # dry run.  This gate is entirely local and runs before _k230_open_first.
+    # The read-only probe remains usable for recovery diagnostics without an
+    # image release bundle and can never fall through to erase/write.
+    release_verification = None
+    if not probe_only:
+        try:
+            release_verification = verify_k230_release_bundle(
+                image_path=firmware_path,
+                model=model,
+                erase_data=erase_data,
+                manifest_path=getattr(args, "k230_release_manifest", None),
+                signature_path=getattr(args, "k230_release_signature", None),
+                rollback_path=getattr(args, "k230_rollback_artifact", None),
+                safety_qualification_path=getattr(
+                    args, "k230_safety_qualification", None
+                ),
+                safety_qualification_signature_path=getattr(
+                    args, "k230_safety_signature", None
+                ),
+                safety_public_key_path=getattr(
+                    args, "k230_safety_public_key", None
+                ),
+                safety_evidence_root=getattr(
+                    args, "k230_safety_evidence_root", None
+                ),
+                expected_authorization_class=getattr(
+                    args, "k230_authorization_class", None
+                ),
+                protected_live_proof_path=getattr(
+                    args, "k230_live_proof", None
+                ),
+                protected_live_proof_signature_path=getattr(
+                    args, "k230_live_proof_signature", None
+                ),
+                protected_live_proof_evidence_root=getattr(
+                    args, "k230_live_proof_evidence_root", None
+                ),
+            )
+        except K230ReleaseManifestError as exc:
+            return _fail(f"signed K230 release bundle rejected: {exc}")
+        retained_image_sha256 = hashlib.sha256(firmware_bytes).hexdigest()
+        if retained_image_sha256 != release_verification.image_sha256:
+            return _fail(
+                "signed K230 release image changed during local admission; "
+                "refusing before USB contact"
+            )
+        if not release_verification.authorizes_device_contact:
+            return _fail(
+                "signed K230 release was verified in historical/rehearsal mode "
+                "and cannot authorize device contact"
+            )
+        plan["release_manifest"] = {
+            "signature_verified": True,
+            "manifest_sha256": release_verification.manifest_sha256,
+            "image_sha256": release_verification.image_sha256,
+            "donor_revision": release_verification.donor_revision,
+            "model_profile_revision": release_verification.model_profile_revision,
+            "fingerprint_profile_revision": (
+                release_verification.fingerprint_profile_revision
+            ),
+            "mutation_slots": list(release_verification.mutation_slots),
+            "rollback_sha256": release_verification.rollback_sha256,
+            "proof_level": release_verification.proof_level,
+            "release_phase": release_verification.release_phase,
+            "live_proof_id": release_verification.live_proof_id,
+            "live_proof_sha256": release_verification.live_proof_sha256,
+            "live_proof_signature_sha256": (
+                release_verification.live_proof_signature_sha256
+            ),
+            "live_proof_unit_asset_id": (
+                release_verification.live_proof_unit_asset_id
+            ),
+            "promotion_scope": release_verification.promotion_scope,
+            "predecessor_manifest_sha256": (
+                release_verification.predecessor_manifest_sha256
+            ),
+            "predecessor_deployment_permit_sha256": (
+                release_verification.predecessor_deployment_permit_sha256
+            ),
+            "execution_profile": release_verification.execution_profile,
+            "authorization_class": release_verification.authorization_class,
+            "qualification_record_id": (
+                release_verification.qualification_record_id
+            ),
+            "qualification_record_sha256": (
+                release_verification.qualification_record_sha256
+            ),
+            "safety_trust_anchor_id": (
+                release_verification.safety_trust_anchor_id
+            ),
+            "safety_public_key_sha256": (
+                release_verification.safety_public_key_sha256
+            ),
+            "authorizes_device_contact": (
+                release_verification.authorizes_device_contact
+            ),
+        }
+        if release_verification.execution_profile != plan["execution"]["profile"]:
+            return _fail(
+                "signed K230 release execution profile does not match the local executor"
+            )
+
+    if dry_run:
+        if fmt == "table":
+            _k230_print_plan(console, plan)
+        row = _k230_completion_row(
+            target=target,
+            firmware_name=firmware_name,
+            success=True,
+            flash_state=FLASH_STATE_DRY_RUN_READY,
+            transfer_state=TRANSFER_STATE_NOT_STARTED,
+            proof_ladder_state=FLASH_STATE_DRY_RUN_READY,
+            proof_scope=PROOF_SCOPE_LOCAL_ARTIFACT_ONLY,
+            confirmation_state=CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
+            detail=(
+                f"signed release + kdimg verified locally (Ed25519 + CRC32 x2 + "
+                f"per-partition SHA-256); "
+                f"release phase {release_verification.release_phase}; "
+                f"safety scope {release_verification.authorization_class}; "
+                f"qualification {release_verification.qualification_record_id} "
+                f"({release_verification.qualification_record_sha256}); "
+                f"safety key {release_verification.safety_public_key_sha256}; "
                 f"{len(plan['erase_set'])} erase spans, {len(plan['write_set'])} partitions "
-                f"to write; no device contacted"
+                f"to write; executor {plan['execution']['profile']}; persistent data "
+                f"{plan['persistent_data']}; no device contacted"
             ),
         )
         _print_flash_rows(console, [row], fmt=fmt)
-        return
+        return 0
 
     # Read-only probe path: opens the device for DEV_PROBE/DEV_GET_INFO only
     # and returns — it can NEVER fall through to the destructive flash, even
@@ -938,9 +1901,9 @@ def _k230_flash(
     if probe_only:
         try:
             tp = _k230_open_first()
+            target_contacted = True
         except k230_kburn.K230Error as exc:
-            _fail(str(exc))
-            return
+            return _fail(str(exc))
         try:
             mode = tp.detect_mode()
             label = {
@@ -969,21 +1932,29 @@ def _k230_flash(
             )
             _print_flash_rows(console, [row], fmt=fmt)
         except k230_kburn.K230Error as exc:
-            _fail(f"probe failed: {exc}")
+            return _fail(f"probe failed: {exc}")
         finally:
             try:
                 tp.close()
             except Exception:  # noqa: BLE001
                 pass
-        return
+        return 0
 
     if not yes:
         if fmt == "table":
             _k230_print_plan(console, plan)
-            console.print(
-                "\n[yellow]Confirmation required: erase + write are destructive. "
-                "Re-run with -y/--yes to flash.[/yellow]"
-            )
+            if erase_data:
+                console.print(
+                    "\n[bold red]Confirmation required: --erase-data will remove "
+                    "saved Wi-Fi and device configuration. Re-run with -y/--yes "
+                    "to flash.[/bold red]"
+                )
+            else:
+                console.print(
+                    "\n[yellow]Confirmation required: system erase + write are "
+                    "destructive; persistent data will be preserved. Re-run with "
+                    "-y/--yes to flash.[/yellow]"
+                )
         row = _k230_completion_row(
             target=target,
             firmware_name=firmware_name,
@@ -996,42 +1967,303 @@ def _k230_flash(
             detail="plan verified locally; awaiting -y/--yes (no device contacted)",
         )
         _print_flash_rows(console, [row], fmt=fmt)
-        return
+        return K230_EXIT_FAILURE
 
-    # ---- destructive flash from here (-y acknowledged; BROM loader if needed)
+    # Retain the exact verified rollback bytes for the whole destructive
+    # session. A later pathname replacement cannot remove the in-process
+    # recovery payload; the independently durable recovery-medium gate remains
+    # mandatory for host crash or power-loss recovery.
     try:
-        tp = _k230_open_first()
+        retained_rollback_bytes = _read_exact_local_file(
+            release_verification.rollback_path,
+            expected_size=release_verification.rollback_size_bytes,
+            label="signed K230 rollback artifact",
+        )
+    except K230FlashError as exc:
+        return _fail(str(exc))
+    if (
+        hashlib.sha256(retained_rollback_bytes).hexdigest()
+        != release_verification.rollback_sha256
+    ):
+        return _fail(
+            "signed K230 rollback artifact changed while being retained; "
+            "refusing before USB contact"
+        )
+
+    # ---- destructive flash from here (-y acknowledged). A protected Nano 3
+    # operation additionally requires one safety-signed, exact-device permit
+    # issued after the attended physical preflight. Retain its exact bytes so
+    # path replacement cannot alter the authorization later in this process.
+    deployment_permit_bytes = None
+    deployment_permit_signature = None
+    deployment_permit_inputs = None
+    deployment_permit_verification = None
+    if (
+        model == "nano3"
+        and release_verification.authorization_class
+        == NANO3_PROTECTED_COEXISTENCE_SCOPE
+    ):
+        permit_path_value = getattr(args, "k230_deployment_permit", None)
+        permit_signature_path_value = getattr(
+            args, "k230_deployment_permit_signature", None
+        )
+        unit_asset_id = getattr(args, "k230_unit_asset_id", None)
+        missing = [
+            option
+            for option, value in (
+                ("--k230-deployment-permit", permit_path_value),
+                (
+                    "--k230-deployment-permit-signature",
+                    permit_signature_path_value,
+                ),
+                ("--k230-unit-asset-id", unit_asset_id),
+            )
+            if not value
+        ]
+        if missing:
+            return _fail(
+                "destructive Nano 3 admission requires " + ", ".join(missing)
+            )
+        try:
+            deployment_permit_bytes = _read_bounded_local_file(
+                permit_path_value,
+                maximum=NANO3_DEPLOYMENT_PERMIT_MAX_BYTES,
+                label="Nano 3 deployment permit",
+            )
+            deployment_permit_signature = _read_bounded_local_file(
+                permit_signature_path_value,
+                maximum=NANO3_DEPLOYMENT_PERMIT_SIGNATURE_BYTES,
+                label="Nano 3 deployment permit signature",
+            )
+        except Nano3DeploymentPermitError as exc:
+            return _fail(str(exc))
+        deployment_permit_inputs = {
+            "record_bytes": deployment_permit_bytes,
+            "signature": deployment_permit_signature,
+            "safety_public_key": release_verification.safety_public_key,
+            "expected_safety_key_id": release_verification.safety_trust_anchor_id,
+            "expected_manifest_sha256": release_verification.manifest_sha256,
+            "expected_image_sha256": release_verification.image_sha256,
+            "expected_qualification_record_sha256": (
+                release_verification.qualification_record_sha256
+            ),
+            "expected_model": release_verification.model,
+            "expected_model_profile_revision": (
+                release_verification.model_profile_revision
+            ),
+            "expected_hardware_revision": release_verification.hardware_revision,
+            "expected_unit_asset_id": unit_asset_id,
+            "expected_fixture_asset_id": release_verification.fixture_asset_id,
+            "expected_charger_asset_id": release_verification.charger_asset_id,
+            "expected_cable_asset_id": release_verification.cable_asset_id,
+        }
+        try:
+            deployment_permit_verification = verify_nano3_deployment_permit(
+                **deployment_permit_inputs
+            )
+        except Nano3DeploymentPermitError as exc:
+            return _fail(f"Nano 3 deployment permit rejected: {exc}")
+        if (
+            release_verification.live_proof_unit_asset_id is not None
+            and deployment_permit_verification.permit.target.unit_asset_id
+            != release_verification.live_proof_unit_asset_id
+        ):
+            return _fail(
+                "production promotion is exact-unit and the deployment permit "
+                "targets a different Nano 3 asset"
+            )
+        if (
+            release_verification.promotion_operation_nonce is not None
+            and deployment_permit_verification.permit.operation_nonce
+            == release_verification.promotion_operation_nonce
+        ):
+            return _fail(
+                "production deployment permit reuses the predecessor operation "
+                "nonce; refusing before USB contact"
+            )
+        plan["deployment_permit"] = {
+            "signature_verified": True,
+            "permit_id": deployment_permit_verification.permit.permit_id,
+            "permit_sha256": deployment_permit_verification.permit_sha256,
+            "expires_at_utc": (
+                deployment_permit_verification.permit.validity.expires_at_utc
+            ),
+            "unit_asset_id": deployment_permit_verification.permit.target.unit_asset_id,
+            "hardware_revision": (
+                deployment_permit_verification.permit.target.hardware_revision
+            ),
+            "operation_nonce": (
+                deployment_permit_verification.permit.operation_nonce
+            ),
+            "identity_source": "attended-safety-permit-not-usb-observed",
+            "replay_scope": "same-host-ledger-only",
+        }
+
+    # Resolve and attest the loader locally before opening USB; destructive
+    # writes must start in BootROM so the exact code serving READ_LBA is known.
+    loader_path = Path(args.k230_loader) if getattr(args, "k230_loader", None) else None
+    if loader_path is None:
+        loader_path = find_loader_file()
+    if loader_path is None or not loader_path.is_file():
+        return _fail(
+            "no trusted SPI-NAND loader was found: pass --k230-loader "
+            "loader_spi_nand.bin (Canaan SDK prebuilt)"
+        )
+    try:
+        loader_bytes = load_trusted_read_lba_loader(loader_path)
+    except K230FingerprintError as exc:
+        return _fail(str(exc))
+
+    # Reverify the retained permit immediately before the first USB open. This
+    # catches expiry during local preparation and refuses a backwards wall-clock
+    # jump between the two admission points.
+    if deployment_permit_inputs is not None:
+        try:
+            final_permit_verification = verify_nano3_deployment_permit(
+                **deployment_permit_inputs
+            )
+        except Nano3DeploymentPermitError as exc:
+            return _fail(f"Nano 3 deployment permit final check rejected: {exc}")
+        if (
+            final_permit_verification.permit_sha256
+            != deployment_permit_verification.permit_sha256
+            or final_permit_verification.verification_time_utc
+            < deployment_permit_verification.verification_time_utc
+        ):
+            return _fail(
+                "Nano 3 deployment permit identity/time regressed before USB contact"
+            )
+        deployment_permit_verification = final_permit_verification
+
+    def before_first_erase(fingerprint: K230FingerprintResult) -> None:
+        """Re-admit the exact core observation and authorization before mutation."""
+
+        nonlocal mutation_boundary_admitted
+        nonlocal permit_consumed
+        nonlocal permit_consumption_receipt
+
+        if (
+            not fingerprint.accepted
+            or fingerprint.model != model
+            or fingerprint.profile_revision
+            != release_verification.fingerprint_profile_revision
+            or fingerprint.accepted_revision
+            != release_verification.donor_revision
+        ):
+            raise K230FlashError(
+                "K230 core fingerprint does not match the signed release "
+                "profile/donor revision; "
+                "refusing before first erase"
+            )
+
+        retained_rollback_sha256 = hashlib.sha256(
+            retained_rollback_bytes
+        ).hexdigest()
+        rollback_sha256 = _sha256_exact_local_file(
+            release_verification.rollback_path,
+            expected_size=release_verification.rollback_size_bytes,
+            label="signed K230 rollback artifact",
+        )
+        if (
+            retained_rollback_sha256 != release_verification.rollback_sha256
+            or rollback_sha256 != release_verification.rollback_sha256
+        ):
+            raise K230FlashError(
+                "signed K230 rollback artifact changed after local admission; "
+                "refusing before first erase"
+            )
+        if deployment_permit_inputs is None:
+            mutation_boundary_admitted = True
+            return
+        try:
+            boundary_permit_verification = verify_nano3_deployment_permit(
+                **deployment_permit_inputs
+            )
+        except Nano3DeploymentPermitError as exc:
+            raise K230FlashError(
+                f"Nano 3 deployment permit destructive-boundary check rejected: {exc}"
+            ) from exc
+        if (
+            boundary_permit_verification.permit_sha256
+            != deployment_permit_verification.permit_sha256
+            or boundary_permit_verification.verification_time_utc
+            < deployment_permit_verification.verification_time_utc
+        ):
+            raise K230FlashError(
+                "Nano 3 deployment permit identity/time regressed before first erase"
+            )
+        seconds_remaining = (
+            boundary_permit_verification.permit.validity.expires_at_utc
+            - boundary_permit_verification.verification_time_utc
+        )
+        if (
+            seconds_remaining
+            < NANO3_DEPLOYMENT_PERMIT_MIN_REMAINING_BEFORE_ERASE_S
+        ):
+            raise K230FlashError(
+                "Nano 3 deployment permit must retain at least "
+                f"{NANO3_DEPLOYMENT_PERMIT_MIN_REMAINING_BEFORE_ERASE_S} seconds "
+                "at the destructive boundary; refusing before first erase"
+            )
+        try:
+            # From this point onward any uncertain claim failure burns the
+            # permit conservatively; a retry requires a newly signed permit.
+            permit_consumed = True
+            consumption = consume_nano3_deployment_permit_once(
+                operation_nonce=(
+                    boundary_permit_verification.permit.operation_nonce
+                ),
+                permit_sha256=boundary_permit_verification.permit_sha256,
+                manifest_sha256=release_verification.manifest_sha256,
+                unit_asset_id=(
+                    boundary_permit_verification.permit.target.unit_asset_id
+                ),
+            )
+            permit_consumption_receipt = getattr(
+                consumption, "receipt_path", None
+            )
+        except Nano3PermitConsumptionError as exc:
+            raise K230FlashError(
+                f"Nano 3 deployment permit replay gate rejected: {exc}"
+            ) from exc
+        mutation_boundary_admitted = True
+
+    if model == "nano3":
+        return _fail(_nano3_destructive_runtime_refusal())
+
+    try:
+        tp, initial_usb_topology = _k230_open_destructive()
+        target_contacted = True
     except k230_kburn.K230DependencyError as exc:
-        _fail(str(exc))
-        return
+        return _fail(str(exc))
     except k230_kburn.K230Error as exc:
-        _fail(str(exc))
-        return
-
-    # Destructive flash (-y acknowledged above).
-    from dcent_toolbox.core.kdimg import load_kdimg
+        return _fail(str(exc))
 
     try:
-        image = load_kdimg(firmware_path)
         mode = tp.detect_mode()
-        loader_uploaded = False
-        if mode == k230_kburn.DEV_BROM:  # upload the SPI-NAND stage loader first.
-            loader_path = (
-                Path(args.k230_loader) if getattr(args, "k230_loader", None) else None
+        if mode == k230_kburn.DEV_UBOOT:
+            return _fail(
+                "refusing destructive flash through an already-running K230 loader: "
+                "its code identity cannot be attested; power-cycle into BootROM so "
+                "the toolbox can upload the SHA-pinned loader"
             )
-            if loader_path is None:
-                loader_path = find_loader_file()
-            if loader_path is None or not loader_path.is_file():
-                _fail(
-                    "device is in BROM mode and no SPI-NAND loader was found: pass "
-                    "--k230-loader loader_spi_nand.bin (Canaan SDK prebuilt)"
-                )
-                return
-            console.print(f"  uploading stage loader {loader_path.name} …")
-            loader_bytes = loader_path.read_bytes()
-            tp, loader_uploaded = ensure_loader_mode(
-                tp, loader_bytes, reenum=lambda: tp.wait_for_reenum()
+        if mode != k230_kburn.DEV_BROM:
+            return _fail(
+                f"device is neither K230 BootROM nor loader mode "
+                f"(banner={tp.banner!r})"
             )
+        if fmt == "table":
+            console.print(f"  uploading SHA-pinned stage loader {loader_path.name} …")
+        tp, loader_uploaded = ensure_loader_mode(
+            tp,
+            loader_bytes,
+            reenum=lambda: tp.wait_for_reenum(
+                expected_topology=initial_usb_topology,
+                require_unique=True,
+            ),
+        )
+        if not loader_uploaded:
+            raise K230FlashError("attested loader upload did not occur; refusing flash")
 
         progress = (fmt == "table") and console or None
 
@@ -1044,7 +2276,16 @@ def _k230_flash(
                 pct = (sent * 100) // max(total, 1)
                 console.print(f"    {part_name}: {pct}% streamed ({sent:#x}/{total:#x})")
 
-        result = flash_image(tp, image, model, on_stage=on_stage, on_progress=on_chunk)
+        result = flash_image(
+            tp,
+            image,
+            model,
+            on_stage=on_stage,
+            on_progress=on_chunk,
+            before_erase=before_first_erase,
+            erase_data=erase_data,
+            loader_attested=True,
+        )
         if progress is not None:
             console.print(
                 "  [yellow]Finalizing — on-device NAND commit + reboot "
@@ -1063,13 +2304,31 @@ def _k230_flash(
                 f"flashed {', '.join(result.partitions_written)} to "
                 f"{result.model}; {len(result.erases)} erase spans; "
                 f"{result.bytes_written:#x} bytes written; device rebooted; "
-                f"boot proof pending (re-probe after reboot)"
+                f"{result.bytes_read_back:#x} bytes read back; verified "
+                f"{', '.join(result.partitions_verified) or 'none'}; "
+                f"persistent data {'erased by explicit request' if erase_data else 'preserved'}; "
+                f"fingerprint {result.fingerprint_revision} "
+                f"({result.fingerprint_sha256}); "
+                f"release manifest {release_verification.manifest_sha256}; "
+                f"donor {release_verification.donor_revision}; "
+                f"safety scope {release_verification.authorization_class}; "
+                f"qualification {release_verification.qualification_record_id} "
+                f"({release_verification.qualification_record_sha256}); "
+                f"safety key {release_verification.safety_public_key_sha256}; "
+                "rollback artifact retained as exact session bytes; "
+                + (
+                    "deployment permit consumed; "
+                    if permit_consumed
+                    else ""
+                )
+                + "boot proof pending (re-probe after reboot)"
                 + ("; BROM loader uploaded" if loader_uploaded else "")
             ),
         )
         _print_flash_rows(console, [row], fmt=fmt)
-    except (K230FlashError, k230_kburn.K230Error, KdimgError) as exc:
-        _fail(f"flash failed: {exc}")
+        return 0
+    except (K230FlashError, K230FingerprintError, k230_kburn.K230Error, KdimgError) as exc:
+        return _fail(f"flash failed: {exc}")
     finally:
         try:
             tp.close()
@@ -1511,3 +2770,9 @@ def _hard_reset(console: Console, port: str, baud: int = 460800) -> None:
             console.print(f"[yellow]Reset may have failed: {result.stderr[-200:]}[/yellow]")
     except Exception as e:
         console.print(f"[yellow]Reset failed: {e}[/yellow]")
+
+
+# Capture both source bytes and executing code only after this module is fully
+# defined. Recovery admission binds this retained receipt, then re-hashes every
+# safety-critical source and code object again before any USB open.
+_K230_FACTORY_RECOVERY_IMPORT_COMPONENTS = _collect_factory_recovery_components()

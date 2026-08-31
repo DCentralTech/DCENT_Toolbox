@@ -282,7 +282,7 @@ AM2_XILINX_RECOVERY_PROFILES: dict[str, _Profile] = {
     "am2-xil-t21": _Profile(
         "am2-xil-t21",
         "Antminer T21",
-        "BM1370",
+        "BM1368",
         "raw-disk",
         "SD-awesome-t21-xil-sd-v1.2.6-install.zip",
         "f08a1bad5c59c0ea3ab48cf52eb24d565b4eb8bfcc753cd4d252b88395af3e3d",

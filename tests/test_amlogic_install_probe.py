@@ -16,6 +16,7 @@ from dcent_toolbox.core.amlogic_install_probe import (
     classify_lock_epoch,
     probe_amlogic_install,
 )
+from dcent_toolbox.core.amlogic_package_evidence import assess_amlogic_package_model
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "amlogic_install_probe" / "cases.json"
@@ -129,18 +130,26 @@ def test_serialized_plan_carries_no_commands_or_live_execution_fields():
     assert payload["route"]["route_id"] == InstallRouteId.SSH_ROOTFS_WINDOW.value
 
 
-def test_missing_s21plus_target_reports_exact_asic_conflict() -> None:
+def test_missing_s21plus_target_reports_exact_topology_without_runtime_selection() -> None:
     case = next(item for item in _cases() if item["id"] == "s21plus_missing_dcent_target_refused")
     decision = probe_amlogic_install(AmlogicInstallEvidence.from_mapping(case["evidence"]))
+    assessment = assess_amlogic_package_model("S21+")
 
     joined = " ".join(decision.blockers)
     assert "no implemented DCENT_OS Amlogic Buildroot package target" in joined
-    assert "BM1368 vs BM1370" in joined
+    assert any(
+        claim.dimension == "asic_topology"
+        and claim.value == "BM1370; 55 chips per hashboard; 11 domains with 5 chips per domain"
+        for claim in assessment.claims
+    )
+    assert assessment.package_target is None
+    assert "PIC/voltage-controller path is unresolved" in joined
+    assert "BM1368 vs BM1370" not in joined
     assert decision.device_contact == "none"
     assert decision.destructive_execution is False
 
 
-def test_s19xp_exact_identity_admits_only_observed_ssh_rootfs_window() -> None:
+def test_s19xp_exact_identity_still_refuses_rootfs_window() -> None:
     decision = probe_amlogic_install(
         AmlogicInstallEvidence.from_mapping(
             {
@@ -167,13 +176,13 @@ def test_s19xp_exact_identity_admits_only_observed_ssh_rootfs_window() -> None:
         )
     )
 
-    assert decision.admitted is True
+    assert decision.admitted is False
     assert decision.identity is not None
     assert decision.identity.model == "s19xp"
     assert decision.identity.pcb == "C83"
     assert decision.identity.dcent_package_target == "am3-s19xp"
-    assert decision.route is not None
-    assert decision.route.route_id is InstallRouteId.SSH_ROOTFS_WINDOW
+    assert decision.route is None
+    assert "persistent installation is policy-denied" in " ".join(decision.blockers)
 
 
 def test_s19jproplus_exact_identity_admits_only_observed_ssh_rootfs_window() -> None:
@@ -203,3 +212,33 @@ def test_s19jproplus_exact_identity_admits_only_observed_ssh_rootfs_window() -> 
     assert decision.route.route_id is InstallRouteId.SSH_ROOTFS_WINDOW
     assert decision.device_contact == "none"
     assert decision.destructive_execution is False
+
+
+def test_t21_never_inherits_s21_rootfs_geometry_or_writer() -> None:
+    decision = probe_amlogic_install(
+        AmlogicInstallEvidence.from_mapping(
+            {
+                "model_observations": ["Antminer T21"],
+                "pcb_observations": ["C83"],
+                "soc_observations": ["A113D"],
+                "source_firmware_observations": ["stock"],
+                "stock_firmware_dates": ["2025-11-13"],
+                "lock_epoch_observations": ["usb_blocked"],
+                "dcent_package_target_observations": ["am3-t21"],
+                "vendor_package_target_observations": ["AMLCtrl_BHB6870X"],
+                # Supplying the sibling S21 geometry must never convert it into
+                # T21 evidence or admit the shared writer.
+                "storage_observations": [AM3_ROOTFS_GEOMETRY.to_dict()],
+                "root_shell_observations": ["available"],
+                "rootfs_window_observations": ["available"],
+            }
+        )
+    )
+
+    assert decision.status is DecisionStatus.REFUSED
+    assert decision.admitted is False
+    assert decision.route is None
+    assert decision.destructive_execution is False
+    assert "t21 Amlogic persistent installation is policy-denied" in " ".join(decision.blockers)
+    assert any("controller-bound" in item for item in decision.required_evidence)
+    assert any("rollback" in item for item in decision.required_evidence)

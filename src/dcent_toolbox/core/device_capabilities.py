@@ -838,6 +838,7 @@ def _access_prep(
     obs: DeviceObservation,
     *,
     board_family: str,
+    board_target: str,
     firmware: str,
 ) -> dict[str, Any]:
     fw = (firmware or "").strip().lower()
@@ -859,6 +860,18 @@ def _access_prep(
             "strategy": "unknown",
             "command": f"dcent doctor {ip}" if obs.ip else "dcent doctor <miner-ip>",
             "reason": "SSH access has not been observed yet.",
+        }
+    if board_target == "amlogic-s19k" and fw in _STOCK_FIRMWARES:
+        return {
+            "needed": True,
+            "strategy": "s19k-aml-access-evidence-gap",
+            "command": "dcent board-advisor --board-target am3-s19k",
+            "reason": (
+                "No S19k A113D USB-OTG recovery executor is admitted. The held "
+                "S19k-named recovery media is a Zynq control-board image, and "
+                "the exact AML factory media has not yielded a validated "
+                "downgrade/write contract. Keep access preparation fail-closed."
+            ),
         }
     if board_family == "amlogic" and fw in _STOCK_FIRMWARES:
         return {
@@ -1089,7 +1102,12 @@ def build_capability_profile(obs: DeviceObservation) -> DeviceCapabilityProfile:
     )
     rec_cls = classifications_for(board_target)[rec] if board_target and rec else None
     if board_target:
-        access = _access_prep(obs, board_family=family, firmware=firmware)
+        access = _access_prep(
+            obs,
+            board_family=family,
+            board_target=board_target,
+            firmware=firmware,
+        )
     else:
         access = {
             "needed": None,

@@ -50,7 +50,7 @@ from dcent_toolbox.core.installer import (
 )
 from dcent_toolbox.core.miner import FirmwareType, Miner, PlatformProfile
 from dcent_toolbox.core.stage1_builder import InstallMethod
-from dcent_toolbox.exploits import firmware_backup as fb
+from dcent_toolbox.unlocks import firmware_backup as fb
 
 
 # ---------------------------------------------------------------------------

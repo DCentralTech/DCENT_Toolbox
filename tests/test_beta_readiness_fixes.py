@@ -177,7 +177,7 @@ def test_a2b02_freq_tuner_refuses_overrange_voltage():
     import asyncio
 
     from dcent_toolbox.core.miner import Miner
-    from dcent_toolbox.exploits.freq_tuner import apply_custom
+    from dcent_toolbox.unlocks.freq_tuner import apply_custom
 
     miner = Miner(ip="10.0.0.1", model="Antminer S9")
     # 2000 cV = 20.00V — far over the S9 rail; must be refused BEFORE any SSH.

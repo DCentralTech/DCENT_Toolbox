@@ -61,7 +61,7 @@ from dcent_toolbox.core.vnish_sd_builder import (
     normalize_sku,
     resolve_source,
 )
-from dcent_toolbox.exploits.sd_card_builder import (
+from dcent_toolbox.unlocks.sd_card_builder import (
     SDImageVerifyError,
     build_sd_image,
     validate_s9_boot_identity,
@@ -144,7 +144,7 @@ _STRUCTURAL_FAMILIES = frozenset(
 #: Board targets that take the NATIVE Xilinx Zynq BOOT.bin SD builder path
 #: instead of the VNish donor splice.  The VNish ``s9`` donor is LEGACY (S9
 #: v3.9 uses a different boot model) and refused by ``vnish_sd_builder``, so
-#: S9's real SD path is ``exploits.sd_card_builder.build_sd_image``.  Kept
+#: S9's real SD path is ``unlocks.sd_card_builder.build_sd_image``.  Kept
 #: deliberately narrow to ``am1-s9`` — the raw legacy ``s9`` VNish SKU must
 #: still fall through to the structural refusal it has always returned.
 _S9_NATIVE_BOARD_TARGETS = frozenset({"am1-s9"})
@@ -545,7 +545,7 @@ def _plan_s9_sd_first_install(
     The VNish ``s9`` donor is LEGACY and refused by ``vnish_sd_builder`` (S9
     v3.9 uses a different boot model), so S9 does NOT chain
     ``build_from_vnish``.  Its real SD path is
-    :func:`dcent_toolbox.exploits.sd_card_builder.build_sd_image` — a Xilinx
+    :func:`dcent_toolbox.unlocks.sd_card_builder.build_sd_image` — a Xilinx
     Zynq ``BOOT.bin`` (+ ``image.ub``) FAT32 card — plus the JP4 SD-boot
     jumper.  Same proof ladder as the XIL path:
     ``payload_required`` -> ``dry_run_ready`` -> ``image_built`` ->

@@ -19,7 +19,7 @@ GPL-3.0; please consult each upstream repository for its authoritative terms.
 - **Upstream:** https://github.com/skot/amlogic-cb-tools
 - **License:** GNU General Public License v3.0 (GPL-3.0)
 - **Used in:** `src/dcent_toolbox/parsers/hashboard_eeprom.py`,
-  `src/dcent_toolbox/exploits/eeprom_decrypt.py`
+  `src/dcent_toolbox/unlocks/eeprom_decrypt.py`
 
 The Antminer hash-board EEPROM decryption support — the XXTEA / 32-bit-XOR
 algorithm and the candidate key tables (`KEY_LARGE` / `KEY_SMALL`) — is derived

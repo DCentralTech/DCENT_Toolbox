@@ -104,7 +104,7 @@ class _FakeBoardFingerprint:
         board_type_value: str = "zynq",
         board_variant: str = "C55",
         soc: str = "Zynq-7010",
-        exploits: Optional[list] = None,
+        unlocks: Optional[list] = None,
     ) -> None:
         self.ip = ip
         self.board_type = type(
@@ -112,7 +112,7 @@ class _FakeBoardFingerprint:
         )()
         self.board_variant = board_variant
         self.soc = soc
-        self.exploits = exploits or []
+        self.unlocks = unlocks or []
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -120,7 +120,7 @@ class _FakeBoardFingerprint:
             "board_type": self.board_type.value,
             "board_variant": self.board_variant,
             "soc": self.soc,
-            "exploits": [],
+            "unlocks": [],
         }
 
 
@@ -308,7 +308,7 @@ def _patch_happy(
         run_preflight_checks=fake_run_preflight,
         detect_board_family=fake_detect_family,
     ), patch.multiple(
-        "dcent_toolbox.exploits.board_fingerprint",
+        "dcent_toolbox.unlocks.board_fingerprint",
         fingerprint_board=AsyncMock(side_effect=fake_fingerprint),
     ), patch(
         "dcent_toolbox.transport.ssh.ssh_command",
@@ -317,13 +317,13 @@ def _patch_happy(
         "dcent_toolbox.core.credentials.get_credentials",
         side_effect=fake_get_credentials,
     ), patch(
-        "dcent_toolbox.exploits.password_crack.test_credentials",
+        "dcent_toolbox.unlocks.password_crack.test_credentials",
         new=AsyncMock(side_effect=fake_test_credentials),
     ), patch(
-        "dcent_toolbox.exploits.vnish_security_audit.audit_miner",
+        "dcent_toolbox.unlocks.vnish_security_audit.audit_miner",
         new=AsyncMock(side_effect=fake_audit_miner),
     ), patch(
-        "dcent_toolbox.exploits.firmware_backup.inspect_amlogic_artifact_state",
+        "dcent_toolbox.unlocks.firmware_backup.inspect_amlogic_artifact_state",
         side_effect=fake_inspect_amlogic,
     )
 
@@ -565,7 +565,7 @@ def test_dspic_fw_86_yields_pic_recovery_suggestion():
         name="fingerprint",
         status=CheckStatus.PASS,
         summary="zynq",
-        evidence={"exploits": []},
+        evidence={"unlocks": []},
     )
     suggestions = doctor_mod._derive_suggested_commands(
         "10.0.0.1", [preflight_check, fingerprint_check]
@@ -1173,7 +1173,7 @@ def test_doctor_known_board_unverifiable_still_allows_stock_install():
     fp = DoctorCheckResult(
         name="fingerprint",
         status=CheckStatus.PASS,
-        summary="zynq (am2, 0 reference exploits)",
+        summary="zynq (am2, 0 reference unlocks)",
     )
     vm = DoctorCheckResult(
         name="verify_mining",

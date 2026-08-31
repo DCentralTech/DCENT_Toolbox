@@ -163,7 +163,8 @@ def _target_rows() -> list[dict[str, Any]]:
             "route_kind": route_kind,
             "selection_scope": (
                 "evidence_only"
-                if route_kind == "evidence-analysis"
+                if route_kind
+                in {"evidence-analysis", "evidence-assessment", "evidence-gap"}
                 else "recovery_only"
                 if route_kind == "vendor-recovery-media"
                 else "install_route_guidance"

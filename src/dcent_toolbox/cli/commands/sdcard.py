@@ -80,7 +80,7 @@ from dcent_toolbox.core.vnish_sd_builder import (
     normalize_sku,
     resolve_source,
 )
-from dcent_toolbox.exploits.sd_card_builder import (
+from dcent_toolbox.unlocks.sd_card_builder import (
     build_sd_image, validate_boot_files, get_jumper_guide,
 )
 
@@ -1040,7 +1040,7 @@ def run_guide(args: argparse.Namespace) -> None:
     # `get_jumper_guide` returns a default-fallback dict for unknown models
     # — distinguish "explicit JUMPER_GUIDE entry" from "default fallback"
     # by checking whether the returned model name maps to a known table key.
-    from dcent_toolbox.exploits.sd_card_builder import JUMPER_GUIDE
+    from dcent_toolbox.unlocks.sd_card_builder import JUMPER_GUIDE
     guide = get_jumper_guide(model)
     if guide.get("supported") is False:
         row = _guide_row(
@@ -1101,7 +1101,7 @@ def run_guide(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
-# sdcard am1-artifact (host image only; no raw-media writer authority)
+# sdcard am1-artifact (Experimental S9i/S9j output may use guarded raw writer)
 # ---------------------------------------------------------------------------
 
 
@@ -1156,8 +1156,12 @@ def run_am1_artifact(args: argparse.Namespace) -> int:
         console.print(f"[{color}]{payload.get('state', 'refused')}[/{color}]")
         console.print(f"  target: {payload.get('board_target', args.board_target)}")
         console.print("  device contact: none")
-        console.print("  removable-media write authorized: false")
-        console.print("  operator boot authorized: false")
+        console.print(
+            f"  removable-media write authorized: {str(bool(payload.get('external_media_write_authorized'))).lower()}"
+        )
+        console.print(
+            f"  operator boot authorized: {str(bool(payload.get('operator_boot_authorized'))).lower()}"
+        )
         console.print("  persistent install authorized: false")
         if payload.get("image_path"):
             console.print(f"  image: {payload.get('image_path')}")

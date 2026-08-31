@@ -15,7 +15,7 @@ honest current status:
 * ``partial``  — DCENT has pieces; a named gap remains.
 * ``missing``  — no DCENT capability; this is the engineering lane.
 
-Every row carries the evidence it is derived from. No foreign exploit
+Every row carries the evidence it is derived from. No foreign unlock
 payload is copied into this tree — DCENT equivalents are our own
 implementations. Offline, plan-only, never authorizing execution.
 """
@@ -81,9 +81,9 @@ def _abilities() -> tuple[ParityAbility, ...]:
             gap="probe set for the 2025/2026 stock .php API on locked units",
         ),
         ParityAbility(
-            ability="Per-stock-firmware-label exploit dispatcher",
+            ability="Per-stock-firmware-label unlock dispatcher",
             reference_how=(
-                "per-label exploit modules for FR-1.12 (251009), FR-1.76 "
+                "per-label unlock modules for FR-1.12 (251009), FR-1.76 "
                 "(251015), FR-1.104 (251202) and an FR-1.28 race; each is a "
                 "crafted Bitmain BMU container ('build BMU A' / 'BMU B v2' "
                 "per parser generation, runtime RSA keypair) uploaded as "
@@ -101,7 +101,7 @@ def _abilities() -> tuple[ParityAbility, ...]:
             ),
             gap=(
                 "DCENT per-label strategy modules for current-gen stock "
-                "builds (each label = one web-entry exploit + payload). "
+                "builds (each label = one web-entry unlock + payload). "
                 "This is THE missing ability for post-Sept-2025 AML and "
                 "the current-gen install race."
             ),
@@ -121,7 +121,7 @@ def _abilities() -> tuple[ParityAbility, ...]:
             dcent_status=STATUS_PARTIAL,
             dcent_where=(
                 "BB 22322 privesc (bitmain_bb_access); Zynq runme patcher; "
-                "no deputy-exploit for AML/current-gen stock"
+                "no deputy-unlock for AML/current-gen stock"
             ),
             gap="our own root-chain for AML stock builds (RE the stock daemon "
             "attack surface; never copy foreign payloads)",
@@ -134,7 +134,7 @@ def _abilities() -> tuple[ParityAbility, ...]:
             ),
             evidence="carved dropbear-only kit tarball; strings: install-dropbear step",
             dcent_status=STATUS_PARTIAL,
-            dcent_where="exploits/ssh_enabler.py re-enables stock dropbear "
+            dcent_where="unlocks/ssh_enabler.py re-enables stock dropbear "
             "(old 2012.55 on S9-class); core/ssh_kit.py defines the modern "
             "kit contract + validator — no binaries shipped",
             gap="stage + pin a modern ARMhf dropbear+gesftpserver kit "
@@ -245,11 +245,11 @@ def build_installer_parity() -> dict[str, Any]:
             **counts,
             "headline": (
                 "The reference installer's decisive ability — per-stock-label "
-                "web exploits (FR-1.12/251009, FR-1.76/251015, FR-1.104/251202, "
+                "web unlocks (FR-1.12/251009, FR-1.76/251015, FR-1.104/251202, "
                 "FR-1.28 race) landing root through a confused deputy, then "
                 "dropbear+SFTP and a board-specific NAND write — is DCENT's "
                 "one MISSING class. Scan, writers, and safety steps exist in "
-                "pieces; the per-label exploit modules are the engineering "
+                "pieces; the per-label unlock modules are the engineering "
                 "lane."
             ),
         },

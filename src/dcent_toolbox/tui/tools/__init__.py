@@ -20,7 +20,7 @@ Conventions:
   hyphen-suffixed name ("pools-get", "pools-set", "fan-auto", ...).
 - The proof-ladder vocabulary is *not* invented here; we use the existing
   terms surfaced by the CLI (see the project docs RALPH waves 9A-9K).
-- Every wrapper imports the existing CLI handler / core / exploits module
+- Every wrapper imports the existing CLI handler / core / unlocks module
   directly. No command logic is reimplemented.
 
 Firmware filtering (wave 5b):
@@ -84,7 +84,7 @@ class ToolSpec:
     has_plan_mode: bool  # True if the tool supports --dry-run/--plan
     args: tuple[ArgSpec, ...] = ()
     description: str = ""  # 1-2 sentences for the palette
-    category: str = "general"  # core|fleet|exploit|security|tuning|diagnostics|install|firmware|build|recon
+    category: str = "general"  # core|fleet|unlock|security|tuning|diagnostics|install|firmware|build|recon
     # Wave 5b — optional firmware whitelist. Empty tuple = applies to
     # ALL firmwares (back-compat default). Non-empty = only show this
     # tool in the DeviceActionMenu when the targeted miner's firmware

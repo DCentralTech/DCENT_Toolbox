@@ -8,17 +8,17 @@ S19j Pro firmware. Per the dev-kit at
 ``DCENT_OS_DEVELOPMENT_KIT_FROMRE1/bms19j_pro_porting_plan.md`` §4 the
 container is a custom binary format with:
 
-1. **Global header** at offset 0x00 (40 bytes documented, 64 bytes used).
-2. **Partition table** at offset 0x80, with one record per partition.
+1. **Global header** at offset 0x00. Its ``header_len`` field is 0x24.
+2. **Partition descriptors** begin at ``header_len`` (0x24), with one
+   0xAC-byte record per partition. The first descriptor therefore overlaps
+   the 64-byte window historically called the global header.
 
    .. note::
 
       The dev-kit documents the partition record stride as **128 bytes**,
-      but the live ``s19j_firmware.bmu`` sample has a **172-byte (0xAC)
-      stride** with field offsets shifted from the doc. This module
-      uses the byte-accurate layout derived from the live sample. The
-      doc tables remain useful for the field semantics but should not
-      be trusted for offsets.
+      but held merge BMUs have a **172-byte (0xAC) stride**. The complete
+      descriptor begins at 0x24; the older parser's 0x80 tail view happened
+      to align variant/tuple fields but shifted every filename by one record.
 
 3. **Per-partition payload** at the offset declared in the partition
    table. Most partitions (``zynq7007_*``, ``AMLCtrl_*``, ``BBCtrl_*``)
@@ -52,10 +52,12 @@ BMU_MAGIC = 0xABABABAB
 GLOBAL_HEADER_LEN_FIELD = 0x24
 """Documented base header size at offset 0x08 (per dev-kit §4.1)."""
 
-PARTITION_TABLE_OFFSET = 0x80
-"""Partition table starts here. Data start (per file header) is at
-0x4000; the gap between 0x80 and 0x4000 holds up to ~85 records at
-0xAC stride."""
+PARTITION_TABLE_OFFSET = GLOBAL_HEADER_LEN_FIELD
+"""Canonical partition-descriptor start for held merge BMUs.
+
+The descriptor table begins at the header's 0x24 ``header_len``. Data starts
+at the separately declared offset (0x4000 in held samples).
+"""
 
 PARTITION_TABLE_STRIDE = 0xAC
 """Per-record stride in the partition table. Derived from byte-accurate
@@ -95,20 +97,20 @@ SINGLE_BMU_MAGIC = 0x26
 SINGLE_BMU_HEADER_LEN = 2048
 """The single-BMU header is a fixed 2048-byte block."""
 
-_SB_MINER_TYPE_HASH_OFF = 2       # 8B, CityHash64 of the miner-type string
-_SB_CONTENT_BITMAP_OFF = 11       # 2B big-endian bitmap of included components
-_SB_FW_VERSION_OFF = 13           # 8B firmware-version string
+_SB_MINER_TYPE_HASH_OFF = 2  # 8B, CityHash64 of the miner-type string
+_SB_CONTENT_BITMAP_OFF = 11  # 2B big-endian bitmap of included components
+_SB_FW_VERSION_OFF = 13  # 8B firmware-version string
 _SB_FW_VERSION_LEN = 8
-_SB_PEM_LENGTH_OFF = 22           # 2B big-endian embedded-PEM length
-_SB_MINER_PEM_OFF = 24            # up to 1024B embedded RSA-2048 public key (PEM)
+_SB_PEM_LENGTH_OFF = 22  # 2B big-endian embedded-PEM length
+_SB_MINER_PEM_OFF = 24  # up to 1024B embedded RSA-2048 public key (PEM)
 _SB_MINER_PEM_MAX = 1024
-_SB_PEM_SIG_OFF = 1048            # 256B RSA sig over miner_pem (by the root key)
+_SB_PEM_SIG_OFF = 1048  # 256B RSA sig over miner_pem (by the root key)
 _SB_PEM_SIG_LEN = 256
-_SB_FILE_COUNT_OFF = 1304         # 1B component count
-_SB_EXACT_SIZE_OFF = 1305         # 4B big-endian (zero in observed samples)
-_SB_FILE_DESC_OFF = 1309          # descriptors: 1B type_id + 4B big-endian size
+_SB_FILE_COUNT_OFF = 1304  # 1B component count
+_SB_EXACT_SIZE_OFF = 1305  # 4B big-endian (zero in observed samples)
+_SB_FILE_DESC_OFF = 1309  # descriptors: 1B type_id + 4B big-endian size
 _SB_FILE_DESC_STRIDE = 5
-_SB_COMMENT_OFF = 1360            # 256B package comment
+_SB_COMMENT_OFF = 1360  # 256B package comment
 _SB_COMMENT_LEN = 256
 _SB_MAX_FILES = 16
 
@@ -145,11 +147,11 @@ def _ch_u64(x: int) -> int:
 
 
 def _ch_fetch64(s: bytes, i: int) -> int:
-    return int.from_bytes(s[i:i + 8], "little")
+    return int.from_bytes(s[i : i + 8], "little")
 
 
 def _ch_fetch32(s: bytes, i: int) -> int:
-    return int.from_bytes(s[i:i + 4], "little")
+    return int.from_bytes(s[i : i + 4], "little")
 
 
 def _ch_rotate(v: int, shift: int) -> int:
@@ -305,7 +307,9 @@ def city_hash64(data: bytes) -> int:
         y = _ch_u64(y + v[0] + _ch_fetch64(data, off + 40))
         z = _ch_u64(_ch_rotate(_ch_u64(z + w[0]), 33) * _CH_K1)
         v = _ch_weak32_s(data, off, _ch_u64(v[1] * _CH_K1), _ch_u64(x + w[0]))
-        w = _ch_weak32_s(data, off + 32, _ch_u64(z + w[1]), _ch_u64(y + _ch_fetch64(data, off + 16)))
+        w = _ch_weak32_s(
+            data, off + 32, _ch_u64(z + w[1]), _ch_u64(y + _ch_fetch64(data, off + 16))
+        )
         z, x = x, z
         off += 64
         remaining -= 64
@@ -316,21 +320,22 @@ def city_hash64(data: bytes) -> int:
         _ch_u64(_ch_hashlen16(v[1], w[1]) + x),
     )
 
-# Per-partition record field offsets (within a 0xAC-stride record):
-_REC_VARIANT_OFFSET = 0x08
+
+# Per-partition descriptor field offsets (within a 0xAC-stride record):
+_REC_FILENAME_OFFSET = 0x04
+_REC_FILENAME_LEN = 64
+_REC_VARIANT_OFFSET = 0x64
 _REC_VARIANT_LEN = 32
-_REC_HW_VERSION_OFFSET = 0x28
+_REC_HW_VERSION_OFFSET = 0x84
 _REC_HW_VERSION_LEN = 32
-_REC_BMU_OFFSET_OFFSET = 0x48
-_REC_PART_SIZE_OFFSET = 0x4C
-_REC_FILENAME_OFFSET = 0x54
-_REC_FILENAME_LEN = 32
+_REC_BMU_OFFSET_OFFSET = 0xA4
+_REC_PART_SIZE_OFFSET = 0xA8
 
 # === Algorithm flag table (informational) ===========================
 ALGORITHM_FLAGS = {
     "zynq7007": 0x0000FE01,
-    "AMLCtrl":  0x00000201,
-    "BBCtrl":   0x0000F601,
+    "AMLCtrl": 0x00000201,
+    "BBCtrl": 0x0000F601,
 }
 
 
@@ -356,9 +361,7 @@ class BmuGlobalHeader:
             "<IIIIIII", buf[0:28]
         )
         if magic != BMU_MAGIC:
-            raise ValueError(
-                f"BMU magic mismatch: got 0x{magic:08X}, expected 0x{BMU_MAGIC:08X}"
-            )
+            raise ValueError(f"BMU magic mismatch: got 0x{magic:08X}, expected 0x{BMU_MAGIC:08X}")
         body_flags = struct.unpack("<I", buf[36:40])[0]
         filename_raw = buf[40:54]
         filename = filename_raw.split(b"\x00", 1)[0].decode("ascii", errors="replace")
@@ -450,9 +453,7 @@ class BmuSignedHeader:
         # Correctly-named single-BMU decode of the same header bytes.
         miner_type_hash = int.from_bytes(buf[2:10], "little")
         content_bitmap = struct.unpack(">H", buf[11:13])[0]
-        firmware_version = (
-            bytes(buf[13:21]).split(b"\x00", 1)[0].decode("ascii", errors="replace")
-        )
+        firmware_version = bytes(buf[13:21]).split(b"\x00", 1)[0].decode("ascii", errors="replace")
         pem_length = struct.unpack(">H", buf[22:24])[0]
         # Embedded PEM begins at offset 24. Read up to SIGNED_HEADER_LEN.
         pem_window = bytes(buf[24:SIGNED_HEADER_LEN])
@@ -460,7 +461,7 @@ class BmuSignedHeader:
         if end_marker in pem_window:
             end_idx = pem_window.index(end_marker) + len(end_marker)
             # Some samples include a trailing newline.
-            if end_idx < len(pem_window) and pem_window[end_idx:end_idx + 1] == b"\n":
+            if end_idx < len(pem_window) and pem_window[end_idx : end_idx + 1] == b"\n":
                 end_idx += 1
             embedded_pubkey_pem = pem_window[:end_idx]
         else:
@@ -500,23 +501,31 @@ class BmuContainer:
 
 def _decode_record(buf: bytes, index: int) -> BmuPartition:
     """Decode one partition record (172 bytes) into a :class:`BmuPartition`."""
+    filename_len = buf[0]
+    if filename_len > _REC_FILENAME_LEN:
+        raise ValueError(
+            f"BMU partition {index} filename length {filename_len} exceeds {_REC_FILENAME_LEN}"
+        )
+    filename_raw = buf[_REC_FILENAME_OFFSET : _REC_FILENAME_OFFSET + _REC_FILENAME_LEN]
+    filename_raw = (
+        filename_raw[:filename_len] if filename_len else filename_raw.split(b"\x00", 1)[0]
+    )
+    try:
+        filename = filename_raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"BMU partition {index} filename is not UTF-8") from error
     variant_name = (
-        buf[_REC_VARIANT_OFFSET:_REC_VARIANT_OFFSET + _REC_VARIANT_LEN]
+        buf[_REC_VARIANT_OFFSET : _REC_VARIANT_OFFSET + _REC_VARIANT_LEN]
         .split(b"\x00", 1)[0]
         .decode("ascii", errors="replace")
     )
     hw_version = (
-        buf[_REC_HW_VERSION_OFFSET:_REC_HW_VERSION_OFFSET + _REC_HW_VERSION_LEN]
+        buf[_REC_HW_VERSION_OFFSET : _REC_HW_VERSION_OFFSET + _REC_HW_VERSION_LEN]
         .split(b"\x00", 1)[0]
         .decode("ascii", errors="replace")
     )
-    bmu_offset = struct.unpack("<I", buf[_REC_BMU_OFFSET_OFFSET:_REC_BMU_OFFSET_OFFSET + 4])[0]
-    part_size = struct.unpack("<I", buf[_REC_PART_SIZE_OFFSET:_REC_PART_SIZE_OFFSET + 4])[0]
-    filename = (
-        buf[_REC_FILENAME_OFFSET:_REC_FILENAME_OFFSET + _REC_FILENAME_LEN]
-        .split(b"\x00", 1)[0]
-        .decode("ascii", errors="replace")
-    )
+    bmu_offset = struct.unpack("<I", buf[_REC_BMU_OFFSET_OFFSET : _REC_BMU_OFFSET_OFFSET + 4])[0]
+    part_size = struct.unpack("<I", buf[_REC_PART_SIZE_OFFSET : _REC_PART_SIZE_OFFSET + 4])[0]
     return BmuPartition(
         index=index,
         variant_name=variant_name,
@@ -542,34 +551,61 @@ def parse_bmu(path: Path) -> BmuContainer:
     # Only the 64-byte global header is read unconditionally; an empty
     # partition table (part_count=0) is valid at exactly 64 bytes.
     if file_size < 64:
-        raise ValueError(
-            f"BMU truncated: {file_size} bytes, need at least 64 for global header"
-        )
+        raise ValueError(f"BMU truncated: {file_size} bytes, need at least 64 for global header")
 
     with path.open("rb") as f:
         header_buf = f.read(64)
         header = BmuGlobalHeader.from_bytes(header_buf)
 
         # Partition table — validate that the declared entries fit before reading.
-        f.seek(PARTITION_TABLE_OFFSET)
+        if header.header_len < GLOBAL_HEADER_LEN_FIELD:
+            raise ValueError(
+                f"BMU header_len {header.header_len} is smaller than {GLOBAL_HEADER_LEN_FIELD}"
+            )
+        if header.header_len > file_size:
+            raise ValueError(f"BMU header_len {header.header_len} exceeds file size {file_size}")
+        table_offset = header.header_len
+        f.seek(table_offset)
         pt_size = header.part_count * PARTITION_TABLE_STRIDE
         if header.part_count > 0:
-            pt_end = PARTITION_TABLE_OFFSET + pt_size
+            if header.reserved10 != PARTITION_TABLE_STRIDE:
+                raise ValueError(
+                    f"BMU partition stride {header.reserved10} does not equal "
+                    f"{PARTITION_TABLE_STRIDE}"
+                )
+            pt_end = table_offset + pt_size
             if pt_end > file_size:
                 raise ValueError(
                     f"BMU truncated: partition table end {pt_end} exceeds file size {file_size} "
                     f"(part_count={header.part_count})"
                 )
+            if header.data_start < pt_end or header.data_start > file_size:
+                raise ValueError(
+                    f"BMU data_start {header.data_start} does not follow table end "
+                    f"{pt_end} within file size {file_size}"
+                )
         pt_buf = f.read(pt_size)
         if len(pt_buf) < pt_size:
-            raise ValueError(
-                f"Partition table truncated: got {len(pt_buf)}, expected {pt_size}"
-            )
+            raise ValueError(f"Partition table truncated: got {len(pt_buf)}, expected {pt_size}")
 
         partitions: List[BmuPartition] = []
+        occupied_ranges: List[tuple[int, int, int]] = []
         for i in range(header.part_count):
-            rec = pt_buf[i * PARTITION_TABLE_STRIDE:(i + 1) * PARTITION_TABLE_STRIDE]
+            rec = pt_buf[i * PARTITION_TABLE_STRIDE : (i + 1) * PARTITION_TABLE_STRIDE]
             part = _decode_record(rec, i)
+            if (part.bmu_offset == 0) != (part.part_size == 0):
+                raise ValueError(
+                    f"BMU partition {i} has inconsistent zero offset/size: "
+                    f"offset={part.bmu_offset}, size={part.part_size}"
+                )
+            if part.part_size > 0:
+                part_end = part.bmu_offset + part.part_size
+                if part.bmu_offset < header.data_start or part_end > file_size:
+                    raise ValueError(
+                        f"BMU partition {i} range [{part.bmu_offset}, {part_end}) "
+                        f"is outside data region [{header.data_start}, {file_size})"
+                    )
+                occupied_ranges.append((part.bmu_offset, part_end, i))
             # Probe the payload for 0x2601 magic.
             signed_header: Optional[BmuSignedHeader] = None
             is_signed = False
@@ -593,6 +629,14 @@ def parse_bmu(path: Path) -> BmuContainer:
                     signed_header=signed_header,
                 )
             )
+
+        ordered_ranges = sorted(occupied_ranges)
+        for left, right in zip(ordered_ranges, ordered_ranges[1:]):
+            if left[1] > right[0]:
+                raise ValueError(
+                    f"BMU partitions {left[2]} and {right[2]} overlap: "
+                    f"[{left[0]}, {left[1]}) vs [{right[0]}, {right[1]})"
+                )
 
     return BmuContainer(
         path=path,
@@ -674,35 +718,30 @@ class BmuSingleHeader:
                 internally inconsistent.
         """
         if len(buf) < SINGLE_BMU_HEADER_LEN:
-            raise ValueError(
-                f"single-BMU header truncated: {len(buf)} < {SINGLE_BMU_HEADER_LEN}"
-            )
+            raise ValueError(f"single-BMU header truncated: {len(buf)} < {SINGLE_BMU_HEADER_LEN}")
         magic = buf[0]
         if magic != SINGLE_BMU_MAGIC:
             raise ValueError(
-                f"single-BMU magic mismatch: got 0x{magic:02X}, "
-                f"expected 0x{SINGLE_BMU_MAGIC:02X}"
+                f"single-BMU magic mismatch: got 0x{magic:02X}, expected 0x{SINGLE_BMU_MAGIC:02X}"
             )
         miner_type_hash = int.from_bytes(buf[2:10], "little")
-        content_bitmap = struct.unpack(">H", buf[_SB_CONTENT_BITMAP_OFF:_SB_CONTENT_BITMAP_OFF + 2])[0]
+        content_bitmap = struct.unpack(
+            ">H", buf[_SB_CONTENT_BITMAP_OFF : _SB_CONTENT_BITMAP_OFF + 2]
+        )[0]
         content_popcount = bin(content_bitmap).count("1")
         firmware_version = (
-            bytes(buf[_SB_FW_VERSION_OFF:_SB_FW_VERSION_OFF + _SB_FW_VERSION_LEN])
+            bytes(buf[_SB_FW_VERSION_OFF : _SB_FW_VERSION_OFF + _SB_FW_VERSION_LEN])
             .split(b"\x00", 1)[0]
             .decode("ascii", errors="replace")
         )
-        pem_length = struct.unpack(">H", buf[_SB_PEM_LENGTH_OFF:_SB_PEM_LENGTH_OFF + 2])[0]
+        pem_length = struct.unpack(">H", buf[_SB_PEM_LENGTH_OFF : _SB_PEM_LENGTH_OFF + 2])[0]
         if pem_length > _SB_MINER_PEM_MAX:
-            raise ValueError(
-                f"single-BMU pem_length {pem_length} exceeds {_SB_MINER_PEM_MAX}"
-            )
-        miner_pem = bytes(buf[_SB_MINER_PEM_OFF:_SB_MINER_PEM_OFF + pem_length])
-        pem_signature = bytes(buf[_SB_PEM_SIG_OFF:_SB_PEM_SIG_OFF + _SB_PEM_SIG_LEN])
+            raise ValueError(f"single-BMU pem_length {pem_length} exceeds {_SB_MINER_PEM_MAX}")
+        miner_pem = bytes(buf[_SB_MINER_PEM_OFF : _SB_MINER_PEM_OFF + pem_length])
+        pem_signature = bytes(buf[_SB_PEM_SIG_OFF : _SB_PEM_SIG_OFF + _SB_PEM_SIG_LEN])
         file_count = buf[_SB_FILE_COUNT_OFF]
         if file_count > _SB_MAX_FILES:
-            raise ValueError(
-                f"single-BMU file_count {file_count} exceeds max {_SB_MAX_FILES}"
-            )
+            raise ValueError(f"single-BMU file_count {file_count} exceeds max {_SB_MAX_FILES}")
 
         # First pass: type + size. Data starts right after the 2048 header;
         # each component's data is laid out contiguously, then all the
@@ -712,7 +751,7 @@ class BmuSingleHeader:
         for i in range(file_count):
             base = _SB_FILE_DESC_OFF + i * _SB_FILE_DESC_STRIDE
             type_ids.append(buf[base])
-            sizes.append(struct.unpack(">I", buf[base + 1:base + 5])[0])
+            sizes.append(struct.unpack(">I", buf[base + 1 : base + 5])[0])
 
         files: List[BmuFileDescriptor] = []
         data_cursor = SINGLE_BMU_HEADER_LEN
@@ -731,7 +770,7 @@ class BmuSingleHeader:
             data_cursor += sizes[i]
 
         comment = (
-            bytes(buf[_SB_COMMENT_OFF:_SB_COMMENT_OFF + _SB_COMMENT_LEN])
+            bytes(buf[_SB_COMMENT_OFF : _SB_COMMENT_OFF + _SB_COMMENT_LEN])
             .split(b"\x00", 1)[0]
             .decode("ascii", errors="replace")
         )

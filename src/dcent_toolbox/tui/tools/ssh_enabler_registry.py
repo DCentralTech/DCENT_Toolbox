@@ -44,7 +44,7 @@ _WIZARD_SPEC = ToolSpec(
         "(pre-July 2019 RSA bypass · July2019+ runme.sh patcher · "
         "hostname CVE-2018-11220 · VNish Unlocker2 · api_enabler)."
     ),
-    category="exploit",
+    category="unlock",
     # Stock-Bitmain Zynq is the primary target. VNish row lights up
     # when the operator's miner reports VNish firmware. Empty tuple
     # would make this show up on BitAxe/DCENT_OS targets where it can't

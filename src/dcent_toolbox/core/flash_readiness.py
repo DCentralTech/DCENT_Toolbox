@@ -253,8 +253,7 @@ def _am3_bb_vendor_evidence_row(
     """Expose an exact vendor host artifact without inventing a DCENT route."""
 
     analyze = (
-        f"dcent package am3-bb-evidence {board_target} "
-        "--corpus-root <dcent-projects-root> --json"
+        f"dcent package am3-bb-evidence {board_target} --corpus-root <dcent-projects-root> --json"
     )
     materialize = (
         f"dcent package am3-bb-evidence {board_target} "
@@ -572,6 +571,38 @@ def _am1_s9se_detect_only_row() -> FlashReadinessRow:
     )
 
 
+def _am1_s9k_detect_only_row() -> FlashReadinessRow:
+    """Expose exact S9k silicon/population evidence without inventing a carrier."""
+
+    return FlashReadinessRow(
+        model="Antminer S9k",
+        control_board="Xilinx Zynq; exact production revision unresolved",
+        board_family="am1",
+        board_target="am1-s9k",
+        toolbox_state="detect-only-no-install-mechanism",
+        toolbox_routes=(),
+        sdcard_state="no-model-bound-dcent-image",
+        sdcard_commands=(),
+        artifacts=(),
+        blockers=(
+            "Held S9k miner bytes prove BM1393 and 60 chips per chain, not the production carrier or PSU contract.",
+            "No model-bound DCENT_OS image, runtime executor, or recoverable install mechanism exists yet.",
+        ),
+        next_steps=(
+            "Keep explicit S9k identities classified as am1-s9k, never classic am1-s9 or S9 SE.",
+            "Recover the controller, voltage, cooling, reset, and storage contracts before implementing a writer.",
+        ),
+        verdict="detect-only-no-install-mechanism",
+        public_install_state="no-install-mechanism",
+        install_path_class="Detect only; no compatible artifact/install mechanism",
+        sd_boot_class="No model-bound image",
+        toolbox_install_class="Unavailable because no mechanism exists, not because live validation is missing",
+        customer_writable=False,
+        flash_allowed=False,
+        route_status="FLASH_NOT_YET",
+    )
+
+
 def _am1_sibling_evidence_row(
     *,
     model: str,
@@ -622,7 +653,7 @@ def _am1_legacy_external_media_row(
     board_target: str,
     runtime_ceiling: str,
 ) -> FlashReadinessRow:
-    """Expose exact host artifact generation without raw-card authority."""
+    """Expose an exact, writable, but still unwitnessed Experimental SD route."""
 
     return FlashReadinessRow(
         model=model,
@@ -631,29 +662,32 @@ def _am1_legacy_external_media_row(
         board_target=board_target,
         toolbox_state="experimental-host-artifact-builder",
         toolbox_routes=(),
-        sdcard_state="host-image-builder-ready-media-write-denied",
+        sdcard_state="experimental-image-and-guarded-media-writer-ready",
         sdcard_commands=(
             f"dcent sdcard am1-artifact --board-target {board_target} --bundle <exact-bundle> --json",
             f"dcent sdcard am1-artifact --board-target {board_target} --bundle <exact-bundle> --output <new-regular.img>",
+            "dcent sdcard write <new-regular.img> --device <sd-device>",
         ),
-        artifacts=(
-            "exclusive-created regular FAT image plus SHA256-bound manifest",
-        ),
+        artifacts=("exclusive-created regular FAT image plus SHA256-bound manifest",),
         blockers=(
             "The exact held model recovery archive and common AM1 boot/load contract authorize host artifact generation only.",
             "The physical SD selector position is not independently pinned for this exact PCB/model tuple.",
             runtime_ceiling,
-            "Raw removable-media writing, operator boot, persistent NAND mutation, cold boot, and mining remain unauthorized/unwitnessed.",
+            "Cold boot, runtime mining, and the exact physical selector remain unwitnessed; persistent NAND mutation is not part of this boot-only route.",
         ),
         next_steps=(
             f"Run dcent sdcard am1-artifact --board-target {board_target} --bundle <exact-bundle> --json to verify every input hash without output.",
-            "Bench-confirm the exact physical selector, then cold-boot the emitted image with UART capture before considering raw-card authority.",
+            "Write only to an operator-selected removable device through the guarded writer; OS disks are refused.",
+            "Bench-confirm the exact physical selector and cold-boot with UART capture to advance beyond Experimental.",
         ),
-        verdict="experimental-host-artifact-only",
-        public_install_state="experimental-host-artifact-only-no-media-write-authority",
-        install_path_class="Experimental host artifact; no install authority",
-        sd_boot_class="Artifact implemented; physical selector and cold boot pending",
-        toolbox_install_class="No raw-media or persistent install authority",
+        verdict="experimental-removable-boot-route-ready",
+        public_install_state="experimental-installable-unwitnessed",
+        install_path_class="Experimental removable boot; NAND untouched",
+        sd_boot_class="Artifact and guarded writer implemented; selector/cold boot pending",
+        toolbox_install_class="Experimental installable with explicit acknowledgement",
+        customer_writable=True,
+        flash_allowed=True,
+        route_status="EXPERIMENTAL",
     )
 
 
@@ -685,7 +719,9 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
                 "dcent sdcard install --board-target am1-s9 --payload <s9-boot-dir> --dry-run",
                 "dcent sdcard install --board-target am1-s9 --payload <s9-boot-dir> --device <sd-device>",
             ),
-            artifacts=("dcentos/output/beta-xil-20260617/DCENTOS_XIL1_S9_beta20260617.tar",),
+            artifacts=(
+                "dcentos/output/beta-xil-20260617/DCENTOS_XIL1_S9_beta20260617.tar",
+            ),
             blockers=(
                 "Public production release still requires immutable HTTPS artifact publication.",
                 "Witnessed clean-unit live-install capstone evidence is still required.",
@@ -715,6 +751,7 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             ),
         ),
         _am1_s9se_detect_only_row(),
+        _am1_s9k_detect_only_row(),
         _am1_legacy_external_media_row(
             model="Antminer S9D / S9 Dual",
             board_target="am1-s9d",
@@ -802,9 +839,7 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             toolbox_state="package-only-host-artifact-plus-exact-recovery-analysis",
             toolbox_routes=_routes("stock-am2-s17-evidence-gap"),
             sdcard_state="exact-loose-files-verified-first-stage-missing",
-            sdcard_commands=(
-                "dcent recovery xilinx am2-xil-s17 --json",
-            ),
+            sdcard_commands=("dcent recovery xilinx am2-xil-s17 --json",),
             artifacts=("exact S17 vendor kernel/DTB/ramdisk/capsule set",),
             blockers=(
                 "The exact donor enables a package-only host artifact; it grants no runtime, update, or install authority.",
@@ -1021,12 +1056,8 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
                 "antminer/v1.2.6-rc5/s19-88/"
                 "vnishfarm-s19-88-bb-sd-v1.2.6-rc5-install.tar.gz"
             ),
-            image_sha256=(
-                "35aaabd2238b3ed0be8f42eba67afdf50a0959bf9d14b55afeb2a05a15cf9cfc"
-            ),
-            boot_bin_sha256=(
-                "e61ac8ddaa2e5a8e21a665405053eecdc9f0300b437e20ce1ade6441c1d52208"
-            ),
+            image_sha256=("35aaabd2238b3ed0be8f42eba67afdf50a0959bf9d14b55afeb2a05a15cf9cfc"),
+            boot_bin_sha256=("e61ac8ddaa2e5a8e21a665405053eecdc9f0300b437e20ce1ade6441c1d52208"),
             stock_recovery_held=False,
         ),
         _am3_bb_vendor_evidence_row(
@@ -1037,12 +1068,8 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
                 "antminer/v1.2.6-rc5/s19j/"
                 "vnishfarm-s19j-bb-sd-v1.2.6-rc5-install.tar.gz"
             ),
-            image_sha256=(
-                "f5096d60e2a42848272f83c0faea7ea78680f226b2f864edcf5f7a74cc561e72"
-            ),
-            boot_bin_sha256=(
-                "afc5c411d53d99fbf7006e65068ab3b8bd81b781e961924f1dc7fc77c1d429eb"
-            ),
+            image_sha256=("f5096d60e2a42848272f83c0faea7ea78680f226b2f864edcf5f7a74cc561e72"),
+            boot_bin_sha256=("afc5c411d53d99fbf7006e65068ab3b8bd81b781e961924f1dc7fc77c1d429eb"),
             stock_recovery_held=True,
         ),
         FlashReadinessRow(
@@ -1159,20 +1186,15 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             model="Antminer S19 XP",
             board_target="amlogic-s19xp",
             package_target="am3-s19xp",
-            route_ids=(
-                "amlogic-s19xp-stock-rootfs_window_lab",
-                "stock-amlogic-s19xp-evidence-gap",
-            ),
-            install_authorized=True,
-            native_image="dcentos-amlogic-s19xp.bin",
+            route_ids=("stock-amlogic-s19xp-evidence-gap",),
+            install_authorized=False,
         ),
         _amlogic_package_readiness_row(
             model="Antminer S19j XP",
             board_target="amlogic-s19jxp",
             package_target="am3-s19jxp",
-            route_ids=("amlogic-s19jxp-stock-rootfs_window_lab",),
-            install_authorized=True,
-            native_image="dcentos-amlogic-s19jxp.bin",
+            route_ids=("stock-amlogic-s19jxp-evidence-gap",),
+            install_authorized=False,
         ),
         _amlogic_package_readiness_row(
             model="Antminer S19j Pro+",
@@ -1192,7 +1214,7 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             control_board="Amlogic A113D / AMLCtrl",
             board_family="amlogic",
             board_target="amlogic-s19k",
-            toolbox_state="runtime-or-rootfs-window-lab",
+            toolbox_state="runtime-only-persistent-evidence-gap",
             toolbox_routes=_routes(
                 "braiinsos-amlogic-s19k-runtime",
                 "amlogic-s19k-stock-rootfs_window_lab",
@@ -1201,17 +1223,17 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             sdcard_commands=(),
             artifacts=("dcentos/output/dcentos-sysupgrade-am3-s19kpro.tar",),
             blockers=(
-                "STRUCTURAL: Amlogic BootROM SDC-burn is AES-signed by per-SoC OTP — no SD-card install rail can exist for AMLCtrl.",
+                "DCENT_OS custom SD install is unavailable because Amlogic SDC-burn requires vendor-encrypted boot media. The held exact S19k factory-SD package is stock full-erase recovery evidence only; it is not a DCENT_OS install rail and its live choreography is unproven.",
                 "Lab tryable beta — not customer install / not stock. customer_writable=false; flash_allowed=false on Track1 and customer Track2.",
-                "The live S19k Pro lane is AML/BM1366 NoPic (NOT S21 BM1368). First persistent flash is lab-gated.",
-                "Stock Track2 planner_outcome=supported is NOT customer stock_go.",
+                "The live S19k Pro lane is AML/BM1366 NoPic (NOT S21 BM1368). Persistent flash is denied/not implemented.",
+                "Stock Track2 is planner/evidence-only with no bound install method and is NOT customer stock_go.",
                 "No supported DCENT_OS SD-card image path exists for stock AMLCtrl S19k Pro.",
             ),
             next_steps=(
                 "Track1 (braiins-ssh-tmp → braiinsos-amlogic-s19k-runtime): tryable_beta host-helper "
-                "scripts/dcentrald_s19k_tmp_trial.sh — host-key SSH, scp -O, armhf /tmp; never password dry-run ready.",
-                "Track2 (stock-bitmain-first-install → amlogic-s19k-stock-rootfs_window_lab): planner only.",
-                "Identity: /etc/dcentos/board_target=am3-s19k — never dcentrald.toml [platform].",
+                "scripts/dcentrald_s19k_tmp_deploy.sh — host-key SSH, scp -O, armhf /tmp; never password dry-run ready.",
+                "Track2 (stock-bitmain-first-install → amlogic-s19k-stock-rootfs_window_lab): evidence-only; no writer is bound.",
+                "Track1 identity is a fresh live v2 tuple; TOML/package identity cannot replace it and /etc is not rewritten.",
                 "Do not promote the am3-s19k artifact to persistent flash without cold-boot and rollback proof.",
             ),
             verdict="lab-only",
@@ -1280,21 +1302,18 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             board_target="amlogic-s21xp",
             package_target="am3-s21xp",
             route_ids=(
-                "braiinsos-amlogic-s21xp-runtime",
-                "amlogic-s21xp-stock-rootfs_window_lab",
+                "braiinsos-amlogic-s21xp-evidence-gap",
                 "vnish-amlogic-s21xp-evidence-gap",
                 "stock-amlogic-s21xp-evidence-gap",
             ),
-            install_authorized=True,
-            native_image="dcentos-amlogic-s21xp.bin",
+            install_authorized=False,
         ),
         _amlogic_package_readiness_row(
             model="Antminer T21",
             board_target="amlogic-t21",
             package_target="am3-t21",
-            route_ids=("amlogic-t21-stock-rootfs_window_lab",),
-            install_authorized=True,
-            native_image="dcentos-amlogic-t21.bin",
+            route_ids=("amlogic-t21-stock-evidence-gap",),
+            install_authorized=False,
         ),
         _xilinx_recovery_only_row(
             model="Antminer T21",

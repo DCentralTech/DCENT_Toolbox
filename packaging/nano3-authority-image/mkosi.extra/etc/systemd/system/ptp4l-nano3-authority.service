@@ -1,0 +1,45 @@
+[Unit]
+Description=Package-bound PTP client for the DCENT Nano 3 authority
+After=dcent-nano3-k230-monotonic-authority-materialize.service network-online.target
+Requires=dcent-nano3-k230-monotonic-authority-materialize.service
+Wants=network-online.target
+Before=dcent-nano3-k230-monotonic-authority.service
+
+[Service]
+Type=exec
+User=dcentptp
+Group=dcentauth
+ExecStart=/usr/libexec/dcent/nano3-k230-authority-ptp4l
+LoadCredentialEncrypted=deployment-trust-pin:/etc/credstore.encrypted/dcent-nano3-authority-deployment-trust-pin.cred
+Restart=on-failure
+RestartSec=2s
+RuntimeDirectory=ptp4l-nano3-authority
+UMask=0007
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_PACKET AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+DevicePolicy=closed
+DeviceAllow=/dev/ptp0 rw
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_TIME
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_TIME
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

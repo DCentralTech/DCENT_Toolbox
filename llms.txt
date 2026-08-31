@@ -12,7 +12,7 @@
 - License: GPL-3.0 (the `LICENSE` file is the full GPL-3.0 text; some helper tools are MIT/Apache-2.0 where marked)
 - Distribution: source checkout/export today; PyPI package `dcent-toolbox` planned; CLI entry point `dcent`; Python 3.9+
 - Mandatory dev fee: none (0% devfee, 0% cloud, no license server, no telemetry)
-- Authorized use only: unlock/exploit/credential features are for hardware you own or may test
+- Authorized use only: unlock/unlock/credential features are for hardware you own or may test
 - Scope: scan, detect, unlock, audit, clean, harden, flash, install, diagnose, tune, verify
 - DCENT_OS install surfaces: Antminer S9 route-backed but public-artifact/live-capstone gated, S17/S19/S19 Pro/S19j Pro/S19k Pro/S21 gated route planning, plus exact ESP OTA/USB routes for Bitaxe Max, Ultra, Supra, Gamma, Hex Ultra, and Hex Supra
 - Honesty model: the proof-ladder — outputs report exactly what was proven, never more

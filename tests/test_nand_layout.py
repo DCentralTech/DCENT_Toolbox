@@ -40,7 +40,7 @@ def test_canonical_values_are_pinned():
 # ── every consumer uses the canonical OBJECT (not a re-hardcoded copy) ──────
 def test_firmware_backup_reexports_are_the_canonical_objects():
     from dcent_toolbox.core import nand_layout as nl
-    from dcent_toolbox.exploits import firmware_backup as fb
+    from dcent_toolbox.unlocks import firmware_backup as fb
 
     # `is` proves these are the imported canonical objects — a future edit that
     # re-hardcodes `= 0x2800000` here would be a different object and fail.

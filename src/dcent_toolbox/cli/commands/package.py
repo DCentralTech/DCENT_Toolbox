@@ -688,6 +688,14 @@ def _render_am3_bb_evidence(
 
 def inspect_package(input_path: Path) -> dict[str, Any]:
     input_path = input_path.expanduser()
+    # The S19k check must run first: the sysupgrade-tar branch below
+    # preempts non-sysupgrade tars with an "Invalid typed artifact
+    # contract" _empty_result, and an S19k transition capsule would be
+    # swallowed by it. Detection here is precise (schema/package_type
+    # match on a bounded manifest read, or the canonical capsule name).
+    s19k_result = _maybe_inspect_s19k_aml_transition_capsule(input_path)
+    if s19k_result is not None:
+        return s19k_result
     tar_result = _maybe_inspect_dcentos_sysupgrade_tar(input_path)
     if tar_result is not None:
         return tar_result
@@ -1291,6 +1299,116 @@ def _tar_member_sha256(tar: tarfile.TarFile, member: tarfile.TarInfo | None) -> 
     while chunk := file_obj.read(65536):
         h.update(chunk)
     return h.hexdigest()
+
+
+def _maybe_inspect_s19k_aml_transition_capsule(
+    input_path: Path,
+) -> dict[str, Any] | None:
+    """Recognize an S19k Pro AML first-install transition capsule.
+
+    Local-only delegation to the typed S19k lane inspector
+    (``dcent s19k-aml-first-install inspect``): signature-first, exact
+    geometry, fail-closed verdicts. This branch never contacts a device
+    and never authorizes the persistent install — CLEAR_FOR_FLASH stays
+    false on both sides — it only routes the capsule to its own surface
+    instead of reporting "not a DCENT_axe manifest".
+    """
+
+    from dcent_toolbox.core.s19k_aml_first_install import (
+        CAPSULE_PACKAGE_TYPE as S19K_CAPSULE_PACKAGE_TYPE,
+        CAPSULE_SCHEMA as S19K_CAPSULE_SCHEMA,
+        MANIFEST_MEMBER as S19K_MANIFEST_MEMBER,
+        inspect_s19k_aml_capsule,
+    )
+    from dcent_toolbox.core.am2_xil_first_install import _read_capsule_members
+
+    if not input_path.is_file() or input_path.suffix.lower() not in {".tar", ".tgz", ".gz"}:
+        return None
+
+    name_hit = input_path.name.startswith("DCENT_FIRSTINSTALL_AM3_S19kPro")
+    schema_hit = False
+    if not name_hit:
+        try:
+            files, _, _ = _read_capsule_members(input_path)
+        except Exception:  # noqa: BLE001 - unreadable here simply means not this lane
+            return None
+        manifest_bytes = files.get(S19K_MANIFEST_MEMBER) if files else None
+        if manifest_bytes is None:
+            return None
+        try:
+            manifest = json.loads(manifest_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(manifest, dict):
+            return None
+        schema_hit = (
+            manifest.get("package_type") == S19K_CAPSULE_PACKAGE_TYPE
+            or manifest.get("schema") == S19K_CAPSULE_SCHEMA
+        )
+        if not schema_hit:
+            return None
+
+    report = inspect_s19k_aml_capsule(input_path)
+    valid = report.verdict == "capsule_ready"
+    if valid:
+        detail = (
+            "Valid local S19k Pro AML first-install transition capsule: "
+            "detached signature, checksums, exact NAND geometry, and the "
+            "typed contract all verified offline. CLEAR_FOR_FLASH=false "
+            "everywhere: even a capsule_ready capsule authorizes no "
+            "install — the run-dry apply gate still refuses."
+        )
+    else:
+        detail = (
+            f"S19k Pro AML transition capsule verdict is {report.verdict}"
+            + (": " + "; ".join(report.failures) if report.failures else "")
+            + ". Fix the capsule artifact before any install, OTA, or "
+            "flash action."
+        )
+    signature_status = (
+        "verified"
+        if report.signature_state.startswith("verified")
+        else ("failed" if report.signature_state else "not_verified")
+    )
+    return {
+        "input_path": str(input_path),
+        "manifest_path": S19K_MANIFEST_MEMBER,
+        "valid": valid,
+        "validity": "valid" if valid else "invalid",
+        "detail": detail,
+        "inspection_scope": INSPECTION_SCOPE,
+        "proof_ladder_state": PROOF_LADDER_STATE,
+        "package_family": "DCENT_OS_S19K_AML_TRANSITION",
+        "product": "DCENT_OS",
+        "family": "antminer",
+        "package_type": S19K_CAPSULE_PACKAGE_TYPE,
+        "board_family": "am3-aml",
+        "board_target": report.board_target,
+        "device_model": report.board_target,
+        "version": report.version,
+        "transition_mechanism": report.transition_mechanism,
+        "capsule_verdict": report.verdict,
+        "slot_size": None,
+        "update_fits_slot": None,
+        "slot_fit": "not_applicable",
+        "sha_status": "verified" if valid else "failed_or_not_verified",
+        "signature_status": signature_status,
+        "signature_detail": report.signature_state,
+        "payloads": [
+            {"name": name, "size": report.payload_bytes}
+            for name in report.members
+        ],
+        "recommended_command": (
+            f"dcent s19k-aml-first-install inspect --capsule {input_path.name} "
+            f"(then `dcent s19k-aml-first-install plan --board-target "
+            f"{report.board_target or 'am3-s19kpro'} --source braiins-aml-s19k "
+            f"--capsule {input_path.name}`)"
+            if valid
+            else "Fix the capsule artifact locally; no install, OTA, or flash action is authorized"
+        ),
+        "next_step_state": "local_ok_target_action_required" if valid else "blocked_local_invalid",
+        "device_contact": DEVICE_CONTACT,
+    }
 
 
 def _inspect_dcentos_sysupgrade_manifest_file(

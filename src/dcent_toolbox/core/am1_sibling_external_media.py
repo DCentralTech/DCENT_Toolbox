@@ -29,7 +29,7 @@ from dcent_toolbox.core.am1_sibling_sd_evidence import (
     Am1SiblingEvidenceError,
     analyze_am1_sibling_sd_bundle,
 )
-from dcent_toolbox.exploits.sd_card_builder import (
+from dcent_toolbox.unlocks.sd_card_builder import (
     BACKEND_HANDROLLED,
     MAX_IMAGE_MB,
     SDCardImage,

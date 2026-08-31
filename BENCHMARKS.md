@@ -58,7 +58,7 @@ No live miner.
 | Focused G51 + neighbors | 195 passed / 9.74 s | capabilities + identity sync + detector SSH finalize + prepare + wizard + detect + first-install |
 | `_family_from_soc("amlogic")` | `amlogic` | shipped helper |
 | `_family_from_soc("zynq")` | `""` (not am2) | shipped helper |
-| S19k Pro + `ssh:soc=amlogic` | `amlogic-s19k`, experimental, prepare `amlogic-usb-otg`, not customer-writable | `observations_from_miner` + `install --simple --from-facts` |
+| S19k Pro + `ssh:soc=amlogic` | `amlogic-s19k`, experimental; access preparation is `s19k-aml-access-evidence-gap`, not USB-OTG; not customer-writable | `observations_from_miner` + `install --simple --from-facts` |
 | S19j Pro + `ssh:soc=zynq` | ambiguous, no board_target | same |
 | S21 + `soc=amlogic` | `amlogic-s21`, not S19k | same |
 | Two `dcent` launches | identical JSON; no `--yes`; no invented HTTPS URL | `py -3 -m dcent_toolbox --json install --simple --from-facts` |

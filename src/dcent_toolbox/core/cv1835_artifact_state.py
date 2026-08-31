@@ -10,7 +10,7 @@ CV1835 is a single-slot eMMC platform — no A/B fallback, no
 
 This module mirrors the ``inspect_am2_artifact_state`` /
 ``inspect_amlogic_artifact_state`` helpers in
-``exploits/firmware_backup.py`` so the planner can classify CV1835
+``unlocks/firmware_backup.py`` so the planner can classify CV1835
 evidence the same way it classifies am2 / amlogic evidence. The
 classifier is **read-only**: it never contacts the miner and never
 mutates the artifact directory.
@@ -24,10 +24,9 @@ States returned:
 * ``recovery_verified``    — recovery proof (bootcount > 3 → factory dd) is verified.
 * ``restore_verified``     — full round-trip proof exists: restore-to-stock validated.
 
-Promotion criteria for ``restore_verified`` mirror the README in
-dcentos/br2_external_dcentos/board/cvitek/cv1835-s19jpro:
-3 successful sysupgrade round-trips on a bench unit + bootcount > 3
-auto-recovery exercised + ``factory_kernel.bin`` SHA recorded.
+The historical ``restore_verified`` observation remains useful archive
+classification, but it grants no install, update, recovery-write, or artifact
+authority. CV1835 has no admitted artifact or persistent-install lane.
 """
 
 from __future__ import annotations
@@ -144,9 +143,10 @@ def inspect_cv1835_artifact_state(miner: Miner, artifact_dir: Path) -> tuple[str
         if restore_proof.get("verified") is True and data.get("round_trips", 0) >= 3:
             return (
                 "restore_verified",
-                "CV1835 restore proof verified for this exact miner (≥3 successful "
+                "CV1835 historical restore proof verified for this exact miner (≥3 successful "
                 "sysupgrade round-trips + bootcount > 3 factory_kernel.bin recovery "
-                "exercised). Persistent install is unlocked for this exact target.",
+                "exercised). This is read-only archive evidence and does not authorize "
+                "a persistent install, update, recovery write, or artifact build.",
             )
 
     if recovery_manifest.is_file():
@@ -159,8 +159,9 @@ def inspect_cv1835_artifact_state(miner: Miner, artifact_dir: Path) -> tuple[str
             return (
                 "recovery_verified",
                 "CV1835 bootcount-driven factory_kernel.bin recovery proof is verified "
-                "for this exact miner. Capture a third successful sysupgrade round-trip "
-                "to unlock restore_verified.",
+                "for this exact miner. Additional historical round-trip evidence can "
+                "reach the diagnostic restore_verified classification, but cannot "
+                "authorize an install or write route.",
             )
         return (
             "recovery_captured",

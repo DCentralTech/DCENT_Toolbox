@@ -231,7 +231,7 @@ def test_gen2_extracts_3_subpayloads_from_m2x_with_correct_soc_tags_and_2022_09_
     assert extracted_tags == ["h3", "h6os", "h616"]
 
     for r in results:
-        assert r.encrypted is True, "Gen-2a payloads are AES-ECB ciphertext"
+        assert r.encrypted is True, "Gen-2a payloads remain opaque encrypted data"
         assert r.inner_header is not None
         assert r.output_path.exists()
         # On-disk size matches what the parser said it would write.
@@ -251,6 +251,37 @@ def test_gen2_extracts_3_subpayloads_from_m2x_with_correct_soc_tags_and_2022_09_
             f"Sub-image {r.soc_tag} variant=0x{r.inner_header.variant:x}, "
             "expected 0 in Gen-2 fat bundle"
         )
+
+
+def test_gen2_complete_payload_regions_are_not_aes_block_aligned() -> None:
+    """The exact 2022 payload geometry forbids whole-region raw AES-ECB.
+
+    Repeated blocks remain useful evidence for an ECB-like subregion, but each
+    complete payload size has a non-zero modulo-16 residue. Any future decryptor
+    therefore needs an evidence-backed boundary/trailer contract first.
+    """
+
+    sample = _sample("gen2_fat")
+    with sample.open("rb") as stream:
+        outer = wm.parse_header(stream.read(wm.GEN2_OUTER_HEADER_SIZE))
+        assert isinstance(outer, wm.Gen2OuterHeader)
+        observed: dict[str, tuple[int, int, int]] = {}
+        for entry in outer.entries:
+            stream.seek(entry.file_offset)
+            inner = wm.parse_inner_header(stream.read(wm.INNER_HEADER_SIZE))
+            payload_size = entry.subimage_size - wm.INNER_HEADER_SIZE
+            observed[entry.soc_tag] = (
+                payload_size,
+                payload_size % 16,
+                inner.enc_size,
+            )
+
+    assert observed == {
+        "h3": (5_865_828, 4, 5_865_828),
+        "h6os": (6_801_636, 4, 6_801_636),
+        "h616": (6_407_884, 12, 6_407_884),
+    }
+    assert all(remainder != 0 for _, remainder, _ in observed.values())
 
 
 def test_decrypt_gen2_socpayload_returns_none_without_key(tmp_path: Path) -> None:
@@ -362,9 +393,10 @@ def test_asdict_round_trip_for_all_dataclasses() -> None:
 # Live spec: research/extractions/asicdip/
 #  whatsminer-m2x-m6x-1.6.0.1/_inner_payloads_index.json`` (7 entries).
 # Memory rule:.
-# Phase B finding 14.4: 5 of the 7 entries share the IOC anchor
-# ``775084c1cc367bccacc0530425c3aaf1`` (Gen-2 fixed-key AES-ECB);
-# the 2 chained-AES entries are post-2024 Gen-3.
+# Five of the seven entries share the first-block IOC anchor
+# ``775084c1cc367bccacc0530425c3aaf1``. The legacy classifier labels these
+# ``gen2_ecb``, but the label is an evidence class only: it does not establish
+# a whole-region AES mode, key width, trailer boundary, checksum, or shared key.
 
 ASICDIP_DIR_REL = Path(
     "research/extractions/asicdip/whatsminer-m2x-m6x-1.6.0.1"
@@ -420,11 +452,10 @@ def _asicdip_spec() -> list[dict]:
 
 # Per-entry expected encryption_class derived from
 # ``_inner_payloads_index.json``: entries 0/1/4/5/6 (family "0" h3/h6os
-# + family "1920" h3/h6os/h616) carry the Gen-2 ECB IOC anchor; entry
-# 3 (family "1011200000") carries the Gen-3 chained signature with
-# model_code present; entry 2 (family "0" h616) is the open-question
-# row — chained-style ciphertext but no model_code, so the W5-B
-# classifier marks it ``unknown`` per the spec at step 4.
+# + family "1920" h3/h6os/h616) carry the Gen-2 first-block IOC; entry
+# 3 (family "1011200000") has a model code without that IOC; entry 2
+# (family "0" h616) is the open-question row without either discriminator.
+# The output strings remain legacy API vocabulary, not cipher-mode proof.
 EXPECTED_ENC_CLASS = {
     0: "gen2_ecb",
     1: "gen2_ecb",
@@ -470,13 +501,9 @@ def test_parse_gen3_fat_mixed_yields_seven_entries() -> None:
 
 
 def test_gen2_ecb_entries_share_ioc_first16() -> None:
-    """All entries that the classifier flags ``gen2_ecb`` must pin the
-    fixed-key IOC anchor in their first 16 ciphertext bytes.
+    """Legacy ``gen2_ecb`` labels pin only the first-block IOC.
 
-    This is the load-bearing IOC check for memory rule
-    + Phase B finding 14.4
-    — when one master key is recovered, every entry that pins this
-    anchor decrypts.
+    This deliberately does not infer a whole-region mode or shared key.
     """
     sample = _asicdip_bin()
     data = sample.read_bytes()
@@ -484,7 +511,7 @@ def test_gen2_ecb_entries_share_ioc_first16() -> None:
     gen2_ecb_indices = {
         e.index for e in header.entries if e.encryption_class == "gen2_ecb"
     }
-    # Per the spec, entries 0/1/4/5/6 are the Gen-2 ECB rows.
+    # Per the spec, entries 0/1/4/5/6 share the legacy IOC label.
     assert gen2_ecb_indices == {0, 1, 4, 5, 6}, (
         f"Expected {{0,1,4,5,6}} gen2_ecb entries, got {gen2_ecb_indices}"
     )
@@ -501,19 +528,18 @@ def test_gen2_ecb_entries_share_ioc_first16() -> None:
 
 def test_gen3_chained_entries_have_model_codes() -> None:
     """Entry 3 carries the M60S-class model_code 1011200000 and is
-    flagged ``gen3_chained``; entry 2 has the same chained-style
-    ciphertext but no model_code -> ``unknown`` per the W5-B classifier
-    decision tree."""
+    given the legacy ``gen3_chained`` label; entry 2 has no model code and
+    becomes ``unknown``. Neither label proves an exact cipher mode."""
     sample = _asicdip_bin()
     data = sample.read_bytes()
     header = wm.parse_gen3_fat_mixed(data)
     by_idx = {e.index: e for e in header.entries}
-    # Entry 3: family "1011200000" h616 chained AES with model_code set.
+    # Entry 3: family "1011200000" h616 with model_code set and no Gen-2 IOC.
     assert by_idx[3].inner_model == 1011200000
     assert by_idx[3].encryption_class == "gen3_chained"
     assert by_idx[3].first16_ciphertext_hex != GEN2_ECB_FIRST16_IOC
-    # Entry 2: chained AES first16 but model_code = 0 -> classifier
-    # falls through to "unknown" (no IOC anchor + no model_code).
+    # Entry 2: different first16 and model_code = 0 -> classifier falls
+    # through to "unknown" (no IOC anchor + no model_code).
     assert by_idx[2].inner_model == 0
     assert by_idx[2].encryption_class == "unknown"
     assert by_idx[2].first16_ciphertext_hex != GEN2_ECB_FIRST16_IOC

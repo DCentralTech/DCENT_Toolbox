@@ -1,0 +1,11 @@
+.build/
+mkosi.cache/
+mkosi.output/
+mkosi.output-*/
+mkosi.tools/
+*.key
+*.crt
+*.pem
+*.auth
+*.esl
+*.vars

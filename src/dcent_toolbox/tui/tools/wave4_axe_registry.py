@@ -128,7 +128,7 @@ __all__ = [
 #   ...
 #   def _build_registry() -> dict[str, ToolEntry]:
 #       entries: list[ToolEntry] = []
-#       for module in (_core, _exploit, _security, _recon, _tuning,
+#       for module in (_core, _unlock, _security, _recon, _tuning,
 #                      _diagnostics, _install, _firmware):
 #           entries.extend(module.ENTRIES)
 #       entries.extend(_wave4_axe.AXE_ENTRIES)   # <-- add this line

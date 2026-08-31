@@ -24,7 +24,7 @@ Public entry points
 Safety contract
 ---------------
 Rule actions that touch live miners MUST honor every existing safety
-gate in :mod:`dcent_toolbox.exploits` / :mod:`dcent_toolbox.core`. The
+gate in :mod:`dcent_toolbox.unlocks` / :mod:`dcent_toolbox.core`. The
 engine never sets ``--accept-degraded-hardware``-style overrides on
 behalf of an operator. If a rule's action requires an override, it
 must be declared explicitly in the YAML (and audited).

@@ -27,7 +27,7 @@ CUSTOMER_FACING_SOURCES = [
     "src/dcent_toolbox/core/installer.py",
     "src/dcent_toolbox/core/preflight.py",
     "src/dcent_toolbox/core/verifier.py",
-    "src/dcent_toolbox/exploits/board_fingerprint.py",
+    "src/dcent_toolbox/unlocks/board_fingerprint.py",
     "src/dcent_toolbox/locked_install/amlogic_otg_unlock.py",
     "src/dcent_toolbox/transport/ota.py",
     "src/dcent_toolbox/tui/tools/wrappers/diagnostics.py",

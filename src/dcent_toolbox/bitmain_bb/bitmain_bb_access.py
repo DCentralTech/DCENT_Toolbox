@@ -445,7 +445,7 @@ def plan_dirtycow_fallback(ip: str) -> BBPrivescPlan:
         caveats=(
             "DirtyCow can wedge a running unit — NEVER auto-fired. Operator-only, "
             "after the 22322 listener path is confirmed unavailable.",
-            f"Plan-only ({LIVE_EXECUTION_BOUNDARY}); no exploit is run from here.",
+            f"Plan-only ({LIVE_EXECUTION_BOUNDARY}); no unlock is run from here.",
         ),
         detail="DirtyCow CVE-2016-5195 fallback — vetted plan, manual review only.",
     )

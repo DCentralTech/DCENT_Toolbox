@@ -60,27 +60,63 @@ def test_amlogic_pre_lock_is_not_locked():
     assert classify_otg_unlock(ctx) is OtgUnlockVerdict.NOT_LOCKED
     plan = plan_amlogic_otg_unlock(ctx)
     assert plan.proof_ladder_state == PROOF_PLAN_ONLY
-    assert "rootfs_window" in plan.chains_into
+    assert plan.chains_into == ""
 
 
 def test_amlogic_locked_window_is_otg_unlockable():
     ctx = AmlogicUnlockContext(ip="10.0.0.2", board_variant="C81",
                                miner_model="S21",
                                stock_fw_date=date(2024, 7, 1),
-                               recovery_image_path="/tmp/s19kpro-prelock.img",
-                               recovery_image_model="S19k Pro")
+                               recovery_image_path="/tmp/s21-prelock.img",
+                               recovery_image_model="S21")
     assert classify_otg_unlock(ctx) is OtgUnlockVerdict.UNLOCKABLE_OTG
     plan = plan_amlogic_otg_unlock(ctx)
     # Default = confirmation required (destructive), not auto-ready.
     assert plan.proof_ladder_state == PROOF_CONFIRMATION_REQUIRED
     assert plan.confirmation_state == "required"
     assert plan.sub_rail is OtgSubRail.SD_OTG_CARD_FLASH  # no burn parts → card flash
-    # Plan chains into the existing rootfs-window writer.
-    assert plan.chains_into == "stock-amlogic-stock-rootfs_window_lab"
+    # OTG evidence never selects a persistent writer.
+    assert plan.chains_into == ""
     # The live boundary is named in the final step.
     assert any(LIVE_EXECUTION_BOUNDARY in s.title for s in plan.steps)
     # A destructive step exists and is flagged.
     assert any(s.destructive for s in plan.steps)
+
+
+@pytest.mark.parametrize(
+    "target_model,recovery_model",
+    [
+        ("S19k Pro", "S19k Pro"),
+        ("Antminer S19K PRO", "s19k-pro"),
+        ("Bitmain S19K Pro", "19k pro"),
+        ("S21", "S19k Pro"),
+    ],
+)
+def test_s19k_otg_is_evidence_only_without_validated_a113d_bundle(
+    target_model, recovery_model
+):
+    ctx = AmlogicUnlockContext(
+        ip="10.0.0.19",
+        board_variant="C81",
+        miner_model=target_model,
+        stock_fw_date=date(2024, 7, 1),
+        recovery_image_path="/tmp/s19k-named.img",
+        recovery_image_model=recovery_model,
+        burn_image_parts=(("bootloader", "u-boot.bin"),),
+    )
+    assert classify_otg_unlock(ctx) is OtgUnlockVerdict.EVIDENCE_GAP
+    plan = plan_amlogic_otg_unlock(ctx, confirm=True)
+    assert plan.verdict is OtgUnlockVerdict.EVIDENCE_GAP
+    assert plan.proof_ladder_state == PROOF_EVIDENCE_GAP
+    assert plan.device_contact == "none"
+    assert plan.sub_rail is None
+    assert plan.chains_into == ""
+    evidence = " ".join((*plan.caveats, plan.detail)).lower()
+    assert "zynq" in evidence
+    assert "a113d" in evidence
+    assert "full erase" in evidence
+    with pytest.raises(ValueError, match="evidence-only"):
+        build_aml_burn_tool_argv(ctx)
 
 
 def test_amlogic_confirm_flips_to_dry_run_ready_not_executed():
@@ -217,11 +253,11 @@ def test_jul2024_feb2025_board_not_misclassified_as_permanently_locked():
     # A board whose CURRENT stock sits in the Jul-2024..Feb-2025 window is still
     # below the Sept-2025 block → UNLOCKABLE_OTG (recoverable), NOT blocked.
     ctx = AmlogicUnlockContext(ip="10.1.0.3", board_variant="C81",
-                               miner_model="S19k Pro",
+                               miner_model="S21",
                                running_firmware="stock",
                                stock_fw_date=date(2024, 9, 1),
                                recovery_image_path="/tmp/prelock.img",
-                               recovery_image_model="S19k Pro")
+                               recovery_image_model="S21")
     assert classify_otg_unlock(ctx) is OtgUnlockVerdict.UNLOCKABLE_OTG
     plan = plan_amlogic_otg_unlock(ctx)
     # Step-1 documents BOTH valid downgrade windows.
@@ -231,10 +267,10 @@ def test_jul2024_feb2025_board_not_misclassified_as_permanently_locked():
 
 def test_unlockable_plan_caveats_mention_both_windows_and_anti_rollback():
     ctx = AmlogicUnlockContext(ip="10.1.0.4", board_variant="C81",
-                               miner_model="S19k Pro",
+                               miner_model="S21",
                                stock_fw_date=date(2024, 7, 1),
                                recovery_image_path="/tmp/prelock.img",
-                               recovery_image_model="S19k Pro")
+                               recovery_image_model="S21")
     plan = plan_amlogic_otg_unlock(ctx)
     joined = " ".join(plan.caveats).lower()
     assert "jul-2024" in joined and "feb-2025" in joined
@@ -259,11 +295,11 @@ def test_slotless_a113d_cbe_routes_to_world_mode_not_sd():
 def test_has_sd_slot_false_routes_to_world_mode_even_for_c81():
     # Explicit has_sd_slot=False overrides the older SD-equipped default.
     ctx = AmlogicUnlockContext(ip="10.1.0.6", board_variant="C81",
-                               miner_model="S19k Pro",
+                               miner_model="S19j Pro",
                                stock_fw_date=date(2024, 7, 1),
                                has_sd_slot=False,
                                recovery_image_path="/tmp/prelock.img",
-                               recovery_image_model="S19k Pro")
+                               recovery_image_model="S19j Pro")
     plan = plan_amlogic_otg_unlock(ctx)
     assert plan.sub_rail is OtgSubRail.AML_BURN_TOOL_WORLD_MODE
 
@@ -394,7 +430,7 @@ def test_uboot_plan_confirm_is_dry_run_ready_not_executed():
 
 def test_iv_derivation_gap_is_closed():
     # CRACKED 2026-06-02: the VNish Unlocker2 signature.exe first-stage payload
-    # was decrypted to a verified tar.gz (exploits.unlocker2_decrypt), so the
+    # was decrypted to a verified tar.gz (unlocks.unlocker2_decrypt), so the
     # gate is now closed → runme patcher is PROVEN/WORKING.
     assert unlocker2_iv_derivation_closed() is True
 

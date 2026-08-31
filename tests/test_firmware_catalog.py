@@ -150,7 +150,17 @@ def test_inspect_dcentos_sysupgrade_am3_s21(tmp_path: Path):
     assert art.family == "am3-aml-s21"
     # AMLCtrl carve-out — both salvage + lab routes shown.
     assert "am3-control-board-replacement" in art.supported_routes
-    assert "stock-amlogic-stock-rootfs_window_lab" in art.supported_routes
+    assert "amlogic-s21-stock-rootfs_window_lab" in art.supported_routes
+
+
+def test_inspect_dcentos_sysupgrade_am3_s19k_is_evidence_only(tmp_path: Path):
+    p = _make_sysupgrade_tar(tmp_path, "am3-s19k", board_target="am3-s19k")
+    art = inspect_artifact(p)
+    assert art is not None
+    assert art.family == "am3-aml-s19kpro"
+    assert "am3-control-board-replacement" in art.supported_routes
+    assert "amlogic-s19k-persistent-evidence-gap" in art.supported_routes
+    assert "stock-amlogic-stock-rootfs_window_lab" not in art.supported_routes
 
 
 def test_inspect_dcentos_sysupgrade_am3_s19jpro_uses_specific_route(tmp_path: Path):

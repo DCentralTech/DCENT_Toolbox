@@ -3,7 +3,7 @@
 All offline — no network, no SSH, no real hardware. The execute path is
 exercised via injected fakes (`_remove_fn` / `_ssh_fn` / `_verify_fn`).
 
-Covers the RE conclusion (see exploits/vnish_api_install.py module header):
+Covers the RE conclusion (see unlocks/vnish_api_install.py module header):
   * POST /api/v1/firmware/remove (dashd firmwareRemove) is the network revert,
     which shells out to the on-miner /usr/sbin/remove_firmware helper.
   * It is a PARTIAL bootloader-only restore => brick-prone => fail-closed
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import pytest
 
-from dcent_toolbox.exploits import vnish_api_install as v
+from dcent_toolbox.unlocks import vnish_api_install as v
 
 
 # ----------------------------------------------------------------------

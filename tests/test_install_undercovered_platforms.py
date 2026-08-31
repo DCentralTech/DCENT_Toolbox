@@ -250,6 +250,12 @@ def test_classifier_s15_resolves_named_not_unknown():
 def test_classifier_s9se_does_not_collapse_to_am1_s9():
     assert detect_board_target(_state("Antminer S9 SE", "am1", 14)) == "am1-s9se"
     assert detect_board_target(_state("Antminer S9SE", "am1-s9se", 14)) == "am1-s9se"
+
+
+def test_classifier_s9k_does_not_collapse_to_am1_s9_or_s9se():
+    assert detect_board_target(_state("Antminer S9k", "am1", 14)) == "am1-s9k"
+    assert detect_board_target(_state("Antminer S9K", "am1-s9k", 14)) == "am1-s9k"
+    assert detect_board_target(_state("Antminer S9", "am1", 14)) == "am1-s9"
     assert detect_board_target(_state("Antminer S9", "am1-s9", 14)) == "am1-s9"
 
 

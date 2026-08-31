@@ -63,12 +63,21 @@ def test_s17pro_policy_is_narrowed_by_missing_network_package():
 
 @pytest.mark.parametrize(
     "target",
-    ["am1-s9i", "am1-s9j", "am1-s9d", "am1-t9plus", "am1-s11", "am1-s15", "am1-t15"],
+    ["am1-s9d", "am1-t9plus", "am1-s11", "am1-s15", "am1-t15"],
 )
 def test_am1_sibling_host_artifacts_are_visible_but_never_boot_recommended(target):
     cell = classify(target, InstallMethod.SD_CARD)
     assert cell.klass is MethodClass.DRY_RUN_ONLY
     assert cell.recommended is False
+
+
+@pytest.mark.parametrize("target", ["am1-s9i", "am1-s9j"])
+def test_exact_s9_siblings_are_experimental_removable_boot_routes(target):
+    cell = classify(target, InstallMethod.SD_CARD)
+    assert cell.klass is MethodClass.DEVELOPER_PREVIEW
+    assert cell.confidence_label == "Experimental"
+    assert cell.recommended is False
+    assert "guarded raw-card writer" in cell.reason
 
 
 def test_am1_s9se_is_detect_only_never_flashable():
@@ -109,10 +118,15 @@ def test_amlogic_usb_otg_is_advanced_exact_recovery_not_generic_install():
     assert "genuine signed pre-lock image" in recovery.reason
     assert recovery.recommended is False
 
-    assert (
-        classify("am2-s19pro", InstallMethod.USB_OTG).klass
-        is MethodClass.NOT_APPLICABLE
-    )
+    assert classify("am2-s19pro", InstallMethod.USB_OTG).klass is MethodClass.NOT_APPLICABLE
+
+
+def test_s19k_does_not_inherit_generic_amlogic_usb_otg_recovery():
+    for target in ("am3-s19k", "amlogic-s19k", "am3-aml-s19kpro"):
+        recovery = classify(target, InstallMethod.USB_OTG)
+        assert recovery.klass is MethodClass.DETECT_ONLY
+        assert "No exact S19k A113D USB-OTG recovery executor" in recovery.reason
+        assert recovery.recommended is False
 
 
 # ── S23 must never look installable ──────────────────────────────────────────
@@ -140,14 +154,13 @@ def test_unlisted_but_known_installable_defaults_detect_only():
         if not descriptor.installable:
             continue
         # Antminer only — ESP/whatsminer/avalon are out of this matrix's scope.
-        if board_catalog.device_family_for_board_target(
-            descriptor.board_target
-        ) != "antminer":
+        if board_catalog.device_family_for_board_target(descriptor.board_target) != "antminer":
             continue
         c = classify(descriptor.board_target, InstallMethod.NETWORK_OTA)
-        assert c.klass is not MethodClass.PUBLIC_BETA_SUPPORTED or (
-            descriptor.board_target, InstallMethod.NETWORK_OTA
-        ) in listed
+        assert (
+            c.klass is not MethodClass.PUBLIC_BETA_SUPPORTED
+            or (descriptor.board_target, InstallMethod.NETWORK_OTA) in listed
+        )
         if (descriptor.board_target, InstallMethod.NETWORK_OTA) not in listed:
             assert c.klass in (MethodClass.DETECT_ONLY, MethodClass.NOT_YET_MAPPED)
 
@@ -165,8 +178,7 @@ def test_recommended_method_s19jpro_never_steers_to_unproven_sd_boot():
     # The network route is Experimental, but the SD result is artifact-only:
     # never steer an operator toward booting it as a fallback.
     assert (
-        recommended_method("am2-s19jpro-zynq", network_reachable=True)
-        is InstallMethod.NETWORK_OTA
+        recommended_method("am2-s19jpro-zynq", network_reachable=True) is InstallMethod.NETWORK_OTA
     )
 
 
@@ -199,6 +211,7 @@ def test_uart_class_mapping():
 def test_uart_class_tokens_are_real_uartboardclass_values():
     # Guard against drift from locked_install.uboot_console.UartBoardClass.
     from dcent_toolbox.locked_install.uboot_console import UartBoardClass
+
     valid = {m.value for m in UartBoardClass}
     for target in ("am1-s9", "am2-s19jpro-zynq", "am3-bb-s19jpro"):
         assert uart_board_class_token(target) in valid
@@ -234,19 +247,31 @@ def test_exact_amlogic_tui_aliases_consume_canonical_lab_policy():
     for target in (
         "am3-aml-s19jpro",
         "am3-aml-s19jproplus",
-        "am3-aml-s19jxp",
-        "am3-aml-s19xp",
-        "am3-aml-s19kpro",
         "am3-aml-s21",
         "am3-aml-s21pro",
-        "am3-aml-s21xp",
-        "am3-aml-t21",
     ):
         network = classify(target, InstallMethod.NETWORK_OTA)
         sd_card = classify(target, InstallMethod.SD_CARD)
         assert network.klass is MethodClass.HIDDEN_BEHIND_FLAG
         assert sd_card.klass is MethodClass.NOT_APPLICABLE
         assert not network.recommended
+
+    s19k_network = classify("am3-aml-s19kpro", InstallMethod.NETWORK_OTA)
+    assert s19k_network.klass is MethodClass.DETECT_ONLY
+    assert not s19k_network.recommended
+    assert (
+        classify("am3-aml-s19kpro", InstallMethod.SD_CARD).klass
+        is MethodClass.NOT_APPLICABLE
+    )
+
+    for target in (
+        "am3-aml-s19xp",
+        "am3-aml-s19jxp",
+        "am3-aml-s21xp",
+        "am3-aml-t21",
+    ):
+        assert classify(target, InstallMethod.NETWORK_OTA).klass is MethodClass.DETECT_ONLY
+        assert classify(target, InstallMethod.SD_CARD).klass is MethodClass.NOT_APPLICABLE
 
 
 def test_every_class_has_a_confidence_label():

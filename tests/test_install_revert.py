@@ -163,6 +163,36 @@ def test_revert_to_stock_vnish_dry_run_is_supported_via_api_route(monkeypatch):
     assert payload["transport"] == "vnish_api"
 
 
+def test_t21_revert_to_stock_refuses_before_route_or_executor(monkeypatch):
+    calls = {"executor": 0}
+
+    async def _detect(miner: Miner, password=None):
+        miner.firmware = FirmwareType.VNISH
+        miner.model = "Antminer T21 (190T)"
+        miner.platform.board_target = "unknown"
+        return miner
+
+    async def _executor(*args, **kwargs):
+        calls["executor"] += 1
+        raise AssertionError("T21 must refuse before the VNish mutation executor")
+
+    monkeypatch.setattr(install_command, "detect_firmware", _detect)
+    monkeypatch.setattr(install_command, "_revert_vnish_api", _executor)
+
+    payload = asyncio.run(
+        install_command._revert_to_stock_one(
+            Miner(ip="192.168.1.78"), password="", dry_run=False
+        )
+    )
+
+    assert payload["success"] is False
+    assert payload["revert_state"] == "evidence_gap"
+    assert payload["proof_scope"] == "management_reachable_only"
+    assert "route_id" not in payload
+    assert "policy-denied before route lookup" in payload["detail"]
+    assert calls == {"executor": 0}
+
+
 def test_am3_package_metadata_matches_generic_amlogic_stock_detection():
     assert installer._canonical_board_family("am3") == "amlogic"
     assert installer._package_target_matches_detected("am3-s19k", "amlogic-stock") is True
@@ -274,6 +304,18 @@ def _am3_s19jpro_package_with_rootfs(rootfs: bytes) -> InstallPackage:
     package = _am3_s19jpro_package()
     package.rootfs = rootfs
     return package
+
+
+def _am3_t21_noninstallable_package() -> InstallPackage:
+    return make_unsigned_lab_package(
+        rootfs=b"\x27\x05\x19\x56" + (b"\x00" * 1024),
+        board_family="am3",
+        board_target="am3-t21",
+        target_side_sysupgrade=False,
+        toolbox_install_mode="package_only_denied",
+        toolbox_target_side_sysupgrade=False,
+        installable=False,
+    )
 
 
 def _restore_verified_amlogic_artifacts(tmp_path):
@@ -585,6 +627,35 @@ def test_execute_install_stock_amlogic_rootfs_window_uses_guarded_writer(monkeyp
     assert summary_stage["attempted"] == "Amlogic rootfs-window write and readback verification"
     assert "all rootfs-window writes reported matching readback" in summary_stage["observed"]
     assert "reboot was not sent" in summary_stage["observed"]
+
+
+def test_execute_install_forged_t21_rootfs_window_plan_is_policy_denied(monkeypatch, tmp_path):
+    artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
+    package = _am3_t21_noninstallable_package()
+    plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
+    plan.miner.model = "Antminer T21"
+    plan.board_target = "amlogic-t21"
+    plan.route_id = "stock-amlogic-stock-rootfs_window_lab"
+    calls = {"write": 0}
+
+    async def _write(*args, **kwargs):
+        calls["write"] += 1
+        raise AssertionError("T21 must be refused before the storage writer")
+
+    monkeypatch.setattr(installer, "write_amlogic_rootfs_window", _write)
+
+    result = asyncio.run(
+        installer.execute_install(
+            plan.miner,
+            plan,
+            package,
+            password="rootpw",
+        )
+    )
+
+    assert result.success is False
+    assert "executor policy refused" in result.error
+    assert calls["write"] == 0
 
 
 def test_execute_install_stock_amlogic_rootfs_window_rechecks_restore_artifact_before_write(monkeypatch, tmp_path):

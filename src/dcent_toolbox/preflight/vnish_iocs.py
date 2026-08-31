@@ -4,7 +4,7 @@
 """dcent_toolbox.preflight.vnish_iocs — thin VNish vendor-IOC detectors.
 
 This module is a host-side, file-path-driven companion to the rich
-`dcent_toolbox.exploits.vnish_security_audit` (DCENT-2026-008..015)
+`dcent_toolbox.unlocks.vnish_security_audit` (DCENT-2026-008..015)
 audit. The audit module operates on extracted firmware *trees* and
 returns structured `AuditReport` objects suitable for the operator-facing
 `dcent audit firmware` command. The functions here, by contrast, take

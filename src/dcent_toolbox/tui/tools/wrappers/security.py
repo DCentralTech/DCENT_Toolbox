@@ -10,7 +10,7 @@ Firmware-filter rationale (wave 5b):
   Bitmain-family because the audit checks are about Bitmain Antminer
   firmware shape. Limit to the Bitmain family.
 - clean removes VNish surveillance specifically (per the project docs
-  "Exploit Capabilities Summary"). VNish ONLY — running on stock or
+  "Unlock Capabilities Summary"). VNish ONLY — running on stock or
   BraiinsOS or DCENT_OS finds nothing to clean and confuses operators.
 - ``harden`` is generic security lockdown (password change, firewall,
   telemetry off). Works across the Bitmain family. BitAxe / WhatsMiner
@@ -167,7 +167,7 @@ _CLEAN_SPEC = ToolSpec(
     ),
     description="Remove VNish backdoors and surveillance. Persistence across reboot is not verified.",
     category="security",
-    # VNish-only per the project docs "Exploit Capabilities Summary".
+    # VNish-only per the project docs "Unlock Capabilities Summary".
     applies_to_firmware=("vnish",),
 )
 

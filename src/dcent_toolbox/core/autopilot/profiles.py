@@ -34,7 +34,7 @@ class MinerProfile:
 
     Fields:
         name: stable identifier — ``silent`` / ``eco`` / ``stock`` /
-            ``turbo``. Matches :class:`exploits.freq_tuner.TuneProfile`
+            ``turbo``. Matches :class:`unlocks.freq_tuner.TuneProfile`
             so the engine can apply via the existing ``tune profile``
             backend wrapper.
         hashrate_ths: expected hashrate at this operating point, in TH/s.
@@ -68,40 +68,109 @@ class MinerProfile:
 
 DEFAULT_PROFILES: dict[str, tuple[MinerProfile, ...]] = {
     "s9": (
-        MinerProfile("silent", hashrate_ths=7.0, watts=720, voltage_mv=8000, frequency_mhz=350, fan_pwm=25),
-        MinerProfile("eco", hashrate_ths=11.0, watts=1100, voltage_mv=8500, frequency_mhz=500, fan_pwm=50),
-        MinerProfile("stock", hashrate_ths=13.5, watts=1320, voltage_mv=9000, frequency_mhz=650, fan_pwm=80),
-        MinerProfile("turbo", hashrate_ths=15.0, watts=1550, voltage_mv=9500, frequency_mhz=700, fan_pwm=100),
+        MinerProfile(
+            "silent", hashrate_ths=7.0, watts=720, voltage_mv=8000, frequency_mhz=350, fan_pwm=25
+        ),
+        MinerProfile(
+            "eco", hashrate_ths=11.0, watts=1100, voltage_mv=8500, frequency_mhz=500, fan_pwm=50
+        ),
+        MinerProfile(
+            "stock", hashrate_ths=13.5, watts=1320, voltage_mv=9000, frequency_mhz=650, fan_pwm=80
+        ),
+        MinerProfile(
+            "turbo", hashrate_ths=15.0, watts=1550, voltage_mv=9500, frequency_mhz=700, fan_pwm=100
+        ),
     ),
     "s17": (
-        MinerProfile("silent", hashrate_ths=20.0, watts=900, voltage_mv=12000, frequency_mhz=250, fan_pwm=25),
-        MinerProfile("eco", hashrate_ths=42.0, watts=1700, voltage_mv=13500, frequency_mhz=400, fan_pwm=50),
-        MinerProfile("stock", hashrate_ths=53.0, watts=2200, voltage_mv=14000, frequency_mhz=500, fan_pwm=80),
-        MinerProfile("turbo", hashrate_ths=60.0, watts=2700, voltage_mv=15000, frequency_mhz=550, fan_pwm=100),
+        MinerProfile(
+            "silent", hashrate_ths=20.0, watts=900, voltage_mv=12000, frequency_mhz=250, fan_pwm=25
+        ),
+        MinerProfile(
+            "eco", hashrate_ths=42.0, watts=1700, voltage_mv=13500, frequency_mhz=400, fan_pwm=50
+        ),
+        MinerProfile(
+            "stock", hashrate_ths=53.0, watts=2200, voltage_mv=14000, frequency_mhz=500, fan_pwm=80
+        ),
+        MinerProfile(
+            "turbo", hashrate_ths=60.0, watts=2700, voltage_mv=15000, frequency_mhz=550, fan_pwm=100
+        ),
     ),
     "s19": (
-        MinerProfile("silent", hashrate_ths=40.0, watts=1300, voltage_mv=12000, frequency_mhz=300, fan_pwm=25),
-        MinerProfile("eco", hashrate_ths=75.0, watts=2300, voltage_mv=13000, frequency_mhz=450, fan_pwm=50),
-        MinerProfile("stock", hashrate_ths=100.0, watts=3250, voltage_mv=14000, frequency_mhz=550, fan_pwm=80),
-        MinerProfile("turbo", hashrate_ths=115.0, watts=3850, voltage_mv=15000, frequency_mhz=625, fan_pwm=100),
+        MinerProfile(
+            "silent", hashrate_ths=40.0, watts=1300, voltage_mv=12000, frequency_mhz=300, fan_pwm=25
+        ),
+        MinerProfile(
+            "eco", hashrate_ths=75.0, watts=2300, voltage_mv=13000, frequency_mhz=450, fan_pwm=50
+        ),
+        MinerProfile(
+            "stock", hashrate_ths=100.0, watts=3250, voltage_mv=14000, frequency_mhz=550, fan_pwm=80
+        ),
+        MinerProfile(
+            "turbo",
+            hashrate_ths=115.0,
+            watts=3850,
+            voltage_mv=15000,
+            frequency_mhz=625,
+            fan_pwm=100,
+        ),
     ),
     "s19k": (
-        MinerProfile("silent", hashrate_ths=50.0, watts=1500, voltage_mv=13000, frequency_mhz=200, fan_pwm=25),
-        MinerProfile("eco", hashrate_ths=90.0, watts=2500, voltage_mv=13500, frequency_mhz=350, fan_pwm=50),
-        MinerProfile("stock", hashrate_ths=120.0, watts=3300, voltage_mv=14000, frequency_mhz=475, fan_pwm=80),
-        MinerProfile("turbo", hashrate_ths=136.0, watts=3850, voltage_mv=14500, frequency_mhz=525, fan_pwm=100),
+        MinerProfile(
+            "silent", hashrate_ths=50.0, watts=1500, voltage_mv=13000, frequency_mhz=200, fan_pwm=25
+        ),
+        MinerProfile(
+            "eco", hashrate_ths=90.0, watts=2500, voltage_mv=13500, frequency_mhz=350, fan_pwm=50
+        ),
+        MinerProfile(
+            "stock", hashrate_ths=120.0, watts=3300, voltage_mv=14000, frequency_mhz=475, fan_pwm=80
+        ),
+        MinerProfile(
+            "turbo",
+            hashrate_ths=136.0,
+            watts=3850,
+            voltage_mv=14500,
+            frequency_mhz=525,
+            fan_pwm=100,
+        ),
     ),
     "s21": (
-        MinerProfile("silent", hashrate_ths=80.0, watts=1700, voltage_mv=12000, frequency_mhz=300, fan_pwm=25),
-        MinerProfile("eco", hashrate_ths=140.0, watts=2700, voltage_mv=13000, frequency_mhz=450, fan_pwm=50),
-        MinerProfile("stock", hashrate_ths=200.0, watts=3500, voltage_mv=14000, frequency_mhz=550, fan_pwm=80),
-        MinerProfile("turbo", hashrate_ths=235.0, watts=4250, voltage_mv=15000, frequency_mhz=625, fan_pwm=100),
+        MinerProfile(
+            "silent", hashrate_ths=80.0, watts=1700, voltage_mv=12000, frequency_mhz=300, fan_pwm=25
+        ),
+        MinerProfile(
+            "eco", hashrate_ths=140.0, watts=2700, voltage_mv=13000, frequency_mhz=450, fan_pwm=50
+        ),
+        MinerProfile(
+            "stock", hashrate_ths=200.0, watts=3500, voltage_mv=14000, frequency_mhz=550, fan_pwm=80
+        ),
+        MinerProfile(
+            "turbo",
+            hashrate_ths=235.0,
+            watts=4250,
+            voltage_mv=15000,
+            frequency_mhz=625,
+            fan_pwm=100,
+        ),
     ),
+    # Exact XP platform authority is evidence-only. Empty catalogs make the
+    # engine return NO_PROFILES_AVAILABLE instead of inheriting sibling
+    # voltage/frequency values.
+    "s19xp": (),
+    "s19jxp": (),
+    "s21xp": (),
     "bitaxe": (
-        MinerProfile("silent", hashrate_ths=0.4, watts=12, voltage_mv=1150, frequency_mhz=400, fan_pwm=25),
-        MinerProfile("eco", hashrate_ths=0.7, watts=15, voltage_mv=1200, frequency_mhz=485, fan_pwm=50),
-        MinerProfile("stock", hashrate_ths=1.1, watts=18, voltage_mv=1250, frequency_mhz=525, fan_pwm=80),
-        MinerProfile("turbo", hashrate_ths=1.3, watts=22, voltage_mv=1300, frequency_mhz=575, fan_pwm=100),
+        MinerProfile(
+            "silent", hashrate_ths=0.4, watts=12, voltage_mv=1150, frequency_mhz=400, fan_pwm=25
+        ),
+        MinerProfile(
+            "eco", hashrate_ths=0.7, watts=15, voltage_mv=1200, frequency_mhz=485, fan_pwm=50
+        ),
+        MinerProfile(
+            "stock", hashrate_ths=1.1, watts=18, voltage_mv=1250, frequency_mhz=525, fan_pwm=80
+        ),
+        MinerProfile(
+            "turbo", hashrate_ths=1.3, watts=22, voltage_mv=1300, frequency_mhz=575, fan_pwm=100
+        ),
     ),
 }
 
@@ -123,10 +192,11 @@ _MODEL_ALIASES: dict[str, str] = {
     "s19j": "s19k",
     "s19k": "s19k",
     "s19pro": "s19",
-    "s19xp": "s19",
+    "s19xp": "s19xp",
+    "s19jxp": "s19jxp",
     "s19": "s19",
     "s21pro": "s21",
-    "s21xp": "s21",
+    "s21xp": "s21xp",
     "s21": "s21",
     "bitaxe": "bitaxe",
     "gamma": "bitaxe",
@@ -138,12 +208,7 @@ _MODEL_ALIASES: dict[str, str] = {
 
 
 def _normalise_model(model: str) -> str:
-    return (
-        model.strip().lower()
-        .replace("_", "")
-        .replace("-", "")
-        .replace(" ", "")
-    )
+    return model.strip().lower().replace("_", "").replace("-", "").replace(" ", "")
 
 
 def get_model_key(model: str) -> str:
@@ -169,9 +234,9 @@ def get_model_key(model: str) -> str:
 def profiles_for_model(model: str) -> tuple[MinerProfile, ...]:
     """Return the ordered profile tuple for a model (silent → turbo).
 
-    Always returns at least the S19 fallback so callers can rely on a
-    non-empty tuple. Names are stable identifiers — pass through to
-    :class:`exploits.freq_tuner.TuneProfile`.
+    Unknown models retain the legacy S19 fallback. Exact evidence-only models
+    may return an empty tuple so callers fail closed. Names are stable identifiers — pass through to
+    :class:`unlocks.freq_tuner.TuneProfile`.
     """
     key = get_model_key(model)
     return DEFAULT_PROFILES.get(key, DEFAULT_PROFILES["s19"])

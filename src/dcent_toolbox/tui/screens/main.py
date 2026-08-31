@@ -1904,7 +1904,7 @@ class MainScreen(
                 has_plan_mode=True,
                 args=(),
                 description="SSH Enabler wizard outcome",
-                category="exploit",
+                category="unlock",
                 applies_to_firmware=("stock", "vnish", "unknown"),
             )
             self._start_output_panel(spec, list(getattr(result, "targets", []) or []))

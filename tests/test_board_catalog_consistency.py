@@ -120,7 +120,7 @@ def test_verifier_yield_floor_keys_resolve():
 
 
 def test_board_fingerprint_boardtypes_crosswalk_to_families():
-    from dcent_toolbox.exploits.board_fingerprint import BoardType
+    from dcent_toolbox.unlocks.board_fingerprint import BoardType
 
     known_families = bc.known_board_families()
     for board_type in BoardType:
@@ -164,6 +164,26 @@ def test_s21_variants_are_per_target_disambiguated():
     for target in ("amlogic-s21pro", "amlogic-s21xp"):
         chips = bc.asic_chips_for_target(target)
         assert "BM1370" in chips and "BM1368" not in chips, f"{target} must be BM1370-only"
+
+
+def test_s19plus_and_s21plus_are_noninstallable_exact_identity_rows():
+    expected = {
+        "am2-s19plus": ("am2", frozenset({"BM1398"})),
+        "amlogic-s21plus": ("amlogic", frozenset({"BM1370"})),
+    }
+    for target, (family, chips) in expected.items():
+        descriptor = bc.lookup_board(target)
+        assert descriptor is not None
+        assert descriptor.board_family == family
+        assert bc.asic_chips_for_target(target) == chips
+        assert descriptor.installable is False
+        assert "noninstallable-evidence" in descriptor.sources
+        assert bc.install_target_state_for_board_target(target) == "disabled_coming_later"
+        assert descriptor.to_dict()["install_target_state"] == "disabled_coming_later"
+
+    catalog = {row["board_target"]: row for row in bc.board_catalog_dict()["boards"]}
+    assert catalog["am2-s19plus"]["install_target_state"] == "disabled_coming_later"
+    assert catalog["amlogic-s21plus"]["install_target_state"] == "disabled_coming_later"
 
 
 def test_s17_t17_plus_variants_are_per_target_disambiguated():

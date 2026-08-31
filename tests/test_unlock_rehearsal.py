@@ -16,7 +16,7 @@ from dcent_toolbox.core.unlock_rehearsal import (
     REHEARSAL_SKIPPED,
     plan_unlock_rehearsal_from_mapping,
 )
-from dcent_toolbox.exploits.signature_bypass import (
+from dcent_toolbox.unlocks.signature_bypass import (
     build_july2019_bypass,
     build_signature_bypass,
 )
@@ -113,8 +113,9 @@ def test_s19k_does_not_build_zynq_archive():
             "ssh_port_open": False,
         }
     )
-    assert plan.status == REHEARSAL_NO_ARCHIVE
-    assert plan.method == "amlogic-usb-otg"
+    assert plan.status == REHEARSAL_SKIPPED
+    assert plan.method == ""
+    assert "board-advisor --board-target am3-s19k" in plan.next_action
     assert plan.sha256 == ""
     _assert_safe(plan)
 

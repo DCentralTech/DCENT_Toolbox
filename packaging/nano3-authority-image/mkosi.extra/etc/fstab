@@ -1,0 +1,3 @@
+PARTUUID=ea9ffb72-6fec-4462-9769-d7a47a8b58b2 /var ext4 rw,nosuid,nodev,noexec,x-systemd.device-timeout=90s 0 2
+PARTUUID=0c7c2443-4d9f-44c5-bbe8-d3f7461bc4a9 /run/dcent/nano3-authority-input ext4 ro,nosuid,nodev,noexec,nofail,x-systemd.device-timeout=90s 0 2
+/run/dcent/nano3-authority-input/credstore.encrypted /etc/credstore.encrypted none bind,ro,nosuid,nodev,noexec,nofail,x-systemd.requires-mounts-for=/run/dcent/nano3-authority-input 0 0

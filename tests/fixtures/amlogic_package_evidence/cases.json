@@ -16,9 +16,9 @@
   {
     "input": "S21+",
     "model_id": "s21plus",
-    "status": "refused_asic_conflict",
-    "blocker": "BM1368 vs BM1370",
-    "claim": "A3HB70701"
+    "status": "refused_missing_package_target",
+    "blocker": "PIC/voltage-controller path",
+    "claim": "BM1370; 55 chips"
   },
   {
     "input": "Antminer S19 (88)",

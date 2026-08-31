@@ -42,6 +42,20 @@ def test_classify_format5_is_xxtea_decodable_offline():
     assert "A3HB7" not in result.family
 
 
+def test_classify_format1_identity_only():
+    # Format 1 (0x01): A3HB S21 Pro/XP boards. Byte 1 (0x41 = 'A') is
+    # board_name[0], NOT a key-version selector; classification is
+    # identity-only because the body key is unrecovered.
+    result = classify_eeprom(bytes.fromhex("01 41 33 48 42 37"))
+
+    assert result.parser == "format1_plaintext_name"
+    assert result.offline_status == "identity_only_plaintext_name"
+    assert "A3HB" in result.family
+    assert "BM1370" in result.family
+    assert result.encrypted is True
+    assert "plaintext" in result.notes
+
+
 def test_xxtea_roundtrip_public_algorithm():
     key = b"0123456789abcdef"
     plaintext = bytes(range(64))

@@ -137,6 +137,23 @@ def test_cv_swap_options_rank_installable_alternatives_first(playbooks):
     assert not options[-1]["dcentos_installable"]
 
 
+def test_s19k_persistent_lane_remains_lab_only_and_non_public(playbooks):
+    aml = playbooks[advisor.FAMILY_AML]
+    swaps = {
+        row["board_target"]: row
+        for row in advisor.control_board_swap_options("am3-s19k")
+    }
+    assert swaps["am3-s19k"]["install_authorization"] == "lab_only"
+    assert swaps["am3-s19k"]["dcentos_installable"] is True
+    assert "am3-s19k" in aml["install_authorized_targets"]
+    package = {
+        row["board_target"]: row for row in aml["dcentos_package_targets"]
+    }["am3-s19k"]
+    assert package["persistent_update_allowed"] is True
+    assert package["public_beta_install"] is False
+    assert package["external_media_write_allowed"] is False
+
+
 # --- install paths join the real route registry (no drift) ----------------
 
 
@@ -169,13 +186,25 @@ def test_xil_playbook_includes_supported_am1_and_persistent_am2_lanes(playbooks)
     assert "stock-am1-s9-stock_phase1" in route_ids
     assert "braiinsos-am1-s9-ubi_replace" in route_ids
     assert "dcentos-am2-s19jpro-zynq-persistent-lab" in route_ids
-    assert xil["install_authorized_targets"] == ["am1-s9", "am2-s19j", "am2-s19pro"]
+    assert xil["install_authorized_targets"] == [
+        "am1-s9",
+        "am1-s9i",
+        "am1-s9j",
+        "am2-s19j",
+        "am2-s19pro",
+    ]
+    packages = {row["board_target"]: row for row in xil["dcentos_package_targets"]}
+    for target in ("am1-s9i", "am1-s9j"):
+        assert packages[target]["install_authorization"] == "denied"
+        assert packages[target]["persistent_update_allowed"] is False
+        assert packages[target]["external_media_write_allowed"] is True
 
 
 def test_aml_playbook_includes_rootfs_window_routes(playbooks):
     aml = playbooks["aml"]
     route_ids = {route["route_id"] for route in aml["install_paths"]}
-    assert "stock-amlogic-stock-rootfs_window_lab" in route_ids
+    assert "stock-amlogic-stock-rootfs_window_lab" not in route_ids
+    assert "amlogic-s21-stock-rootfs_window_lab" in route_ids
     assert "amlogic-s19k-stock-rootfs_window_lab" in route_ids
     assert "amlogic-vnish-rootfs_window_lab" in route_ids
 
@@ -260,6 +289,16 @@ def test_single_board_model_is_not_flagged_ambiguous():
     assert rows[0]["install_authorization"] == "public_beta"
 
 
+def test_t21_model_lookup_includes_xilinx_recovery_only_variant():
+    rows = advisor.advisor_families_for_model("T21")
+    by_target = {row["board_target"]: row for row in rows}
+
+    assert set(by_target) == {"am3-t21", "t21-xil", "cv1835-t21"}
+    assert by_target["t21-xil"]["family"] == "xil"
+    assert by_target["t21-xil"]["install_authorization"] == "recovery_only"
+    assert by_target["t21-xil"]["dcentos_installable"] is False
+
+
 def test_unknown_family_is_refused():
     with pytest.raises(ValueError, match="unknown board family"):
         advisor.build_advisor_report(families=["bogus"])
@@ -281,9 +320,50 @@ def test_board_target_report_carries_swap_options():
     assert book["family"] == "aml"
     swaps = {o["board_target"]: o for o in book["swap_options"]}
     assert swaps["am3-s19k"]["install_authorization"] == "lab_only"
+    assert swaps["am3-s19k"]["dcentos_installable"] is True
+    assert "am3-s19k" in book["install_authorized_targets"]
     # CV classifier SKU: family-level denial, flagged as not matrix-backed.
     assert swaps["cv1835-s19kpro"]["install_authorization"] == "family_denied"
     assert swaps["cv1835-s19kpro"]["matrix_backed"] is False
+
+
+def test_t21_exact_target_report_never_inherits_amlogic_writer_routes():
+    report = advisor.advisor_report_for_board_target("am3-t21")
+    book = report["families"][0]
+
+    assert book["board_target"] == "am3-t21"
+    assert book["install_authorized_targets"] == []
+    assert [row["board_target"] for row in book["dcentos_package_targets"]] == [
+        "am3-t21"
+    ]
+    assert all(row["planner_outcome"] == "evidence-gap" for row in book["install_paths"])
+    assert all(not row["install_method"] for row in book["install_paths"])
+    assert [row["board_target"] for row in book["flash_readiness"]] == ["amlogic-t21"]
+    assert book["dcentos_side"]["build_targets"] == []
+    rendered = json.dumps(book).lower()
+    assert "fleet ota" not in rendered
+    assert "rootfs_window_lab" not in rendered
+    assert "use the host writer" not in rendered
+    assert "rootfs-window writer" not in rendered
+    assert "no supported producer, writer" in rendered
+
+
+def test_t21_xilinx_exact_report_is_recovery_only_and_noninstallable():
+    report = advisor.advisor_report_for_board_target("t21-xil")
+    book = report["families"][0]
+
+    assert book["family"] == "xil"
+    assert book["board_target"] == "t21-xil"
+    assert book["install_paths"] == []
+    assert book["dcentos_package_targets"] == []
+    assert book["install_authorized_targets"] == []
+    assert book["dcentos_side"]["build_targets"] == []
+    assert [row["board_target"] for row in book["flash_readiness"]] == [
+        "t21-xil"
+    ]
+    swaps = {row["board_target"]: row for row in book["swap_options"]}
+    assert swaps["t21-xil"]["install_authorization"] == "recovery_only"
+    assert swaps["t21-xil"]["dcentos_installable"] is False
 
 
 def test_swap_table_validator_catches_drift(tmp_path):
@@ -408,13 +488,15 @@ def test_ota_coverage_headline_classifications(ota_coverage):
         "dcent_denied_cv1835_swap_or_sd_downgrade"
     )
     for target in (
-        "amlogic-s19k",
         "amlogic-s21",
         "amlogic-s19j",
-        "amlogic-t21",
         "amlogic-s21pro",
+        "amlogic-s19k",
     ):
         assert by_target[target]["ota_class"] == "ota_after_unlock_lab", target
+        assert by_target[target]["authorizes_execution"] is False, target
+    assert by_target["amlogic-s19k"]["install_authorization"] == "lab_only"
+    assert by_target["amlogic-t21"]["ota_class"] == "not_supported_policy_denied"
 
 
 def test_ota_executable_class_stays_singleton_s9(ota_coverage):
@@ -425,6 +507,12 @@ def test_ota_executable_class_stays_singleton_s9(ota_coverage):
     # new lane genuinely earned the class, update the roadmap scoreboard in
     # the same change — never widen the class definition.
     assert [row["board_target"] for row in executable] == ["am1-s9"]
+
+
+def test_amlogic_build_advice_excludes_noninstallable_t21_recipe(playbooks):
+    amlogic = playbooks[advisor.FAMILY_AML]
+    assert "am3-t21" not in amlogic["dcentos_side"]["build_targets"]
+    assert "T21 is excluded" in amlogic["dcentos_side"]["artifact"]
 
 
 def test_ota_coverage_summary_matches_rows(ota_coverage):
@@ -494,7 +582,7 @@ def test_parity_envelope_is_offline_and_evidence_tagged(parity):
 
 def test_parity_pins_the_decisive_missing_ability(parity):
     by_name = {a["ability"]: a for a in parity["abilities"]}
-    dispatcher = by_name["Per-stock-firmware-label exploit dispatcher"]
+    dispatcher = by_name["Per-stock-firmware-label unlock dispatcher"]
     assert dispatcher["dcent_status"] == "missing"
     joined = dispatcher["reference_how"] + dispatcher["evidence"]
     for label in ("FR-1.12", "FR-1.76", "FR-1.104", "FR-1.28"):

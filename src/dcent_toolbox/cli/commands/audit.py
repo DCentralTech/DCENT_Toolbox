@@ -54,7 +54,7 @@ from dcent_toolbox.core.install_package import (
     is_placeholder_release_pubkey,
 )
 from dcent_toolbox.core.firmware_validator import get_default_esp_ota_pubkey_hex
-from dcent_toolbox.exploits.vnish_security_audit import (
+from dcent_toolbox.unlocks.vnish_security_audit import (
     audit_miner,
     audit_firmware_artifact,
 )

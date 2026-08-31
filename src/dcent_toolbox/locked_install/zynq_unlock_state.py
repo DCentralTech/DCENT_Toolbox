@@ -4,7 +4,7 @@
 """Zynq C55/C71 (S9/S17/S19 XIL) July-2019+ locked-stock unlock STATE assessor.
 
 WAVE1-DISCOVERY-SYNTHESIS.md §6.1 (Zynq strategy) + UNLOCK-4. This module does
-NOT add a new exploit — it is the honest *state-of-the-vector* assessor that
+NOT add a new unlock — it is the honest *state-of-the-vector* assessor that
 ties together the three Zynq unlock routes already in the toolbox and reports,
 per route, whether it is WORKING / PARTIAL / PATCHED / EVIDENCE_GAP, plus the
 precise residual RE work needed to promote each to PROVEN. The install planner
@@ -14,17 +14,17 @@ erroring on the wire.
 ------------------------------------------------------------------------------
 THE THREE ZYNQ ROUTES + THEIR CURRENT STATE
 ------------------------------------------------------------------------------
-1. CGI-overwrite signature bypass (``exploits.signature_bypass``):
+1. CGI-overwrite signature bypass (``unlocks.signature_bypass``):
    * WORKS on Gen-1 (pre-July-2019) firmware — the stock upgrade.cgi runs your
      runme.sh directly, zero RSA. Live-confirmed on `.206` (Jul-1-2019 build).
    * PATCHED on Jul-31-2019+ (Gen-2): the CGI added
      ``openssl dgst -sha256 -verify /etc/bitmain-pub.pem`` → uploads return
      "Cannot Find Signature!!!". The overwrite no longer lands.
 
-2. runme.sh patcher (``exploits.signature_bypass.build_july2019_bypass``):
+2. runme.sh patcher (``unlocks.signature_bypass.build_july2019_bypass``):
    * PROVEN (2026-06-02) for the exact Jul-31-2019 build. The VNish Unlocker2
      ``signature.exe`` first-stage payload is now fully reproducible: the .NET
-     AES-256-CBC derivation was cracked in ``exploits.unlocker2_decrypt`` —
+     AES-256-CBC derivation was cracked in ``unlocks.unlocker2_decrypt`` —
      password SHA256(UTF8("error")), 8-byte salt 0105060406090108,
      PBKDF2-SHA1(1000), sequential key32+iv16, with a base64-text wrapper —
      decrypting to a verified tar.gz containing ``runme.sh``. The old
@@ -32,7 +32,7 @@ THE THREE ZYNQ ROUTES + THEIR CURRENT STATE
      decrypt") is CLOSED. Non-exact Jul-2019 variants stay conservative
      (live Jul-30 returned "Cannot Find Signature!!!").
 
-3. network_diag.cgi ping-injection RCE (``exploits.network_diag_injection``):
+3. network_diag.cgi ping-injection RCE (``unlocks.network_diag_injection``):
    * The strongest REMOTE vector on stock Zynq. ``_ant_ipaddress`` is passed
      unsanitised into ``ping $value -c 6`` → inline command execution as root,
      and it does NOT trigger a reboot (unlike the CVE-2018-11220 hostname/
@@ -125,6 +125,41 @@ class RouteAssessment:
 UNLOCKER2_IV_DERIVATION_GAP = ""
 
 
+# ─── 2026-08-27 armada (B2): S17-family install-model route inputs ─────────
+#
+# A2 distilled the per-unit install matrix for the BM1397 17 family:
+#   * SD-first trial boot works for EVERY unit (stock NAND u-boot chain-loads
+#     the SD payload via uenvcmd; zero NAND writes; eFuse state irrelevant;
+#     `boot_stock` FAT flag escapes).
+#   * Full-chain NAND A/B install needs the per-unit boot-chain lock CLEAR
+#     (EFUSE_STATUS @ 0xF800D010 bit 0x400; unlock word 0xDF0D @ 0xF800D004
+#     is documented but NEVER written by DCENT tools).
+#   * eFuse-locked units still get the VNish-model ramdisk-swap route
+#     (replace mtd1/mtd4 only, keep the signed stock BOOT.bin/uImage).
+RAMDISK_SWAP_ROUTE_ID = "ramdisk-swap-stock-am2-s17-lab"
+RAMDISK_SWAP_PARTITIONS = ("mtd1", "mtd4")
+
+
+def s17_family_install_routes(boot_chain_lock: str) -> tuple[str, ...]:
+    """Ordered route preference for a stock BM1397 17-series unit.
+
+    ``boot_chain_lock`` is the fingerprinter's EFUSE_STATUS interpretation:
+    "unlocked", "locked", or "" (unreadable — fail toward the routes that do
+    not depend on it). Pure; host-testable; contacts nothing.
+    """
+    routes = ["sd_trial"]
+    if boot_chain_lock == "locked":
+        # Keep the signed stock boot chain; swap only the ramdisk.
+        routes.append(RAMDISK_SWAP_ROUTE_ID)
+    else:
+        # Unlocked OR unreadable: the full-chain A/B candidate is listed but
+        # remains lab-gated; unreadable deliberately does not unlock it.
+        routes.append("nand_ab_sysupgrade_lab")
+        if boot_chain_lock == "":
+            routes.append(RAMDISK_SWAP_ROUTE_ID)
+    return tuple(routes)
+
+
 def unlocker2_iv_derivation_closed() -> bool:
     """Is the Unlocker2 IV-derivation gap closed?
 
@@ -146,7 +181,7 @@ def unlocker2_iv_derivation_closed() -> bool:
     (SHA256 bee3710a0b241854852f80ff8d246f71c6f47a4822218693b6eeaf80fea16b96)
     whose members include ``runme.sh`` (the patcher, mode 0755), ``ubi_info``,
     ``version_number`` (V1.3.56), and the VNish ``cert.pem`` / ``fw.tar.gz``
-    chain. Implementation: ``exploits.unlocker2_decrypt.decrypt_payload`` /
+    chain. Implementation: ``unlocks.unlocker2_decrypt.decrypt_payload`` /
     ``decrypt_unlocker2``. Regression test:
     ``tests/test_unlocker2_iv_crack.py`` decrypts the real binary and asserts
     the tar.gz + runme member (skips cleanly when the binary is absent).

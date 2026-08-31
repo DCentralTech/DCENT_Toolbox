@@ -44,7 +44,7 @@ Bundled assets
 Hidden imports
 --------------
 PyInstaller can't walk the lazy-import paths that dcent-toolbox uses
-for plugin-style command/backend/exploit discovery, so they're
+for plugin-style command/backend/unlock discovery, so they're
 declared explicitly under `hiddenimports`.
 """
 
@@ -154,27 +154,27 @@ hiddenimports: list[str] = [
     "dcent_toolbox.core.lan_discovery",
     "dcent_toolbox.core.stock_s19_first_install",
     "dcent_toolbox.core.forensics.engine",
-    # Exploits — referenced indirectly via cli/commands/* dispatch
-    "dcent_toolbox.exploits.signature_bypass",
-    "dcent_toolbox.exploits.ssh_enabler",
-    "dcent_toolbox.exploits.api_enabler",
-    "dcent_toolbox.exploits.payload_builder",
-    "dcent_toolbox.exploits.custom_payload",
-    "dcent_toolbox.exploits.hostname_injection",
-    "dcent_toolbox.exploits.eeprom_decrypt",
-    "dcent_toolbox.exploits.eeprom_writer",
-    "dcent_toolbox.exploits.config_backup",
-    "dcent_toolbox.exploits.firmware_backup",
-    "dcent_toolbox.exploits.password_crack",
-    "dcent_toolbox.exploits.vnish_probe",
-    "dcent_toolbox.exploits.vnish_security_audit",
-    "dcent_toolbox.exploits.vnish_cleaner",
-    "dcent_toolbox.exploits.miner_hardener",
-    "dcent_toolbox.exploits.board_fingerprint",
-    "dcent_toolbox.exploits.fan_controller",
-    "dcent_toolbox.exploits.freq_tuner",
-    "dcent_toolbox.exploits.firmware_unpacker",
-    "dcent_toolbox.exploits.sd_card_builder",
+    # Unlocks — referenced indirectly via cli/commands/* dispatch
+    "dcent_toolbox.unlocks.signature_bypass",
+    "dcent_toolbox.unlocks.ssh_enabler",
+    "dcent_toolbox.unlocks.api_enabler",
+    "dcent_toolbox.unlocks.payload_builder",
+    "dcent_toolbox.unlocks.custom_payload",
+    "dcent_toolbox.unlocks.hostname_injection",
+    "dcent_toolbox.unlocks.eeprom_decrypt",
+    "dcent_toolbox.unlocks.eeprom_writer",
+    "dcent_toolbox.unlocks.config_backup",
+    "dcent_toolbox.unlocks.firmware_backup",
+    "dcent_toolbox.unlocks.password_crack",
+    "dcent_toolbox.unlocks.vnish_probe",
+    "dcent_toolbox.unlocks.vnish_security_audit",
+    "dcent_toolbox.unlocks.vnish_cleaner",
+    "dcent_toolbox.unlocks.miner_hardener",
+    "dcent_toolbox.unlocks.board_fingerprint",
+    "dcent_toolbox.unlocks.fan_controller",
+    "dcent_toolbox.unlocks.freq_tuner",
+    "dcent_toolbox.unlocks.firmware_unpacker",
+    "dcent_toolbox.unlocks.sd_card_builder",
     # Core dependencies — usually traced, declared for safety
     "rich",
     "rich.console",

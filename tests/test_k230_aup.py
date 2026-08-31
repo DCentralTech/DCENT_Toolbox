@@ -27,12 +27,42 @@ from dcent_toolbox.core.k230_aup import (
 
 def _specs() -> list[K230AupItemSpec]:
     return [
-        K230AupItemSpec(name="uboot", data=b"U-BOOT" * 1000, nand_a=(0x100000, 0x200000), nand_b=(0x100000, 0x200000)),
-        K230AupItemSpec(name="uboot_env", data=b"bootcmd=test\0", nand_a=(0x500000, 0x80000), nand_b=(0x580000, 0x80000)),
-        K230AupItemSpec(name="rtt", data=b"\x00" * 4096, nand_a=(0x600000, 0x400000), nand_b=(0x600000, 0x400000)),
-        K230AupItemSpec(name="linux", data=b"KERNEL" * 8192, nand_a=(0xA00000, 0x800000), nand_b=(0xA00000, 0x800000)),
-        K230AupItemSpec(name="rootfs", data=b"ROOTFS" * 65536, nand_a=(0x1200000, 0x3000000), nand_b=(0x1200000, 0x3000000)),
-        K230AupItemSpec(name="app", data=b"APP" * 16384, nand_a=(0x4200000, 0xC00000), nand_b=(0x4200000, 0xC00000)),
+        K230AupItemSpec(
+            name="uboot",
+            data=b"U-BOOT" * 1000,
+            nand_a=(0x100000, 0x200000),
+            nand_b=(0x300000, 0x200000),
+        ),
+        K230AupItemSpec(
+            name="uboot_env",
+            data=b"bootcmd=test\0",
+            nand_a=(0x500000, 0x80000),
+            nand_b=(0x580000, 0x80000),
+        ),
+        K230AupItemSpec(
+            name="rtt",
+            data=b"\x00" * 4096,
+            nand_a=(0x600000, 0x400000),
+            nand_b=(0x600000, 0x400000),
+        ),
+        K230AupItemSpec(
+            name="linux",
+            data=b"KERNEL" * 8192,
+            nand_a=(0xA00000, 0x800000),
+            nand_b=(0xA00000, 0x800000),
+        ),
+        K230AupItemSpec(
+            name="rootfs",
+            data=b"ROOTFS" * 65536,
+            nand_a=(0x1200000, 0x3000000),
+            nand_b=(0x1200000, 0x3000000),
+        ),
+        K230AupItemSpec(
+            name="app",
+            data=b"APP" * 16384,
+            nand_a=(0x4200000, 0xC00000),
+            nand_b=(0x4200000, 0xC00000),
+        ),
     ]
 
 
@@ -89,6 +119,9 @@ def test_nand_map_sorted_by_offset():
     assert offsets == sorted(offsets)
     by_name = {r["name"]: r for r in rows}
     assert by_name["uboot"]["nand_offset"] == "0x00100000"
+    assert by_name["uboot"]["nand_offset_a"] == "0x00100000"
+    assert by_name["uboot"]["nand_offset_b"] == "0x00300000"
+    assert by_name["uboot_env"]["nand_offset_b"] == "0x00580000"
     assert by_name["app"]["nand_size"] == 0xC00000
 
 
@@ -97,10 +130,13 @@ def test_field_semantics_match_stock_decode():
     BE (data_offset, data_size, nand_a, nand_b) + SHA-256 at +0x28."""
     blob = build_k230_aup(_specs())
     aup = parse_k230_aup(blob)
+    uboot = aup.items[0]
+    assert uboot.nand_a == (0x100000, 0x200000)
+    assert uboot.nand_b == (0x300000, 0x200000)
     env = aup.items[1]
     assert env.name == "uboot_env"
-    assert env.nand_a == (0x500000, 0x80000)   # env slot A
-    assert env.nand_b == (0x580000, 0x80000)   # env slot B (redundant copy)
+    assert env.nand_a == (0x500000, 0x80000)  # env slot A
+    assert env.nand_b == (0x580000, 0x80000)  # env slot B (redundant copy)
     # Raw bytes: big-endian fields at +0x10.
     base = 0xB8 + 1 * 0x48
     raw = struct.unpack_from(">6I", blob, base + 0x10)

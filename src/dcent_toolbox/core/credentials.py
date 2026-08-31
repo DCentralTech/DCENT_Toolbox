@@ -52,7 +52,7 @@ def get_credentials(
 
     If password is provided, it's prepended as ("root", password).
     ``extra_creds`` (e.g. image-derived provisioned accounts from
-    ``exploits.provisioned_accounts.ProvisionedAccountReport.to_credentials``)
+    ``unlocks.provisioned_accounts.ProvisionedAccountReport.to_credentials``)
     are tried next, before the firmware-specific and universal defaults — a
     provisioned account read out of the actual firmware image beats a guess.
     If firmware type is known, firmware-specific creds come first of the

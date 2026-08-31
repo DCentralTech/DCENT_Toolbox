@@ -81,7 +81,7 @@ class InstallMethod(str, Enum):
     # route. Flow runs the on-miner `dcent_sysupgrade` against an uploaded
     # sysupgrade tarball, then polls `/tmp/s99verify.json` for V1-V14 proof.
     # The dispatcher is in installer.py (calls write_target_sysupgrade in
-    # exploits/firmware_backup.py); stage1.sh is NOT generated for this
+    # unlocks/firmware_backup.py); stage1.sh is NOT generated for this
     # method (the on-miner sysupgrade is itself the atomic flow).
     TARGET_SYSUPGRADE = "target_sysupgrade"
 

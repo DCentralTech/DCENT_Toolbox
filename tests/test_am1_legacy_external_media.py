@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from dcent_toolbox.core import am1_legacy_external_media as media
-from dcent_toolbox.exploits import sd_card_builder
+from dcent_toolbox.unlocks import sd_card_builder
 
 
 def _payloads() -> dict[str, bytes]:
@@ -88,8 +88,9 @@ def test_exact_bundle_admits_only_host_artifact_build(
 
     assert result.state == "experimental-bundle-admitted"
     assert result.artifact_build_authorized is True
-    assert result.external_media_write_authorized is False
-    assert result.operator_boot_authorized is False
+    experimental_media = target in {"am1-s9i", "am1-s9j"}
+    assert result.external_media_write_authorized is experimental_media
+    assert result.operator_boot_authorized is experimental_media
     assert result.persistent_install_authorized is False
     assert result.cold_boot_witnessed is False
     assert result.device_contact == "none"
@@ -156,8 +157,8 @@ def test_build_produces_verified_regular_image_and_refusal_manifest(
     }
     assert result["fat_readback_verified"] is True
     assert result["artifact_build_authorized"] is True
-    assert result["operator_boot_authorized"] is False
-    assert result["external_media_write_authorized"] is False
+    assert result["operator_boot_authorized"] is True
+    assert result["external_media_write_authorized"] is True
     assert result["persistent_install_authorized"] is False
     manifest = Path(result["manifest_path"])
     document = json.loads(manifest.read_text(encoding="utf-8"))

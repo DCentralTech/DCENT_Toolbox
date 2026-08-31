@@ -11,11 +11,11 @@ one reusable *recovery boot capability*, not evidence that their hashboard,
 voltage-controller, GPIO, or persistent NAND policies are interchangeable.
 
 This module composes that pinned boot chain with the exact held DCENT_OS S9
-private-beta legacy payload and produces a regular-file FAT image.  It never
-contacts a miner, opens a block device, authorizes a media write, or authorizes
-persistent NAND mutation.  Sibling cold boot and management-only runtime
-safety remain unwitnessed, so the resulting artifact is Experimental and is
-not described as a proven install.
+private-beta legacy payload and produces a regular-file FAT image. For S9i and
+S9j, that verified image is eligible for Toolbox's separate guarded raw-media
+writer as an explicitly Experimental boot route. This module itself never
+opens a block device or authorizes persistent NAND mutation. Cold boot and
+management-only runtime safety remain unwitnessed.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ import stat
 import tempfile
 from typing import Final
 
-from dcent_toolbox.exploits.sd_card_builder import (
+from dcent_toolbox.unlocks.sd_card_builder import (
     BACKEND_HANDROLLED,
     SDCardImage,
     build_sd_image,
@@ -303,6 +303,7 @@ def analyze_am1_legacy_bundle(
             problems.append(magic_problem)
 
     complete = not problems and len(snapshots) == 1 + len(DCENT_S9_LEGACY_ARTIFACT_SHA256)
+    experimental_media = complete and profile.board_target in {"am1-s9i", "am1-s9j"}
     return Am1LegacyExternalMediaAnalysis(
         board_target=profile.board_target,
         display_model=profile.display_model,
@@ -323,6 +324,8 @@ def analyze_am1_legacy_bundle(
         artifacts=tuple(snapshots),
         missing_or_invalid=tuple(problems),
         artifact_build_authorized=complete,
+        external_media_write_authorized=experimental_media,
+        operator_boot_authorized=experimental_media,
     )
 
 
@@ -444,7 +447,7 @@ def build_am1_legacy_external_media(
     *,
     image_size_mb: int = 64,
 ) -> dict[str, object]:
-    """Build one Experimental regular-file image; never write removable media."""
+    """Build one Experimental image; the caller may pass it to the guarded writer."""
     analysis = analyze_am1_legacy_bundle(board_target, bundle_dir)
     if not analysis.artifact_build_authorized:
         raise Am1LegacyExternalMediaError(
@@ -514,8 +517,8 @@ def build_am1_legacy_external_media(
             "fat_verify_method": image.verify_method,
             "source_analysis": analysis.to_dict(),
             "cold_boot_witnessed": False,
-            "operator_boot_authorized": False,
-            "external_media_write_authorized": False,
+            "operator_boot_authorized": analysis.operator_boot_authorized,
+            "external_media_write_authorized": analysis.external_media_write_authorized,
             "persistent_install_authorized": False,
             "device_contact": "none",
             "network_contact": "none",

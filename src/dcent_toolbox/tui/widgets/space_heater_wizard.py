@@ -18,7 +18,7 @@ Hard safety caps (load-bearing, do NOT relax):
 Apply path writes the voltage + fan caps via the ``tune-set`` /
 ``fan-set`` bridge, then carries the operator-supplied **target
 wattage** through to the dcentrald ``[autotune.power_target]`` PI
-controller via :func:`exploits.power_target_config.apply_power_target`
+controller via :func:`unlocks.power_target_config.apply_power_target`
 with ``home_mode=True``. The flagship space-heater wizard therefore
 *holds* the heat-output target it promises instead of silently
 discarding it (H4 honesty fix — finding H-1 of the 2026-05-15
@@ -553,7 +553,7 @@ class SpaceHeaterWizard(ModalScreen[Optional[ToolResult]]):
         try:
             from ...core.miner import Miner
             from ...core.detector import detect_firmware
-            from ...exploits.power_target_config import apply_power_target
+            from ...unlocks.power_target_config import apply_power_target
 
             miner = Miner(ip=self._target_ip)
             self._log_line(

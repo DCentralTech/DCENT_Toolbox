@@ -42,12 +42,12 @@ from dcent_toolbox.cli.common import (
 )
 from dcent_toolbox.core.detector import detect_firmware
 from dcent_toolbox.core.batch import run_batch, BatchResult
-from dcent_toolbox.exploits.freq_tuner import (
+from dcent_toolbox.unlocks.freq_tuner import (
     TuneProfile, apply_profile, apply_custom, get_current_tuning,
     MODEL_PROFILES, get_model_key,
 )
-from dcent_toolbox.exploits.power_target_config import apply_power_target
-from dcent_toolbox.exploits.tuner_mode_config import apply_tuner_mode
+from dcent_toolbox.unlocks.power_target_config import apply_power_target
+from dcent_toolbox.unlocks.tuner_mode_config import apply_tuner_mode
 
 
 # --- tune get ---
@@ -78,7 +78,7 @@ VERIFICATION_STATE_NOT_ATTEMPTED = "not_attempted"
 #
 # Hard cap on the legacy ``dcent tune set --voltage`` path. The
 # ``--tuner-mode`` write path already enforces ``voltage_mv ≤ 14500``
-# inside ``exploits/tuner_mode_config.py:218``, but the legacy
+# inside ``unlocks/tuner_mode_config.py:218``, but the legacy
 # ``--voltage`` argparse path bypasses that clamp — voltages above the
 # cap can damage silicon (see root the project docs "Live-Hardware Safety" and
 # the matching dcentrald-thermal Rust clamp). This is a HARD cap: NEVER
@@ -132,7 +132,7 @@ def _enforce_voltage_hard_cap_mv(voltage_arg: str | None) -> None:
             "by --yes or any other flag — see root the project docs "
             "\"Live-Hardware Safety\" and the matching dcentrald-thermal "
             "Rust clamp. The --tuner-mode write path enforces the same "
-            "cap via exploits/tuner_mode_config.py.",
+            "cap via unlocks/tuner_mode_config.py.",
             file=sys.stderr,
         )
         raise SystemExit(2)
@@ -1020,7 +1020,7 @@ def run_set(args: argparse.Namespace) -> None:
                 # Synthesize a synthetic "trivially acknowledged"
                 # result whose .applied stays empty — the write below
                 # will provide real proof.
-                from dcent_toolbox.exploits.freq_tuner import TuneResult
+                from dcent_toolbox.unlocks.freq_tuner import TuneResult
                 result = TuneResult(
                     ip=miner.ip,
                     success=True,

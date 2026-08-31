@@ -16,13 +16,15 @@ Sequence (vendor-exact, ``transport/k230_kburn.py`` drives the wire):
 3. ``get_info`` — **capacity gate**: refuse unless the device reports a
    capacity that fits the image's highest NAND extent (a truncated/foreign
    image must never reach the erase path);
-4. **full-range erase** of every partition with ``erase_size > 0`` (the UBI
-   volumes) plus the data-partition fallback
-   (``0x0C800000``/``0x03800000``) when no parsed partition covers it —
-   anti-brick: never a partial UBI erase;
-5. per-partition write of every partition with content (SHA-256-verified,
-   0xFF-padded payloads, block-aligned offsets);
-6. ``reboot``.
+4. an exact Nano 3 rootfs pair runs recovery B erase/write/bounded byte-exact
+   read-back before active A is erased, then repeats write/read-back for A;
+5. other images retain the generic **full-range erase** of every selected
+   system partition with ``erase_size > 0`` followed by per-partition writes.
+   Each selected partition with content is SHA-256-verified and 0xFF-padded;
+   persistent data is excluded unless the caller explicitly opts in;
+6. all writes use block-aligned offsets. Persistent
+   data writes are also excluded by default, not merely their erase step;
+7. ``reboot``.
 
 The plan (:func:`plan_flash`) is pure — it describes the erase/write sets
 from the container alone, which is what ``dcent flash --k230 --dry-run``
@@ -39,19 +41,47 @@ from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from dcent_toolbox.core.kdimg import KdImage, load_kdimg
+from dcent_toolbox.core.k230_execution_contract import (
+    K230_EXECUTION_MAX_READ_BYTES,
+    NANO3_ROOTFS_EXECUTION_PROFILE,
+    is_nano3_rootfs_execution,
+    k230_execution_fact,
+    order_nano3_rootfs_parts,
+)
+from dcent_toolbox.core.k230_fingerprint import (
+    TRUSTED_READ_LBA_LOADER_SHA256,
+    K230FingerprintError,
+    K230FingerprintResult,
+    fingerprint_device,
+    plan_fingerprint,
+)
 from dcent_toolbox.transport.k230_kburn import (
     DATA_PART_ERASE,
     DATA_PART_OFFSET,
     DEV_BROM,
     DEV_UBOOT,
     LOADER_ADDRESS,
-    MEDIUM_SPI_NAND,
+    MAX_READ_LBA_BYTES,
     K230Kburn,
 )
+
+if MAX_READ_LBA_BYTES != K230_EXECUTION_MAX_READ_BYTES:
+    raise RuntimeError("K230 execution contract and transport READ_LBA bound differ")
 
 # Loader file name shipped with the toolbox (Canaan SDK prebuilt, MIT
 # distribution; provenance + SHA-256 recorded next to the bundled copy).
 DEFAULT_LOADER_NAME = "loader_spi_nand.bin"
+
+# Per-model persistent-data region (the explicit --erase-data fallback target
+# when no parsed partition fully covers it). Evidence: nano3s = the 3S Udisk/AUP map;
+# nano3 = heater_nano3_master_image.img boundary scan (data @0x6400000 on the
+# 128 MiB part, so the tail erase runs to end-of-device). mini3/avalonq rows
+# land with their stock artifacts (roadmap M4) — using the 3S geometry on a
+# smaller part would erase past end-of-device, so those models fail closed.
+K230_DATA_PARTS = {
+    "nano3s": (DATA_PART_OFFSET, DATA_PART_ERASE),
+    "nano3": (0x06400000, 0x8000000 - 0x06400000),
+}
 
 
 @dataclass(frozen=True)
@@ -110,9 +140,14 @@ class K230FlashResult:
     chip_info: str
     board_info: str
     partitions_written: List[str]
+    partitions_verified: List[str]
     erases: List[Tuple[int, int]]
     bytes_written: int
+    bytes_read_back: int
     capacity: int
+    fingerprint_revision: Optional[str] = None
+    fingerprint_sha256: str = ""
+    fingerprint_bytes_read: int = 0
     loader_uploaded: bool = False
     rebooted: bool = False
     stages: List[str] = field(default_factory=list)
@@ -121,26 +156,124 @@ class K230FlashResult:
 # --------------------------------------------------------------- planning
 
 
-def _erase_set(image: KdImage) -> List[Tuple[int, int]]:
-    """Full-range erase spans: UBI partitions + the data fallback if uncovered.
+def _resolve_erase_data(
+    *, erase_data: bool, include_data_fallback: Optional[bool]
+) -> bool:
+    """Resolve the new safe policy and the legacy keyword without ambiguity.
 
-    Anti-brick (vendor rule): every partition with ``erase_size > 0`` is
-    erased over its FULL declared span, never a tail. Older images without a
-    ``data_ubi`` partition still get the persistent-data region erased at
-    ``0x0C800000``/``0x03800000`` so stale volumes cannot corrupt the new
-    install.
+    ``include_data_fallback=False`` was the old way to request the safe path,
+    so it remains a supported no-op alias. The destructive ``True`` spelling
+    is deliberately refused: old code must make the reviewed migration to
+    ``erase_data=True`` rather than acquire destructive behavior implicitly.
     """
-    erases = [(p.nand_offset, p.erase_size) for p in image.partitions if p.erase_size > 0]
-    covered = any(
-        p.nand_offset <= DATA_PART_OFFSET < p.nand_offset + p.part_size
-        for p in image.partitions
+    if include_data_fallback is None:
+        return erase_data
+    if include_data_fallback:
+        raise K230FlashError(
+            "include_data_fallback=True is no longer accepted; persistent data "
+            "is preserved by default — use the explicit erase_data=True opt-in"
+        )
+    if erase_data:
+        raise K230FlashError(
+            "conflicting data policy: erase_data=True and "
+            "include_data_fallback=False"
+        )
+    return False
+
+
+def _data_geometry(model_key: str) -> Tuple[int, int]:
+    geometry = K230_DATA_PARTS.get(model_key)
+    if geometry is None:
+        raise K230FlashError(
+            f"no evidenced data-partition geometry for K230 model "
+            f"{model_key!r} (known: {sorted(K230_DATA_PARTS)}) — refusing "
+            f"because persistent-data preservation cannot be proven"
+        )
+    return geometry
+
+
+def _looks_like_data_partition(name: str) -> bool:
+    normalized = "".join(char for char in name.lower() if char.isalnum())
+    return normalized in {"data", "dataubi", "persist", "persistent", "userdata"}
+
+
+def _selected_partitions(image: KdImage, model_key: str, erase_data: bool) -> list:
+    """Return flashable partitions, excluding persistent data by default.
+
+    Geometry is required even for the preserving path: without it, a renamed
+    data partition cannot be distinguished safely from a system partition.
+    A partition that straddles the system/data boundary is also refused since
+    it cannot be partially erased or written by KBURN.
+    """
+    data_offset, data_size = _data_geometry(model_key)
+    data_end = data_offset + data_size
+    selected = []
+    for part in image.partitions:
+        part_end = part.nand_offset + part.part_size
+        overlaps = part.nand_offset < data_end and part_end > data_offset
+        contained = part.nand_offset >= data_offset and part_end <= data_end
+        named_data = _looks_like_data_partition(part.name)
+        if overlaps and not contained:
+            raise K230FlashError(
+                f"partition {part.name!r} ({part.nand_offset:#x}..{part_end:#x}) "
+                f"straddles the evidenced persistent-data boundary "
+                f"({data_offset:#x}..{data_end:#x}); refusing"
+            )
+        if named_data and not contained:
+            raise K230FlashError(
+                f"partition {part.name!r} is data-class but lies outside the "
+                f"evidenced {model_key} data geometry; refusing mismatched image"
+            )
+        if contained and not erase_data:
+            continue
+        selected.append(part)
+    return selected
+
+
+def _erase_set(
+    image: KdImage,
+    model_key: str,
+    *,
+    erase_data: bool = False,
+    include_data_fallback: Optional[bool] = None,
+) -> List[Tuple[int, int]]:
+    """Return full-range erase spans under the explicit data policy.
+
+    Every selected partition with ``erase_size > 0`` is erased over its FULL
+    declared span, never merely the marker size. Persistent-data partitions
+    and their fallback are omitted by default. ``erase_data=True`` includes
+    them and requires evidenced, model-scoped geometry.
+    """
+    erase_data = _resolve_erase_data(
+        erase_data=erase_data, include_data_fallback=include_data_fallback
     )
-    if not covered:
-        erases.append((DATA_PART_OFFSET, DATA_PART_ERASE))
-    return sorted(erases)
+    selected = _selected_partitions(image, model_key, erase_data)
+    erases = [
+        (part.nand_offset, part.part_size)
+        for part in selected
+        if part.erase_size > 0
+    ]
+    if erase_data:
+        data_offset, data_size = _data_geometry(model_key)
+        data_end = data_offset + data_size
+        fully_covered = any(
+            part.erase_size > 0
+            and part.nand_offset <= data_offset
+            and part.nand_offset + part.part_size >= data_end
+            for part in selected
+        )
+        if not fully_covered:
+            erases.append((data_offset, data_size))
+    return sorted(set(erases))
 
 
-def plan_flash(image: KdImage, model_key: str) -> dict:
+def plan_flash(
+    image: KdImage,
+    model_key: str,
+    *,
+    erase_data: bool = False,
+    include_data_fallback: Optional[bool] = None,
+) -> dict:
     """Pure flash plan from the parsed container — no device contact.
 
     This is what ``--dry-run`` prints: the erase set, the write set with
@@ -152,7 +285,18 @@ def plan_flash(image: KdImage, model_key: str) -> dict:
         raise K230FlashError(
             f"unknown K230 model {model_key!r} (choose from {sorted(K230_MODELS)})"
         )
-    erases = _erase_set(image)
+    erase_data = _resolve_erase_data(
+        erase_data=erase_data, include_data_fallback=include_data_fallback
+    )
+    selected = _selected_partitions(image, model_key, erase_data)
+    try:
+        fingerprint_plan = plan_fingerprint(model_key)
+    except K230FingerprintError as exc:
+        raise K230FlashError(
+            f"no destructive-flash admission profile for {model_key!r}: {exc}"
+        ) from exc
+    erases = _erase_set(image, model_key, erase_data=erase_data)
+    execution = k230_execution_fact(model_key, selected, erase_data=erase_data)
     writes = [
         {
             "name": p.name,
@@ -160,7 +304,7 @@ def plan_flash(image: KdImage, model_key: str) -> dict:
             "write_size": p.part_size,  # 0xFF-padded to part_size
             "content_size": p.content_size,
         }
-        for p in image.partitions
+        for p in selected
         if p.content_size > 0
     ]
     return {
@@ -171,14 +315,42 @@ def plan_flash(image: KdImage, model_key: str) -> dict:
         "board_info": image.board_info,
         "kdimg_version": image.version,
         "partition_count": len(image.partitions),
+        "persistent_data": "erase_requested" if erase_data else "preserved",
+        "preserved_partitions": [
+            p.name for p in image.partitions if p not in selected
+        ],
         "capacity_required": image.last_nand_end,
         "erase_set": [{"offset": f"0x{o:08X}", "size": s} for o, s in erases],
         "write_set": writes,
         "bytes_to_stream": sum(w["write_size"] for w in writes),
         "medium": "spi-nand",
         "loader": DEFAULT_LOADER_NAME,
-        "stages": ["probe", "capacity-gate", "erase", "write", "reboot"],
-        "anti_brick": "full-range UBI erase (never tail-only) + data-partition fallback",
+        "loader_sha256": TRUSTED_READ_LBA_LOADER_SHA256,
+        "fingerprint": {
+            "required": True,
+            "profile_revision": fingerprint_plan["profile_revision"],
+            "bytes_to_read": fingerprint_plan["bytes_to_read"],
+            "accepted_revisions": [
+                revision["key"] for revision in fingerprint_plan["accepted_revisions"]
+            ],
+        },
+        "execution": execution,
+        "stages": (
+            [
+                "model-fingerprint",
+                "capacity-gate",
+                "recovery-slot",
+                "active-slot",
+                "reboot",
+            ]
+            if execution["profile"] == NANO3_ROOTFS_EXECUTION_PROFILE
+            else ["model-fingerprint", "capacity-gate", "erase", "write", "reboot"]
+        ),
+        "anti_brick": (
+            "full-range UBI erase (never tail-only) + explicit persistent-data erase"
+            if erase_data
+            else "full-range system UBI erase (never tail-only); persistent data preserved"
+        ),
     }
 
 
@@ -223,19 +395,49 @@ def flash_image(
     *,
     on_stage: Optional[Callable[[str], None]] = None,
     on_progress: Optional[Callable[[int, int, str], None]] = None,
+    before_erase: Optional[Callable[[K230FingerprintResult], None]] = None,
+    erase_data: bool = False,
+    include_data_fallback: Optional[bool] = None,
+    loader_attested: bool = False,
 ) -> K230FlashResult:
     """Flash a parsed .kdimg onto an open LOADER-mode transport.
 
-    Destructive (erase + write + reboot). The capacity gate refuses an image
-    whose highest NAND extent exceeds the device's reported capacity before
-    any erase command is issued. Payloads are SHA-256-verified and 0xFF-padded
-    by ``KdImage.read_part_data`` immediately before each write.
+    Destructive (erase + write + reboot). ``loader_attested`` is required so
+    callers explicitly prove they uploaded the SHA-pinned loader from BootROM.
+    A bounded model fingerprint and exact geometry gate run before the image
+    capacity gate and before any erase command. ``before_erase``, when
+    supplied, receives the exact accepted read-only fingerprint object created
+    by this invocation, is invoked exactly once immediately before the first
+    erase, and may fail closed by raising. It is a low-level executor/test hook,
+    not production authority by itself. For a legacy write-only image with no
+    erase span, it is invoked before the first write so a caller's boundary
+    check cannot be bypassed. Every payload is SHA-256
+    verified before device contact, then verified again and 0xFF-padded by
+    ``KdImage.read_part_data`` before its write.
     """
     model = K230_MODELS.get(model_key)
     if model is None:
         raise K230FlashError(
             f"unknown K230 model {model_key!r} (choose from {sorted(K230_MODELS)})"
         )
+    if model_key == "nano3" and before_erase is None:
+        raise K230FlashError(
+            "Nano 3 core flashing requires an explicit executor boundary "
+            "callback; this low-level callback is not production authority"
+        )
+    erase_data = _resolve_erase_data(
+        erase_data=erase_data, include_data_fallback=include_data_fallback
+    )
+    selected = _selected_partitions(image, model_key, erase_data)
+    if not loader_attested:
+        raise K230FlashError(
+            "destructive K230 flash requires an attested loader uploaded from "
+            "BootROM; refusing an already-running or unverified loader"
+        )
+    # Programmatic callers do not necessarily pass through load_and_plan().
+    # Eagerly verify every payload while the operation is still local/read-only;
+    # discovering a bad partition hash after UBI erase would be unrecoverable.
+    image.verify_all()
 
     def stage(name: str) -> None:
         if on_stage is not None:
@@ -247,38 +449,148 @@ def flash_image(
         chip_info=image.chip_info,
         board_info=image.board_info,
         partitions_written=[],
+        partitions_verified=[],
         erases=[],
         bytes_written=0,
+        bytes_read_back=0,
         capacity=0,
     )
 
-    stage("probe")
-    tp.probe(MEDIUM_SPI_NAND)
-    result.stages.append("probe")
+    stage("model-fingerprint")
+    try:
+        fingerprint = fingerprint_device(tp, model_key)
+    except K230FingerprintError as exc:
+        raise K230FlashError(f"model fingerprint failed: {exc}") from exc
+    result.capacity = fingerprint.capacity
+    result.fingerprint_revision = fingerprint.accepted_revision
+    result.fingerprint_sha256 = fingerprint.fingerprint_sha256
+    result.fingerprint_bytes_read = fingerprint.bytes_read
+    if result.capacity <= 0:
+        raise K230FlashError("device reported zero capacity — refusing to erase/write")
+    if not fingerprint.accepted:
+        raise K230FlashError(
+            f"unknown {model.display_name} NAND fingerprint "
+            f"{fingerprint.fingerprint_sha256}; refusing erase/write"
+        )
+    result.stages.append("model-fingerprint")
 
     stage("capacity-gate")
-    info = tp.get_info()
-    result.capacity = info.capacity
-    if info.capacity <= 0:
-        raise K230FlashError("device reported zero capacity — refusing to erase/write")
     required = image.last_nand_end
-    if info.capacity < required:
+    if result.capacity < required:
         raise K230FlashError(
             f"image needs {required:#x} bytes of NAND but device reports "
-            f"{info.capacity:#x} — wrong image or wrong device; refusing"
+            f"{result.capacity:#x} — wrong image or wrong device; refusing"
         )
     result.stages.append("capacity-gate")
 
+    erase_boundary_crossed = False
+
+    def admit_mutation_boundary() -> None:
+        nonlocal erase_boundary_crossed
+        if erase_boundary_crossed:
+            return
+        if before_erase is not None:
+            before_erase(fingerprint)
+        erase_boundary_crossed = True
+
+    rootfs_transaction = not erase_data and is_nano3_rootfs_execution(
+        model_key, selected
+    )
+    if rootfs_transaction:
+        read_lba = getattr(tp, "read_lba", None)
+        if not callable(read_lba):
+            raise K230FlashError(
+                "Nano 3 rootfs transaction requires bounded READ_LBA read-back; "
+                "refusing before the recovery-slot erase"
+            )
+        if tp.block_size <= 0 or MAX_READ_LBA_BYTES < tp.block_size:
+            raise K230FlashError(
+                "Nano 3 rootfs transaction cannot form a bounded aligned "
+                "READ_LBA request; refusing before erase"
+            )
+        ordered_parts = order_nano3_rootfs_parts(selected)
+        for part in ordered_parts:
+            if part.part_size % tp.block_size:
+                raise K230FlashError(
+                    f"Nano 3 rootfs slot {part.name} size is not aligned to the "
+                    "reported NAND block size; refusing before erase"
+                )
+
+        max_read = MAX_READ_LBA_BYTES - (MAX_READ_LBA_BYTES % tp.block_size)
+
+        def verify_written_part(part, expected: bytes) -> None:
+            cursor = 0
+            while cursor < len(expected):
+                request_size = min(max_read, len(expected) - cursor)
+                observed = read_lba(part.nand_offset + cursor, request_size)
+                if len(observed) != request_size:
+                    raise K230FlashError(
+                        f"read-back of {part.name} returned {len(observed):#x} "
+                        f"bytes for an exact {request_size:#x}-byte request"
+                    )
+                expected_chunk = expected[cursor : cursor + request_size]
+                if observed != expected_chunk:
+                    mismatch = next(
+                        index
+                        for index, (actual, wanted) in enumerate(
+                            zip(observed, expected_chunk)
+                        )
+                        if actual != wanted
+                    )
+                    raise K230FlashError(
+                        f"byte-exact read-back mismatch in {part.name} at "
+                        f"NAND {part.nand_offset + cursor + mismatch:#x}; "
+                        "refusing to disturb the next slot"
+                    )
+                cursor += request_size
+                result.bytes_read_back += request_size
+            result.partitions_verified.append(part.name)
+
+        for part in ordered_parts:
+            slot_stage = (
+                "recovery-slot" if part.name == "rootfs_2" else "active-slot"
+            )
+            stage(slot_stage)
+            admit_mutation_boundary()
+            tp.erase(part.nand_offset, part.part_size)
+            result.erases.append((part.nand_offset, part.part_size))
+            data = image.read_part_data(part)
+            tp.write_image(
+                data,
+                part.nand_offset,
+                on_chunk=(
+                    (
+                        lambda sent, total, _name=part.name: on_progress(
+                            sent, total, _name
+                        )
+                    )
+                    if on_progress is not None
+                    else None
+                ),
+            )
+            result.partitions_written.append(part.name)
+            result.bytes_written += len(data)
+            verify_written_part(part, data)
+            result.stages.append(slot_stage)
+
+        stage("reboot")
+        tp.reboot()
+        result.rebooted = True
+        result.stages.append("reboot")
+        return result
+
     stage("erase")
-    for offset, size in _erase_set(image):
+    for offset, size in _erase_set(image, model_key, erase_data=erase_data):
+        admit_mutation_boundary()
         tp.erase(offset, size)
         result.erases.append((offset, size))
     result.stages.append("erase")
 
     stage("write")
-    for part in image.partitions:
+    for part in selected:
         if part.content_size <= 0:
             continue
+        admit_mutation_boundary()
         data = image.read_part_data(part)  # SHA-256 verify + 0xFF pad
         tp.write_image(
             data,
@@ -300,12 +612,24 @@ def flash_image(
     return result
 
 
-def load_and_plan(path: str | Path, model_key: str, *, verify: bool = True) -> dict:
+def load_and_plan(
+    path: str | Path,
+    model_key: str,
+    *,
+    verify: bool = True,
+    erase_data: bool = False,
+    include_data_fallback: Optional[bool] = None,
+) -> dict:
     """Load a .kdimg from disk, (optionally) verify all payload hashes, plan."""
     image = load_kdimg(path)
     if verify:
         image.verify_all()
-    return plan_flash(image, model_key)
+    return plan_flash(
+        image,
+        model_key,
+        erase_data=erase_data,
+        include_data_fallback=include_data_fallback,
+    )
 
 
 def find_loader_file(extra_dirs: Sequence[str | Path] = ()) -> Optional[Path]:

@@ -191,11 +191,11 @@ VNISH_SOURCE_INVENTORY: dict[str, VnishSourceImage] = {
     "t21-xil": VnishSourceImage(
         sku="t21-xil",
         family=VnishFamily.XIL,
-        chip="BM1370",
+        chip="BM1368",
         rel_path="t21-xil-v1.2.6/awesome-t21-xil-sd-v1.2.6-install.img",
         sha256="4c15687ff62148d2f7750e7ec2a1ed3d92505e7de9980643546af2a13cd80e45",
         bootbin_sha256="b4afca9c90c4d9fc842c283dc28b2bee70a9a853b554fa2dba34e3c2d9b25b77",
-        note="T21 (XIL) — unusual BM1370-on-Zynq combo (audit Q6)",
+        note="T21 (XIL) — BM1368 registry identity; held VNish recovery donor",
     ),
     # --- bb-class (TI AM335x) — SUPPORTED via Phase 2G delegation ---
     "s19j-bb": VnishSourceImage(
@@ -244,7 +244,7 @@ VNISH_SOURCE_INVENTORY: dict[str, VnishSourceImage] = {
     "t21-aml": VnishSourceImage(
         sku="t21-aml",
         family=VnishFamily.AML,
-        chip="BM1370",
+        chip="BM1368",
         rel_path="t21-aml-v1.2.6/",
         sha256="a90c1c9bc85636edbd49f57639c94239a1302d8d5ef0e823eb46795a6f0887c3",
         note="T21 (AML)",

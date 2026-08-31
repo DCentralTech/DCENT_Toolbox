@@ -84,9 +84,7 @@ async def read_cgminer_response(
     data = b""
     try:
         while len(data) < max_bytes:
-            chunk = await asyncio.wait_for(
-                reader.read(_READ_CHUNK_SIZE), timeout=timeout
-            )
+            chunk = await asyncio.wait_for(reader.read(_READ_CHUNK_SIZE), timeout=timeout)
             if not chunk:
                 break
             data += chunk
@@ -567,7 +565,9 @@ async def ascset(
 
     Examples (mirroring ``ascset.rs``)::
 
-        await ascset(ip, "setpool", url, worker, password)  # ascset|0,setpool,...
+        await ascset(
+            ip, "setpool", username, web_password, url, worker, pool_password
+        )  # ascset|0,setpool,<u>,<p>,<url>,<worker>,<poolpass>
         await ascset(ip, "reboot", "0")                     # ascset|0,reboot,0
         await ascset(ip, "led", "1-1")                      # ascset|0,led,1-1
         await ascset(ip, "workmode", "1")                   # ascset|0,workmode,1

@@ -82,6 +82,38 @@ def test_external_media_facets_are_independent_from_sysupgrade() -> None:
     assert not external_media_write_allowed("am3-s21", rows)
 
 
+def test_s19k_persistent_update_is_a_guarded_lab_lane() -> None:
+    # 2026-08-28 C1 convergence re-pin: the committed S19k descriptor
+    # (AMLOGIC_S19K_GUARDED_ENABLEMENT, commit 13915439a) moved the S19k
+    # persistent-update facet from flat `not_implemented` to the GUARDED lab
+    # lane: update_maturity experimental, recovery evidence_only, install
+    # authorization still lab_only. The stale committed matrix docs (and this
+    # test's old pins) lagged that commit; the docs were regenerated via
+    # scripts/export_install_matrix.ps1 so the Rust drift gate
+    # (committed_install_matrix_*_matches_generator) is green again and this
+    # test now pins the guarded truth. Safety fences that still hold:
+    # lab-only authority (no public beta, no external media, no NAND/eMMC
+    # writer authority from this facet), and the target-side sysupgrade path
+    # keeps its own deploy-lock/identity guards.
+    rows = load_enablement_matrix()
+    s19k = policy_for("am3-s19k", rows)
+    assert s19k is not None
+    assert s19k.update_mechanism == "host_rootfs_window"
+    assert s19k.update_maturity == "experimental"
+    assert s19k.install_authorization == "lab_only"
+    assert s19k.recovery_maturity == "evidence_only"
+    assert s19k.artifact_kind == "sysupgrade"
+    assert s19k.artifact_maturity == "experimental"
+    assert s19k.install_authorized
+    assert s19k.persistent_update_allowed
+    assert persistent_update_allowed("am3-s19k", rows)
+    # The guarded lane never widens into public or removable-media authority.
+    assert not s19k.public_beta_install
+    assert s19k.external_media_mode == "none"
+    assert s19k.external_media_authorization == "denied"
+    assert not external_media_write_allowed("am3-s19k", rows)
+
+
 def test_cv1835_has_no_artifact_or_install_lane() -> None:
     rows = load_enablement_matrix()
     cv = policy_for("cv1835-s19jpro", rows)
@@ -112,17 +144,22 @@ def test_metadata_only_target_has_no_artifact_or_install_lane(target: str) -> No
     assert not persistent_update_allowed(target, rows)
 
 
-def test_s19xp_amlogic_has_guarded_lab_rootfs_window_authority_only() -> None:
+@pytest.mark.parametrize("target", ["am3-s19xp", "am3-s19jxp"])
+def test_x19xp_amlogic_package_artifacts_grant_no_writer_authority(target: str) -> None:
     rows = load_enablement_matrix()
-    policy = policy_for("am3-s19xp", rows)
+    policy = policy_for(target, rows)
     assert policy is not None
-    assert policy.update_maturity == "experimental"
-    assert policy.install_authorization == "lab_only"
+    assert policy.storage_topology == "unknown"
+    assert policy.update_mechanism == "none"
+    assert policy.update_maturity == "not_implemented"
+    assert policy.install_authorization == "denied"
     assert policy.artifact_kind == "sysupgrade"
     assert policy.artifact_maturity == "experimental"
+    # ``installable_artifact`` is the legacy format-presence predicate; the
+    # independent authorization and update facets keep this package unwritable.
     assert policy.installable_artifact
-    assert policy.update_mechanism == "host_rootfs_window"
-    assert policy.persistent_update_allowed
+    assert not policy.install_authorized
+    assert not policy.persistent_update_allowed
     assert not policy.external_media_write_allowed
 
 

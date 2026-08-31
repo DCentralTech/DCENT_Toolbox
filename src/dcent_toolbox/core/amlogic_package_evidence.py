@@ -155,6 +155,14 @@ _S19_ASIC_BM1366 = (
 )
 
 _TARGET_REF = "dcentos/scripts/build_amlogic_native_install.sh"
+_S21XP_PACKAGE_REF = "dcentos/br2_external_dcentos/board/amlogic/am3-s21xp/post-image.sh"
+_X19XP_PACKAGE_REF = "dcentos/br2_external_dcentos/board/amlogic/am3-s21/post-image.sh"
+_T21_RECIPE_REF = "dcentos/br2_external_dcentos/board/amlogic/am3-t21/post-image.sh"
+_EPIC_UMCOS_BOUNDARY_REFS = (
+    "the project docs:149",
+    "internal development notes"
+    "#sha256=e2dedc4d8a72e4fe9e8948bd76bfa190145ab386b831d6b89f6efa206807d71d",
+)
 
 
 def _implemented_target(
@@ -202,6 +210,164 @@ def _implemented_target(
             "an exact stock-firmware date or lock-epoch observation plus the observed access handler",
             "read-only MTD geometry matching the package route and a verified full-rootfs backup/restore set",
             "a signed package bound to the exact target and unit MAC before transaction preparation",
+        ),
+        package_build_authorized=True,
+    )
+
+
+def _t21_package_recipe_target() -> AmlogicPackageAssessment:
+    """Describe the retained T21 recipe without claiming a build or writer lane."""
+
+    return AmlogicPackageAssessment(
+        model_id="t21",
+        marketing_name="Antminer T21",
+        status=PackageEvidenceStatus.EXPERIMENTAL_PACKAGE_TARGET,
+        package_target="am3-t21",
+        claims=(
+            EvidenceClaim(
+                "model_runtime",
+                "Exact Antminer T21 fw-info declares an Amlogic NAND runtime",
+                "exact",
+                (
+                    "research/extractions/vnish-farm/t21/"
+                    "awesome-1.2.6-aml-nand-install/rootfs/etc/fw-info",
+                ),
+            ),
+            EvidenceClaim(
+                "asic",
+                "BM1368",
+                "exact_model_catalog",
+                ("research/models/MASTER_MODEL_CATALOG.md:95",),
+            ),
+            EvidenceClaim(
+                "package_target",
+                "am3-t21",
+                "retained_noninstallable_recipe",
+                (_T21_RECIPE_REF,),
+            ),
+        ),
+        blockers=(
+            "no authenticated capsule currently admits the T21 build target",
+            "the native-image extractor and persistent installer explicitly refuse T21",
+            "controller-specific NAND geometry, recovery offsets, and rollback are unproven",
+        ),
+        required_evidence=(
+            "an exact controller-bound /proc/mtd and U-Boot environment capture",
+            "a T21 recovery-flag offset with bounded write/readback proof",
+            "an exact-target boot, restore, and rollback witness before writer admission",
+        ),
+        package_build_authorized=False,
+    )
+
+
+def _s21xp_package_only_target() -> AmlogicPackageAssessment:
+    """Describe the buildable S21 XP package without runtime/write authority."""
+
+    return AmlogicPackageAssessment(
+        model_id="s21xp",
+        marketing_name="Antminer S21 XP",
+        status=PackageEvidenceStatus.EXPERIMENTAL_PACKAGE_TARGET,
+        package_target="am3-s21xp",
+        claims=(
+            EvidenceClaim(
+                "model_runtime",
+                "Exact S21 XP fw-info declares an Amlogic NAND runtime",
+                "exact",
+                (
+                    "research/extractions/vnish-farm/s21xp/"
+                    "awesome-1.2.6-aml-nand-install/rootfs/etc/fw-info",
+                ),
+            ),
+            EvidenceClaim(
+                "asic",
+                "BM1370",
+                "exact_model_catalog",
+                ("research/models/MASTER_MODEL_CATALOG.md:92",),
+            ),
+            EvidenceClaim(
+                "package_target",
+                "am3-s21xp",
+                "buildable_noninstallable_package",
+                (_S21XP_PACKAGE_REF,),
+            ),
+            EvidenceClaim(
+                "production_chain_order",
+                "ttyS3,ttyS2,ttyS1; former shared ttyS4 route refused",
+                "three_independent_exact_artifacts",
+                (
+                    "dcentos/tools/s21xp_production_route_evidence.py",
+                    "dcentos/dcentrald/dcentrald-common/src/s21xp_aml_evidence.rs",
+                ),
+            ),
+        ),
+        blockers=(
+            "the package is an offline engineering artifact; native extraction, runtime staging, persistent install, and OTA are denied",
+            "the exact ttyS3/ttyS2/ttyS1 chain route is not implemented in the HAL",
+            "A3HB70501 declares PIC1704, but the production PIC framing and runtime controller path are unresolved",
+            "exact storage geometry, boot, restore, rollback, and mining remain unwitnessed",
+        ),
+        required_evidence=(
+            "a production-runtime trace binding the exact S21 XP chain and PIC protocols",
+            "a direct controller/PCB identity and read-only storage/lock capture",
+            "exact-target cold-boot, restore, rollback, and mining witnesses before any executor admission",
+        ),
+        package_build_authorized=True,
+    )
+
+
+def _x19xp_package_only_target(
+    model_id: str,
+    marketing_name: str,
+    package_target: str,
+    catalog_ref: str,
+    runtime_ref: str,
+) -> AmlogicPackageAssessment:
+    """Describe a buildable X19 XP package without runtime/write authority."""
+
+    return AmlogicPackageAssessment(
+        model_id=model_id,
+        marketing_name=marketing_name,
+        status=PackageEvidenceStatus.EXPERIMENTAL_PACKAGE_TARGET,
+        package_target=package_target,
+        claims=(
+            EvidenceClaim(
+                "model_runtime",
+                f"Exact {marketing_name} fw-info declares an Amlogic NAND runtime",
+                "exact",
+                (runtime_ref,),
+            ),
+            EvidenceClaim(
+                "asic",
+                "BM1366",
+                "exact_model_catalog",
+                (catalog_ref,),
+            ),
+            EvidenceClaim(
+                "package_target",
+                package_target,
+                "buildable_noninstallable_package",
+                (_X19XP_PACKAGE_REF,),
+            ),
+            EvidenceClaim(
+                "production_chain_order",
+                "ttyS3,ttyS2,ttyS1",
+                "four_independent_exact_mapper_receipts",
+                (
+                    "dcentos/tools/x19_aml_production_route_evidence.py",
+                    "dcentos/dcentrald/dcentrald-common/src/x19_aml_production_route.rs",
+                ),
+            ),
+        ),
+        blockers=(
+            "the package is an offline engineering artifact; native extraction, runtime staging, persistent install, and OTA are denied",
+            "deployed hashboard identity and PIC-versus-NoPic/PSU selection are unresolved",
+            "electrical safe-off/order, cooling custody, cold-init unwind, and accepted shares are unwitnessed",
+            "exact storage geometry, write/readback, boot selection, restore, and rollback are unwitnessed",
+        ),
+        required_evidence=(
+            "a same-unit controller and deployed-hashboard identity capture",
+            "exact PIC/PSU protocol, electrical safe lifecycle, and cooling/watchdog custody",
+            "exact-target cold-boot, accepted-share, persistent write/readback, restore, and rollback witnesses before any executor admission",
         ),
         package_build_authorized=True,
     )
@@ -261,9 +427,7 @@ AMLOGIC_PACKAGE_EVIDENCE: dict[str, AmlogicPackageAssessment] = {
         blockers=(
             "Antminer S9 belongs to the Zynq AM1 installation lane, not the Amlogic A113D lane",
         ),
-        required_evidence=(
-            "delegate the exact observed S9 control board to the AM1 selector",
-        ),
+        required_evidence=("delegate the exact observed S9 control board to the AM1 selector",),
     ),
     "s19": AmlogicPackageAssessment(
         model_id="s19",
@@ -408,20 +572,18 @@ AMLOGIC_PACKAGE_EVIDENCE: dict[str, AmlogicPackageAssessment] = {
         "research/extractions/vnish-farm/s19jpro-plus/"
         "vnishfarm-1.2.6-rc5-aml-nand-install/rootfs/etc/fw-info",
     ),
-    "s19xp": _implemented_target(
+    "s19xp": _x19xp_package_only_target(
         "s19xp",
         "Antminer S19 XP",
         "am3-s19xp",
-        "BM1366",
         "research/models/MASTER_MODEL_CATALOG.md:76",
         "research/extractions/vnish-farm/s19xp/"
         "awesome-1.2.6-aml-nand-install/rootfs/etc/fw-info",
     ),
-    "s19jxp": _implemented_target(
+    "s19jxp": _x19xp_package_only_target(
         "s19jxp",
         "Antminer S19j XP",
         "am3-s19jxp",
-        "BM1366",
         "dcentos/dcentrald/dcentrald-silicon-profiles/src/hashboard_catalog.rs:462",
         "research/extractions/vnish-farm/s19j-xp/"
         "vnishfarm-1.2.6-rc5-aml-nand-install/rootfs/etc/fw-info",
@@ -447,68 +609,156 @@ AMLOGIC_PACKAGE_EVIDENCE: dict[str, AmlogicPackageAssessment] = {
     "s21plus": AmlogicPackageAssessment(
         model_id="s21plus",
         marketing_name="Antminer S21+",
-        status=PackageEvidenceStatus.REFUSED_ASIC_CONFLICT,
+        status=PackageEvidenceStatus.REFUSED_MISSING_PACKAGE_TARGET,
         package_target=None,
         claims=(
             EvidenceClaim(
                 "model_runtime",
-                "fw-info binds Antminer S21+ / s21plus to platform=aml and NAND install",
+                "Exact fw-info binds Antminer S21+ / s21plus to platform=aml and NAND install",
                 "exact",
                 (
-                    "research/re-armada-2026-04-25/"
-                    "power-vnish-1.2.7-s21plus-aml-nand-v1.2.7-install.md:5",
+                    "research/extractions/re-armada/"
+                    "vnish-1.2.7-s21plus-aml-nand-v1.2.7-install/rootfs/etc/fw-info"
+                    "#sha256=439e6091a5aca734bcc5231e04b1c4afb15e3dec14f82fe56395813e30d85dbe",
                 ),
             ),
             EvidenceClaim(
-                "asic",
-                "BM1368",
-                "conflicting",
+                "stock_package_controller_tuple",
+                "Held S21+ air BMU is one opaque code-9 datafile; AMLCtrl is component-layout inference only",
+                "package_tuple_inferred_non_authorizing",
+                (
+                    "Latest Bitmain FW/FR-1.15(250422-S21+).bmu"
+                    "#sha256=d2a511bacb9ae8817706bd4ce9a2298b084f9d82b29495288e28b03cfa95a548",
+                    "src/dcent_toolbox/core/"
+                    "held_bitmain_bmu_corpus_manifest.py:183",
+                    "src/dcent_toolbox/core/"
+                    "held_s21_plus_generation_bmu_evidence.py:249",
+                ),
+            ),
+            EvidenceClaim(
+                "asic_topology",
+                "BM1370; 55 chips per hashboard; 11 domains with 5 chips per domain",
+                "corroborated_model_family",
+                (
+                    "research/extractions/s19k/live-probe-78-2026-04-29/"
+                    "03-bosminer/model-list.json:363"
+                    "#sha256=c79f56e2d2a3f1e593b21d8a79a5364b2997e76f09b2ee9167fac64d1bf7dfe0",
+                    "internal development notes"
+                    "epic-jig-hashboard-db-50models.json:2483"
+                    "#sha256=ee95c052537ca91fdb7594ae3c0cf1d35911de39435836841e8ed79fb0dd633d",
+                    *_EPIC_UMCOS_BOUNDARY_REFS,
+                ),
+            ),
+            EvidenceClaim(
+                "rejected_asic_derivative",
+                "BM1368 from stale derivative tables; rejected because package/binary association was treated as exact chip identity without model-table data flow",
+                "rejected_stale_misclassified_not_selector",
                 (
                     "research/mining-bible-v1/0-firmware-intake/"
-                    "binary-hash-map.md:54",
-                    "research/models/MASTER_MODEL_CATALOG.md:89",
+                    "binary-hash-map.md:54"
+                    "#sha256=89a32200eacaf2db51e1415dc8c22489701de4ae14a62f3338ff4c7d529f1dcf",
+                    "research/models/MASTER_MODEL_CATALOG.md:89"
+                    "#sha256=fa1d96f98af2ffae40b746b9ac00aa8f589f887a84ebe82e179b1e8cf8a28b06",
                 ),
             ),
             EvidenceClaim(
-                "asic",
-                "BM1370",
-                "conflicting",
+                "hashboard_variant_possibilities",
+                "A3HB70701/02/03 are evidence-backed possibilities, not the identity of an unobserved unit",
+                "possibilities_not_unit_identity",
                 (
-                    "research/re-armada-2026-04-25/power-synthesis.md:37",
+                    "research/extractions/s19k/live-probe-78-2026-04-29/"
+                    "03-bosminer/model-list.json:363"
+                    "#sha256=c79f56e2d2a3f1e593b21d8a79a5364b2997e76f09b2ee9167fac64d1bf7dfe0",
+                    "internal development notes"
+                    "epic-jig-hashboard-db-50models.json:2483"
+                    "#sha256=ee95c052537ca91fdb7594ae3c0cf1d35911de39435836841e8ed79fb0dd633d",
+                    "internal development notes"
+                    "epic-jig-hashboard-db-50models.json:2692"
+                    "#sha256=ee95c052537ca91fdb7594ae3c0cf1d35911de39435836841e8ed79fb0dd633d",
+                    "internal development notes"
+                    "epic-jig-hashboard-db-50models.json:2901"
+                    "#sha256=ee95c052537ca91fdb7594ae3c0cf1d35911de39435836841e8ed79fb0dd633d",
                     "research/re-armada-2026-04-25/"
-                    "power-vnish-1.2.7-s21plus-aml-nand-v1.2.7-install.md:6",
+                    "thermal-vnish-1.2.7-s21plus-aml-nand.md:58"
+                    "#sha256=81a9b62f59b8d79e2e80cf3c8b20c757fafb08382d7130a201bc9df9b1dfc3ff",
+                    "research/re-armada-2026-04-25/"
+                    "thermal-vnish-1.2.7-s21plus-aml-nand.md:59"
+                    "#sha256=81a9b62f59b8d79e2e80cf3c8b20c757fafb08382d7130a201bc9df9b1dfc3ff",
+                    "research/re-armada-2026-04-25/"
+                    "thermal-vnish-1.2.7-s21plus-aml-nand.md:60"
+                    "#sha256=81a9b62f59b8d79e2e80cf3c8b20c757fafb08382d7130a201bc9df9b1dfc3ff",
+                    *_EPIC_UMCOS_BOUNDARY_REFS,
                 ),
             ),
             EvidenceClaim(
-                "hashboard_sensor_variant",
-                "A3HB70701 has four switched sensors; A3HB70702/703 have two direct sensors",
-                "variant_specific",
+                "hashboard_sensor_candidate_observations",
+                "VNish-derived candidates: A3HB70701 has four switched sensors and A3HB70702/03 have two direct sensors; unresolved against ePIC-transcribed PIC1704/four-sensor rows",
+                "candidate_unresolved_against_epic_transcription",
                 (
                     "research/re-armada-2026-04-25/"
-                    "thermal-vnish-1.2.7-s21plus-aml-nand.md:58",
+                    "thermal-vnish-1.2.7-s21plus-aml-nand.md:58"
+                    "#sha256=81a9b62f59b8d79e2e80cf3c8b20c757fafb08382d7130a201bc9df9b1dfc3ff",
                     "research/re-armada-2026-04-25/"
-                    "thermal-vnish-1.2.7-s21plus-aml-nand.md:59",
+                    "thermal-vnish-1.2.7-s21plus-aml-nand.md:59"
+                    "#sha256=81a9b62f59b8d79e2e80cf3c8b20c757fafb08382d7130a201bc9df9b1dfc3ff",
                     "research/re-armada-2026-04-25/"
-                    "thermal-vnish-1.2.7-s21plus-aml-nand.md:60",
+                    "thermal-vnish-1.2.7-s21plus-aml-nand.md:60"
+                    "#sha256=81a9b62f59b8d79e2e80cf3c8b20c757fafb08382d7130a201bc9df9b1dfc3ff",
+                    "internal development notes"
+                    "epic-jig-hashboard-db-50models.json:2520"
+                    "#sha256=ee95c052537ca91fdb7594ae3c0cf1d35911de39435836841e8ed79fb0dd633d",
+                    "internal development notes"
+                    "epic-jig-hashboard-db-50models.json:2729"
+                    "#sha256=ee95c052537ca91fdb7594ae3c0cf1d35911de39435836841e8ed79fb0dd633d",
+                    "internal development notes"
+                    "epic-jig-hashboard-db-50models.json:2938"
+                    "#sha256=ee95c052537ca91fdb7594ae3c0cf1d35911de39435836841e8ed79fb0dd633d",
+                    *_EPIC_UMCOS_BOUNDARY_REFS,
                 ),
             ),
             EvidenceClaim(
-                "controller_pcb",
-                "CBE is a compatibility constraint, not an observed identity",
-                "compatibility_only",
-                ("tools/board_identifier.py:649",),
+                "voltage_controller_candidates",
+                "VNish-derived NoPic/direct and ePIC-transcribed PIC1704@0x20 claims are not an exact runtime binding",
+                "unresolved_cross_scope",
+                (
+                    "research/re-armada-2026-04-25/"
+                    "power-vnish-1.2.7-s21plus-aml-nand-v1.2.7-install.md:34"
+                    "#sha256=1b7ca795cff88161b9c686bec3aeb22f122ce4acd92e8196fb5a98bb35d07221",
+                    "internal development notes"
+                    "epic-jig-hashboard-db-50models.json:2520"
+                    "#sha256=ee95c052537ca91fdb7594ae3c0cf1d35911de39435836841e8ed79fb0dd633d",
+                    "internal development notes",
+                    *_EPIC_UMCOS_BOUNDARY_REFS,
+                ),
+            ),
+            EvidenceClaim(
+                "psu_candidates",
+                "VNish-derived APW171215c/APW380 psu_proto_v2 and ePIC-transcribed APW17@0x10 are not an exact unit binding",
+                "unresolved_cross_scope",
+                (
+                    "research/re-armada-2026-04-25/"
+                    "power-vnish-1.2.7-s21plus-aml-nand-v1.2.7-install.md:19"
+                    "#sha256=1b7ca795cff88161b9c686bec3aeb22f122ce4acd92e8196fb5a98bb35d07221",
+                    "internal development notes"
+                    "epic-jig-hashboard-db-50models.json:2658"
+                    "#sha256=ee95c052537ca91fdb7594ae3c0cf1d35911de39435836841e8ed79fb0dd633d",
+                    "internal development notes",
+                    *_EPIC_UMCOS_BOUNDARY_REFS,
+                ),
             ),
         ),
         blockers=(
-            "S21+ ASIC identity conflicts across exact-model held sources: BM1368 vs BM1370",
-            "unified cgminer chip-driver strings cannot resolve which ASIC is populated",
-            "the exact A3HB7070x hashboard/sensor variant and CBE PCB identity are not witnessed",
-            "boot-lock epoch and NAND/rootfs geometry are not witnessed",
+            "the exact installed A3HB70701/02/03 revision and control-board revision are not witnessed",
+            "the PIC/voltage-controller path is unresolved: a family table cannot select NoPic/direct or PIC1704 framing",
+            "the exact PSU model, version bytes, bus, and psu_proto_v1/v2 dialect are not bound to one unit",
+            "the stock air BMU payload remains opaque and exact boot-lock, NAND geometry, overlay, and rollback behavior are not witnessed",
         ),
         required_evidence=(
-            "an EEPROM/model-ID or chip-response capture binding the unit to BM1368 or BM1370",
-            "the exact A3HB70701/702/703 identity and sensor topology",
-            "a direct CBE PCB observation and read-only storage/lock capture",
+            "an exact EEPROM board-ID capture binding A3HB70701/02/03 to the observed unit and sensor topology",
+            "a direct control-board PCB/SoC revision observation from that same unit",
+            "a read-only I2C trace or model-specific executable path deciding NoPic/direct versus the actual PIC protocol",
+            "an exact PSU identity/version capture and model-specific psu_proto_v1/v2 transaction path",
+            "a read-only storage/lock/boot capture or extracted stock payload proving geometry, overlay, and rollback behavior",
         ),
     ),
     "s21pro": _implemented_target(
@@ -520,24 +770,8 @@ AMLOGIC_PACKAGE_EVIDENCE: dict[str, AmlogicPackageAssessment] = {
         "research/extractions/vnish-farm/s21pro/"
         "awesome-1.2.6-aml-nand-install/rootfs/etc/fw-info",
     ),
-    "s21xp": _implemented_target(
-        "s21xp",
-        "Antminer S21 XP",
-        "am3-s21xp",
-        "BM1370",
-        "research/models/MASTER_MODEL_CATALOG.md:92",
-        "research/extractions/vnish-farm/s21xp/"
-        "awesome-1.2.6-aml-nand-install/rootfs/etc/fw-info",
-    ),
-    "t21": _implemented_target(
-        "t21",
-        "Antminer T21",
-        "am3-t21",
-        "BM1368",
-        "research/models/MASTER_MODEL_CATALOG.md:95",
-        "research/extractions/vnish-farm/t21/"
-        "awesome-1.2.6-aml-nand-install/rootfs/etc/fw-info",
-    ),
+    "s21xp": _s21xp_package_only_target(),
+    "t21": _t21_package_recipe_target(),
 }
 
 
@@ -620,9 +854,7 @@ def assess_amlogic_lock_state(value: object) -> AmlogicLockAssessment:
         epoch="unknown",
         status=LockEvidenceStatus.REFUSED_UNKNOWN_EPOCH,
         generic_usb_recovery_authorized=False,
-        blockers=(
-            "the stock-firmware date/lock epoch is unknown or not an exact supported token",
-        ),
+        blockers=("the stock-firmware date/lock epoch is unknown or not an exact supported token",),
         required_evidence=(
             "an exact YYYY-MM-DD stock-firmware date or one of pre_lock, usb_window, usb_blocked",
         ),
@@ -701,7 +933,5 @@ def assess_amlogic_package_model(model: object) -> AmlogicPackageAssessment:
             "no exact row exists in the bounded A113D package evidence inventory; "
             "family or substring fallback is forbidden",
         ),
-        required_evidence=(
-            "an exact supported inventory model label with model-scoped evidence",
-        ),
+        required_evidence=("an exact supported inventory model label with model-scoped evidence",),
     )

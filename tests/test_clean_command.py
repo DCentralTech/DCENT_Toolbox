@@ -39,7 +39,7 @@ from dcent_toolbox.core.miner import Miner
 class _FakeReport:
     """Minimal CleanResult-shaped object for unit tests.
 
-    Mirrors `dcent_toolbox.exploits.vnish_cleaner.CleanResult`'s public
+    Mirrors `dcent_toolbox.unlocks.vnish_cleaner.CleanResult`'s public
     interface (ip, actions, errors, success_count, total_count, to_dict)
     so we can drive the CLI without invoking the real cleaner.
     """

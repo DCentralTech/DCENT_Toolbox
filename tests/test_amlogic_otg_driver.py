@@ -23,7 +23,7 @@ from datetime import date
 
 import pytest
 
-from dcent_toolbox.exploits.amlogic_unlock import (
+from dcent_toolbox.unlocks.amlogic_unlock import (
     AML_IMAGE_V2_MAGIC,
     AmlogicUnlockExecution,
     BurnToolAvailability,
@@ -45,6 +45,7 @@ from dcent_toolbox.locked_install.amlogic_otg_unlock import (
     DEFAULT_BURN_TIMEOUT_S,
     BurnDriveCode,
     OtgSubRail,
+    OtgUnlockVerdict,
     drive_otg_burn,
     probe_maskrom_mode,
 )
@@ -103,7 +104,7 @@ async def _upload_reject(ip):
     return False
 
 
-def _world_mode_orch(tmp_path, *, model="S19k Pro", recovery_model="S19k Pro"):
+def _world_mode_orch(tmp_path, *, model="S21", recovery_model="S21"):
     img = _write_prelock_image(tmp_path / "prelock.img")
     return orchestrate_amlogic_unlock(
         ip="10.0.0.50", board_type="amlogic", firmware="stock",
@@ -119,8 +120,8 @@ def _card_flash_orch(tmp_path):
     img = _write_prelock_image(tmp_path / "prelock.img")
     return orchestrate_amlogic_unlock(
         ip="10.0.0.51", board_type="amlogic", firmware="stock",
-        stock_fw_date=date(2024, 7, 1), miner_model="S19k Pro",
-        recovery_image_model="S19k Pro", recovery_image_path=img,
+        stock_fw_date=date(2024, 7, 1), miner_model="S19j Pro",
+        recovery_image_model="S19j Pro", recovery_image_path=img,
         tool_availability=BurnToolAvailability(available=False),
         confirm=True,
     )
@@ -295,7 +296,7 @@ def test_pre_burn_refuses_post_lock_recovery_date(tmp_path):
 
 def test_pre_burn_refuses_cross_model(tmp_path):
     # Cross-model image → orchestration carries a blocker → pre-burn refuses.
-    orch = _world_mode_orch(tmp_path, model="S21", recovery_model="S19k Pro")
+    orch = _world_mode_orch(tmp_path, model="S21", recovery_model="S19j Pro")
     assert orch.blockers  # cross-model blocker present
     g = validate_pre_burn(orch, recovery_image_date=date(2023, 6, 1), confirm=True)
     assert g.cleared is False
@@ -382,7 +383,7 @@ def test_jul2024_feb2025_recovery_image_clears_pre_burn(tmp_path):
     orch = orchestrate_amlogic_unlock(
         ip="10.0.0.40", board_type="amlogic", firmware="stock",
         stock_fw_date=date(2024, 9, 1),  # CURRENT stock in the Jul24-Feb25 window
-        miner_model="S19k Pro", recovery_image_model="S19k Pro",
+        miner_model="S21", recovery_image_model="S21",
         recovery_image_path=img,
         burn_image_parts=(("bootloader", "u-boot.bin"),),
         tool_availability=BurnToolAvailability(available=True, tool_name="aml_burn_tool"),
@@ -492,9 +493,37 @@ async def test_execute_world_mode_happy_path(tmp_path):
     assert ex.unlocked is True
     assert ex.proof_ladder_state == PROOF_DEVICE_ONLINE_AFTER_UPLOAD
     assert ex.burn is not None and ex.burn.success is True
-    assert ex.chains_into  # hand-off into the rootfs-window writer named
-    # never claims a DCENT_OS install
-    assert "rootfs" in ex.chains_into.lower()
+    assert ex.chains_into == ""  # unlock proof never selects an install writer
+
+
+@pytest.mark.asyncio
+async def test_execute_s19k_refuses_before_any_usb_or_wire_contact(tmp_path):
+    orch = _world_mode_orch(
+        tmp_path, model="Antminer S19k Pro", recovery_model="s19k-pro"
+    )
+    assert orch.plan is not None
+    assert orch.plan.verdict is OtgUnlockVerdict.EVIDENCE_GAP
+    assert orch.plan.chains_into == ""
+
+    def boom(argv, timeout_s):
+        raise AssertionError("unvalidated S19k media must never reach USB")
+
+    async def wire_boom(ip):
+        raise AssertionError("unvalidated S19k media must never reach the wire")
+
+    ex = await execute_amlogic_unlock(
+        orch,
+        recovery_image_date=date(2023, 6, 1),
+        confirm=True,
+        read_fw_date=wire_boom,
+        probe_unsigned_upload=wire_boom,
+        runner=boom,
+        maskrom_runner=boom,
+    )
+    assert ex.state is ExecuteState.REFUSED_PRE_BURN
+    assert ex.device_contact == "none"
+    assert ex.burn is None
+    assert ex.chains_into == ""
 
 
 @pytest.mark.asyncio
@@ -516,7 +545,7 @@ async def test_execute_refused_when_recovery_image_post_lock(tmp_path):
 
 @pytest.mark.asyncio
 async def test_execute_cross_model_refused_before_any_device_contact(tmp_path):
-    orch = _world_mode_orch(tmp_path, model="S21", recovery_model="S19k Pro")
+    orch = _world_mode_orch(tmp_path, model="S21", recovery_model="S19j Pro")
 
     def boom(argv, timeout_s):
         raise AssertionError("cross-model must never reach a burn")
@@ -692,7 +721,7 @@ def test_cli_live_burn_executes_with_mocked_seams_json(tmp_path, monkeypatch, ca
     args = parser.parse_args([
         "amlogic-unlock", "10.0.0.92",
         "--board-type", "amlogic", "--fw-date", "2024-07-01",
-        "--model", "S19k Pro", "--recovery-model", "S19k Pro",
+        "--model", "S21", "--recovery-model", "S21",
         "--recovery-image", img,
         "--live-burn", "--recovery-image-date", "2023-06-01", "--json",
     ])
@@ -723,7 +752,7 @@ def test_cli_live_burn_refuses_post_lock_recovery_date_csv(tmp_path, monkeypatch
     args = parser.parse_args([
         "amlogic-unlock", "10.0.0.93",
         "--board-type", "amlogic", "--fw-date", "2024-07-01",
-        "--model", "S19k Pro", "--recovery-model", "S19k Pro",
+        "--model", "S21", "--recovery-model", "S21",
         "--recovery-image", img,
         "--live-burn", "--recovery-image-date", "2024-05-01",  # post-lock → refuse
         "--csv",

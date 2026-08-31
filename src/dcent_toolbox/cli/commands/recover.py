@@ -11,7 +11,7 @@ without the prompts.
 Chain (all steps are read-only / plan-only by contract):
 
   1. ``dcent doctor <ip>``         — 8-check diagnostic orchestrator
-  2. ``dcent fingerprint <ip>``    — control-board ID + applicable exploits
+  2. ``dcent fingerprint <ip>``    — control-board ID + applicable unlocks
   3. ``dcent unlock <ip> --plan``  — OPTIONAL (``--allow-unlock``); PLAN only,
                                      never executes; just surfaces the proof
                                      ladder + suggests the explicit unlock
@@ -375,7 +375,7 @@ async def _step_fingerprint(
 ) -> RecoverStepResult:
     """Step 2 — run the board fingerprint."""
     from dcent_toolbox.core.miner import Miner
-    from dcent_toolbox.exploits.board_fingerprint import (
+    from dcent_toolbox.unlocks.board_fingerprint import (
         BoardType,
         fingerprint_board,
     )
@@ -393,7 +393,7 @@ async def _step_fingerprint(
         status = STATUS_PASS
         detail = (
             f"{fp.board_variant or fp.board_type.value} "
-            f"({fp.soc or '?'}, {len(fp.exploits)} reference exploit(s))"
+            f"({fp.soc or '?'}, {len(fp.unlocks)} reference unlock(s))"
         )
         suggested = None
         proof_scope = "target_observed_identified"

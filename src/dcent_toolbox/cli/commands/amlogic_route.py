@@ -59,7 +59,10 @@ EVIDENCE_TEMPLATE: dict[str, Any] = {
                 "exact AMLCtrl_BHB42XXX and runtime held; exact hashboard geometry and "
                 "DCENT package target missing"
             ),
-            "S21+": "exact-model ASIC evidence conflicts BM1368 vs BM1370",
+            "S21+": (
+                "exact BM1370/55 topology; stale BM1368 derivative rejected; exact "
+                "revision, PIC, PSU, and storage target unresolved"
+            ),
         },
         "wrong_controller_lane": {
             "S9": "Zynq AM1; delegate to the AM1 selector",

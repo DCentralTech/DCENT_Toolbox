@@ -20,9 +20,9 @@ from pathlib import Path
 import pytest
 
 from dcent_toolbox.core.miner import Miner
-from dcent_toolbox.exploits import eeprom_writer
-from dcent_toolbox.exploits.eeprom_writer import write_eeprom_i2c
-from dcent_toolbox.exploits.firmware_unpacker import (
+from dcent_toolbox.unlocks import eeprom_writer
+from dcent_toolbox.unlocks.eeprom_writer import write_eeprom_i2c
+from dcent_toolbox.unlocks.firmware_unpacker import (
     _is_safe_member,
     extract_firmware,
 )

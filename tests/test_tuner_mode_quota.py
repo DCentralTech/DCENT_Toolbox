@@ -1,5 +1,5 @@
 """ePIC UMC OS V1.18.2 analog — `hashrate-quota` TunerMode renderer +
-validator coverage for `dcent_toolbox.exploits.tuner_mode_config`.
+validator coverage for `dcent_toolbox.unlocks.tuner_mode_config`.
 
 These pin the *exact TOML* the toolbox writes to /data/dcentrald.toml
 for the new mode — the Rust `TunerMode::HashrateQuota` serde contract
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from dcent_toolbox.exploits import tuner_mode_config as tmc
+from dcent_toolbox.unlocks import tuner_mode_config as tmc
 
 
 # --------------------------------------------------------------------------

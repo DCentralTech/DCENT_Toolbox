@@ -42,7 +42,7 @@ from dcent_toolbox.core.detector import detect_firmware
 from dcent_toolbox.core.batch import run_batch, BatchResult
 from dcent_toolbox.core.credentials import get_credentials
 from dcent_toolbox.transport.ssh import ssh_command
-from dcent_toolbox.exploits.eeprom_decrypt import decrypt_eeprom, parse_hex_dump, EEPROMData
+from dcent_toolbox.unlocks.eeprom_decrypt import decrypt_eeprom, parse_hex_dump, EEPROMData
 
 
 EEPROM_STATE_DRY_RUN_READY = "dry_run_ready"

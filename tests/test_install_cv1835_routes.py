@@ -15,7 +15,7 @@ from dcent_toolbox.core.cv1835_artifact_state import inspect_cv1835_artifact_sta
 from dcent_toolbox.core.installer import create_install_plan
 from dcent_toolbox.core.miner import Miner
 from dcent_toolbox.core.preflight import MinerState, detect_board_family, detect_board_target
-from dcent_toolbox.exploits.board_fingerprint import SOC_PATTERNS, BoardType
+from dcent_toolbox.unlocks.board_fingerprint import SOC_PATTERNS, BoardType
 
 
 CV1835_TARGETS = (

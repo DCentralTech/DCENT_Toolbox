@@ -17,8 +17,9 @@ captured from live mining runs:
     GetAddress as the 88-byte serial work codec preamble — but for
     *probing* we use the smaller 4-byte ``54 05 00 00`` broadcast that
     every BM family understands.
-  - **am3-aml-serial** (S19j Pro / S21 / T21 Amlogic): same wire as the
-    BB carrier but on different UART numbering.
+  - **am3-aml-serial**: retained as an offline research profile only. Exact
+    Amlogic UART ownership, numbering, and GetAddress framing have not been
+    bound to a callable board identity, so live dispatch is refused.
   - **cv1835-soc** (S19j Pro CV): SoC peripheral UART; same 4-byte
     broadcast.
 
@@ -54,6 +55,7 @@ class ChainProbeProfile:
     default_baud: int         # 115200 / 3000000
     uarts: tuple[str, ...]    # candidate /dev/tty paths, indexed by chain
     notes: str = ""
+    live_dispatch_available: bool = True
 
 
 CHAIN_PROBE_PROFILES: dict[str, ChainProbeProfile] = {
@@ -76,12 +78,16 @@ CHAIN_PROBE_PROFILES: dict[str, ChainProbeProfile] = {
     ),
     "am3-aml-serial": ChainProbeProfile(
         key="am3-aml-serial",
-        description="Amlogic A113D S19j Pro / S21 / T21",
+        description="Amlogic A113D research profile (exact UART binding unresolved)",
         transport="serial-uart",
         default_baud=115200,
-        # ttyAML0..5 family per Amlogic boards; chain-1..3 lives there
+        # Candidate numbering retained for offline comparison only.
         uarts=("/dev/ttyAML1", "/dev/ttyAML2", "/dev/ttyAML3"),
-        notes="Amlogic carrier; same chip frame as AM335x BB",
+        notes=(
+            "Offline-only: no board-target has evidence binding ttyAML1/2/3 "
+            "and the BB GetAddress frame to a safe live Amlogic probe"
+        ),
+        live_dispatch_available=False,
     ),
     "cv1835-soc": ChainProbeProfile(
         key="cv1835-soc",
@@ -268,6 +274,21 @@ async def probe_chain(
     invoker = ssh or ssh_command
     notes: list[str] = []
 
+    if uart is not None and uart not in p.uarts:
+        return ChainProbeResult(
+            target=ip,
+            user=user,
+            profile=profile,
+            chain=chain,
+            uart=uart,
+            baud=baud or p.default_baud,
+            chips_seen=0,
+            error=(
+                f"UART override {uart!r} is not admitted by profile {profile}; "
+                "live dispatch is bound to the profile's evidenced UART set"
+            ),
+        )
+
     # Resolve the UART path: explicit override > profile index > fail
     selected_uart = uart
     if selected_uart is None:
@@ -288,6 +309,23 @@ async def probe_chain(
         selected_uart = p.uarts[chain]
 
     selected_baud = baud if baud is not None else p.default_baud
+
+    if not p.live_dispatch_available:
+        notes.append(p.notes)
+        return ChainProbeResult(
+            target=ip,
+            user=user,
+            profile=profile,
+            chain=chain,
+            uart=selected_uart,
+            baud=selected_baud,
+            chips_seen=0,
+            notes=notes,
+            error=(
+                f"profile {profile} is offline-only; exact board identity, UART ownership, "
+                "and wire framing must be reconstructed before live dispatch"
+            ),
+        )
 
     if p.transport == "fpga-mmap":
         # FPGA path: shell out to the on-target asic_probe.py (carried

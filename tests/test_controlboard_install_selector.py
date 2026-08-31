@@ -366,7 +366,6 @@ def test_boarddesc_amlogic_target_aliases_resolve_exactly() -> None:
         ("S21", "am3-s21", "amlogic-s21"),
         ("S21 Pro", "am3-s21pro", "amlogic-s21pro"),
         ("S21 XP", "am3-s21xp", "amlogic-s21xp"),
-        ("T21", "am3-t21", "amlogic-t21"),
     )
     for model, alias, canonical in cases:
         result = select_controlboard_install_route(
@@ -381,6 +380,23 @@ def test_boarddesc_amlogic_target_aliases_resolve_exactly() -> None:
         )
         assert result.selected, (model, result.blockers)
         assert result.board_target == canonical
+
+
+def test_t21_boarddesc_alias_is_detected_but_install_route_is_denied() -> None:
+    result = select_controlboard_install_route(
+        _observations(
+            model="T21",
+            family="amlogic",
+            controller="AMLCtrl / A113D",
+            soc="A113D",
+            target="am3-t21",
+            source="stock",
+        )
+    )
+    assert result.selected is True
+    assert result.board_target == "amlogic-t21"
+    assert result.install_route_available is False
+    assert all("dcent install" not in command for command in result.candidate_commands)
 
 
 def test_runtime_and_artifact_guidance_are_not_reported_as_install_routes() -> None:

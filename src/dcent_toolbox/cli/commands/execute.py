@@ -23,7 +23,7 @@ from rich.console import Console
 
 from dcent_toolbox.cli.common import get_targets
 from dcent_toolbox.core.batch import run_batch, BatchResult
-from dcent_toolbox.exploits.custom_payload import build_custom_payload
+from dcent_toolbox.unlocks.custom_payload import build_custom_payload
 from dcent_toolbox.transport.web_upload import web_upload_bytes
 from dcent_toolbox.utils.network import check_port
 

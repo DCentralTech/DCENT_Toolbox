@@ -319,7 +319,7 @@ rules:
     finding: >-
       Stock Bitmain web UI before July 2019 is vulnerable to
       CVE-2018-11220 — unauthenticated hostname-injection RCE. Both an
-      exploit surface for unlock AND an attack surface for the LAN.
+      unlock surface for the owner AND an attack surface for the LAN.
     remediation: >-
       Either run `dcent unlock <ip>` to drop SSH + take ownership, OR
       flash a hardened firmware (BraiinsOS / DCENT_OS). Don't leave the

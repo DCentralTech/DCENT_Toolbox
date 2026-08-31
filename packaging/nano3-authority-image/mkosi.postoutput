@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+find "$OUTPUTDIR" -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' \
+    | LC_ALL=C sort \
+    | while IFS= read -r artifact
+      do
+          (cd "$OUTPUTDIR" && sha256sum "$artifact")
+      done \
+    > "$OUTPUTDIR/SHA256SUMS"
+chmod 0444 "$OUTPUTDIR/SHA256SUMS"

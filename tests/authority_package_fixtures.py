@@ -68,6 +68,7 @@ def _manifest_and_archive(
     target_side_sysupgrade: bool | None,
     toolbox_install_mode: str,
     toolbox_target_side_sysupgrade: bool | None,
+    installable: bool,
 ) -> tuple[PackageManifest, bytes, bytes]:
     prefix = f"sysupgrade-{board_target}"
     profile = (
@@ -92,7 +93,7 @@ def _manifest_and_archive(
         "manifest_profile": profile,
         "product": "DCENT_OS",
         "package_type": "sysupgrade",
-        "installable": True,
+        "installable": installable,
         "artifact_maturity": "experimental",
         "board": board_target,
         "board_target": board_target,
@@ -137,7 +138,7 @@ def _manifest_and_archive(
         status=status,
         package_type="sysupgrade",
         maturity="experimental",
-        installable=True,
+        installable=installable,
         board_family=board_family,
         board=board_target,
         board_target=board_target,
@@ -165,6 +166,7 @@ def make_unsigned_lab_package(
     target_side_sysupgrade: bool | None = None,
     toolbox_install_mode: str = "",
     toolbox_target_side_sysupgrade: bool | None = None,
+    installable: bool = True,
 ) -> InstallPackage:
     manifest, manifest_bytes, archive = _manifest_and_archive(
         rootfs=rootfs,
@@ -175,6 +177,7 @@ def make_unsigned_lab_package(
         target_side_sysupgrade=target_side_sysupgrade,
         toolbox_install_mode=toolbox_install_mode,
         toolbox_target_side_sysupgrade=toolbox_target_side_sysupgrade,
+        installable=installable,
     )
     return InstallPackage(
         rootfs=rootfs,
@@ -196,6 +199,7 @@ def make_signed_authority_package(
     target_side_sysupgrade: bool | None = None,
     toolbox_install_mode: str = "",
     toolbox_target_side_sysupgrade: bool | None = None,
+    installable: bool = True,
 ) -> InstallPackage:
     manifest, manifest_bytes, archive = _manifest_and_archive(
         rootfs=rootfs,
@@ -206,6 +210,7 @@ def make_signed_authority_package(
         target_side_sysupgrade=target_side_sysupgrade,
         toolbox_install_mode=toolbox_install_mode,
         toolbox_target_side_sysupgrade=toolbox_target_side_sysupgrade,
+        installable=installable,
     )
     return _SignedAuthorityPackage(
         rootfs=rootfs,

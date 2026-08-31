@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+# Debian's package-manager self-removal intentionally leaves the currently
+# executing dpkg toolset behind. The immutable runtime cannot update itself;
+# remove that residual install surface after mkosi removes build packages.
+rm -f "$BUILDROOT"/usr/bin/dpkg "$BUILDROOT"/usr/bin/dpkg-*
+rm -f "$BUILDROOT"/usr/sbin/dpkg-*
+rm -rf \
+    "$BUILDROOT/etc/apt" \
+    "$BUILDROOT/usr/lib/apt" \
+    "$BUILDROOT/usr/lib/dpkg" \
+    "$BUILDROOT/usr/share/dpkg" \
+    "$BUILDROOT/usr/share/perl5/Dpkg" \
+    "$BUILDROOT/var/cache/apt" \
+    "$BUILDROOT/var/lib/apt" \
+    "$BUILDROOT/var/lib/dpkg"
+
+for forbidden in \
+    usr/bin/apt \
+    usr/bin/dpkg \
+    usr/bin/gcc \
+    usr/bin/make \
+    usr/bin/pip \
+    usr/bin/pip3 \
+    usr/sbin/dpkg-preconfigure \
+    usr/sbin/dpkg-reconfigure
+do
+    test ! -e "$BUILDROOT/$forbidden"
+done

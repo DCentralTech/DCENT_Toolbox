@@ -122,9 +122,7 @@ def _status_reply(letter="S", code=22, msg="ok", *, payload_key=None, extra=None
 # --------------------------------------------------------------------------- #
 def test_add_pool_request_encoding(monkeypatch):
     cap = _patch_connection(monkeypatch, payload=_status_reply("S", 55, "Added pool 3"))
-    res = asyncio.run(
-        add_pool("10.0.0.5", "stratum+tcp://pool.example:3333", "wrk", "x")
-    )
+    res = asyncio.run(add_pool("10.0.0.5", "stratum+tcp://pool.example:3333", "wrk", "x"))
     sent = json.loads(cap["writer"].sent.decode())
     assert sent == {
         "command": "addpool",
@@ -173,12 +171,20 @@ def test_restart_request_encoding_has_no_parameter(monkeypatch):
 def test_ascset_setpool_request_encoding(monkeypatch):
     cap = _patch_connection(monkeypatch, payload=_status_reply("I", 119, "ASC 0 set OK"))
     asyncio.run(
-        ascset("10.0.0.5", "setpool", "stratum+tcp://solo.ckpool.org:3333", "bc1q.t", "x")
+        ascset(
+            "10.0.0.5",
+            "setpool",
+            "root",
+            "root",
+            "stratum+tcp://solo.ckpool.org:3333",
+            "bc1q.t",
+            "x",
+        )
     )
     sent = json.loads(cap["writer"].sent.decode())
     assert sent == {
         "command": "ascset",
-        "parameter": "0,setpool,stratum+tcp://solo.ckpool.org:3333,bc1q.t,x",
+        "parameter": ("0,setpool,root,root,stratum+tcp://solo.ckpool.org:3333,bc1q.t,x"),
     }
 
 
@@ -204,8 +210,8 @@ def test_ascset_parameter_mirrors_rust_encode():
     assert ascset_parameter("workmode", "1") == "0,workmode,1"
     assert ascset_parameter("hashpower", "0") == "0,hashpower,0"
     assert (
-        ascset_parameter("setpool", "stratum+tcp://x:3333", "w", "p")
-        == "0,setpool,stratum+tcp://x:3333,w,p"
+        ascset_parameter("setpool", "root", "root", "stratum+tcp://x:3333", "w", "p")
+        == "0,setpool,root,root,stratum+tcp://x:3333,w,p"
     )
 
 

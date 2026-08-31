@@ -389,7 +389,7 @@ def _aml_ladder() -> tuple[AccessStep, ...]:
             ),
             gates=(
                 "Mechanism CONFIRMED by RE 2026-08-14 of the held "
-                "third-party installer corpus: per-stock-label web exploits "
+                "third-party installer corpus: per-stock-label web unlocks "
                 "(FR-1.12/1.76/1.104 + FR-1.28 race) -> confused-deputy "
                 "sudoers root -> bundled dropbear+SFTP -> board-specific "
                 "NAND write. Building DCENT's own per-label strategy "
@@ -477,7 +477,7 @@ def _cv_ladder() -> tuple[AccessStep, ...]:
                 "CHALLENGE CORRECTION 2026-08-14 (desk-proven on held "
                 "stock): S67update-daemon starts /usr/sbin/daemons — the "
                 "same update-daemon.c system()-listener family as the BB "
-                "tcp/22322 root lane this toolbox already exploits; and "
+                "tcp/22322 root lane this toolbox already unlocks; and "
                 "the web upgrade.cgi hands update.bmu to /usr/sbin/daemonc "
                 "with the verification key at etc/bitmain.pub, a "
                 "FILESYSTEM file. VNish 1.2.7 (build 2025-12-22) ships a "
@@ -584,7 +584,7 @@ _STOCK_SSH_STATE = {
         "hardware-blocked (challenge correction 2026-08-14): stock runs "
         "the daemons system()-listener (S67update-daemon) and the "
         "upgrade.cgi→daemonc BMU rail, the same userspace class the "
-        "vendors exploit to install on CV stock today. DCENT payloads "
+        "vendors unlock to install on CV stock today. DCENT payloads "
         "re_pending; the FIP lock applies to the SD/boot rail only."
     ),
 }
@@ -627,12 +627,21 @@ _DCENTOS_SIDE = {
     },
     FAMILY_AML: {
         "build_targets": [
-            "am3-s21", "am3-s21pro", "am3-s21xp", "am3-t21", "am3-s19k",
-            "am3-s19xp", "am3-s19jxp", "am3-s19jproplus", "am3-s19jpro-aml",
+            "am3-s21",
+            "am3-s21pro",
+            "am3-s19k",
+            "am3-s19xp",
+            "am3-s19jxp",
+            "am3-s19jproplus",
+            "am3-s19jpro-aml",
         ],
         "artifact": (
             "sysupgrade-shaped tar whose root is a uImage-wrapped gzip CPIO "
-            "for the 40 MiB host-driven rootfs window at mtd5+0x5100000."
+            "for the evidence-backed host-driven rootfs window at mtd5+0x5100000. "
+            "S19 XP, S19j XP, and S21 XP are excluded: their recipes are "
+            "non-installable package evidence. T21 is excluded for the same "
+            "reason. The S19k artifact is inspection-only while its persistent "
+            "update policy remains false."
         ),
         "signed_beta_artifacts": [],
         "gaps": [
@@ -641,6 +650,13 @@ _DCENTOS_SIDE = {
             "backup of the exact unit.",
             "revert scripts exist but live restore proofs are pending "
             "(recovery_maturity=not_implemented).",
+            "S21 XP is package-only: its exact ttyS3/ttyS2/ttyS1 route and "
+            "PIC1704 production protocol are not implemented.",
+            "S19 XP and S19j XP are package-only: deployed-board identity, "
+            "PIC/PSU selection, safe lifecycle, and persistent recovery are "
+            "unresolved.",
+            "T21 has no AML writer or stock-revert route; its storage geometry, "
+            "boot selection, and rollback contract must be reconstructed first.",
         ],
     },
     FAMILY_CV: {
@@ -804,6 +820,9 @@ class BoardVariant:
     # True for CV1835 classifier SKUs that have no enablement-matrix row
     # (the family-level refusal covers them).
     classifier_sku_only: bool = False
+    # Held, byte-exact recovery media exists, but there is no registered
+    # DCENT_OS board descriptor or installable package target.
+    recovery_only_unregistered: bool = False
 
 
 _SWAP_TABLE: tuple[BoardVariant, ...] = (
@@ -813,9 +832,44 @@ _SWAP_TABLE: tuple[BoardVariant, ...] = (
     BoardVariant("S19j Pro", "am3-s19jpro-aml", FAMILY_AML, "rootfs-window lab"),
     BoardVariant("S19j Pro", "cv1835-s19jpro", FAMILY_CV, "denied; swap source, not target"),
     BoardVariant("S19 Pro", "am2-s19pro", FAMILY_XIL, "lab-only"),
-    BoardVariant("S17 Pro", "am2-s17p", FAMILY_XIL, "artifact exists but installable=false"),
+    BoardVariant(
+        "S17 Pro",
+        "am2-s17p",
+        FAMILY_XIL,
+        "2026-08-27 armada: --s17-hybrid runtime lane admitted desk-side; "
+        "SD trial + package-only sysupgrade + ramdisk-swap lab signposts; "
+        "persistent install stays evidence-gap (no live unit)",
+    ),
+    BoardVariant(
+        "S17+",
+        "am2-s17plus",
+        FAMILY_XIL,
+        "2026-08-27 armada: board dir + defconfig + sysupgrade wrapper exist; "
+        "stock signpost names SD trial + ramdisk-swap lab; installable=false",
+    ),
+    BoardVariant(
+        "T17",
+        "am2-t17",
+        FAMILY_XIL,
+        "2026-08-27 armada: board dir + defconfig + sysupgrade wrapper exist; "
+        "stock signpost names SD trial + ramdisk-swap lab; installable=false",
+    ),
+    BoardVariant(
+        "T17+",
+        "am2-t17plus",
+        FAMILY_XIL,
+        "2026-08-27 armada: board dir + defconfig + sysupgrade wrapper exist; "
+        "stock signpost names SD trial + ramdisk-swap lab; installable=false",
+    ),
     BoardVariant("T19", "am2-t19", FAMILY_XIL, "denied"),
-    BoardVariant("S19k Pro", "am3-s19k", FAMILY_AML, "rootfs-window lab; customer-writable=false while P0 open"),
+    BoardVariant(
+        "S19k Pro",
+        "am3-s19k",
+        FAMILY_AML,
+        "content-bound /tmp runtime lab; bounded work proof complete "
+        "2026-08-29 (both UARTs credited, ttyS1+ttyS2); persistent "
+        "artifact is inspection-only",
+    ),
     BoardVariant("S19k Pro", "cv1835-s19kpro", FAMILY_CV, "classifier SKU; no matrix row", classifier_sku_only=True),
     BoardVariant("S19 XP", "am3-s19xp", FAMILY_AML, "rootfs-window lab"),
     BoardVariant("S19 XP", "cv1835-s19xp", FAMILY_CV, "classifier SKU; no matrix row", classifier_sku_only=True),
@@ -825,7 +879,14 @@ _SWAP_TABLE: tuple[BoardVariant, ...] = (
     BoardVariant("S21", "cv1835-s21", FAMILY_CV, "classifier SKU; no matrix row", classifier_sku_only=True),
     BoardVariant("S21 Pro", "am3-s21pro", FAMILY_AML, "rootfs-window lab"),
     BoardVariant("S21 XP", "am3-s21xp", FAMILY_AML, "rootfs-window lab"),
-    BoardVariant("T21", "am3-t21", FAMILY_AML, "rootfs-window lab"),
+    BoardVariant("T21", "am3-t21", FAMILY_AML, "package recipe only; install denied"),
+    BoardVariant(
+        "T21",
+        "t21-xil",
+        FAMILY_XIL,
+        "held Xilinx recovery donor only; no DCENT_OS install target",
+        recovery_only_unregistered=True,
+    ),
     BoardVariant("T21", "cv1835-t21", FAMILY_CV, "classifier SKU; no matrix row", classifier_sku_only=True),
 )
 
@@ -858,6 +919,16 @@ def validate_swap_table(
             if variant.board_target in by_target:
                 problems.append(
                     f"classifier-only entry {variant.board_target} unexpectedly has a matrix row"
+                )
+            continue
+        if variant.recovery_only_unregistered:
+            if variant.advisor_family != FAMILY_XIL:
+                problems.append(
+                    f"recovery-only entry {variant.board_target} is not Xilinx"
+                )
+            if variant.board_target in by_target:
+                problems.append(
+                    f"recovery-only entry {variant.board_target} unexpectedly has a matrix row"
                 )
             continue
         row = by_target.get(variant.board_target)
@@ -894,8 +965,14 @@ def control_board_swap_options(
         row = by_target.get(variant.board_target)
         if row is not None:
             authorization = row.install_authorization
-            installable = row.install_authorized
+            installable = (
+                row.persistent_update_allowed or row.external_media_write_allowed
+            )
             matrix_backed = True
+        elif variant.recovery_only_unregistered:
+            authorization = "recovery_only"
+            installable = False
+            matrix_backed = False
         else:
             authorization = "family_denied"
             installable = False
@@ -972,7 +1049,7 @@ def _install_authorized_matrix_targets(
     return [
         row.board_target
         for row in _matrix_targets_for_family(family, matrix_rows)
-        if row.install_authorized
+        if row.persistent_update_allowed or row.external_media_write_allowed
     ]
 
 
@@ -1078,22 +1155,149 @@ def advisor_report_for_board_target(board_target: str) -> dict[str, Any]:
 
     matrix = load_enablement_matrix()
     row = next((r for r in matrix if r.board_target == board_target), None)
-    if row is None:
+    recovery_variant = next(
+        (
+            variant
+            for variant in _SWAP_TABLE
+            if variant.board_target == board_target and variant.recovery_only_unregistered
+        ),
+        None,
+    )
+    if row is None and recovery_variant is None:
         raise ValueError(
             f"unknown board target {board_target!r}; run `dcent board-advisor --list-families` "
             "and select by family, or use `dcent controlboard-route --list-targets`"
         )
-    family = next(
-        (key for key, value in _MATRIX_FAMILIES.items() if value == row.family),
-        None,
+    family = (
+        recovery_variant.advisor_family
+        if recovery_variant is not None
+        else next(
+            (key for key, value in _MATRIX_FAMILIES.items() if value == row.family),
+            None,
+        )
     )
     if family is None:
         raise ValueError(
-            f"board target {board_target!r} family {row.family!r} has no advisor playbook"
+            f"board target {board_target!r} has no advisor playbook"
         )
     playbook = build_family_playbook(family, matrix_rows=matrix)
     playbook["board_target"] = board_target
     playbook["swap_options"] = control_board_swap_options(board_target, matrix)
+    if board_target == "am3-t21":
+        # This exact-target report must not inherit the AML family's S19/S21
+        # rootfs-window contracts. T21 has a retained, non-installable package
+        # recipe but no evidenced storage geometry, writer, or rollback path.
+        playbook["ssh_access_ladder"] = [
+            {
+                "step": 1,
+                "kind": "software",
+                "name": "T21 identity and package inspection (read-only)",
+                "plan_command": "dcent fingerprint <ip>",
+                "execution_gates": "",
+                "state": "evidence-only",
+                "applies_to": "exact am3-t21 / AMLCtrl_BHB6870X observations",
+                "notes": (
+                    "No persistent install route is authorized. Preserve the exact controller "
+                    "identity, inspect the non-installable package recipe offline, and reconstruct "
+                    "storage, boot selection, and rollback before proposing a writer."
+                ),
+            }
+        ]
+        playbook["install_paths"] = [
+            path
+            for path in playbook["install_paths"]
+            if path["board_target"] == "amlogic-t21"
+            and path["planner_outcome"] == "evidence-gap"
+            and not path["install_method"]
+        ]
+        for path in playbook["install_paths"]:
+            path["guidance"] = (
+                "No T21 install route exists; retain this row only as an explicit "
+                "evidence-gap refusal."
+            )
+            path["first_step"] = (
+                "Collect controller, storage, boot-selection, and rollback evidence offline."
+            )
+        playbook["dcentos_package_targets"] = [
+            target
+            for target in playbook["dcentos_package_targets"]
+            if target["board_target"] == board_target
+        ]
+        playbook["install_authorized_targets"] = []
+        playbook["flash_readiness"] = [
+            readiness
+            for readiness in playbook["flash_readiness"]
+            if readiness["board_target"] == "amlogic-t21"
+        ]
+        playbook["blocked_lanes"] = [
+            {
+                "lane": "T21 persistent install, update, and recovery",
+                "reason": (
+                    "No T21-specific storage geometry, boot-selection contract, writer, "
+                    "or rollback procedure is evidenced."
+                ),
+                "workaround": (
+                    "Keep the package recipe offline and use only read-only identity/evidence "
+                    "collection until those contracts are reconstructed and reviewed."
+                ),
+            }
+        ]
+        playbook["dcentos_side"] = {
+            "build_targets": [],
+            "artifact": (
+                "am3-t21 is a non-installable package recipe for offline inspection; "
+                "there is no supported producer, writer, or persistent install route"
+            ),
+            "signed_beta_artifacts": [],
+            "gaps": [
+                "exact T21 NAND/eMMC geometry and boot-selection contract",
+                "exact T21 recovery and rollback procedure",
+                "an independently reviewed T21 writer and live validation plan",
+            ],
+        }
+    elif board_target == "t21-xil":
+        playbook["ssh_access_ladder"] = [
+            {
+                "step": 1,
+                "kind": "offline",
+                "name": "Verify held T21 Xilinx recovery donor",
+                "plan_command": "dcent recovery xilinx am2-xil-t21 --json",
+                "execution_gates": "",
+                "state": "recovery-evidence-only",
+                "applies_to": "exact t21-xil held recovery artifact",
+                "notes": (
+                    "The donor is byte-verified recovery evidence only; it is not a "
+                    "DCENT_OS build, installer, or board-runtime claim."
+                ),
+            }
+        ]
+        playbook["install_paths"] = []
+        playbook["dcentos_package_targets"] = []
+        playbook["install_authorized_targets"] = []
+        playbook["flash_readiness"] = [
+            readiness
+            for readiness in playbook["flash_readiness"]
+            if readiness["board_target"] == "t21-xil"
+        ]
+        playbook["blocked_lanes"] = [
+            {
+                "lane": "T21 Xilinx DCENT_OS install and runtime",
+                "reason": (
+                    "Held vendor recovery media proves a controller variant, not a "
+                    "DCENT_OS board descriptor, install target, or mining runtime."
+                ),
+                "workaround": "Use the artifact only for offline verification and recovery research.",
+            }
+        ]
+        playbook["dcentos_side"] = {
+            "build_targets": [],
+            "artifact": "held vendor recovery media only; no DCENT_OS package producer",
+            "signed_beta_artifacts": [],
+            "gaps": [
+                "registered T21 Xilinx board descriptor and controller contract",
+                "DCENT_OS install, rollback, and runtime evidence",
+            ],
+        }
     swap_problems = validate_swap_table(matrix)
     return {
         "schema_version": ADVISOR_SCHEMA_VERSION,
@@ -1107,7 +1311,12 @@ def advisor_report_for_board_target(board_target: str) -> dict[str, Any]:
         "swap_table_problems": swap_problems,
         "next_steps": [
             "dcent doctor <ip>  # canonical read-only first step",
-            "dcent install <ip> --plan  # proof-ladder install plan",
+            (
+                "dcent fingerprint <ip>  # retain exact T21 controller evidence; "
+                "no install route is authorized"
+                if board_target in {"am3-t21", "t21-xil"}
+                else "dcent install <ip> --plan  # proof-ladder install plan"
+            ),
         ],
     }
 
@@ -1134,9 +1343,19 @@ def advisor_families_for_model(model: str) -> list[dict[str, Any]]:
                 "family": variant.advisor_family,
                 "ambiguous_model": len({v.advisor_family for v in variants}) > 1,
                 "install_authorization": (
-                    row.install_authorization if row else "family_denied"
+                    row.install_authorization
+                    if row
+                    else "recovery_only"
+                    if variant.recovery_only_unregistered
+                    else "family_denied"
                 ),
-                "dcentos_installable": bool(row and row.install_authorized),
+                "dcentos_installable": bool(
+                    row
+                    and (
+                        row.persistent_update_allowed
+                        or row.external_media_write_allowed
+                    )
+                ),
                 "notes": variant.notes,
             }
         )

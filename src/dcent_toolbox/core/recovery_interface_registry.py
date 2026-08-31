@@ -239,7 +239,7 @@ _COMMON_REVERT_SOURCE: Final[tuple[str, str]] = (
 )
 _AM3_GEOMETRY_SOURCE: Final[tuple[str, str]] = (
     "dcentos/scripts/lib/am3_geometry.sh",
-    "576530735ff1db88d5d3a12ae0e637dc07e705d70ad81ff5df853b07663ae41d",
+    "43230842c300f80bd201bad0fbf4067f216e8cfdc5eb57e44d9ec07a7905e454",
 )
 _COMMON_ARTIFACT_OPTIONS: Final[tuple[str, ...]] = (
     "--bootbin",
@@ -350,36 +350,30 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.am3-aml-t21",
                 script_path="dcentos/scripts/revert_to_stock_am3_aml_t21.sh",
-                mapped_families=("am3-aml-t21",),
-                source_sha256s=tuple(
-                    sorted(
-                        (
-                            _AM3_GEOMETRY_SOURCE,
-                            _COMMON_REVERT_SOURCE,
-                            (
-                                "dcentos/scripts/revert_to_stock_am3_aml_t21.sh",
-                                "9e8dca8705dd61788b7f6f4ed69d465d29fba0ab3d18234b501678619fe98622",
-                            ),
-                        )
-                    )
+                mapped_families=(),
+                source_sha256s=(
+                    (
+                        "dcentos/scripts/revert_to_stock_am3_aml_t21.sh",
+                        "45d6f0c386d7da4cd4aa642f00ba1b04227a12a89148a1ef3f5a0a87288af0ae",
+                    ),
                 ),
-                state=ExternalRecoveryScriptState.LOCAL_DEVICE_EXECUTOR,
-                accepted_artifact_options=_COMMON_ARTIFACT_OPTIONS,
+                state=ExternalRecoveryScriptState.ALWAYS_REFUSES,
+                accepted_artifact_options=(),
                 tui_artifact_option="--artifact",
                 tui_argument_contract_matches=False,
-                host_regular_file_write=True,
-                selected_target_network_contact=True,
-                local_device_contact=True,
-                local_persistent_write=True,
-                recovery_code_execution=True,
+                host_regular_file_write=False,
+                selected_target_network_contact=False,
+                local_device_contact=False,
+                local_persistent_write=False,
+                recovery_code_execution=False,
                 publishes_manual_writer_recipe=False,
-                requires_operator_flag=True,
-                env_gate="DCENT_REVERT_AUTHORIZED",
-                requires_interactive_confirmation=True,
-                missing_local_identity_refused=False,
+                requires_operator_flag=False,
+                env_gate=None,
+                requires_interactive_confirmation=False,
+                missing_local_identity_refused=True,
                 authority_note=(
-                    "--target is only a soft SSH preflight; local nandwrite/fw_setenv may run. "
-                    "A missing local board_target warns and proceeds after the other gates."
+                    "Compatibility name only: every invocation refuses before reading a target, "
+                    "artifact, environment, device, or storage geometry."
                 ),
             ),
             ExternalRecoveryScriptBinding(
@@ -641,7 +635,7 @@ _HOST_PLANNERS: Final = (
     ),
     _interface(
         "vnish-recovery.plan-revert",
-        "dcent_toolbox.exploits.vnish_api_install",
+        "dcent_toolbox.unlocks.vnish_api_install",
         "plan_vnish_revert_to_stock",
         RecoveryInterfaceKind.HOST_PLANNER,
         host_analysis=False,
@@ -780,7 +774,7 @@ _AUTHORITY_BEARING: Final = (
     ),
     _interface(
         "vnish-recovery.verify-stock",
-        "dcent_toolbox.exploits.vnish_api_install",
+        "dcent_toolbox.unlocks.vnish_api_install",
         "_detect_stock_after_revert",
         RecoveryInterfaceKind.DEVICE_VERIFIER,
         public_symbol=False,
@@ -801,7 +795,7 @@ _AUTHORITY_BEARING: Final = (
     ),
     _interface(
         "vnish-recovery.remove-primitive",
-        "dcent_toolbox.exploits.vnish_api_install",
+        "dcent_toolbox.unlocks.vnish_api_install",
         "vnish_remove_firmware",
         RecoveryInterfaceKind.DEVICE_RECOVERY_EXECUTOR,
         host_analysis=False,
@@ -813,7 +807,7 @@ _AUTHORITY_BEARING: Final = (
     ),
     _interface(
         "vnish-recovery.execute-revert",
-        "dcent_toolbox.exploits.vnish_api_install",
+        "dcent_toolbox.unlocks.vnish_api_install",
         "vnish_revert_to_stock",
         RecoveryInterfaceKind.DEVICE_RECOVERY_EXECUTOR,
         host_analysis=False,
@@ -827,7 +821,7 @@ _AUTHORITY_BEARING: Final = (
     ),
     _interface(
         "amlogic-rootfs-recovery.restore",
-        "dcent_toolbox.exploits.firmware_backup",
+        "dcent_toolbox.unlocks.firmware_backup",
         "restore_amlogic_rootfs_window",
         RecoveryInterfaceKind.DEVICE_RECOVERY_EXECUTOR,
         host_regular_file_write=True,

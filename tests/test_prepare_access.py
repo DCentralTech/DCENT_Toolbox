@@ -11,6 +11,7 @@ from pathlib import Path
 
 from dcent_toolbox.core.device_capabilities import observations_from_mapping
 from dcent_toolbox.core.prepare_access import (
+    PREPARE_STATE_BLOCKED,
     PREPARE_STATE_DRY_RUN_READY,
     PREPARE_STATE_NOT_NEEDED,
     PREPARE_STATE_OBSERVE,
@@ -61,7 +62,7 @@ def test_s19j_pro_am2_stock_plans_unlock_not_amlogic_otg():
     assert "--yes" not in plan.command
 
 
-def test_s19k_amlogic_stock_plans_otg_not_web_cascade():
+def test_s19k_amlogic_stock_refuses_unproven_otg_and_web_cascade():
     plan = plan_access_preparation_from_mapping({
         "ip": "192.168.1.78",
         "model": "S19k Pro",
@@ -70,9 +71,10 @@ def test_s19k_amlogic_stock_plans_otg_not_web_cascade():
         "ssh_authenticated": False,
         "ssh_port_open": False,
     })
-    assert plan.strategy == "amlogic-usb-otg"
-    assert "amlogic-unlock" in plan.command
-    assert "--dry-run" in plan.command
+    assert plan.state == PREPARE_STATE_BLOCKED
+    assert plan.strategy == "s19k-aml-access-evidence-gap"
+    assert "amlogic-unlock" not in plan.command
+    assert "board-advisor --board-target am3-s19k" in plan.command
     assert "unlock 192.168.1.78 --plan" not in plan.command
     assert "--yes" not in plan.command
 

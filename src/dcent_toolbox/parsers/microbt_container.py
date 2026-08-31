@@ -17,13 +17,16 @@ Generations
   ``entry_count == 3`` at outer +0x14. 6,812-byte plaintext outer header
   followed by N x 104-byte entry slots. Each entry points to a sub-image
   starting with the shared 184-byte inner header (magic1 0x9A5BA57C,
-  magic2 0x8C790AFE). Sub-image payloads are AES-ECB encrypted with a
-  fixed key (we do not have the key — leak-fingerprint only). 2022 M2x.
+  magic2 0x8C790AFE). Repeated 16-byte blocks and a shared first-block
+  IOC prove an ECB-like/shared encrypted subregion, but the complete
+  payload-region lengths are not AES-block aligned. The encrypted boundary,
+  trailer, exact mode, key width, and checksum remain unresolved. 2022 M2x.
 
 * **Gen-3 single-SoC dual-A/B** — same outer magic ``3f 0a 64 ae`` but
   ``entry_count == 4``. Same 104-byte entry stride and same inner-header
-  shape. Encryption upgraded to a chained AES mode (CBC/CTR/XTS — exact
-  flavor TBD); zero-block-collision fingerprint. Sub-header variant byte
+  shape. The held payloads have no repeated-block signal; that distinguishes
+  them from the Gen-2 IOC class but does not by itself prove CBC, CTR, XTS, or
+  any other exact mode. Sub-header variant byte
   at +0x08 BE u32: ``0x10`` = kernel/FIT, ``0x18`` = LUKS rootfs.
   2024-2025 M50/M60.
 
@@ -144,11 +147,9 @@ class EncryptedPayloadError(ContainerError, NotImplementedError):
     Multiple-inherits from ``NotImplementedError`` so callers can use
     either the parser-domain ``ContainerError`` taxonomy or the standard
     ``NotImplementedError`` "feature not yet wired" pattern when catching.
-    Live use site: ``decrypt_gen2_fixed_key`` raises this when no master
-    key has been threaded through (the IOC anchor confirms a single fixed
-    key would decrypt all 5 Gen-2-ECB entries in an ASICDip ALL-Models
-    container, but we have not recovered it; tracked in BIBLE §11.2 +
-    Phase B finding 14.4).
+    Live use site: ``decrypt_gen2_fixed_key`` raises this because the held
+    IOC/repetition evidence does not recover a key or establish the exact
+    encrypted boundary, trailer, mode, key width, or checksum contract.
     """
 
 
@@ -162,9 +163,9 @@ class Generation(str, enum.Enum):
     """
 
     GEN1 = "gen1"             # 2017-2020, XOR/gzip plaintext
-    GEN2_FAT = "gen2_fat"     # 2022 M2x, 3-SoC fat bundle, AES-ECB
+    GEN2_FAT = "gen2_fat"     # 2022 M2x, 3-SoC fat bundle, ECB-like signal
     GEN3_SINGLE_SOC = "gen3_single_soc"  # 2024-2025 M50/M60 dual-A/B
-    GEN3_FAT_MIXED = "gen3_fat_mixed"    # ASICDip ALL-Models, 7-entry mixed Gen-2 ECB + Gen-3 chained
+    GEN3_FAT_MIXED = "gen3_fat_mixed"    # ASICDip 7-entry mixed evidence classes
     UNKNOWN = "unknown"
 
 
@@ -261,15 +262,15 @@ class Gen3MixedEntry:
     The classifier is deterministic:
 
     * ``first16_ciphertext_hex == "775084c1cc367bccacc0530425c3aaf1"`` ->
-      ``encryption_class = "gen2_ecb"`` (the fixed-key IOC anchor; per
-      memory rule + Phase B
-      finding 14.4 a single master-key recovery decrypts every entry
-      that pins this anchor across the 5 Gen-2 ECB sub-images).
+      ``encryption_class = "gen2_ecb"``. This legacy label means only that
+      the entry shares the first-block IOC of the ECB-like evidence class; it
+      does not prove that the whole payload region is AES-ECB or that one key
+      can decrypt every matching entry.
     * Else if ``inner_model != 0`` -> ``encryption_class = "gen3_chained"``
-      (post-2024 chained AES, mode TBD per BIBLE §11.2).
-    * Else -> ``encryption_class = "unknown"`` (Gen-3 chained variant
-      with no model_code present; observed for entry index 2 in the
-      live spec and tracked as an open question).
+      (a legacy label for a model-coded entry without the Gen-2 first-block
+      IOC; an exact chained mode is not established).
+    * Else -> ``encryption_class = "unknown"`` (no Gen-2 first-block IOC
+      and no model_code; observed for entry index 2 and unresolved).
     """
 
     index: int
@@ -294,9 +295,10 @@ class Gen3FatMixedHeader:
     """Parsed Gen-3 fat-mixed (ASICDip ALL-Models) outer header.
 
     Mirrors ``Gen3OuterHeader`` but reflects the entry_count=7 mixed
-    shape: 5 Gen-2 ECB entries (legacy h3/h6os/h616 fixed-key) plus 2
-    Gen-3 chained entries (post-2024 with model_code at +0x14 of the
-    inner header). The third-party origin is documented in memory rule
+    shape: 5 entries in the legacy ``gen2_ecb`` first-block-IOC class plus
+    2 entries without that IOC. One of the latter has a model code at +0x14
+    of the inner header. These labels do not establish whole-region cipher
+    modes. The third-party origin is documented in memory rule
     and the live spec at
     research/extractions/asicdip/whatsminer-m2x-m6x-1.6.0.1/_inner_payloads_index.json.
     """
@@ -320,9 +322,9 @@ class InnerHeader:
     model_code: int               # +0x14 LE u32 (Gen-3 M60S = 0x3C45B000; Gen-2 = 0)
     raw_size: int                 # +0x1C LE u32 (unpadded payload byte count)
     enc_size: int                 # +0x20 LE u32 (encrypted payload byte count)
-    payload_hash16: bytes         # +0x24 16 B (likely SHA-256[:16] of plaintext)
+    payload_hash16: bytes         # +0x24 16 B (raw; hash/checksum semantics unresolved)
     version_flag: int             # +0x38 LE u32 (= 1 in observed builds)
-    aux: bytes                    # +0x40 12 B per-sub-image unique nonce/aux
+    aux: bytes                    # +0x40 12 B raw auxiliary field; semantics unresolved
 
 
 # Type alias for callers that want one of the four header shapes back.
@@ -345,9 +347,9 @@ class ExtractedSoc:
 
     For Gen-2 fat / Gen-3 single-SoC: ``soc_tag`` comes from the entry
     slot's ASCII tag; ``inner_header`` is parsed; ``encrypted`` reports
-    whether we wrote ciphertext (True for both 2022 ECB and 2024+
-    chained) or were able to decrypt to plaintext (False for the
-    Gen-1-style XOR fallback only).
+    whether we wrote an opaque/high-entropy encrypted payload (True) or were
+    able to decrypt to plaintext (False for the Gen-1-style XOR fallback
+    only). It does not assert an exact cipher mode.
     """
 
     soc_tag: str
@@ -387,9 +389,9 @@ def identify(data: bytes) -> Generation:
         if entry_count == 4:
             return Generation.GEN3_SINGLE_SOC
         if entry_count == 7 and struct_version == 0x30:
-            # ASICDip ALL-Models third-party fat bundle: 5x Gen-2 ECB
-            # entries (sharing the fixed-key IOC anchor) + 2x Gen-3
-            # chained entries with model_code present. See memory rule
+            # ASICDip ALL-Models third-party fat bundle: five entries share
+            # the Gen-2 first-block IOC and two do not. This is an evidence
+            # class, not an exact whole-region cipher classification. See
             # and
             # `_inner_payloads_index.json` in the extractions tree.
             return Generation.GEN3_FAT_MIXED
@@ -533,10 +535,11 @@ def _parse_gen3_outer(data: bytes, *, expect_count: int) -> Gen3OuterHeader:
 
 # ----- Gen-3 fat-mixed (ASICDip ALL-Models) parsing ------------------------
 
-#: First-16-byte ciphertext IOC anchor for the Gen-2 ECB sub-images that
-#: appear inside an ASICDip ALL-Models fat-mixed container. Memory rule
-#: + Phase B finding 14.4: a
-#: single fixed-key recovery decrypts every entry that pins this anchor.
+#: First-16-byte IOC anchor for a legacy ``gen2_ecb`` evidence class in the
+#: ASICDip ALL-Models fat-mixed container. The name is retained for API
+#: compatibility. A shared first block and repeated-block signal establish an
+#: ECB-like/shared encrypted subregion only; they do not establish the exact
+#: boundary, trailer, mode, key width, checksum, or one-key decryptability.
 GEN2_ECB_FIRST16_IOC_HEX = "775084c1cc367bccacc0530425c3aaf1"
 
 
@@ -565,9 +568,9 @@ def _classify_mixed_entry_encryption(
     first16_ciphertext_hex: str,
     inner_model: int,
 ) -> str:
-    """Apply the IOC-anchor classifier (W5-B spec, step 4).
+    """Apply the legacy IOC-label classifier (W5-B spec, step 4).
 
-    See the ``Gen3MixedEntry`` docstring for the contract this enforces.
+    See ``Gen3MixedEntry`` for the deliberately narrow evidence ceiling.
     """
     if first16_ciphertext_hex == GEN2_ECB_FIRST16_IOC_HEX:
         return "gen2_ecb"
@@ -699,35 +702,30 @@ def decrypt_gen2_fixed_key(
     payload: bytes,
     master_key: Optional[bytes],
 ) -> bytes:
-    """Decrypt a Gen-2 fixed-key AES-ECB sub-image payload.
+    """Refuse Gen-2 decryption until its exact cryptographic contract exists.
 
     Two distinct failure modes:
 
-    * ``master_key is None`` — key not yet recovered; raises
-      ``EncryptedPayloadError``. The IOC anchor
-      (``GEN2_ECB_FIRST16_IOC_HEX``) confirms every Gen-2 ECB entry
-      in an ASICDip ALL-Models container is decryptable with a single
-      fixed-key recovery (Phase B finding 14.4). BIBLE §11.2.
+    * ``master_key is None`` — no verified key; raises
+      ``EncryptedPayloadError``.
 
-    * ``master_key`` supplied — AES-ECB cipher path not yet wired;
-      raises ``EncryptedPayloadError`` (which is also a
-      ``NotImplementedError``). Wire ``cryptography.hazmat.primitives
-      .ciphers`` AES-ECB here once the key is confirmed and the mode
-      (AES-128 vs AES-256) is verified. See BIBLE §11.2.
+    * ``master_key`` supplied — still raises ``EncryptedPayloadError``.
+      The held complete payload-region lengths are not multiples of 16, so a
+      key alone cannot justify applying whole-region AES-ECB. Boundary,
+      trailer, exact mode, key width, and checksum must all be recovered.
     """
     if master_key is None:
         raise EncryptedPayloadError(
-            "Gen-2 ECB master key not yet recovered. "
-            "IOC anchor `775084c1cc367bcc...` confirms entries are "
-            "decryptable with a single fixed-key recovery (Phase B "
-            "finding 14.4)."
+            "Gen-2 decryption contract unresolved: no verified key, and "
+            "the ECB-like subregion boundary, trailer, exact mode, key "
+            "width, and checksum are not established."
         )
-    # TODO: wire cryptography.hazmat.primitives.ciphers AES-ECB here
-    # once the key is recovered and the mode (128 vs 256) is confirmed.
+    # A key is insufficient: recover and validate the complete container
+    # cryptographic contract before adding any decrypt path.
     _ = payload
     raise EncryptedPayloadError(
-        "AES-ECB decrypt not yet wired; key supplied but cipher path "
-        "unimplemented. See BIBLE §11.2."
+        "Gen-2 decrypt refused even with a supplied key: encrypted boundary, "
+        "trailer, exact mode, key width, and checksum remain unresolved."
     )
 
 
@@ -790,9 +788,10 @@ def decrypt_gen2_socpayload(
 ) -> Optional[bytes]:
     """Try to recover plaintext for a Gen-2/Gen-3 sub-image payload.
 
-    We do not currently have the AES key for either Gen-2a (fixed-key
-    AES-ECB) or Gen-2b/Gen-3 (chained AES, mode TBD). This function is
-    a structured placeholder: it returns ``None`` when the payload is
+    We do not have a verified key or complete cipher contract for Gen-2/3.
+    Gen-2 has an ECB-like repeated-block/shared-first-block signal, while
+    Gen-3 lacks that signal; neither observation proves a whole-region mode.
+    This function is a structured placeholder: it returns ``None`` when the payload is
     encrypted and we have no key, so callers can branch cleanly without
     catching exceptions.
 
@@ -805,8 +804,8 @@ def decrypt_gen2_socpayload(
       build inlines a Gen-1 payload as a sub-image), fall back to
       ``decrypt_gen1`` and return the plaintext.
     * If ``key is not None``, raise ``NotImplementedError`` — wiring up
-      AES requires verifying the cipher mode against an OP-TEE-decoded
-      live device, which is out of scope for this parser. BIBLE §11.2.
+      decryption requires recovering the boundary, trailer, exact mode, key
+      width, and checksum contract, which is out of scope for this parser.
 
     Parameters
     ----------
@@ -821,9 +820,9 @@ def decrypt_gen2_socpayload(
     """
     if key is not None:
         raise NotImplementedError(
-            "Gen-2/Gen-3 AES decryption is out of scope for this parser. "
-            "Cipher mode (ECB for Gen-2a, chained for Gen-2b/Gen-3) is "
-            "tracked in BIBLE §11.2 'Identify the chained AES mode'."
+            "Gen-2/Gen-3 decryption is out of scope for this parser. "
+            "Encrypted boundary, trailer, exact mode, key width, and "
+            "checksum are unresolved."
         )
 
     # Gen-1 inline fallback: try XOR(0x78) -> gunzip and accept only if

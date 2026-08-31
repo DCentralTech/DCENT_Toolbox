@@ -26,8 +26,8 @@ from dcent_toolbox.core.detector import detect_firmware
 from dcent_toolbox.core.batch import run_batch, BatchResult
 from dcent_toolbox.core.miner import FirmwareType, Miner
 from dcent_toolbox.core.preflight import detect_board_family, gather_miner_state
-from dcent_toolbox.exploits.config_backup import backup_config, restore_config, ConfigBackup
-from dcent_toolbox.exploits.firmware_backup import (
+from dcent_toolbox.unlocks.config_backup import backup_config, restore_config, ConfigBackup
+from dcent_toolbox.unlocks.firmware_backup import (
     capture_am2_full_nand_backup,
     capture_am2_lab_evidence,
     capture_am2_restore_action_proof,

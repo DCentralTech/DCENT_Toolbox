@@ -35,9 +35,9 @@ def test_structural_na_applied_to_every_amlogic_and_cv1835_sd_cell():
                 f"{row.board_target}: amlogic/cv1835 SD must be "
                 f"structural-na, got {row.sdcard_state!r}"
             )
-            assert any(
-                b.startswith("STRUCTURAL:") for b in row.blockers
-            ), f"{row.board_target}: missing STRUCTURAL blocker rationale"
+            assert any(b.startswith("STRUCTURAL:") for b in row.blockers), (
+                f"{row.board_target}: missing STRUCTURAL blocker rationale"
+            )
 
 
 def test_amlogic_cv1835_sd_never_mislabeled_as_a_could_do_state():
@@ -98,9 +98,7 @@ def test_non_structural_rows_unaffected():
     assert am2_rows == [], "am2 (Zynq) can SD-boot — never structural-na"
 
     hydro = rows["s21-hydro-xil"]
-    assert hydro.sdcard_state == (
-        "exact-xilinx-codec-verified-no-dcent-build-target"
-    )
+    assert hydro.sdcard_state == ("exact-xilinx-codec-verified-no-dcent-build-target")
     assert not any("sdcard xilinx-dcent" in command for command in hydro.sdcard_commands)
     assert any("recovery xilinx am2-xil-s21-hydro" in command for command in hydro.sdcard_commands)
     assert hydro.toolbox_state == "vendor-recovery-media-only"
@@ -125,9 +123,7 @@ def test_all_exact_held_xilinx_archives_are_operator_visible_without_install_cla
         assert row.toolbox_routes == ()
         if profile.board_target in AM2_XILINX_RECOVERY_PROFILES:
             assert row.toolbox_state == "vendor-recovery-media-only"
-            assert row.sdcard_state == (
-                "exact-xilinx-codec-verified-no-dcent-build-target"
-            )
+            assert row.sdcard_state == ("exact-xilinx-codec-verified-no-dcent-build-target")
             assert row.verdict == "recovery-only-boot-unproven"
             assert row.sdcard_commands[0] == (
                 f"dcent recovery xilinx {profile.board_target} --json"
@@ -165,7 +161,9 @@ def test_am2_s19jpro_sd_is_artifact_only_and_boot_unauthorized():
     assert am2.sdcard_state == "artifact-generated-signature-untrusted-boot-blocked"
     assert am2.sd_boot_class == "Artifact generation only; operator boot unauthorized"
     assert "signature-trusted" in " ".join(am2.blockers)
-    assert any("stage_am2_sd_artifacts" in c or "package_am2_sd_release" in c for c in am2.sdcard_commands)
+    assert any(
+        "stage_am2_sd_artifacts" in c or "package_am2_sd_release" in c for c in am2.sdcard_commands
+    )
     assert any("lab unit" in b or "CLEAN" in b or "clean unit" in b.lower() for b in am2.blockers)
     assert any("am2-s19jpro-sd-recovery" in a for a in am2.artifacts)
     assert am2.toolbox_state == "self-update-lab-gated"
@@ -182,10 +180,7 @@ def test_am2_s19pro_does_not_inherit_historical_vendor_writer_proof():
 
 @pytest.mark.parametrize(
     ("target", "expected_artifact"),
-    (
-        ("amlogic-s19jproplus", "dcentos-amlogic-s19jproplus.bin"),
-        ("amlogic-s19xp", "dcentos-amlogic-s19xp.bin"),
-    ),
+    (("amlogic-s19jproplus", "dcentos-amlogic-s19jproplus.bin"),),
 )
 def test_amlogic_s19x_family_readiness_exposes_guarded_lab_install_lane(
     target: str, expected_artifact: str
@@ -203,7 +198,7 @@ def test_amlogic_s19x_family_readiness_exposes_guarded_lab_install_lane(
 
 def test_amlogic_exact_late_targets_expose_guarded_lab_install_lanes():
     rows = _rows_by_board_target()
-    for target in ("amlogic-s21pro", "amlogic-s21xp", "amlogic-t21"):
+    for target in ("amlogic-s21pro",):
         row = rows[target]
         assert row.toolbox_state == "exact-route-selection-lab-only"
         assert row.verdict == "lab-only"
@@ -214,6 +209,27 @@ def test_amlogic_exact_late_targets_expose_guarded_lab_install_lanes():
             "Exact no-contact route selector; destructive lab gate remains separate"
         )
         assert any("separately gated installer" in blocker for blocker in row.blockers)
+
+    for target in ("amlogic-s19xp", "amlogic-s19jxp", "amlogic-s21xp", "amlogic-t21"):
+        package_only = rows[target]
+        assert package_only.toolbox_state == "package-only-install-denied"
+        assert package_only.verdict == "package-only"
+        assert package_only.install_route_available is False
+        assert package_only.toolbox_install_class == "No persistent install authority"
+
+    s21xp = rows["amlogic-s21xp"]
+    assert s21xp.toolbox_routes == (
+        "braiinsos-amlogic-s21xp-evidence-gap",
+        "vnish-amlogic-s21xp-evidence-gap",
+        "stock-amlogic-s21xp-evidence-gap",
+    )
+    assert not any("dcentos-amlogic-s21xp.bin" in item for item in s21xp.artifacts)
+    assert rows["amlogic-s19xp"].toolbox_routes == ("stock-amlogic-s19xp-evidence-gap",)
+    assert rows["amlogic-s19jxp"].toolbox_routes == ("stock-amlogic-s19jxp-evidence-gap",)
+    assert not any("dcentos-amlogic-s19xp.bin" in item for item in rows["amlogic-s19xp"].artifacts)
+    assert not any(
+        "dcentos-amlogic-s19jxp.bin" in item for item in rows["amlogic-s19jxp"].artifacts
+    )
 
 
 def test_install_readiness_dict_aggregate_go_false():

@@ -15,7 +15,7 @@
 
 *See [dcent.nfo](dcent.nfo) for the release NFO.*
 
-> ⚠️ **Authorized use only.** DCENT_Toolbox includes exploit, unlock, credential-recovery,
+> ⚠️ **Authorized use only.** DCENT_Toolbox includes unlock/enabler, credential-recovery,
 > and firmware-audit capabilities intended **solely for hardware you own or are explicitly
 > authorized to administer.** Using these against miners you do not control is illegal in most
 > jurisdictions. By using this tool you accept the terms in [SECURITY.md](SECURITY.md) and take
@@ -80,7 +80,7 @@ switching applications:
 - **Recovery techs** — `dcent doctor <MINER_IP>` triages a bricked unit in seconds.
 - **Home miners** — `dcent tui` opens the keygen-style dashboard with a space-heater wizard.
 - **Fleet operators** — `dcent scan --range 192.168.1.0/24` discovers the LAN; `dcent fleet status` reports back.
-- **Hackers & researchers** — `dcent fingerprint <MINER_IP>` maps the SoC + boot source + applicable exploits.
+- **Hackers & researchers** — `dcent fingerprint <MINER_IP>` maps the SoC + boot source + applicable unlocks.
 
 ---
 
@@ -182,6 +182,20 @@ misrouting or MITM during install.
 
 ## Can it install DCENT_OS on any Antminer? — the honest per-board reality
 
+DCENT_Toolbox separates route availability from validation maturity.
+`supported` means a real writer has retained live install evidence.
+`experimental` also means a real compatible artifact and writer exist, so the
+route remains installable, but equivalent live validation is incomplete. The
+operator explicitly acknowledges experimental maturity by typing `yes` or
+supplying `--yes` after reviewing the plan. Missing test evidence alone never
+disables an install.
+
+Toolbox refuses only when it cannot execute a technically valid route: identity
+is ambiguous, an artifact or writer is missing/incompatible, observed hardware
+state is unsafe, a technically necessary backup/recovery prerequisite is
+absent, or no mechanism exists. Evidence-only rows with no writer remain
+visible as unavailable signposts; Toolbox does not fabricate an install method.
+
 **Not on every board yet.** Stock
 Antminers ship with SSH disabled and (post-July-2019) RSA-signed firmware.
 Getting a root foothold and flashing custom firmware hits a **generational
@@ -204,7 +218,8 @@ media/console) · **Hardware-limited** (hardware-fused, board swap/external flas
 | **Zynq / XIL — S19 Pro / S19j Pro AM2** | SSH foothold depends on source firmware; stock single-slot is not silently flashed | Runtime routes plus guarded DCENT_OS-source self-update and exact target-bound external-media host/card preparation. The card path has volatile-root/PID1 containment but remains boot-unauthorized pending release provenance, resident-U-Boot safety proof, and hardware witness | **Self-update lab / Experimental media preparation** |
 | **Plain S19** | Not inferred from S19 Pro/S19j Pro | Exact target-unique Xilinx vendor recovery media can be verified/materialized; this is recovery, not a DCENT_OS install | **Vendor recovery only / install evidence gap** |
 | **BeagleBone / AM335x** (S19j / S19j Pro) | SSH is often present as non-root `miner`; 22322 escalation is fail-closed | Physical SD-first route; NAND install waits for SD recovery, NAND backup, and restore-to-stock promotion | **Hardware/manual route required** |
-| **Amlogic / A113D** (S19j Pro / S19k Pro / S19 XP / S21 / Pro / XP / T21) | A Mar-2024..Aug-2025 assisted USB-OTG downgrade exists; Sept-2025+ stock requires an external physical route | Exact packages plus no-contact selectors/backup-first transaction plans exist for admitted identities; live rootfs-window execution stays proof-gated | **Experimental lab route / late-lock hardware-limited** |
+| **Amlogic / A113D** (S19j Pro / S19k Pro / S19 XP / S21 / Pro / XP) | Assisted USB-OTG exists only for exact admitted model/media contracts; S19k is explicitly excluded until an AML recovery executor is proven | Exact packages plus no-contact selectors/backup-first transaction plans exist for admitted identities; S19k packaging is inspection-only and its persistent writer remains disabled | **Experimental per-model lab routes; S19k stock-access/persistent-install evidence gap** |
+| **T21 controller variants** | Controller identity must be resolved as AML, Zynq7007, or CV before any operation | The AML recipe is non-installable package evidence only; no T21 storage writer or stock-revert path is implemented. Held Xilinx media remains vendor recovery evidence, not a DCENT_OS installer | **Detection/package evidence; no customer write route** |
 | **CVitek / CV1835** | NO stock-signing bypass — RSA+AES eFuse-locked FIP | Exact S19j Pro/AnthillOS runtime candidate staging, rollback, and external reinjection are implemented; no local boot hook, DCENT start, SD route, or OS-install authority | **Experimental runtime preparation / install denied** |
 
 **Bottom line:** "install DCENT_OS on any Antminer, software-only" is **not
@@ -422,7 +437,7 @@ command-construction only until you authorize it on real hardware.
 | Safe chat-ops | `dcent bot` | Telegram controller: OFF by default, allowlist + in-chat TTL typed-confirm; routes to existing backend paths only |
 | NAND backup ritual | `dcent backup` family + TUI Ctrl+N | CLI lists storage; TUI wizard performs recovery-grade dumps with gates |
 | SD card build/write | `dcent sdcard build/write` | Local image build plus guarded raw writer; OS disks refused; see vendor-blob disclosure below |
-| Board fingerprint + exploit map | `dcent fingerprint` | 6 board types + applicable-exploit-feasibility table (unimplemented vectors honestly marked "manual/not-automated") |
+| Board fingerprint + unlock map | `dcent fingerprint` | 6 board types + applicable-unlock-feasibility table (unimplemented vectors honestly marked "manual/not-automated") |
 | Stratum proxy / share verifier | `dcent stratum` | Local Stratum recording, replay, vbits histograms |
 | Firmware diffing | `dcent unpack diff`, `dcent diff fleet` | Binary-tree firmware diff and fleet version comparison |
 | Fleet anomaly forensics | `dcent forensics anomaly` | Rule-based anomaly analysis from the RE corpus |
@@ -441,7 +456,7 @@ command-construction only until you authorize it on real hardware.
 
 ```bash
 dcent doctor <MINER_IP>                        # what's wrong?
-dcent fingerprint <MINER_IP>                   # board family + exploits
+dcent fingerprint <MINER_IP>                   # board family + unlocks
 dcent backup nand <MINER_IP>                   # /proc/mtd inventory
 dcent tui                                      # Ctrl+N for recovery-grade NAND backup
 dcent install <MINER_IP> --route <chosen> --dry-run
@@ -451,7 +466,7 @@ dcent verify-mining <MINER_IP> --wait 180      # PROVEN/PARTIAL/FAILED
 ### Hacker / researcher
 
 ```bash
-dcent fingerprint <MINER_IP>                   # SoC + boot source + exploit feasibility
+dcent fingerprint <MINER_IP>                   # SoC + boot source + unlock feasibility
 dcent extract-bmu firmware.bmu                 # RSA-2048 dual-layer or RSA-4096
 dcent unpack analyze firmware.bmu              # tar.gz / UBIFS / cpio
 dcent eeprom read <MINER_IP>                   # XXTEA-decrypted hashboard EEPROM

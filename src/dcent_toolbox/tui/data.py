@@ -378,7 +378,7 @@ def _default_log_generators(state: "MockDataSource") -> list[Callable[[], str]]:
         host = random.randrange(1, 255)
         return f"{_ts()} probing target Antminer S19j Pro @ 10.0.0.{host}"
 
-    def exploit_ok() -> str:
+    def unlock_ok() -> str:
         return f"{_ts()} DEMO · simulated unlock check · no device contacted"
 
     def flashing() -> str:
@@ -411,7 +411,7 @@ def _default_log_generators(state: "MockDataSource") -> list[Callable[[], str]]:
 
     return [
         accepted_share, hashing_nonce, big_accept, probe_antminer,
-        exploit_ok, flashing, pool_ack, solo_search, pwned,
+        unlock_ok, flashing, pool_ack, solo_search, pwned,
         stratum_reconnect, greetz, hashing_target,
     ]
 

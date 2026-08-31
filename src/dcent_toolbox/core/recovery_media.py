@@ -273,7 +273,7 @@ def _build_extra_specs() -> dict[str, RecoveryMediaSpec]:
          "S21 Hydro on Zynq 7007S (BM1370); held recovery image, but no "
          "registered Zynq board-target (S21 is Amlogic in the matrix)."),
         ("t21-xil", "t21-xil",
-         "T21 on Zynq 7007S (BM1370); held recovery image, but no registered "
+         "T21 on Zynq 7007S (BM1368); held recovery image, but no registered "
          "Zynq board-target (T21 is Amlogic in the matrix)."),
     ):
         spec = _spec_from_inventory(alias, sku, note)

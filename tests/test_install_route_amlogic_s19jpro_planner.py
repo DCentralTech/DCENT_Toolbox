@@ -119,6 +119,13 @@ def _am3_s19j_package() -> InstallPackage:
     )
 
 
+def _stock_amlogic_gather_output_for_t21() -> str:
+    return _stock_amlogic_gather_output().replace(
+        "MODEL=Antminer S19j Pro",
+        "MODEL=Antminer T21",
+    )
+
+
 def _am3_s21_package() -> InstallPackage:
     return make_unsigned_lab_package(
         rootfs=b"\x27\x05\x19\x56" + (b"\x00" * 1024),
@@ -127,6 +134,18 @@ def _am3_s21_package() -> InstallPackage:
         target_side_sysupgrade=False,
         toolbox_install_mode="host_driven_rootfs_window_lab",
         toolbox_target_side_sysupgrade=False,
+    )
+
+
+def _am3_t21_package() -> InstallPackage:
+    return make_unsigned_lab_package(
+        rootfs=b"\x27\x05\x19\x56" + (b"\x00" * 1024),
+        board_family="am3",
+        board_target="am3-t21",
+        target_side_sysupgrade=False,
+        toolbox_install_mode="package_only_denied",
+        toolbox_target_side_sysupgrade=False,
+        installable=False,
     )
 
 
@@ -294,34 +313,68 @@ def test_install_route_keys_distinct_for_s19j_vs_s21_with_same_method():
         f for f in facts if f.install_method == "amlogic_rootfs_window"
     ]
     route_ids = {f.route_id for f in rootfs_window_facts}
-    # Later exact Amlogic promotions add S19j XP and S19j Pro+ lanes with
-    # the same writer + 40 MiB rootfs-window safety contract. They are
-    # discriminated by route_id + source_firmware + product_family.
+    # Only targets with admitted storage/recovery contracts retain writers.
     assert route_ids == {
-        "stock-amlogic-stock-rootfs_window_lab",
-        "amlogic-s19xp-stock-rootfs_window_lab",
         "amlogic-s19jpro-stock-rootfs_window_lab",
-        "amlogic-s19jxp-stock-rootfs_window_lab",
         "amlogic-s19jproplus-stock-rootfs_window_lab",
-        "amlogic-s19k-stock-rootfs_window_lab",
         "amlogic-s21-stock-rootfs_window_lab",
         "amlogic-s21pro-stock-rootfs_window_lab",
-        "amlogic-s21xp-stock-rootfs_window_lab",
-        "amlogic-t21-stock-rootfs_window_lab",
         "amlogic-vnish-rootfs_window_lab",
     }
-    # The new fact carries the s19j product_family hint; the legacy fact
-    # leaves it blank (matches any product family as a fallback).
+    # Every surviving writer carries an exact product-family discriminator.
     by_route = {f.route_id: f for f in rootfs_window_facts}
     assert by_route["amlogic-s19jpro-stock-rootfs_window_lab"].product_family == "s19j"
-    assert by_route["amlogic-s19xp-stock-rootfs_window_lab"].product_family == "s19xp"
-    assert by_route["amlogic-s19jxp-stock-rootfs_window_lab"].product_family == "s19jxp"
     assert by_route["amlogic-s19jproplus-stock-rootfs_window_lab"].product_family == "s19jproplus"
-    assert by_route["amlogic-s19k-stock-rootfs_window_lab"].product_family == "s19k"
     assert by_route["amlogic-s21-stock-rootfs_window_lab"].product_family == "s21"
     assert by_route["amlogic-s21pro-stock-rootfs_window_lab"].product_family == "s21pro"
-    assert by_route["amlogic-s21xp-stock-rootfs_window_lab"].product_family == "s21xp"
-    assert by_route["amlogic-t21-stock-rootfs_window_lab"].product_family == "t21"
-    assert by_route["stock-amlogic-stock-rootfs_window_lab"].product_family == ""
     assert by_route["amlogic-vnish-rootfs_window_lab"].product_family == "s19j"
     assert by_route["amlogic-vnish-rootfs_window_lab"].source_firmware == "vnish"
+
+
+def test_install_support_fact_t21_is_evidence_gap():
+    facts = {fact.route_id: fact for fact in installer.iter_install_support_facts()}
+    fact = facts["amlogic-t21-stock-evidence-gap"]
+    assert fact.board_target == "amlogic-t21"
+    assert fact.product_family == "t21"
+    assert fact.planner_outcome == "evidence-gap"
+    assert fact.install_method == ""
+    assert "t21-controller-specific-storage-map" in fact.required_capabilities
+
+
+def test_create_install_plan_t21_refuses_before_generic_rootfs_window(monkeypatch, tmp_path):
+    async def _ssh_port_open(ip: str, timeout: float = 3.0):
+        return True
+
+    async def _connect(ip: str, password: str = ""):
+        return _FakeRootStockAmlogicSession(_stock_amlogic_gather_output_for_t21())
+
+    monkeypatch.setattr(installer, "_check_ssh_port", _ssh_port_open)
+    monkeypatch.setattr(installer, "_try_ssh_connect", _connect)
+    artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
+    (artifact_dir / "manifest.json").write_text(
+        """{
+  "miner_ip": "192.168.1.136",
+  "model": "Antminer T21",
+  "mac": "aa:bb:cc:dd:ee:ff",
+  "firmware": "stock",
+  "firmware_version": "Tue Jan 15 12:00:00 CST 2023",
+  "board_target": "amlogic-t21",
+  "backup_sha256": "backup"
+}""",
+        encoding="utf-8",
+    )
+
+    plan = asyncio.run(
+        installer.create_install_plan(
+            Miner(ip="192.168.1.136"),
+            _am3_t21_package(),
+            artifact_dir=str(artifact_dir),
+            accept_unsigned_package_lab_only=True,
+        )
+    )
+
+    assert plan.method is None
+    assert plan.route_id == "amlogic-t21-stock-evidence-gap"
+    assert plan.planner_outcome == "blocked"
+    assert "t21:package-only-install-denied" in plan.planner_evidence
+    assert any("t21 Amlogic install is policy-denied" in item for item in plan.blockers)

@@ -48,7 +48,7 @@ from typing import Optional
 
 from dcent_toolbox.cli.common import get_targets
 from dcent_toolbox.core.miner import Miner
-from dcent_toolbox.exploits.amlogic_unlock import (
+from dcent_toolbox.unlocks.amlogic_unlock import (
     AmlogicUnlockExecution,
     AmlogicUnlockOrchestration,
     ExecuteState,
@@ -286,7 +286,7 @@ async def _fingerprint_board_type(miner: Miner, password: str | None) -> tuple[s
     try:
         # Imported lazily so the command works (with explicit overrides) even
         # if the SSH/fingerprint stack is unavailable in a given environment.
-        from dcent_toolbox.exploits.board_fingerprint import fingerprint_board
+        from dcent_toolbox.unlocks.board_fingerprint import fingerprint_board
 
         fp = await fingerprint_board(miner, password=password)
         return fp.board_type.value, fp.board_variant, fp.miner_model
@@ -307,7 +307,7 @@ def _build_live_seams(password: Optional[str]) -> tuple[FwDateReader, UnsignedUp
     async def read_fw_date(ip: str) -> Optional[date]:
         try:
             from dcent_toolbox.core.miner import Miner as _Miner
-            from dcent_toolbox.exploits.board_fingerprint import fingerprint_board
+            from dcent_toolbox.unlocks.board_fingerprint import fingerprint_board
 
             fp = await fingerprint_board(_Miner(ip=ip), password=password)
             raw = getattr(fp, "stock_fw_date", None) or getattr(fp, "fw_date", None)

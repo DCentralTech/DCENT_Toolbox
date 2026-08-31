@@ -3,7 +3,7 @@
 import struct
 import pytest
 
-from dcent_toolbox.exploits.eeprom_decrypt import (
+from dcent_toolbox.unlocks.eeprom_decrypt import (
     xxtea_decrypt, _bytes_to_key, _u32,
     decrypt_region_xxtea, decrypt_region_xor,
     decrypt_eeprom, parse_hex_dump,

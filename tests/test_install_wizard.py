@@ -1188,7 +1188,7 @@ async def test_wizard_mounts_under_run_test():
 def test_back_from_plan_resets_double_y_counter_for_78_target():
     """SAFETY-3a — Operator must not bypass lab unit double-Y by backtracking.
 
-    Sequence the audit found exploitable:
+    Sequence the audit found unlockable:
         1. Advance to Plan, press Y once  → counter=1, can_advance False
         2. Press Backspace to Artifact step
         3. Advance forward to Plan again
@@ -1230,7 +1230,7 @@ def test_back_from_plan_resets_double_y_counter_for_78_target():
 def test_back_from_plan_keeps_state_consistent_for_normal_targets():
     """A normal (non-lab unit) target also has the authorised flag reset.
 
-    This is a deliberate defensive choice: the audit's exploit relies on
+    This is a deliberate defensive choice: the audit's unlock relies on
     counter persistence, and the simplest invariant is "Back nukes
     Plan-step authorisation in either case".
     """

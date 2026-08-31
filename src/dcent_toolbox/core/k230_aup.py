@@ -27,8 +27,9 @@ research/avalon/K230_UDISK_AUP_FORMAT.md):
 
 Item payloads: ``uboot`` / ``rtt`` / ``linux`` are Canaan ``"032K"`` boot
 images; ``rootfs`` / ``app`` are raw UBI images; ``uboot_env`` is plaintext
-U-Boot env. The (nand_offset, nand_size) pairs are the device partition map
-(the A/B pair carries identical offsets — the updater writes both slots).
+U-Boot env. The (nand_offset, nand_size) pairs are the device partition map.
+Some A/B targets are distinct (Nano 3S ``uboot`` and ``uboot_env``); others
+are identical, meaning one write target receives the shared payload.
 
 Distinct from the industrial K210 ``AUP format`` v0-v2 family
 (``dcent-avalon-proto`` ``aup.rs``): shared magic lineage, different tail
@@ -104,7 +105,7 @@ def parse_udisk_fat32(data: bytes) -> Dict[str, bytes]:
 
     def read_chain(c: int) -> bytes:
         return b"".join(
-            data[data_start + (x - 2) * clus_bytes: data_start + (x - 1) * clus_bytes]
+            data[data_start + (x - 2) * clus_bytes : data_start + (x - 1) * clus_bytes]
             for x in chain(c)
         )
 
@@ -114,7 +115,7 @@ def parse_udisk_fat32(data: bytes) -> Dict[str, bytes]:
         entries = read_chain(cluster)
         lfn = ""
         for i in range(0, len(entries), 32):
-            e = entries[i:i + 32]
+            e = entries[i : i + 32]
             if e[0] == 0x00:
                 break
             if e[0] == 0xE5:
@@ -123,20 +124,14 @@ def parse_udisk_fat32(data: bytes) -> Dict[str, bytes]:
             attr = e[11]
             if attr == 0x0F:  # long-file-name fragment (stored in reverse)
                 part = e[1:11] + e[14:26] + e[28:32]
-                lfn = (
-                    bytes(b for b in part if b != 0xFF)
-                    .decode("utf-16-le", "ignore")
-                    + lfn
-                )
+                lfn = bytes(b for b in part if b != 0xFF).decode("utf-16-le", "ignore") + lfn
                 continue
             name = e[0:8].decode("ascii", "ignore").strip()
             ext = e[8:11].decode("ascii", "ignore").strip()
             short = name + ("." + ext if ext else "")
             display = (lfn or short).split("\x00")[0]
             lfn = ""
-            first = struct.unpack_from("<H", e, 26)[0] | (
-                struct.unpack_from("<H", e, 20)[0] << 16
-            )
+            first = struct.unpack_from("<H", e, 26)[0] | (struct.unpack_from("<H", e, 20)[0] << 16)
             size = struct.unpack_from("<I", e, 28)[0]
             if attr & 0x10:
                 if not short.startswith("."):
@@ -169,7 +164,7 @@ class K230AupItem:
                 f"item {self.name!r}: payload range [{self.data_offset:#x}, {end:#x}) "
                 f"exceeds package size {len(data):#x}"
             )
-        blob = data[self.data_offset:end]
+        blob = data[self.data_offset : end]
         if hashlib.sha256(blob).digest() != self.sha256:
             raise K230AupError(f"item {self.name!r}: payload SHA-256 mismatch")
         return blob
@@ -195,12 +190,18 @@ class K230Aup:
         """Device partition map from the item records (NAND-offset order)."""
         rows = []
         for it in self.items:
-            off, size = it.nand_a
+            off_a, size_a = it.nand_a
+            off_b, size_b = it.nand_b
             rows.append(
                 {
                     "name": it.name,
-                    "nand_offset": f"0x{off:08X}",
-                    "nand_size": size,
+                    # Backward-compatible A aliases plus the complete pair.
+                    "nand_offset": f"0x{off_a:08X}",
+                    "nand_size": size_a,
+                    "nand_offset_a": f"0x{off_a:08X}",
+                    "nand_size_a": size_a,
+                    "nand_offset_b": f"0x{off_b:08X}",
+                    "nand_size_b": size_b,
                 }
             )
         return sorted(rows, key=lambda r: int(r["nand_offset"], 16))
@@ -214,12 +215,12 @@ def parse_k230_aup(data: bytes) -> K230Aup:
         raise K230AupError("unexpected AUP leading u32 (expected BE 0x10)")
 
     def ascii_field(off: int, size: int) -> str:
-        return data[off:off + size].split(b"\x00", 1)[0].decode("ascii", "replace")
+        return data[off : off + size].split(b"\x00", 1)[0].decode("ascii", "replace")
 
     items: List[K230AupItem] = []
     for i in range(K230_AUP_ITEM_COUNT_OFFSET_DEFAULT):
         base = K230_AUP_ITEMS_OFFSET + i * K230_AUP_ITEM_SIZE
-        rec = data[base:base + K230_AUP_ITEM_SIZE]
+        rec = data[base : base + K230_AUP_ITEM_SIZE]
         name = rec[:16].split(b"\x00", 1)[0].decode("ascii", "replace")
         if not name:
             break
@@ -245,9 +246,7 @@ def parse_k230_aup(data: bytes) -> K230Aup:
         )
     last_end = items[-1].data_offset + items[-1].data_size
     if last_end != len(data):
-        raise K230AupError(
-            f"last payload ends {last_end:#x} != package size {len(data):#x}"
-        )
+        raise K230AupError(f"last payload ends {last_end:#x} != package size {len(data):#x}")
     for a, b in zip(items, items[1:]):
         if a.data_offset + a.data_size != b.data_offset:
             raise K230AupError(
@@ -276,9 +275,7 @@ def load_udisk_package(path: str | Path) -> Tuple[K230Aup, bytes]:
     data = Path(path).read_bytes()
     files = parse_udisk_fat32(data)
     if UDISK_PACKAGE_FILE not in files:
-        raise K230AupError(
-            f"no {UDISK_PACKAGE_FILE} in Udisk image (files: {sorted(files)})"
-        )
+        raise K230AupError(f"no {UDISK_PACKAGE_FILE} in Udisk image (files: {sorted(files)})")
     aup_bytes = files[UDISK_PACKAGE_FILE]
     aup = parse_k230_aup(aup_bytes)
     aup.payloads(aup_bytes)  # SHA-verify every payload
@@ -314,7 +311,7 @@ def build_k230_aup(
     struct.pack_into(">I", header, 0, 0x10)
 
     def put(off: int, size: int, text: str) -> None:
-        header[off:off + size] = text.encode("ascii")[: size - 1].ljust(size, b"\x00")
+        header[off : off + size] = text.encode("ascii")[: size - 1].ljust(size, b"\x00")
 
     put(0x04, 8, vendor)
     put(0x0C, 16, product)
@@ -330,8 +327,15 @@ def build_k230_aup(
         rec = bytearray(K230_AUP_ITEM_SIZE)
         rec[0:16] = spec.name.encode("ascii")[:15].ljust(16, b"\x00")
         struct.pack_into(
-            ">6I", rec, 0x10, cursor, len(spec.data),
-            spec.nand_a[0], spec.nand_a[1], spec.nand_b[0], spec.nand_b[1],
+            ">6I",
+            rec,
+            0x10,
+            cursor,
+            len(spec.data),
+            spec.nand_a[0],
+            spec.nand_a[1],
+            spec.nand_b[0],
+            spec.nand_b[1],
         )
         rec[0x28:0x48] = hashlib.sha256(spec.data).digest()
         table.extend(rec)
@@ -340,12 +344,7 @@ def build_k230_aup(
     # Payloads begin at 0x800; the header+table end at 0x268 — the stock
     # package zero-pads that gap.
     gap = K230_AUP_PAYLOAD_BASE - (K230_AUP_ITEMS_OFFSET + len(items) * K230_AUP_ITEM_SIZE)
-    return (
-        bytes(header)
-        + bytes(table)
-        + b"\x00" * gap
-        + b"".join(s.data for s in items)
-    )
+    return bytes(header) + bytes(table) + b"\x00" * gap + b"".join(s.data for s in items)
 
 
 __all__ = [

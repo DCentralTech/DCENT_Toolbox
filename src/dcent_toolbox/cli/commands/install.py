@@ -28,6 +28,7 @@ import csv
 import io
 import json
 import os
+import re
 import sys
 import tarfile
 import tempfile
@@ -70,6 +71,7 @@ from dcent_toolbox.core.preflight import (
     check_sig_bypass_visibility,
 )
 from dcent_toolbox.core.stage1_builder import InstallMethod
+from dcent_toolbox.core.verify_admission import looks_like_t21
 from dcent_toolbox.preflight.retired import (
     RetirementInfo,
     check_retired,
@@ -81,12 +83,12 @@ from dcent_toolbox.preflight.vnish_iocs import (
     detect_atlas_key,
     detect_hotelfee,
 )
-from dcent_toolbox.exploits.vnish_security_audit import (
+from dcent_toolbox.unlocks.vnish_security_audit import (
     AuditReport,
     audit_firmware_artifact,
     audit_miner,
 )
-from dcent_toolbox.exploits.firmware_backup import (
+from dcent_toolbox.unlocks.firmware_backup import (
     capture_am2_full_nand_backup,
     capture_am2_lab_evidence,
     capture_am2_restore_action_proof,
@@ -143,12 +145,14 @@ EVIDENCE_GAP_IPS = EVIDENCE_GAP_TARGETS
 # target IP. Single-Y must NOT clear this gate.
 EVIDENCE_GAP_ACK_TEMPLATE = "INSTALL EVIDENCE-GAP {ip}"
 
-GUIDED_AM2_PERSISTENT_TARGETS = frozenset({
-    "am2-s19j",
-    "am2-s19jpro",
-    "am2-s19jpro-zynq",
-    "am2-s19pro",
-})
+GUIDED_AM2_PERSISTENT_TARGETS = frozenset(
+    {
+        "am2-s19j",
+        "am2-s19jpro",
+        "am2-s19jpro-zynq",
+        "am2-s19pro",
+    }
+)
 
 INSTALL_UNPROVEN_BEFORE_EXECUTION = (
     "install execution, firmware write, boot, rollback, thermal safety, "
@@ -190,19 +194,39 @@ def _user_level(plan: InstallPlan) -> tuple[str, str]:
             return "Evidence-gap", "Current facts do not yet map to a repo-backed install route."
         return "Blocked", "A required prerequisite is missing before install can proceed."
     if getattr(plan, "proof_scope", "") == "exact_target_lab_only":
-        return "Persistent-lab-candidate", "This exact miner has matching lab evidence for cautious persistent testing. Persistent install is still not generally supported."
+        return (
+            "Persistent-lab-candidate",
+            "This exact miner has matching lab evidence for cautious persistent testing. Persistent install is still not generally supported.",
+        )
     if plan.planner_outcome == "supported":
         return "Persistent-supported", "Persistent install is supported on this validated target."
-    if plan.board_family == "amlogic" and plan.persistent_planner_state in ("persistent_lab_candidate_guarded", "persistent_lab_eligible"):
-        return "Persistent-lab-candidate", "This exact miner has matching lab evidence for cautious persistent testing. Persistent install is still not generally supported."
+    if plan.board_family == "amlogic" and plan.persistent_planner_state in (
+        "persistent_lab_candidate_guarded",
+        "persistent_lab_eligible",
+    ):
+        return (
+            "Persistent-lab-candidate",
+            "This exact miner has matching lab evidence for cautious persistent testing. Persistent install is still not generally supported.",
+        )
     if plan.planner_outcome == "runtime-only":
-        return "Runtime-ready", "Runtime validation can be run now. Persistent install is still blocked."
+        return (
+            "Runtime-ready",
+            "Runtime validation can be run now. Persistent install is still blocked.",
+        )
     if plan.planner_outcome == "evidence-gap":
-        return "Evidence-gap", "More repository-backed evidence is required before a route can be planned for this exact target."
-    return "Not ready", "More evidence or board validation is required before runtime or persistent workflows can proceed."
+        return (
+            "Evidence-gap",
+            "More repository-backed evidence is required before a route can be planned for this exact target.",
+        )
+    return (
+        "Not ready",
+        "More evidence or board validation is required before runtime or persistent workflows can proceed.",
+    )
 
 
-def _json_error(code: str, message: str, phase: str, ip: str | None = None, details: object | None = None) -> dict:
+def _json_error(
+    code: str, message: str, phase: str, ip: str | None = None, details: object | None = None
+) -> dict:
     return {
         "code": code,
         "message": message,
@@ -217,12 +241,9 @@ INSTALL_STATE_MEANINGS = {
         "Plan-only checks passed for at least one target; execution was not "
         "attempted and --yes is still required."
     ),
-    INSTALL_STATE_BLOCKED: (
-        "A safety gate, missing artifact, or input error blocked execution."
-    ),
+    INSTALL_STATE_BLOCKED: ("A safety gate, missing artifact, or input error blocked execution."),
     INSTALL_STATE_NOT_READY: (
-        "The target maps to an evidence-gap route; collect "
-        "more route evidence before execution."
+        "The target maps to an evidence-gap route; collect more route evidence before execution."
     ),
     INSTALL_STATE_CONFIRMATION_REQUIRED: (
         "Planning completed, but destructive execution is waiting for an "
@@ -233,8 +254,7 @@ INSTALL_STATE_MEANINGS = {
         "from post-reboot reachability."
     ),
     INSTALL_STATE_FAILED: (
-        "Execution or planning failed; stop automation and review evidence "
-        "before retrying."
+        "Execution or planning failed; stop automation and review evidence before retrying."
     ),
 }
 
@@ -339,8 +359,7 @@ def _artifact_device_guidance_for_plan(plan: InstallPlan | None) -> str:
 
 
 def _is_exact_target_rootfs_window_plan(plan: InstallPlan | None) -> bool:
-    # Wave 2B (B4, 2026-05-09): both the legacy S21/S19k route and the new
-    # S19j Pro Amlogic route share the same proof scope, stage fields, and
+    # Admitted S21/S19j Amlogic routes share the same proof scope, stage fields, and
     # post-execute UX. They are mechanically identical except for the
     # route_id that surfaces to the operator.
     # Phase v2-2A (2026-05-15): the VNish-on-Amlogic rootfs-window route
@@ -349,17 +368,13 @@ def _is_exact_target_rootfs_window_plan(plan: InstallPlan | None) -> bool:
     return (
         bool(plan)
         and getattr(plan, "method", None) == InstallMethod.AMLOGIC_ROOTFS_WINDOW
-        and getattr(plan, "route_id", "") in (
+        and getattr(plan, "route_id", "")
+        in (
             "stock-amlogic-stock-rootfs_window_lab",
-            "amlogic-s19xp-stock-rootfs_window_lab",
             "amlogic-s19jpro-stock-rootfs_window_lab",
-            "amlogic-s19jxp-stock-rootfs_window_lab",
             "amlogic-s19jproplus-stock-rootfs_window_lab",
-            "amlogic-s19k-stock-rootfs_window_lab",
             "amlogic-s21-stock-rootfs_window_lab",
             "amlogic-s21pro-stock-rootfs_window_lab",
-            "amlogic-s21xp-stock-rootfs_window_lab",
-            "amlogic-t21-stock-rootfs_window_lab",
             "amlogic-vnish-rootfs_window_lab",
         )
         and getattr(plan, "planner_outcome", "") == "supported"
@@ -470,9 +485,7 @@ def _post_execute_ssh_hint(result: BatchResult) -> str:
     """
     plan = getattr(getattr(result, "data", None), "plan", None)
     if _is_exact_target_rootfs_window_plan(plan):
-        return (
-            f"Reboot manually when ready, then: ssh root@{result.miner.ip} (password: dcentral)"
-        )
+        return f"Reboot manually when ready, then: ssh root@{result.miner.ip} (password: dcentral)"
     if plan is not None and getattr(plan, "method", None) == InstallMethod.TARGET_SYSUPGRADE:
         # The am2-zynq persistent route writes + verifies the INACTIVE NAND
         # slot and flips the U-Boot `firmware=` env, but issues NO reboot —
@@ -550,7 +563,9 @@ def _install_stage_fields_for_confirmation(plan: InstallPlan | None = None) -> d
     }
 
 
-def _install_stage_fields_for_confirmation_summary(plans: list[tuple[Miner, InstallPlan]]) -> dict[str, str]:
+def _install_stage_fields_for_confirmation_summary(
+    plans: list[tuple[Miner, InstallPlan]],
+) -> dict[str, str]:
     if plans and all(_is_exact_target_rootfs_window_plan(plan) for _, plan in plans):
         return {
             "attempted": "planning completed; Amlogic rootfs-window execution was not attempted",
@@ -594,10 +609,7 @@ def _install_stage_fields_for_result(result: BatchResult) -> dict[str, str]:
 
 def _install_stage_fields_for_results_summary(results: list[BatchResult]) -> dict[str, str]:
     if results and all(result.success for result in results):
-        plans = [
-            getattr(getattr(result, "data", None), "plan", None)
-            for result in results
-        ]
+        plans = [getattr(getattr(result, "data", None), "plan", None) for result in results]
         if all(_is_exact_target_rootfs_window_plan(plan) for plan in plans):
             return {
                 "attempted": "Amlogic rootfs-window write and readback verification",
@@ -712,9 +724,7 @@ def _ioc_audit_firmware_path(firmware_path: str) -> tuple[AuditReport | None, st
                 members = tf.getmembers()
                 for m in members:
                     if os.path.isabs(m.name) or ".." in Path(m.name).parts:
-                        raise tarfile.TarError(
-                            f"unsafe path in tarball member: {m.name!r}"
-                        )
+                        raise tarfile.TarError(f"unsafe path in tarball member: {m.name!r}")
                 tf.extractall(tmp_path, members=members)
             return audit_firmware_artifact(tmp_path), ""
     except (tarfile.TarError, OSError) as exc:
@@ -881,7 +891,7 @@ def _revert_route_for_firmware(firmware: FirmwareType) -> _RevertRoute | None:
     ``restore2factory.py`` recovery-mode SSH restore (RE'd in
     ``core/braiins_revert.py``). VNish uses the dashd REST
     ``POST /api/v1/firmware/remove`` (RE'd in
-    ``exploits/vnish_api_install.py``); the on-miner ``remove_firmware`` helper
+    ``unlocks/vnish_api_install.py``); the on-miner ``remove_firmware`` helper
     is the SSH-equivalent fallback.
     """
     if firmware == FirmwareType.DCENTOS:
@@ -981,10 +991,7 @@ async def _run_revert_ssh_command(
     )
     for user, pwd in creds:
         if guard:
-            remote_cmd = (
-                f"if {guard}; then {launch}; "
-                "else echo DCENT_REVERT_MISSING; exit 127; fi"
-            )
+            remote_cmd = f"if {guard}; then {launch}; else echo DCENT_REVERT_MISSING; exit 127; fi"
         else:
             # No guard requested → launch unconditionally.
             remote_cmd = launch
@@ -1038,43 +1045,65 @@ async def _revert_to_stock_one(
     }
 
     if source == FirmwareType.STOCK_BITMAIN:
-        payload.update({
-            "success": True,
-            "revert_state": "already_stock",
-            "proof_ladder_state": PROOF_LADDER_LOCAL_ARTIFACT_ONLY,
-            "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
-            "observed": "target already fingerprints as stock Bitmain",
-            "unproven": REVERT_UNPROVEN_AFTER_EXECUTION,
-            "next_action": "no revert action required",
-            "detail": "Already running stock Bitmain firmware.",
-        })
+        payload.update(
+            {
+                "success": True,
+                "revert_state": "already_stock",
+                "proof_ladder_state": PROOF_LADDER_LOCAL_ARTIFACT_ONLY,
+                "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
+                "observed": "target already fingerprints as stock Bitmain",
+                "unproven": REVERT_UNPROVEN_AFTER_EXECUTION,
+                "next_action": "no revert action required",
+                "detail": "Already running stock Bitmain firmware.",
+            }
+        )
+        return payload
+
+    board_target = (miner.platform.board_target or "").strip().lower()
+    if looks_like_t21(miner.model, board_target):
+        payload.update(
+            {
+                "revert_state": "evidence_gap",
+                "proof_ladder_state": "not_started",
+                "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
+                "attempted": "target detection only; no revert transport created",
+                "observed": "exact T21 identity is package-only/management-only",
+                "unproven": (
+                    "T21 stock-revert storage, boot-selection, recovery, and rollback "
+                    "contracts are unproven"
+                ),
+                "next_action": (
+                    "retain the unit unchanged and reconstruct an exact T21 recovery "
+                    "transaction before adding a revert executor"
+                ),
+                "detail": "T21 revert-to-stock is policy-denied before route lookup.",
+            }
+        )
         return payload
 
     route = _revert_route_for_firmware(source)
     if route is None:
-        payload.update({
-            "revert_state": "evidence_gap",
-            "proof_ladder_state": "not_started",
-            "detail": (
-                f"No evidence-backed revert trigger is registered for {source.value}. "
-                "DCENT_OS, LuxOS, BraiinsOS, and VNish are supported."
-            ),
-        })
+        payload.update(
+            {
+                "revert_state": "evidence_gap",
+                "proof_ladder_state": "not_started",
+                "detail": (
+                    f"No evidence-backed revert trigger is registered for {source.value}. "
+                    "DCENT_OS, LuxOS, BraiinsOS, and VNish are supported."
+                ),
+            }
+        )
         return payload
 
     route_id = route.route_id
     payload["route_id"] = route_id
     payload["command"] = route.command
     payload["transport"] = route.transport
-    payload["next_action"] = (
-        "rerun with --skip-confirm or --yes to execute the revert trigger"
-    )
+    payload["next_action"] = "rerun with --skip-confirm or --yes to execute the revert trigger"
 
     if dry_run:
         observed = f"route {route_id} is available; revert was not executed"
-        next_action = (
-            "review the route and rerun with --skip-confirm or --yes when ready"
-        )
+        next_action = "review the route and rerun with --skip-confirm or --yes when ready"
         if route.needs_recovery:
             # BraiinsOS recovery-mode restore requires hardware confirmation.
             # Be explicit in the dry-run that the SSH command is only the
@@ -1087,15 +1116,17 @@ async def _revert_to_stock_one(
                 "; the full restore2factory recovery drive requires hardware "
                 "confirmation before execution"
             )
-        payload.update({
-            "success": True,
-            "revert_state": "dry_run_ready",
-            "proof_ladder_state": INSTALL_STATE_DRY_RUN_READY,
-            "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
-            "attempted": "target detection and revert route planning",
-            "observed": observed,
-            "next_action": next_action,
-        })
+        payload.update(
+            {
+                "success": True,
+                "revert_state": "dry_run_ready",
+                "proof_ladder_state": INSTALL_STATE_DRY_RUN_READY,
+                "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
+                "attempted": "target detection and revert route planning",
+                "observed": observed,
+                "next_action": next_action,
+            }
+        )
         return payload
 
     # ---- LIVE-EXECUTION BOUNDARY ----
@@ -1110,74 +1141,84 @@ async def _revert_to_stock_one(
     # mirroring core/braiins_revert.py's no_nand_backup / NotImplementedError
     # discipline.
     if route.needs_recovery and not accept_unvalidated_recovery:
-        payload.update({
-            "success": False,
-            "revert_state": "blocked_needs_live_validation",
-            "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-            "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
-            "attempted": "none (refused before any miner contact)",
-            "observed": (
-                f"route {route_id} only ENTERS recovery mode; its full "
-                "restore2factory drive requires hardware confirmation and has "
-                "no verified NAND-backup gate"
-            ),
-            "next_action": (
-                "Refused to protect the unit: firing `miner run_recovery` here "
-                "could strand a working BraiinsOS miner in a non-mining recovery "
-                "rootfs with no rollback. Use the disciplined "
-                "core/braiins_revert.py flow with a verified install-time NAND "
-                "backup, or pass --accept-preview-recovery-revert (lab only) "
-                "to override."
-            ),
-            "detail": (
-                "needs_recovery route refused without "
-                "--accept-preview-recovery-revert."
-            ),
-        })
+        payload.update(
+            {
+                "success": False,
+                "revert_state": "blocked_needs_live_validation",
+                "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
+                "attempted": "none (refused before any miner contact)",
+                "observed": (
+                    f"route {route_id} only ENTERS recovery mode; its full "
+                    "restore2factory drive requires hardware confirmation and has "
+                    "no verified NAND-backup gate"
+                ),
+                "next_action": (
+                    "Refused to protect the unit: firing `miner run_recovery` here "
+                    "could strand a working BraiinsOS miner in a non-mining recovery "
+                    "rootfs with no rollback. Use the disciplined "
+                    "core/braiins_revert.py flow with a verified install-time NAND "
+                    "backup, or pass --accept-preview-recovery-revert (lab only) "
+                    "to override."
+                ),
+                "detail": (
+                    "needs_recovery route refused without --accept-preview-recovery-revert."
+                ),
+            }
+        )
         return payload
 
     if route.transport == "vnish_api":
         return await _revert_vnish_api(miner, payload, route, timeout_s, poll_interval_s)
 
     ok, auth_label = await _run_revert_ssh_command(
-        miner, password, route.command, guard=route.guard,
+        miner,
+        password,
+        route.command,
+        guard=route.guard,
     )
     if not ok:
-        payload.update({
-            "revert_state": "failed",
-            "proof_ladder_state": INSTALL_STATE_FAILED,
-            "attempted": "revert trigger over SSH",
-            "observed": "SSH command did not report DCENT_REVERT_DONE (guard missed or auth failed)",
-            "next_action": "verify SSH credentials and the route's presence guard, then rerun",
-            "detail": "Failed to invoke revert trigger over SSH.",
-        })
+        payload.update(
+            {
+                "revert_state": "failed",
+                "proof_ladder_state": INSTALL_STATE_FAILED,
+                "attempted": "revert trigger over SSH",
+                "observed": "SSH command did not report DCENT_REVERT_DONE (guard missed or auth failed)",
+                "next_action": "verify SSH credentials and the route's presence guard, then rerun",
+                "detail": "Failed to invoke revert trigger over SSH.",
+            }
+        )
         return payload
 
     stock = await _wait_for_stock_bitmain(miner.ip, password, timeout_s, poll_interval_s)
     if stock is None:
-        payload.update({
-            "revert_state": "unknown_after_uninstall",
-            "proof_ladder_state": INSTALL_STATE_FAILED,
-            "attempted": "uninstall trigger over SSH and stock UI polling",
-            "observed": f"uninstall trigger accepted via {auth_label}; stock Bitmain UI was not observed before timeout",
-            "next_action": "manually check power/network state and rerun dcent detect",
-            "detail": "Uninstall was triggered, but stock firmware was not confirmed.",
-        })
+        payload.update(
+            {
+                "revert_state": "unknown_after_uninstall",
+                "proof_ladder_state": INSTALL_STATE_FAILED,
+                "attempted": "uninstall trigger over SSH and stock UI polling",
+                "observed": f"uninstall trigger accepted via {auth_label}; stock Bitmain UI was not observed before timeout",
+                "next_action": "manually check power/network state and rerun dcent detect",
+                "detail": "Uninstall was triggered, but stock firmware was not confirmed.",
+            }
+        )
         return payload
 
-    payload.update({
-        "success": True,
-        "revert_state": "stock_observed",
-        "proof_ladder_state": PROOF_LADDER_ROLLBACK_COMMITTED,
-        "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
-        "attempted": "uninstall trigger over SSH and post-reboot stock detection",
-        "observed": f"stock Bitmain detected after uninstall via {auth_label}",
-        "unproven": REVERT_UNPROVEN_AFTER_EXECUTION,
-        "next_action": "run dcent detect or the next install dry-run for target-specific planning",
-        "detail": f"Reverted to stock Bitmain ({stock.model or 'model unknown'}).",
-        "post_revert_firmware": stock.firmware.value,
-        "post_revert_model": stock.model,
-    })
+    payload.update(
+        {
+            "success": True,
+            "revert_state": "stock_observed",
+            "proof_ladder_state": PROOF_LADDER_ROLLBACK_COMMITTED,
+            "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
+            "attempted": "uninstall trigger over SSH and post-reboot stock detection",
+            "observed": f"stock Bitmain detected after uninstall via {auth_label}",
+            "unproven": REVERT_UNPROVEN_AFTER_EXECUTION,
+            "next_action": "run dcent detect or the next install dry-run for target-specific planning",
+            "detail": f"Reverted to stock Bitmain ({stock.model or 'model unknown'}).",
+            "post_revert_firmware": stock.firmware.value,
+            "post_revert_model": stock.model,
+        }
+    )
     return payload
 
 
@@ -1214,10 +1255,10 @@ async def _revert_vnish_api(
     # CLI-import time when the revert path is unused.
     auth_fn = _auth_fn
     if auth_fn is None:
-        from dcent_toolbox.exploits.vnish_api_install import vnish_authenticate as auth_fn  # type: ignore
+        from dcent_toolbox.unlocks.vnish_api_install import vnish_authenticate as auth_fn  # type: ignore
     remove_fn = _remove_fn
     if remove_fn is None:
-        from dcent_toolbox.exploits.vnish_api_install import vnish_remove_firmware as remove_fn  # type: ignore
+        from dcent_toolbox.unlocks.vnish_api_install import vnish_remove_firmware as remove_fn  # type: ignore
 
     password = ""
     if miner.credentials:
@@ -1233,78 +1274,88 @@ async def _revert_vnish_api(
 
     token = await auth_fn(miner.ip, api_password)
     if not token:
-        payload.update({
-            "revert_state": "failed",
-            "proof_ladder_state": INSTALL_STATE_FAILED,
-            "attempted": "VNish API authentication (POST /api/v1/unlock)",
-            "observed": "VNish API auth failed (wrong password or API unreachable)",
-            "next_action": "verify the VNish web password (default 'admin') and that the API is reachable",
-            "detail": "Could not authenticate to the VNish dashd API.",
-        })
+        payload.update(
+            {
+                "revert_state": "failed",
+                "proof_ladder_state": INSTALL_STATE_FAILED,
+                "attempted": "VNish API authentication (POST /api/v1/unlock)",
+                "observed": "VNish API auth failed (wrong password or API unreachable)",
+                "next_action": "verify the VNish web password (default 'admin') and that the API is reachable",
+                "detail": "Could not authenticate to the VNish dashd API.",
+            }
+        )
         return payload
 
     accepted, msg = await remove_fn(miner.ip, api_password)
     if not accepted:
-        payload.update({
-            "revert_state": "failed",
-            "proof_ladder_state": INSTALL_STATE_FAILED,
-            "attempted": "POST /api/v1/firmware/remove",
-            "observed": f"VNish firmware/remove was not accepted: {msg}",
-            "next_action": (
-                "check that this model supports 'remove firmware' (400 'This "
-                "model has no remove firmware' on unsupported boards) and that "
-                "an SD/USB recovery image is staged"
-            ),
-            "detail": "VNish firmware/remove command was not accepted.",
-        })
+        payload.update(
+            {
+                "revert_state": "failed",
+                "proof_ladder_state": INSTALL_STATE_FAILED,
+                "attempted": "POST /api/v1/firmware/remove",
+                "observed": f"VNish firmware/remove was not accepted: {msg}",
+                "next_action": (
+                    "check that this model supports 'remove firmware' (400 'This "
+                    "model has no remove firmware' on unsupported boards) and that "
+                    "an SD/USB recovery image is staged"
+                ),
+                "detail": "VNish firmware/remove command was not accepted.",
+            }
+        )
         return payload
 
     # Command accepted. The unit reboots toward (partial) stock. Verify by
     # re-fingerprinting — only stock Bitmain earns rollback_committed.
-    payload.update({
-        "revert_state": "revert_accepted",
-        "proof_ladder_state": PROOF_LADDER_UPLOAD_ACCEPTED,
-        "attempted": "POST /api/v1/firmware/remove",
-        "observed": f"VNish firmware/remove accepted ({msg}); unit rebooting toward stock",
-        "detail": (
-            "VNish firmware/remove accepted. NOTE: this is a PARTIAL "
-            "bootloader-only restore; a complete stock image needs the SD/USB "
-            "recovery flash. Awaiting post-reboot stock confirmation."
-        ),
-    })
+    payload.update(
+        {
+            "revert_state": "revert_accepted",
+            "proof_ladder_state": PROOF_LADDER_UPLOAD_ACCEPTED,
+            "attempted": "POST /api/v1/firmware/remove",
+            "observed": f"VNish firmware/remove accepted ({msg}); unit rebooting toward stock",
+            "detail": (
+                "VNish firmware/remove accepted. NOTE: this is a PARTIAL "
+                "bootloader-only restore; a complete stock image needs the SD/USB "
+                "recovery flash. Awaiting post-reboot stock confirmation."
+            ),
+        }
+    )
 
     stock = await _wait_for_stock_bitmain(miner.ip, password, timeout_s, poll_interval_s)
     if stock is None:
-        payload.update({
-            "revert_state": "unknown_after_uninstall",
-            "proof_ladder_state": INSTALL_STATE_FAILED,
-            "attempted": "POST /api/v1/firmware/remove and post-reboot stock polling",
-            "observed": (
-                "VNish firmware/remove accepted; stock Bitmain was not observed "
-                "before timeout (partial revert may have brick-looped without "
-                "an SD/USB recovery image)"
-            ),
-            "next_action": (
-                "flash the model+control-board SD/USB stock recovery image to "
-                "complete the revert, then rerun dcent detect"
-            ),
-            "detail": "VNish revert accepted, but stock firmware was not confirmed.",
-        })
+        payload.update(
+            {
+                "revert_state": "unknown_after_uninstall",
+                "proof_ladder_state": INSTALL_STATE_FAILED,
+                "attempted": "POST /api/v1/firmware/remove and post-reboot stock polling",
+                "observed": (
+                    "VNish firmware/remove accepted; stock Bitmain was not observed "
+                    "before timeout (partial revert may have brick-looped without "
+                    "an SD/USB recovery image)"
+                ),
+                "next_action": (
+                    "flash the model+control-board SD/USB stock recovery image to "
+                    "complete the revert, then rerun dcent detect"
+                ),
+                "detail": "VNish revert accepted, but stock firmware was not confirmed.",
+            }
+        )
         return payload
 
-    payload.update({
-        "success": True,
-        "revert_state": "stock_observed",
-        "proof_ladder_state": PROOF_LADDER_ROLLBACK_COMMITTED,
-        "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
-        "attempted": "POST /api/v1/firmware/remove and post-reboot stock detection",
-        "observed": f"stock Bitmain detected after VNish firmware/remove ({miner.ip})",
-        "unproven": REVERT_UNPROVEN_AFTER_EXECUTION,
-        "next_action": "run dcent detect or the next install dry-run for target-specific planning",
-        "detail": f"Reverted to stock Bitmain ({stock.model or 'model unknown'}).",
-        "post_revert_firmware": stock.firmware.value,
-        "post_revert_model": stock.model,
-    })
+    payload.update(
+        {
+            "success": True,
+            "revert_state": "stock_observed",
+            "proof_ladder_state": PROOF_LADDER_ROLLBACK_COMMITTED,
+            "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
+            "attempted": "POST /api/v1/firmware/remove and post-reboot stock detection",
+            "observed": f"stock Bitmain detected after VNish firmware/remove ({miner.ip})",
+            "unproven": REVERT_UNPROVEN_AFTER_EXECUTION,
+            "next_action": "run dcent detect or the next install dry-run for target-specific planning",
+            "detail": f"Reverted to stock Bitmain ({stock.model or 'model unknown'}).",
+            "post_revert_firmware": stock.firmware.value,
+            "post_revert_model": stock.model,
+        }
+    )
     return payload
 
 
@@ -1334,11 +1385,13 @@ def _print_revert_csv(rows: list[dict[str, object]]) -> None:
 # before the normal stock->DCENT_OS install/unlock cascade can run. A
 # DCENT_OS source is upgraded in place (A/B sysupgrade), and a STOCK_BITMAIN
 # source needs no revert — neither is in this set.
-AUTO_UNLOCK_REVERT_SOURCES = frozenset({
-    FirmwareType.BRAIINSOS,
-    FirmwareType.VNISH,
-    FirmwareType.LUXOS,
-})
+AUTO_UNLOCK_REVERT_SOURCES = frozenset(
+    {
+        FirmwareType.BRAIINSOS,
+        FirmwareType.VNISH,
+        FirmwareType.LUXOS,
+    }
+)
 
 
 def _auto_unlock_classify(firmware: FirmwareType) -> str:
@@ -1394,13 +1447,11 @@ def _auto_unlock_plan_row(miner: Miner, dry_run: bool) -> dict[str, object]:
             f"chained plan built (route {revert_route_id})"
         )
         row["next_action"] = (
-            "rerun with --yes to execute the chained revert -> wait-for-stock "
-            "-> install cascade"
+            "rerun with --yes to execute the chained revert -> wait-for-stock -> install cascade"
         )
         if route is not None and route.needs_recovery:
             row["observed"] += (
-                " — NOTE: BraiinsOS recovery-restore drive requires "
-                "hardware confirmation"
+                " — NOTE: BraiinsOS recovery-restore drive requires hardware confirmation"
             )
     elif classification == "upgrade_in_place":
         row["chained_steps"] = ["upgrade DCENT_OS in place (A/B sysupgrade); no revert"]
@@ -1620,7 +1671,9 @@ def _ssh_enable_next_step_for_board(board_class: str, ip: str) -> dict[str, str]
     }
 
 
-def _ssh_enable_plan_row(miner: Miner, board_class: str, evidence: str, ip: str) -> dict[str, object]:
+def _ssh_enable_plan_row(
+    miner: Miner, board_class: str, evidence: str, ip: str
+) -> dict[str, object]:
     """Build the dry-run SSH-enable plan row for a locked stock target."""
     row: dict[str, object] = {
         "ip": ip,
@@ -1671,7 +1724,8 @@ async def _ssh_port_open(ip: str, timeout: float = 3.0) -> bool:
     """Fast, side-effect-free TCP probe of port 22. Mirrors installer._check_ssh_port."""
     try:
         _reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(ip, 22), timeout=timeout,
+            asyncio.open_connection(ip, 22),
+            timeout=timeout,
         )
         writer.close()
         try:
@@ -1786,7 +1840,9 @@ def _bb_privesc_next_step(state: str, ip: str) -> dict[str, str]:
     }
 
 
-def _bb_privesc_plan_row(miner: Miner, ip: str, *, ssh_reachable: bool | None = None) -> dict[str, object]:
+def _bb_privesc_plan_row(
+    miner: Miner, ip: str, *, ssh_reachable: bool | None = None
+) -> dict[str, object]:
     """Dry-run plan row for the chained BB root-privesc -> install path.
 
     Contacts NOTHING beyond the fast SSH-port probe already done by the caller
@@ -1831,8 +1887,7 @@ def _bb_privesc_plan_row(miner: Miner, ip: str, *, ssh_reachable: bool | None = 
             f"{plan.port} root privesc -> install plan is ready"
         ),
         "next_action": (
-            "rerun with --yes to attempt the tcp/"
-            f"{plan.port} root privesc, then install as root"
+            f"rerun with --yes to attempt the tcp/{plan.port} root privesc, then install as root"
         ),
     }
     return row
@@ -2024,34 +2079,39 @@ def _run_bb_root_privesc_subphase(
     if dry_run:
         rows = [_bb_privesc_plan_row(m, m.ip) for m in open_bb_stock]
         if fmt == "json":
-            print(json.dumps({
-                "success": True,
-                "mode": "auto-unlock-bb-root-privesc-plan",
-                "state": INSTALL_STATE_DRY_RUN_READY,
-                "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
-                "summary": {
-                    "execution_state": EXECUTION_STATE_NOT_STARTED,
-                    "proof_ladder_state": INSTALL_STATE_DRY_RUN_READY,
-                    "confirmation_state": CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
-                    "targets": len(rows),
-                    "requires_root_privesc": True,
-                    "attempted": (
-                        "auto-unlock SSH-port probe and chained BB root-privesc "
-                        "planning (no privesc attempt in dry-run)"
-                    ),
-                    "observed": (
-                        f"{len(rows)} stock BeagleBone target(s) with SSH open as "
-                        "non-root miner:miner; the chained tcp/22322 root privesc "
-                        "-> install plan is ready"
-                    ),
-                    "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
-                    "next_action": (
-                        "rerun with --yes to attempt the tcp/22322 root privesc, "
-                        "then install as root"
-                    ),
-                },
-                "plans": rows,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": True,
+                        "mode": "auto-unlock-bb-root-privesc-plan",
+                        "state": INSTALL_STATE_DRY_RUN_READY,
+                        "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
+                        "summary": {
+                            "execution_state": EXECUTION_STATE_NOT_STARTED,
+                            "proof_ladder_state": INSTALL_STATE_DRY_RUN_READY,
+                            "confirmation_state": CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
+                            "targets": len(rows),
+                            "requires_root_privesc": True,
+                            "attempted": (
+                                "auto-unlock SSH-port probe and chained BB root-privesc "
+                                "planning (no privesc attempt in dry-run)"
+                            ),
+                            "observed": (
+                                f"{len(rows)} stock BeagleBone target(s) with SSH open as "
+                                "non-root miner:miner; the chained tcp/22322 root privesc "
+                                "-> install plan is ready"
+                            ),
+                            "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
+                            "next_action": (
+                                "rerun with --yes to attempt the tcp/22322 root privesc, "
+                                "then install as root"
+                            ),
+                        },
+                        "plans": rows,
+                    },
+                    indent=2,
+                )
+            )
         elif fmt == "csv":
             _print_bb_privesc_csv(rows)
         else:
@@ -2074,24 +2134,29 @@ def _run_bb_root_privesc_subphase(
         for r in rows:
             r["proof_ladder_state"] = INSTALL_STATE_CONFIRMATION_REQUIRED
         if fmt == "json":
-            print(json.dumps({
-                "success": False,
-                "mode": "auto-unlock-bb-root-privesc",
-                "state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-                "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
-                "summary": {
-                    "execution_state": EXECUTION_STATE_NOT_STARTED,
-                    "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-                    "confirmation_state": CONFIRMATION_STATE_REQUIRED,
-                    "attempted": "none",
-                    "observed": (
-                        "--yes is required to run the BB root privesc + install chain"
-                    ),
-                    "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
-                    "next_action": "rerun with --dry-run first, then --yes to execute",
-                },
-                "plans": rows,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "mode": "auto-unlock-bb-root-privesc",
+                        "state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                        "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
+                        "summary": {
+                            "execution_state": EXECUTION_STATE_NOT_STARTED,
+                            "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                            "confirmation_state": CONFIRMATION_STATE_REQUIRED,
+                            "attempted": "none",
+                            "observed": (
+                                "--yes is required to run the BB root privesc + install chain"
+                            ),
+                            "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
+                            "next_action": "rerun with --dry-run first, then --yes to execute",
+                        },
+                        "plans": rows,
+                    },
+                    indent=2,
+                )
+            )
         elif fmt == "csv":
             _print_bb_privesc_csv(rows)
         else:
@@ -2142,10 +2207,7 @@ def _run_bb_root_privesc_subphase(
     # Drop BB targets that did NOT become root-capable. Install must never run
     # against a non-root BeagleBone.
     open_bb_ips = {m.ip for m in open_bb_stock}
-    survivors = [
-        m for m in miners
-        if m.ip not in open_bb_ips or m.ip in root_capable_ips
-    ]
+    survivors = [m for m in miners if m.ip not in open_bb_ips or m.ip in root_capable_ips]
     miners[:] = survivors
     return "proceed_install"
 
@@ -2205,13 +2267,19 @@ def _run_auto_unlock_ssh_enable_phase(
     # restore-SSH-first next-step). This sub-phase NEVER touches the Zynq /
     # Amlogic / CVitek logic.
     open_bb_stock = [
-        m for m in stock_targets
-        if ssh_open_map.get(m.ip, False)
-        and _classify_ssh_enable_board(m)[0] == "beaglebone"
+        m
+        for m in stock_targets
+        if ssh_open_map.get(m.ip, False) and _classify_ssh_enable_board(m)[0] == "beaglebone"
     ]
     if open_bb_stock:
         bb_signal = _run_bb_root_privesc_subphase(
-            args, console, miners, fmt, password, dry_run, open_bb_stock,
+            args,
+            console,
+            miners,
+            fmt,
+            password,
+            dry_run,
+            open_bb_stock,
         )
         if bb_signal == "emitted":
             return "emitted"
@@ -2228,9 +2296,7 @@ def _run_auto_unlock_ssh_enable_phase(
         return "proceed_install"
 
     # Classify each closed-SSH stock target's control board (no SSH).
-    classified = [
-        (m, *_classify_ssh_enable_board(m)) for m in closed_stock
-    ]
+    classified = [(m, *_classify_ssh_enable_board(m)) for m in closed_stock]
 
     # ---- DRY-RUN: emit the chained ssh-enable -> install plan ----
     if dry_run:
@@ -2238,33 +2304,40 @@ def _run_auto_unlock_ssh_enable_phase(
             _ssh_enable_plan_row(m, board_class, evidence, m.ip)
             for (m, board_class, evidence) in classified
         ]
-        any_web_bypass = any(r["ssh_enable_state"] == SSH_ENABLE_STATE_NEEDS_WEB_BYPASS for r in rows)
+        any_web_bypass = any(
+            r["ssh_enable_state"] == SSH_ENABLE_STATE_NEEDS_WEB_BYPASS for r in rows
+        )
         if fmt == "json":
-            print(json.dumps({
-                "success": True,
-                "mode": "auto-unlock-ssh-enable-plan",
-                "state": INSTALL_STATE_DRY_RUN_READY,
-                "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
-                "summary": {
-                    "execution_state": EXECUTION_STATE_NOT_STARTED,
-                    "proof_ladder_state": INSTALL_STATE_DRY_RUN_READY,
-                    "confirmation_state": CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
-                    "targets": len(rows),
-                    "requires_web_bypass": any_web_bypass,
-                    "attempted": "auto-unlock SSH-port probe and chained SSH-enable planning",
-                    "observed": (
-                        f"{len(rows)} stock target(s) with SSH closed classified; "
-                        f"{'at least one' if any_web_bypass else 'no'} target maps to "
-                        "the software web-bypass rail"
-                    ),
-                    "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
-                    "next_action": (
-                        "rerun with --yes to run the per-board SSH-enable, then "
-                        "the install cascade"
-                    ),
-                },
-                "plans": rows,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": True,
+                        "mode": "auto-unlock-ssh-enable-plan",
+                        "state": INSTALL_STATE_DRY_RUN_READY,
+                        "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
+                        "summary": {
+                            "execution_state": EXECUTION_STATE_NOT_STARTED,
+                            "proof_ladder_state": INSTALL_STATE_DRY_RUN_READY,
+                            "confirmation_state": CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
+                            "targets": len(rows),
+                            "requires_web_bypass": any_web_bypass,
+                            "attempted": "auto-unlock SSH-port probe and chained SSH-enable planning",
+                            "observed": (
+                                f"{len(rows)} stock target(s) with SSH closed classified; "
+                                f"{'at least one' if any_web_bypass else 'no'} target maps to "
+                                "the software web-bypass rail"
+                            ),
+                            "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
+                            "next_action": (
+                                "rerun with --yes to run the per-board SSH-enable, then "
+                                "the install cascade"
+                            ),
+                        },
+                        "plans": rows,
+                    },
+                    indent=2,
+                )
+            )
         elif fmt == "csv":
             _print_ssh_enable_csv(rows)
         else:
@@ -2290,24 +2363,29 @@ def _run_auto_unlock_ssh_enable_phase(
         for r in rows:
             r["proof_ladder_state"] = INSTALL_STATE_CONFIRMATION_REQUIRED
         if fmt == "json":
-            print(json.dumps({
-                "success": False,
-                "mode": "auto-unlock-ssh-enable",
-                "state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-                "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
-                "summary": {
-                    "execution_state": EXECUTION_STATE_NOT_STARTED,
-                    "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-                    "confirmation_state": CONFIRMATION_STATE_REQUIRED,
-                    "attempted": "none",
-                    "observed": (
-                        "--yes is required to run the SSH-enable web-bypass + install chain"
-                    ),
-                    "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
-                    "next_action": "rerun with --dry-run first, then --yes to execute",
-                },
-                "plans": rows,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "mode": "auto-unlock-ssh-enable",
+                        "state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                        "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
+                        "summary": {
+                            "execution_state": EXECUTION_STATE_NOT_STARTED,
+                            "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                            "confirmation_state": CONFIRMATION_STATE_REQUIRED,
+                            "attempted": "none",
+                            "observed": (
+                                "--yes is required to run the SSH-enable web-bypass + install chain"
+                            ),
+                            "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
+                            "next_action": "rerun with --dry-run first, then --yes to execute",
+                        },
+                        "plans": rows,
+                    },
+                    indent=2,
+                )
+            )
         elif fmt == "csv":
             _print_ssh_enable_csv(rows)
         else:
@@ -2316,26 +2394,22 @@ def _run_auto_unlock_ssh_enable_phase(
                 f"{len(closed_stock)} locked stock target(s), then install.[/bold yellow]"
             )
             console.print(
-                "[yellow]Zynq targets get the web-bypass cascade (uploads an exploit "
+                "[yellow]Zynq targets get the web-bypass cascade (uploads an unlock "
                 "payload). This is destructive. Rerun with --yes to execute.[/yellow]"
             )
         return "emitted"
 
     # --yes present: run the per-board SSH-enable.
-    web_bypass_targets = [
-        m for (m, board_class, _ev) in classified if board_class == "zynq"
-    ]
+    web_bypass_targets = [m for (m, board_class, _ev) in classified if board_class == "zynq"]
     non_zynq = [
-        (m, board_class, ev)
-        for (m, board_class, ev) in classified
-        if board_class != "zynq"
+        (m, board_class, ev) for (m, board_class, ev) in classified if board_class != "zynq"
     ]
 
     # Surface the honest non-Zynq next-steps. These targets are dropped below
     # by the survivor filter (they are in closed_stock_ips but never enter
     # enabled_ips) — no software SSH-enable, no false success, no generic
     # blocker.
-    for (m, board_class, _ev) in non_zynq:
+    for m, board_class, _ev in non_zynq:
         step = _ssh_enable_next_step_for_board(board_class, m.ip)
         if fmt == "table":
             console.print(
@@ -2346,8 +2420,7 @@ def _run_auto_unlock_ssh_enable_phase(
             console.print(f"  [cyan]Next: {step['operator_action']}[/cyan]")
         else:
             log.warning(
-                f"auto-unlock ssh-enable {m.ip}: {step['state']} — "
-                f"{step['operator_action']}"
+                f"auto-unlock ssh-enable {m.ip}: {step['state']} — {step['operator_action']}"
             )
 
     # Run the Zynq web-bypass cascade. Lazy import keeps unlock.py's deps off
@@ -2366,13 +2439,15 @@ def _run_auto_unlock_ssh_enable_phase(
                 data=outcome,
             )
 
-        enable_results = asyncio.run(run_batch(
-            web_bypass_targets,
-            _enable_one,
-            concurrency=1,
-            label="Auto-unlock: enabling SSH (Zynq web-bypass)",
-            show_progress=(fmt == "table"),
-        ))
+        enable_results = asyncio.run(
+            run_batch(
+                web_bypass_targets,
+                _enable_one,
+                concurrency=1,
+                label="Auto-unlock: enabling SSH (Zynq web-bypass)",
+                show_progress=(fmt == "table"),
+            )
+        )
         for res in enable_results:
             outcome = res.data if isinstance(res.data, dict) else {}
             ip = res.miner.ip
@@ -2395,18 +2470,14 @@ def _run_auto_unlock_ssh_enable_phase(
                     )
                 else:
                     log.warning(
-                        f"auto-unlock ssh-enable failed for {ip}: "
-                        f"{outcome.get('unlock_state')}"
+                        f"auto-unlock ssh-enable failed for {ip}: {outcome.get('unlock_state')}"
                     )
 
     # Keep targets that did NOT need SSH-enable (already open or not stock)
     # plus the Zynq targets that are now reachable. Drop non-Zynq locked
     # targets and Zynq targets whose bypass did not open port 22.
     closed_stock_ips = {m.ip for m in closed_stock}
-    survivors = [
-        m for m in miners
-        if m.ip not in closed_stock_ips or m.ip in enabled_ips
-    ]
+    survivors = [m for m in miners if m.ip not in closed_stock_ips or m.ip in enabled_ips]
     miners[:] = survivors
     return "proceed_install"
 
@@ -2469,7 +2540,9 @@ def _run_auto_unlock_revert_phase(
             return BatchResult(miner=m, success=True, data=None)
 
         await run_batch(
-            miners, _detect_one, concurrency=5,
+            miners,
+            _detect_one,
+            concurrency=5,
             label="Auto-unlock: detecting source firmware",
             show_progress=(fmt == "table"),
         )
@@ -2487,32 +2560,39 @@ def _run_auto_unlock_revert_phase(
         if not any_revert:
             return "proceed_install"
         if fmt == "json":
-            print(json.dumps({
-                "success": True,
-                "mode": "auto-unlock-plan",
-                "state": INSTALL_STATE_DRY_RUN_READY,
-                "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
-                "summary": {
-                    "execution_state": EXECUTION_STATE_NOT_STARTED,
-                    "proof_ladder_state": INSTALL_STATE_DRY_RUN_READY,
-                    "confirmation_state": CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
-                    "targets": len(rows),
-                    "requires_revert": any_revert,
-                    "attempted": "auto-unlock source detection and chained planning",
-                    "observed": (
-                        f"{len(rows)} target(s) classified; "
-                        f"{'at least one' if any_revert else 'no'} target needs "
-                        "a revert-to-stock before install"
-                    ),
-                    "unproven": REVERT_UNPROVEN_BEFORE_EXECUTION,
-                    "next_action": "rerun with --yes to execute the chained revert + install",
-                },
-                "plans": rows,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": True,
+                        "mode": "auto-unlock-plan",
+                        "state": INSTALL_STATE_DRY_RUN_READY,
+                        "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
+                        "summary": {
+                            "execution_state": EXECUTION_STATE_NOT_STARTED,
+                            "proof_ladder_state": INSTALL_STATE_DRY_RUN_READY,
+                            "confirmation_state": CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
+                            "targets": len(rows),
+                            "requires_revert": any_revert,
+                            "attempted": "auto-unlock source detection and chained planning",
+                            "observed": (
+                                f"{len(rows)} target(s) classified; "
+                                f"{'at least one' if any_revert else 'no'} target needs "
+                                "a revert-to-stock before install"
+                            ),
+                            "unproven": REVERT_UNPROVEN_BEFORE_EXECUTION,
+                            "next_action": "rerun with --yes to execute the chained revert + install",
+                        },
+                        "plans": rows,
+                    },
+                    indent=2,
+                )
+            )
         elif fmt == "csv":
             _print_revert_csv(rows)
         else:
-            console.print("[bold]Auto-unlock chained plan (dry-run — no contact beyond detection):[/bold]")
+            console.print(
+                "[bold]Auto-unlock chained plan (dry-run — no contact beyond detection):[/bold]"
+            )
             for r in rows:
                 console.print(
                     f"  [cyan]{r['ip']}[/cyan] ({r['source_firmware']}): "
@@ -2524,8 +2604,7 @@ def _run_auto_unlock_revert_phase(
 
     # ---- execute path ----
     revert_targets = [
-        m for m in miners
-        if _auto_unlock_classify(m.firmware) == "revert_then_install"
+        m for m in miners if _auto_unlock_classify(m.firmware) == "revert_then_install"
     ]
     if revert_targets and not yes_set:
         # Destructive chained revert+install requires --yes. Fail-closed.
@@ -2533,22 +2612,27 @@ def _run_auto_unlock_revert_phase(
         for r in rows:
             r["proof_ladder_state"] = INSTALL_STATE_CONFIRMATION_REQUIRED
         if fmt == "json":
-            print(json.dumps({
-                "success": False,
-                "mode": "auto-unlock",
-                "state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-                "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
-                "summary": {
-                    "execution_state": EXECUTION_STATE_NOT_STARTED,
-                    "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-                    "confirmation_state": CONFIRMATION_STATE_REQUIRED,
-                    "attempted": "none",
-                    "observed": "--yes is required to execute the auto-unlock revert + install chain",
-                    "unproven": REVERT_UNPROVEN_BEFORE_EXECUTION,
-                    "next_action": "rerun with --dry-run first, then --yes to execute",
-                },
-                "plans": rows,
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "mode": "auto-unlock",
+                        "state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                        "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
+                        "summary": {
+                            "execution_state": EXECUTION_STATE_NOT_STARTED,
+                            "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                            "confirmation_state": CONFIRMATION_STATE_REQUIRED,
+                            "attempted": "none",
+                            "observed": "--yes is required to execute the auto-unlock revert + install chain",
+                            "unproven": REVERT_UNPROVEN_BEFORE_EXECUTION,
+                            "next_action": "rerun with --dry-run first, then --yes to execute",
+                        },
+                        "plans": rows,
+                    },
+                    indent=2,
+                )
+            )
         elif fmt == "csv":
             _print_revert_csv(rows)
         else:
@@ -2588,11 +2672,15 @@ def _run_auto_unlock_revert_phase(
             message=str(payload.get("detail", "")),
         )
 
-    results = asyncio.run(run_batch(
-        revert_targets, _revert_op, concurrency=1,
-        label="Auto-unlock: reverting to stock",
-        show_progress=(fmt == "table"),
-    ))
+    results = asyncio.run(
+        run_batch(
+            revert_targets,
+            _revert_op,
+            concurrency=1,
+            label="Auto-unlock: reverting to stock",
+            show_progress=(fmt == "table"),
+        )
+    )
 
     reverted_ok = {r.miner.ip for r in results if r.success}
     failed = [r for r in results if not r.success]
@@ -2611,10 +2699,7 @@ def _run_auto_unlock_revert_phase(
     # stock. Drop custom-OS targets whose revert did not confirm stock — we
     # must not install DCENT_OS over a unit still on its custom firmware.
     revert_ips = {m.ip for m in revert_targets}
-    survivors = [
-        m for m in miners
-        if m.ip not in revert_ips or m.ip in reverted_ok
-    ]
+    survivors = [m for m in miners if m.ip not in revert_ips or m.ip in reverted_ok]
     miners[:] = survivors
     return "proceed_install"
 
@@ -2630,33 +2715,46 @@ def _run_revert_to_stock(
     acknowledged = bool(getattr(args, "skip_confirm", False) or getattr(args, "yes", False))
     if not dry_run and not acknowledged:
         if fmt == "json":
-            print(json.dumps({
-                "success": False,
-                "mode": "revert-to-stock",
-                "state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-                "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
-                "summary": {
-                    "execution_state": EXECUTION_STATE_NOT_STARTED,
-                    "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-                    "confirmation_state": CONFIRMATION_STATE_REQUIRED,
-                    "attempted": "none",
-                    "observed": "--skip-confirm or --yes acknowledgement is missing",
-                    "unproven": REVERT_UNPROVEN_BEFORE_EXECUTION,
-                    "next_action": "rerun with --dry-run first, then --skip-confirm or --yes to execute",
-                },
-            }, indent=2))
+            print(
+                json.dumps(
+                    {
+                        "success": False,
+                        "mode": "revert-to-stock",
+                        "state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                        "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
+                        "summary": {
+                            "execution_state": EXECUTION_STATE_NOT_STARTED,
+                            "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                            "confirmation_state": CONFIRMATION_STATE_REQUIRED,
+                            "attempted": "none",
+                            "observed": "--skip-confirm or --yes acknowledgement is missing",
+                            "unproven": REVERT_UNPROVEN_BEFORE_EXECUTION,
+                            "next_action": "rerun with --dry-run first, then --skip-confirm or --yes to execute",
+                        },
+                    },
+                    indent=2,
+                )
+            )
             return
         if fmt == "csv":
-            _print_revert_csv([{
-                "success": False,
-                "revert_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-                "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-                "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
-                "detail": "Revert-to-stock execution requires --skip-confirm or --yes.",
-            }])
+            _print_revert_csv(
+                [
+                    {
+                        "success": False,
+                        "revert_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                        "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                        "proof_scope": PROOF_SCOPE_NOT_TARGET_CONTACTED,
+                        "detail": "Revert-to-stock execution requires --skip-confirm or --yes.",
+                    }
+                ]
+            )
             return
-        console.print("[bold yellow]About to revert target firmware back to stock Bitmain.[/bold yellow]")
-        console.print("[yellow]This runs the installed firmware's uninstall trigger and may reboot the miner.[/yellow]")
+        console.print(
+            "[bold yellow]About to revert target firmware back to stock Bitmain.[/bold yellow]"
+        )
+        console.print(
+            "[yellow]This runs the installed firmware's uninstall trigger and may reboot the miner.[/yellow]"
+        )
         confirm = console.input("\nProceed? (yes/no): ")
         if confirm.strip().lower() != "yes":
             console.print("Aborted.")
@@ -2684,28 +2782,37 @@ def _run_revert_to_stock(
             error="" if payload.get("success") else str(payload.get("detail", "")),
         )
 
-    results = asyncio.run(run_batch(
-        miners,
-        revert_op,
-        concurrency=1,
-        label="Reverting to stock" if not dry_run else "Planning revert",
-        show_progress=(fmt == "table"),
-    ))
+    results = asyncio.run(
+        run_batch(
+            miners,
+            revert_op,
+            concurrency=1,
+            label="Reverting to stock" if not dry_run else "Planning revert",
+            show_progress=(fmt == "table"),
+        )
+    )
     rows = [r.data for r in results if isinstance(r.data, dict)]
     success = all(bool(row.get("success")) for row in rows) if rows else False
 
     if fmt == "json":
-        print(json.dumps({
-            "success": success,
-            "mode": "revert-to-stock",
-            "state": (
-                PROOF_LADDER_ROLLBACK_COMMITTED
-                if success and not dry_run
-                else INSTALL_STATE_DRY_RUN_READY if success else INSTALL_STATE_FAILED
-            ),
-            "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
-            "results": rows,
-        }, indent=2))
+        print(
+            json.dumps(
+                {
+                    "success": success,
+                    "mode": "revert-to-stock",
+                    "state": (
+                        PROOF_LADDER_ROLLBACK_COMMITTED
+                        if success and not dry_run
+                        else INSTALL_STATE_DRY_RUN_READY
+                        if success
+                        else INSTALL_STATE_FAILED
+                    ),
+                    "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
+                    "results": rows,
+                },
+                indent=2,
+            )
+        )
         return
     if fmt == "csv":
         _print_revert_csv(rows)
@@ -2729,7 +2836,9 @@ def _install_plan_payloads(plans: list[tuple[Miner, InstallPlan]]) -> list[dict[
         payload.setdefault("proof_scope", _proof_scope_for_plan(plan))
         payload.setdefault("proof_ladder_state", install_state)
         payload.setdefault("state_meaning", _install_state_meaning(install_state))
-        payload.setdefault("execution_state_meaning", _execution_state_meaning(EXECUTION_STATE_NOT_STARTED))
+        payload.setdefault(
+            "execution_state_meaning", _execution_state_meaning(EXECUTION_STATE_NOT_STARTED)
+        )
         payload.setdefault(
             "confirmation_state_meaning",
             _confirmation_state_meaning(CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN),
@@ -2851,7 +2960,7 @@ def _is_s19k_track1_plan(plan: InstallPlan | None) -> bool:
 
 
 def _s19k_track1_next_action(plan: InstallPlan | None = None) -> str:
-    helper = "scripts/dcentrald_s19k_tmp_trial.sh"
+    helper = "scripts/dcentrald_s19k_tmp_deploy.sh"
     aml = getattr(plan, "s19k_aml_install", None) or {}
     if aml.get("host_helper"):
         helper = str(aml["host_helper"])
@@ -2885,9 +2994,15 @@ def _install_state_for_plan(plan: InstallPlan) -> str:
 
 def _install_plan_counts(plans: list[tuple[Miner, InstallPlan]]) -> dict[str, int]:
     return {
-        "ready": sum(1 for _, plan in plans if _install_state_for_plan(plan) == INSTALL_STATE_DRY_RUN_READY),
-        "blocked": sum(1 for _, plan in plans if _install_state_for_plan(plan) == INSTALL_STATE_BLOCKED),
-        "not_ready": sum(1 for _, plan in plans if _install_state_for_plan(plan) == INSTALL_STATE_NOT_READY),
+        "ready": sum(
+            1 for _, plan in plans if _install_state_for_plan(plan) == INSTALL_STATE_DRY_RUN_READY
+        ),
+        "blocked": sum(
+            1 for _, plan in plans if _install_state_for_plan(plan) == INSTALL_STATE_BLOCKED
+        ),
+        "not_ready": sum(
+            1 for _, plan in plans if _install_state_for_plan(plan) == INSTALL_STATE_NOT_READY
+        ),
     }
 
 
@@ -2906,27 +3021,29 @@ def _install_plan_rows(plans: list[tuple[Miner, InstallPlan]]) -> list[dict[str,
     for miner, plan in plans:
         install_state = _install_state_for_plan(plan)
         stage = _install_stage_fields_for_plan(plan)
-        rows.append({
-            "ip": miner.ip,
-            "success": install_state == INSTALL_STATE_DRY_RUN_READY,
-            "mode": "plan",
-            "install_state": install_state,
-            "planning_state": plan.planner_outcome,
-            "execution_state": EXECUTION_STATE_NOT_STARTED,
-            "proof_ladder_state": install_state,
-            "proof_scope": _proof_scope_for_plan(plan),
-            "confirmation_state": CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
-            "route_id": plan.route_id,
-            "board_family": plan.board_family,
-            "board_target": plan.board_target,
-            "method": _method_name(plan),
-            "detail": plan.planner_reason,
-            "state_meaning": _install_state_meaning(install_state),
-            "route_choice_guidance": _route_choice_guidance_for_plan(plan),
-            "recovery_first_step": _recovery_first_step_for_plan(plan),
-            "artifact_device_guidance": _artifact_device_guidance_for_plan(plan),
-            **stage,
-        })
+        rows.append(
+            {
+                "ip": miner.ip,
+                "success": install_state == INSTALL_STATE_DRY_RUN_READY,
+                "mode": "plan",
+                "install_state": install_state,
+                "planning_state": plan.planner_outcome,
+                "execution_state": EXECUTION_STATE_NOT_STARTED,
+                "proof_ladder_state": install_state,
+                "proof_scope": _proof_scope_for_plan(plan),
+                "confirmation_state": CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
+                "route_id": plan.route_id,
+                "board_family": plan.board_family,
+                "board_target": plan.board_target,
+                "method": _method_name(plan),
+                "detail": plan.planner_reason,
+                "state_meaning": _install_state_meaning(install_state),
+                "route_choice_guidance": _route_choice_guidance_for_plan(plan),
+                "recovery_first_step": _recovery_first_step_for_plan(plan),
+                "artifact_device_guidance": _artifact_device_guidance_for_plan(plan),
+                **stage,
+            }
+        )
     return rows
 
 
@@ -2934,27 +3051,29 @@ def _install_confirmation_rows(plans: list[tuple[Miner, InstallPlan]]) -> list[d
     rows = []
     for miner, plan in plans:
         stage = _install_stage_fields_for_confirmation(plan)
-        rows.append({
-            "ip": miner.ip,
-            "success": False,
-            "mode": "execute",
-            "install_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-            "planning_state": plan.planner_outcome,
-            "execution_state": EXECUTION_STATE_NOT_STARTED,
-            "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-            "proof_scope": _proof_scope_for_plan(plan),
-            "confirmation_state": CONFIRMATION_STATE_REQUIRED,
-            "route_id": plan.route_id,
-            "board_family": plan.board_family,
-            "board_target": plan.board_target,
-            "method": _method_name(plan),
-            "detail": "Install execution requires --yes after reviewing the plan.",
-            "state_meaning": _install_state_meaning(INSTALL_STATE_CONFIRMATION_REQUIRED),
-            "route_choice_guidance": _route_choice_guidance_for_plan(plan),
-            "recovery_first_step": _recovery_first_step_for_plan(plan),
-            "artifact_device_guidance": _artifact_device_guidance_for_plan(plan),
-            **stage,
-        })
+        rows.append(
+            {
+                "ip": miner.ip,
+                "success": False,
+                "mode": "execute",
+                "install_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                "planning_state": plan.planner_outcome,
+                "execution_state": EXECUTION_STATE_NOT_STARTED,
+                "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                "proof_scope": _proof_scope_for_plan(plan),
+                "confirmation_state": CONFIRMATION_STATE_REQUIRED,
+                "route_id": plan.route_id,
+                "board_family": plan.board_family,
+                "board_target": plan.board_target,
+                "method": _method_name(plan),
+                "detail": "Install execution requires --yes after reviewing the plan.",
+                "state_meaning": _install_state_meaning(INSTALL_STATE_CONFIRMATION_REQUIRED),
+                "route_choice_guidance": _route_choice_guidance_for_plan(plan),
+                "recovery_first_step": _recovery_first_step_for_plan(plan),
+                "artifact_device_guidance": _artifact_device_guidance_for_plan(plan),
+                **stage,
+            }
+        )
     return rows
 
 
@@ -2964,27 +3083,31 @@ def _install_result_rows(results: list[BatchResult]) -> list[dict[str, object]]:
         plan = result.data.plan if result.data else None
         install_state = INSTALL_STATE_EXECUTED if result.success else INSTALL_STATE_FAILED
         stage = _install_stage_fields_for_result(result)
-        rows.append({
-            "ip": result.miner.ip,
-            "success": result.success,
-            "mode": "execute",
-            "install_state": install_state,
-            "planning_state": plan.planner_outcome if plan else "unknown",
-            "execution_state": EXECUTION_STATE_COMPLETED if result.success else EXECUTION_STATE_FAILED,
-            "proof_ladder_state": _proof_ladder_state_for_result(result),
-            "proof_scope": _proof_scope_for_result(result),
-            "confirmation_state": CONFIRMATION_STATE_ACKNOWLEDGED_YES,
-            "route_id": plan.route_id if plan else "",
-            "board_family": plan.board_family if plan else "",
-            "board_target": plan.board_target if plan else "",
-            "method": _method_name(plan) if plan else "",
-            "detail": result.message or result.error,
-            "state_meaning": _install_state_meaning(install_state),
-            "route_choice_guidance": _route_choice_guidance_for_plan(plan),
-            "recovery_first_step": _recovery_first_step_for_plan(plan),
-            "artifact_device_guidance": _artifact_device_guidance_for_plan(plan),
-            **stage,
-        })
+        rows.append(
+            {
+                "ip": result.miner.ip,
+                "success": result.success,
+                "mode": "execute",
+                "install_state": install_state,
+                "planning_state": plan.planner_outcome if plan else "unknown",
+                "execution_state": EXECUTION_STATE_COMPLETED
+                if result.success
+                else EXECUTION_STATE_FAILED,
+                "proof_ladder_state": _proof_ladder_state_for_result(result),
+                "proof_scope": _proof_scope_for_result(result),
+                "confirmation_state": CONFIRMATION_STATE_ACKNOWLEDGED_YES,
+                "route_id": plan.route_id if plan else "",
+                "board_family": plan.board_family if plan else "",
+                "board_target": plan.board_target if plan else "",
+                "method": _method_name(plan) if plan else "",
+                "detail": result.message or result.error,
+                "state_meaning": _install_state_meaning(install_state),
+                "route_choice_guidance": _route_choice_guidance_for_plan(plan),
+                "recovery_first_step": _recovery_first_step_for_plan(plan),
+                "artifact_device_guidance": _artifact_device_guidance_for_plan(plan),
+                **stage,
+            }
+        )
     return rows
 
 
@@ -3033,30 +3156,40 @@ def _print_install_error_csv(
     execution_state: str = EXECUTION_STATE_NOT_STARTED,
 ) -> None:
     stage = _install_stage_fields_for_error(phase, message)
-    _print_install_csv([{
-        "ip": "",
-        "success": False,
-        "mode": mode,
-        "install_state": state,
-        "planning_state": phase,
-        "execution_state": execution_state,
-        "proof_ladder_state": state,
-        "proof_scope": proof_scope,
-        "confirmation_state": CONFIRMATION_STATE_REQUIRED if state == INSTALL_STATE_CONFIRMATION_REQUIRED else "",
-        "route_id": "",
-        "board_family": "",
-        "board_target": "",
-        "method": "",
-        "detail": f"{code}: {message}",
-        "state_meaning": _install_state_meaning(state),
-        "route_choice_guidance": "",
-        "recovery_first_step": "",
-        "artifact_device_guidance": "",
-        **stage,
-    }])
+    _print_install_csv(
+        [
+            {
+                "ip": "",
+                "success": False,
+                "mode": mode,
+                "install_state": state,
+                "planning_state": phase,
+                "execution_state": execution_state,
+                "proof_ladder_state": state,
+                "proof_scope": proof_scope,
+                "confirmation_state": CONFIRMATION_STATE_REQUIRED
+                if state == INSTALL_STATE_CONFIRMATION_REQUIRED
+                else "",
+                "route_id": "",
+                "board_family": "",
+                "board_target": "",
+                "method": "",
+                "detail": f"{code}: {message}",
+                "state_meaning": _install_state_meaning(state),
+                "route_choice_guidance": "",
+                "recovery_first_step": "",
+                "artifact_device_guidance": "",
+                **stage,
+            }
+        ]
+    )
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
+    from dcent_toolbox.cli.commands.install_from_stock import (
+        register_from_stock_arguments,
+    )
+
     p = subparsers.add_parser(
         "install",
         help="Install or stage DCENT_OS on Antminer or ESP targets",
@@ -3086,11 +3219,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     p.add_argument(
-        "--firmware", "-f",
-        help=(
-            "Firmware package (.dcent, directory, rootfs.squashfs, or ESP "
-            "update/factory .bin)"
-        ),
+        "--firmware",
+        "-f",
+        help=("Firmware package (.dcent, directory, rootfs.squashfs, or ESP update/factory .bin)"),
     )
     p.add_argument(
         "--runtime-binary",
@@ -3110,23 +3241,27 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="Optional artifact/evidence directory for AM2/Amlogic lab workflows",
     )
     p.add_argument(
-        "--source", choices=["auto", "braiinsos", "vnish", "stock", "dcentos"],
+        "--source",
+        choices=["auto", "braiinsos", "vnish", "stock", "dcentos"],
         default="auto",
         help="Source firmware type (default: auto-detect)",
     )
     p.add_argument(
-        "--skip-backup", action="store_true",
+        "--skip-backup",
+        action="store_true",
         help="Skip config backup before install",
     )
     p.add_argument(
-        "--revert-to-stock", action="store_true",
+        "--revert-to-stock",
+        action="store_true",
         help=(
             "Run an evidence-backed revert trigger to return a custom-firmware "
             "target (DCENT_OS / LuxOS / BraiinsOS / VNish) to stock Bitmain"
         ),
     )
     p.add_argument(
-        "--auto-unlock", action="store_true",
+        "--auto-unlock",
+        action="store_true",
         help=(
             "Universal onboarding: if the source firmware is a custom OS "
             "(BraiinsOS / VNish / LuxOS), first revert it to stock Bitmain, "
@@ -3138,7 +3273,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     p.add_argument(
-        "--skip-confirm", action="store_true",
+        "--skip-confirm",
+        action="store_true",
         help="Skip the interactive confirmation prompt for --revert-to-stock",
     )
     p.add_argument(
@@ -3161,15 +3297,21 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help=argparse.SUPPRESS,
     )
     p.add_argument(
-        "--revert-timeout", type=int, default=300,
+        "--revert-timeout",
+        type=int,
+        default=300,
         help="Seconds to wait for stock Bitmain UI after --revert-to-stock (default: 300)",
     )
     p.add_argument(
-        "--revert-poll-interval", type=float, default=5.0,
+        "--revert-poll-interval",
+        type=float,
+        default=5.0,
         help=argparse.SUPPRESS,
     )
     p.add_argument(
-        "--dry-run", "--plan", action="store_true",
+        "--dry-run",
+        "--plan",
+        action="store_true",
         help="Create a plan only: run pre-flight checks, no NAND writes",
     )
     p.add_argument(
@@ -3198,7 +3340,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     p.add_argument(
-        "-y", "--yes", action="store_true", default=argparse.SUPPRESS,
+        "-y",
+        "--yes",
+        action="store_true",
+        default=argparse.SUPPRESS,
         help="Acknowledge and execute a destructive install after reviewing the plan",
     )
     p.add_argument(
@@ -3212,7 +3357,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     p.add_argument(
-        "--install-concurrency", type=int, default=1,
+        "--install-concurrency",
+        type=int,
+        default=1,
         help="Max parallel installs (default: 1 — sequential is safer)",
     )
     p.add_argument(
@@ -3262,8 +3409,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "Phase 1 install safety: acknowledge an install against a "
             "known evidence-gap target IP (currently only "
             f"{', '.join(sorted(EVIDENCE_GAP_IPS))}). Without BOTH this "
-            "flag AND --acknowledge-evidence-gap \"INSTALL EVIDENCE-GAP "
-            "<ip>\" AND --yes, install refuses with "
+            'flag AND --acknowledge-evidence-gap "INSTALL EVIDENCE-GAP '
+            '<ip>" AND --yes, install refuses with '
             "proof_ladder_state=confirmation_required, "
             "proof_scope=evidence_gap_target_blocked, and no target "
             "contact. Single-Y does NOT clear this gate."
@@ -3276,9 +3423,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "Phase 1 install safety: typed acknowledgement string for "
             "evidence-gap targets. Must match exactly "
-            "\"INSTALL EVIDENCE-GAP <ip>\" (e.g. "
-            "--acknowledge-evidence-gap \"INSTALL EVIDENCE-GAP "
-            "192.168.1.78\"). Required together with "
+            '"INSTALL EVIDENCE-GAP <ip>" (e.g. '
+            '--acknowledge-evidence-gap "INSTALL EVIDENCE-GAP '
+            '192.168.1.78"). Required together with '
             "--accept-evidence-gap-target and --yes. Mirrors the "
             "`factory_reset.py --acknowledge` typed-ack pattern."
         ),
@@ -3620,6 +3767,11 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     p.set_defaults(func=run)
 
+    # ─── stock on-ramp (STOCK_ONRAMP_BLUEPRINT, 2026-08-25) ───────────
+    # --from-stock wires S1-S6 + the S3/S7 gates behind the same plan-first
+    # / --yes conventions; C4 needs the separate --c4-authorization token.
+    register_from_stock_arguments(p)
+
 
 # ---------------------------------------------------------------------------
 # BitAxe autoroute (W13-C, 2026-05-05)
@@ -3869,12 +4021,14 @@ def _emit_esp_route_input_error(
 ) -> None:
     """Emit an ESP route-selection error and keep it out of the SSH planner."""
     if fmt == "json":
-        print(_install_json_envelope(
-            success=False,
-            mode="esp_route",
-            state=INSTALL_STATE_BLOCKED,
-            errors=[_json_error(code, message, "input", details=details or {})],
-        ))
+        print(
+            _install_json_envelope(
+                success=False,
+                mode="esp_route",
+                state=INSTALL_STATE_BLOCKED,
+                errors=[_json_error(code, message, "input", details=details or {})],
+            )
+        )
     elif fmt == "csv":
         _print_install_error_csv(
             mode="esp_route",
@@ -4105,28 +4259,32 @@ def _emit_unknown_route_error(
         "to see which route matches a target."
     )
     if fmt == "json":
-        print(_install_json_envelope(
-            success=False,
-            mode="route_picker",
-            state=INSTALL_STATE_BLOCKED,
-            errors=[_json_error(
-                "unknown_route",
-                msg,
-                "input",
-                details={
-                    "typo": typo,
-                    "did_you_mean": list(suggestions),
-                    "next_action": (
-                        "Run dcent install --list-routes --explain <ip>; "
-                        "pin only a listed route_id after reviewing gates."
-                    ),
-                    "safety_note": (
-                        "Route pinning never bypasses --accept-*-lab, "
-                        "restore_verified, root SSH, package, or --yes gates."
-                    ),
-                },
-            )],
-        ))
+        print(
+            _install_json_envelope(
+                success=False,
+                mode="route_picker",
+                state=INSTALL_STATE_BLOCKED,
+                errors=[
+                    _json_error(
+                        "unknown_route",
+                        msg,
+                        "input",
+                        details={
+                            "typo": typo,
+                            "did_you_mean": list(suggestions),
+                            "next_action": (
+                                "Run dcent install --list-routes --explain <ip>; "
+                                "pin only a listed route_id after reviewing gates."
+                            ),
+                            "safety_note": (
+                                "Route pinning never bypasses --accept-*-lab, "
+                                "restore_verified, root SSH, package, or --yes gates."
+                            ),
+                        },
+                    )
+                ],
+            )
+        )
     elif fmt == "csv":
         _print_install_error_csv(
             mode="route_picker",
@@ -4147,9 +4305,7 @@ def _emit_unknown_route_error(
         )
 
 
-def _evidence_gap_block_reason(
-    args: argparse.Namespace, eg_ips: list[str]
-) -> str | None:
+def _evidence_gap_block_reason(args: argparse.Namespace, eg_ips: list[str]) -> str | None:
     """Return a refusal reason if the evidence-gap double-gate is NOT satisfied
     for ``eg_ips``, else ``None`` (fully authorized).
 
@@ -4201,43 +4357,47 @@ def _emit_evidence_gap_block(
         f"Install refused without the evidence-gap double-gate for "
         f"{', '.join(targets)}. {reason} Required flags: "
         f"--accept-evidence-gap-target AND --acknowledge-evidence-gap "
-        f"\"INSTALL EVIDENCE-GAP <ip>\" AND --yes. Single -y/--yes "
+        f'"INSTALL EVIDENCE-GAP <ip>" AND --yes. Single -y/--yes '
         f"alone does NOT clear this gate. No target contact was made."
     )
     if fmt == "json":
-        print(_install_json_envelope(
-            success=False,
-            mode=mode,
-            state=INSTALL_STATE_CONFIRMATION_REQUIRED,
-            proof_scope=PROOF_SCOPE_EVIDENCE_GAP_TARGET_BLOCKED,
-            summary={
-                "execution_state": EXECUTION_STATE_NOT_STARTED,
-                "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-                "confirmation_state": CONFIRMATION_STATE_REQUIRED,
-                "attempted": "input validation",
-                "observed": "evidence-gap target IP detected without double-ack",
-                "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
-                "next_action": (
-                    "Supply --accept-evidence-gap-target AND "
-                    "--acknowledge-evidence-gap \"INSTALL EVIDENCE-GAP "
-                    "<ip>\" AND --yes."
-                ),
-            },
-            errors=[_json_error(
-                "evidence_gap_target_blocked",
-                message,
-                "input",
-                details={
-                    "targets": targets,
-                    "required_flags": [
-                        "--accept-evidence-gap-target",
-                        f"--acknowledge-evidence-gap \"{EVIDENCE_GAP_ACK_TEMPLATE.format(ip='<ip>')}\"",
-                        "--yes",
-                    ],
-                    "evidence_gap_ips": sorted(EVIDENCE_GAP_IPS),
+        print(
+            _install_json_envelope(
+                success=False,
+                mode=mode,
+                state=INSTALL_STATE_CONFIRMATION_REQUIRED,
+                proof_scope=PROOF_SCOPE_EVIDENCE_GAP_TARGET_BLOCKED,
+                summary={
+                    "execution_state": EXECUTION_STATE_NOT_STARTED,
+                    "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
+                    "confirmation_state": CONFIRMATION_STATE_REQUIRED,
+                    "attempted": "input validation",
+                    "observed": "evidence-gap target IP detected without double-ack",
+                    "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
+                    "next_action": (
+                        "Supply --accept-evidence-gap-target AND "
+                        '--acknowledge-evidence-gap "INSTALL EVIDENCE-GAP '
+                        '<ip>" AND --yes.'
+                    ),
                 },
-            )],
-        ))
+                errors=[
+                    _json_error(
+                        "evidence_gap_target_blocked",
+                        message,
+                        "input",
+                        details={
+                            "targets": targets,
+                            "required_flags": [
+                                "--accept-evidence-gap-target",
+                                f'--acknowledge-evidence-gap "{EVIDENCE_GAP_ACK_TEMPLATE.format(ip="<ip>")}"',
+                                "--yes",
+                            ],
+                            "evidence_gap_ips": sorted(EVIDENCE_GAP_IPS),
+                        },
+                    )
+                ],
+            )
+        )
     elif fmt == "csv":
         _print_install_error_csv(
             mode=mode,
@@ -4266,20 +4426,24 @@ def _emit_xil25_non_fan_install_block(
         "No target contact was made."
     )
     if fmt == "json":
-        print(_install_json_envelope(
-            success=False,
-            mode=mode,
-            state=INSTALL_STATE_BLOCKED,
-            errors=[_json_error(
-                "xil25_non_fan_intent_required",
-                message,
-                "input",
-                details={
-                    "targets": targets,
-                    "required_flag": "--confirm-non-fan-install",
-                },
-            )],
-        ))
+        print(
+            _install_json_envelope(
+                success=False,
+                mode=mode,
+                state=INSTALL_STATE_BLOCKED,
+                errors=[
+                    _json_error(
+                        "xil25_non_fan_intent_required",
+                        message,
+                        "input",
+                        details={
+                            "targets": targets,
+                            "required_flag": "--confirm-non-fan-install",
+                        },
+                    )
+                ],
+            )
+        )
     elif fmt == "csv":
         _print_install_error_csv(
             mode=mode,
@@ -4390,8 +4554,7 @@ def _guided_am2_input_error(
             "state": INSTALL_STATE_BLOCKED,
             "phase": "input",
             "message": (
-                "Guided AM2 persistent lab mode refuses "
-                "--accept-unsigned-package-lab-only."
+                "Guided AM2 persistent lab mode refuses --accept-unsigned-package-lab-only."
             ),
             "next_action": "Use a signed sysupgrade artifact and remove the lab override.",
         }
@@ -4417,12 +4580,10 @@ def _guided_am2_input_error(
             "state": INSTALL_STATE_BLOCKED,
             "phase": "input",
             "message": (
-                "Guided AM2 persistent lab execution requires "
-                "--accept-am2-persistent-lab."
+                "Guided AM2 persistent lab execution requires --accept-am2-persistent-lab."
             ),
             "next_action": (
-                "Rerun only after intentionally supplying "
-                "--accept-am2-persistent-lab."
+                "Rerun only after intentionally supplying --accept-am2-persistent-lab."
             ),
         }
 
@@ -4474,22 +4635,24 @@ def _emit_guided_am2_persistent_block(
         else CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN
     )
     if fmt == "json":
-        print(_install_json_envelope(
-            success=False,
-            mode=mode,
-            state=state,
-            proof_scope=proof_scope,
-            summary={
-                "execution_state": execution_state,
-                "proof_ladder_state": state,
-                "confirmation_state": confirmation_state,
-                "attempted": "guided AM2 persistent lab input/preproof gate",
-                "observed": message,
-                "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
-                "next_action": next_action,
-            },
-            errors=[_json_error(code, message, phase, details=details)],
-        ))
+        print(
+            _install_json_envelope(
+                success=False,
+                mode=mode,
+                state=state,
+                proof_scope=proof_scope,
+                summary={
+                    "execution_state": execution_state,
+                    "proof_ladder_state": state,
+                    "confirmation_state": confirmation_state,
+                    "attempted": "guided AM2 persistent lab input/preproof gate",
+                    "observed": message,
+                    "unproven": INSTALL_UNPROVEN_BEFORE_EXECUTION,
+                    "next_action": next_action,
+                },
+                errors=[_json_error(code, message, phase, details=details)],
+            )
+        )
     elif fmt == "csv":
         _print_install_error_csv(
             mode=mode,
@@ -4681,8 +4844,7 @@ async def _run_guided_am2_persistent_preproof(
             "state": INSTALL_STATE_BLOCKED,
             "phase": "preproof",
             "message": (
-                "AM2 restore-action proof did not close restore_verified for "
-                "the selected package."
+                "AM2 restore-action proof did not close restore_verified for the selected package."
             ),
             "next_action": (
                 "Complete rollback + restore-verify evidence for this exact "
@@ -4697,7 +4859,9 @@ async def _run_guided_am2_persistent_preproof(
         }
 
     if fmt == "table":
-        console.print(f"[green]{miner.ip}: guided AM2 preproof produced restore_verified evidence[/green]")
+        console.print(
+            f"[green]{miner.ip}: guided AM2 preproof produced restore_verified evidence[/green]"
+        )
         console.print(f"  Artifacts: {artifact_dir}")
         console.print(f"  Package SHA256: {package_sha256}")
 
@@ -4724,7 +4888,9 @@ def _handle_list_routes(args: argparse.Namespace, console: Console, fmt: str) ->
     reasons: dict[str, str] = {}
     explain_meta: dict = {}
     if explain_ip:
-        reasons, explain_meta = _compute_route_explain_reasons(explain_ip, getattr(args, "password", None) or "")
+        reasons, explain_meta = _compute_route_explain_reasons(
+            explain_ip, getattr(args, "password", None) or ""
+        )
 
     if fmt == "json":
         payload = {
@@ -4794,8 +4960,10 @@ def _handle_list_routes(args: argparse.Namespace, console: Console, fmt: str) ->
         "family": {"style": "white"},
         "target": {"style": "white"},
         "outcome": {"style": "green"},
-        "install_state": {"style": "yellow"},
-        "proof_scope": {"style": "yellow"},
+            "install_state": {"style": "yellow"},
+            "availability": {"style": "cyan"},
+            "maturity": {"style": "yellow"},
+            "proof_scope": {"style": "yellow"},
         "method": {"style": "white"},
     }
     columns = route_table_columns(wide)
@@ -4885,14 +5053,12 @@ def _compute_route_explain_reasons(ip: str, password: str) -> tuple[dict[str, st
             continue
         if r.board_target.lower() != canonical_target:
             reasons[r.route_id] = (
-                f"skipped: board_target={r.board_target} != detected="
-                f"{plan.board_target}"
+                f"skipped: board_target={r.board_target} != detected={plan.board_target}"
             )
             continue
         # Same firmware + target but planner picked another route.
         reasons[r.route_id] = (
-            f"eligible by firmware+target: outcome={r.planner_outcome}; "
-            f"not auto-picked"
+            f"eligible by firmware+target: outcome={r.planner_outcome}; not auto-picked"
         )
 
     # 3) Layer the TUI classifier's per-family RoutePlan match_reason on
@@ -4914,7 +5080,9 @@ def _compute_route_explain_reasons(ip: str, password: str) -> tuple[dict[str, st
             # match.
             for cplan in classifier_plans:
                 for r in list_routes():
-                    if cplan.route_key in r.route_id and reasons.get(r.route_id, "").startswith("eligible"):
+                    if cplan.route_key in r.route_id and reasons.get(r.route_id, "").startswith(
+                        "eligible"
+                    ):
                         reasons[r.route_id] = cplan.match_reason
     except Exception as exc:  # noqa: BLE001
         meta["classifier_warning"] = str(exc)
@@ -5045,21 +5213,15 @@ def _handle_route_explain_only(
         panel_lines.append(f"[bold]Product family:[/bold] {info.product_family}")
     if info.required_capabilities:
         panel_lines.append(
-            "[bold]Required capabilities (gates):[/bold] "
-            + ", ".join(info.required_capabilities)
+            "[bold]Required capabilities (gates):[/bold] " + ", ".join(info.required_capabilities)
         )
     if info.transports:
-        panel_lines.append(
-            "[bold]Transports:[/bold] " + ", ".join(info.transports)
-        )
+        panel_lines.append("[bold]Transports:[/bold] " + ", ".join(info.transports))
     if info.local_inputs:
-        panel_lines.append(
-            "[bold]Local inputs:[/bold] " + ", ".join(info.local_inputs)
-        )
+        panel_lines.append("[bold]Local inputs:[/bold] " + ", ".join(info.local_inputs))
     if info.bundled_dependencies:
         panel_lines.append(
-            "[bold]Bundled dependencies:[/bold] "
-            + ", ".join(info.bundled_dependencies)
+            "[bold]Bundled dependencies:[/bold] " + ", ".join(info.bundled_dependencies)
         )
     if info.proof:
         panel_lines.append("[bold]Proof refs:[/bold] " + ", ".join(info.proof))
@@ -5071,11 +5233,13 @@ def _handle_route_explain_only(
     panel_lines.append("[bold]Route choice:[/bold] " + info.route_choice_guidance)
     panel_lines.append("[bold]Recovery first step:[/bold] " + info.recovery_first_step)
     panel_lines.append("[bold]Artifact/device guidance:[/bold] " + info.artifact_guidance)
-    console.print(Panel(
-        "\n".join(panel_lines),
-        title=f"--explain-only: {info.route_id}",
-        border_style="cyan",
-    ))
+    console.print(
+        Panel(
+            "\n".join(panel_lines),
+            title=f"--explain-only: {info.route_id}",
+            border_style="cyan",
+        )
+    )
 
 
 def _handle_simple_plan(args: argparse.Namespace, console: Console, fmt: str) -> None:
@@ -5141,9 +5305,7 @@ def _handle_simple_plan(args: argparse.Namespace, console: Console, fmt: str) ->
     packaging = assess_packaging_readiness()
     from dcent_toolbox.core.verify_admission import plan_verify_admission
 
-    verify = plan_verify_admission(
-        obs, profile=profile, first_install=first_install.to_dict()
-    )
+    verify = plan_verify_admission(obs, profile=profile, first_install=first_install.to_dict())
     from dcent_toolbox.core.first_install_readiness import plan_first_install_readiness
 
     readiness = plan_first_install_readiness(
@@ -5163,9 +5325,7 @@ def _handle_simple_plan(args: argparse.Namespace, console: Console, fmt: str) ->
         plan = build_homer_plan(
             profile.board_target,
             network_reachable=obs.network_reachable,
-            signed_artifact_available=(
-                artifact.status == "found" and stage.inspect.inspect_ok
-            ),
+            signed_artifact_available=(artifact.status == "found" and stage.inspect.inspect_ok),
             expected_filenames=artifact.expected_filenames,
             artifact_status=artifact.status,
             artifact_present=stage.inspect.present,
@@ -5175,24 +5335,24 @@ def _handle_simple_plan(args: argparse.Namespace, console: Console, fmt: str) ->
             firmware=profile.firmware,
         )
     if fmt == "json":
-        payload = plan.to_dict() if plan is not None else {
-            "board_target": profile.board_target,
-            "human_label": profile.model,
-            "headline": profile.headline,
-            "recommended_method": profile.install.get("recommended_method"),
-            "recommended_method_display": profile.install.get(
-                "recommended_method_display", ""
-            ),
-            "recommended_confidence": profile.install.get(
-                "recommended_confidence", ""
-            ),
-            "method_options": {},
-            "steps": [],
-            "risk_warning": "",
-            "rollback_note": "",
-            "next_action": profile.next_action_display,
-            "sd_instructions": [],
-        }
+        payload = (
+            plan.to_dict()
+            if plan is not None
+            else {
+                "board_target": profile.board_target,
+                "human_label": profile.model,
+                "headline": profile.headline,
+                "recommended_method": profile.install.get("recommended_method"),
+                "recommended_method_display": profile.install.get("recommended_method_display", ""),
+                "recommended_confidence": profile.install.get("recommended_confidence", ""),
+                "method_options": {},
+                "steps": [],
+                "risk_warning": "",
+                "rollback_note": "",
+                "next_action": profile.next_action_display,
+                "sd_instructions": [],
+            }
+        )
         payload["capability"] = profile.to_dict()
         payload["prepare"] = prepare.to_dict()
         payload["artifact"] = stage.to_dict()
@@ -5207,9 +5367,7 @@ def _handle_simple_plan(args: argparse.Namespace, console: Console, fmt: str) ->
             plan_s19k_aml_dcentos_install,
         )
 
-        if is_s19k_board_target(profile.board_target) or is_s19k_model_token(
-            obs.model
-        ):
+        if is_s19k_board_target(profile.board_target) or is_s19k_model_token(obs.model):
             payload["s19k_aml_install"] = plan_s19k_aml_dcentos_install(
                 obs, profile=profile
             ).to_dict()
@@ -5218,6 +5376,7 @@ def _handle_simple_plan(args: argparse.Namespace, console: Console, fmt: str) ->
     if fmt == "csv":
         import csv as _csv
         import io as _io
+
         buf = _io.StringIO()
         w = _csv.writer(buf)
         w.writerow(["number", "title", "status", "detail"])
@@ -5235,17 +5394,12 @@ def _handle_simple_plan(args: argparse.Namespace, console: Console, fmt: str) ->
             identity = f"{identity} · {profile.asic}"
         console.print(f"Identity: {identity}")
     if profile.candidate_board_families and profile.status == "ambiguous":
-        console.print(
-            "Candidate control boards: "
-            + ", ".join(profile.candidate_board_families)
-        )
+        console.print("Candidate control boards: " + ", ".join(profile.candidate_board_families))
     if plan is not None:
         for line in plan.render_lines():
             console.print(line)
         console.print("")
-        console.print(
-            f"Artifact: {artifact.status} · {artifact.board_target or '(none)'}"
-        )
+        console.print(f"Artifact: {artifact.status} · {artifact.board_target or '(none)'}")
         console.print(artifact.reason)
         if artifact.expected_filenames:
             console.print("Expected signed package:")
@@ -5332,12 +5486,14 @@ def _load_validated_install_package(
             else f"Failed to load package: {exc}"
         )
         if fmt == "json":
-            print(_install_json_envelope(
-                success=False,
-                mode="plan",
-                state=INSTALL_STATE_BLOCKED,
-                errors=[_json_error(code, message, "input")],
-            ))
+            print(
+                _install_json_envelope(
+                    success=False,
+                    mode="plan",
+                    state=INSTALL_STATE_BLOCKED,
+                    errors=[_json_error(code, message, "input")],
+                )
+            )
         elif fmt == "csv":
             _print_install_error_csv(
                 mode="plan",
@@ -5353,17 +5509,21 @@ def _load_validated_install_package(
     errors = package.validate()
     if errors:
         if fmt == "json":
-            print(_install_json_envelope(
-                success=False,
-                mode="plan",
-                state=INSTALL_STATE_BLOCKED,
-                errors=[_json_error(
-                    "package_validation_failed",
-                    "Package validation failed",
-                    "input",
-                    details=errors,
-                )],
-            ))
+            print(
+                _install_json_envelope(
+                    success=False,
+                    mode="plan",
+                    state=INSTALL_STATE_BLOCKED,
+                    errors=[
+                        _json_error(
+                            "package_validation_failed",
+                            "Package validation failed",
+                            "input",
+                            details=errors,
+                        )
+                    ],
+                )
+            )
         elif fmt == "csv":
             _print_install_error_csv(
                 mode="plan",
@@ -5388,6 +5548,16 @@ def run(args: argparse.Namespace) -> None:
     # ─── Homer-friendly plain-language plan (local-only, no device contact) ──
     if getattr(args, "simple", False):
         _handle_simple_plan(args, console, fmt)
+        return
+
+    # ─── stock on-ramp: --from-stock has its own plan-first pipeline ──
+    # (STOCK_ONRAMP_BLUEPRINT S1-S6 + S3/S7 gates; without --yes this only
+    # fingerprints read-only + verifies the signed local artifact + renders
+    # the plan. C4 needs the separate --c4-authorization token.)
+    if getattr(args, "from_stock", False):
+        from dcent_toolbox.cli.commands.install_from_stock import handle_from_stock
+
+        handle_from_stock(args, console, fmt)
         return
 
     # ─── transparent route registry ─────────────────────────────────
@@ -5454,9 +5624,7 @@ def run(args: argparse.Namespace) -> None:
     firmware_arg = (getattr(args, "firmware", None) or "").strip()
     firmware_path = Path(firmware_arg) if firmware_arg else None
     firmware_is_tar = bool(
-        firmware_path
-        and firmware_path.is_file()
-        and tarfile.is_tarfile(firmware_path)
+        firmware_path and firmware_path.is_file() and tarfile.is_tarfile(firmware_path)
     )
     esp_magic = False
     if firmware_path and firmware_path.is_file() and not firmware_is_tar:
@@ -5472,9 +5640,7 @@ def run(args: argparse.Namespace) -> None:
         expected_device_model = ""
         pinned_info = find_route_by_id(pinned_route) if pinned_route else None
         if _route_info_is_esp_ota(pinned_info):
-            expected_board_target, expected_device_model = _esp_route_expected_metadata(
-                pinned_info
-            )
+            expected_board_target, expected_device_model = _esp_route_expected_metadata(pinned_info)
         gate = validate_dcentaxe_esp_flash(
             firmware_path,
             required_payload_name="update",
@@ -5505,9 +5671,7 @@ def run(args: argparse.Namespace) -> None:
         )
         return
     if firmware_arg and not deferred_esp_input and not getattr(args, "revert_to_stock", False):
-        package, package_failed = _load_validated_install_package(
-            firmware_arg, console, fmt
-        )
+        package, package_failed = _load_validated_install_package(firmware_arg, console, fmt)
         if package_failed:
             return
 
@@ -5518,20 +5682,24 @@ def run(args: argparse.Namespace) -> None:
             "`dcent install --list-routes --explain <ip>` when choosing a route."
         )
         if fmt == "json":
-            print(_install_json_envelope(
-                success=False,
-                mode="plan",
-                state=INSTALL_STATE_BLOCKED,
-                errors=[_json_error(
-                    "no_targets",
-                    no_targets_message,
-                    "input",
-                    details={
-                        "route_registry": "dcent install --list-routes",
-                        "route_explain": "dcent install --list-routes --explain <ip>",
-                    },
-                )],
-            ))
+            print(
+                _install_json_envelope(
+                    success=False,
+                    mode="plan",
+                    state=INSTALL_STATE_BLOCKED,
+                    errors=[
+                        _json_error(
+                            "no_targets",
+                            no_targets_message,
+                            "input",
+                            details={
+                                "route_registry": "dcent install --list-routes",
+                                "route_explain": "dcent install --list-routes --explain <ip>",
+                            },
+                        )
+                    ],
+                )
+            )
         elif fmt == "csv":
             _print_install_error_csv(
                 mode="plan",
@@ -5582,9 +5750,7 @@ def run(args: argparse.Namespace) -> None:
         # invocation; multi-target batches that mix evidence-gap and
         # normal IPs are refused with an explicit reason rather than
         # silently honouring a single ack for several IPs.
-        expected_acks = {
-            EVIDENCE_GAP_ACK_TEMPLATE.format(ip=ip) for ip in eg_ips
-        }
+        expected_acks = {EVIDENCE_GAP_ACK_TEMPLATE.format(ip=ip) for ip in eg_ips}
         mode = "plan" if dry_run else "execute"
         if not accept_evidence_gap:
             _emit_evidence_gap_block(
@@ -5638,9 +5804,7 @@ def run(args: argparse.Namespace) -> None:
         return
 
     if firmware_arg and package is None and not getattr(args, "revert_to_stock", False):
-        package, package_failed = _load_validated_install_package(
-            firmware_arg, console, fmt
-        )
+        package, package_failed = _load_validated_install_package(firmware_arg, console, fmt)
         if package_failed:
             return
 
@@ -5673,10 +5837,7 @@ def run(args: argparse.Namespace) -> None:
                 else:
                     log.warning(warn_msg)
         else:
-            block_lines = [
-                format_retired_block_message(info)
-                for _, info in retired_blockers
-            ]
+            block_lines = [format_retired_block_message(info) for _, info in retired_blockers]
             details = {
                 "blockers": block_lines,
                 "retired_units": [
@@ -5697,17 +5858,21 @@ def run(args: argparse.Namespace) -> None:
                 ),
             }
             if fmt == "json":
-                print(_install_json_envelope(
-                    success=False,
-                    mode="plan",
-                    state=INSTALL_STATE_BLOCKED,
-                    errors=[_json_error(
-                        "retired_target_blocked",
-                        "Target is on the retired-unit registry (W1.6).",
-                        "input",
-                        details=details,
-                    )],
-                ))
+                print(
+                    _install_json_envelope(
+                        success=False,
+                        mode="plan",
+                        state=INSTALL_STATE_BLOCKED,
+                        errors=[
+                            _json_error(
+                                "retired_target_blocked",
+                                "Target is on the retired-unit registry (W1.6).",
+                                "input",
+                                details=details,
+                            )
+                        ],
+                    )
+                )
             elif fmt == "csv":
                 _print_install_error_csv(
                     mode="plan",
@@ -5717,9 +5882,7 @@ def run(args: argparse.Namespace) -> None:
                     phase="input",
                 )
             else:
-                console.print(
-                    "[red]Retired-unit preflight refused install:[/red]"
-                )
+                console.print("[red]Retired-unit preflight refused install:[/red]")
                 for line in block_lines:
                     console.print(f"  [red]- {line}[/red]")
                 console.print(
@@ -5752,7 +5915,12 @@ def run(args: argparse.Namespace) -> None:
     # so all the existing safety walls still apply to every contacted target.
     if getattr(args, "auto_unlock", False):
         signal = _run_auto_unlock_revert_phase(
-            args, console, miners, fmt, password, dry_run,
+            args,
+            console,
+            miners,
+            fmt,
+            password,
+            dry_run,
         )
         if signal == "emitted":
             return
@@ -5764,12 +5932,14 @@ def run(args: argparse.Namespace) -> None:
                 "confirm). No install was attempted."
             )
             if fmt == "json":
-                print(_install_json_envelope(
-                    success=False,
-                    mode="execute",
-                    state=INSTALL_STATE_BLOCKED,
-                    errors=[_json_error("auto_unlock_no_survivors", blocked_msg, "revert")],
-                ))
+                print(
+                    _install_json_envelope(
+                        success=False,
+                        mode="execute",
+                        state=INSTALL_STATE_BLOCKED,
+                        errors=[_json_error("auto_unlock_no_survivors", blocked_msg, "revert")],
+                    )
+                )
             elif fmt == "csv":
                 _print_install_error_csv(
                     mode="execute",
@@ -5793,7 +5963,12 @@ def run(args: argparse.Namespace) -> None:
         # Zynq targets whose bypass failed are DROPPED so install never
         # proceeds against a still-locked unit.
         ssh_signal = _run_auto_unlock_ssh_enable_phase(
-            args, console, miners, fmt, password, dry_run,
+            args,
+            console,
+            miners,
+            fmt,
+            password,
+            dry_run,
         )
         if ssh_signal == "emitted":
             return
@@ -5804,14 +5979,20 @@ def run(args: argparse.Namespace) -> None:
                 "SSH-enable path). No install was attempted."
             )
             if fmt == "json":
-                print(_install_json_envelope(
-                    success=False,
-                    mode="execute",
-                    state=INSTALL_STATE_BLOCKED,
-                    errors=[_json_error(
-                        "auto_unlock_no_ssh_foothold", blocked_msg, "ssh-enable",
-                    )],
-                ))
+                print(
+                    _install_json_envelope(
+                        success=False,
+                        mode="execute",
+                        state=INSTALL_STATE_BLOCKED,
+                        errors=[
+                            _json_error(
+                                "auto_unlock_no_ssh_foothold",
+                                blocked_msg,
+                                "ssh-enable",
+                            )
+                        ],
+                    )
+                )
             elif fmt == "csv":
                 _print_install_error_csv(
                     mode="execute",
@@ -5828,7 +6009,9 @@ def run(args: argparse.Namespace) -> None:
     if package is not None:
         # Package info
         pkg_table = Table(show_header=False, box=None, padding=(0, 2))
-        pkg_table.add_row("Rootfs", f"{len(package.rootfs):,} bytes ({len(package.rootfs) // 1024}KB)")
+        pkg_table.add_row(
+            "Rootfs", f"{len(package.rootfs):,} bytes ({len(package.rootfs) // 1024}KB)"
+        )
         pkg_table.add_row("SHA256", package.rootfs_sha256[:16] + "...")
         if package.kernel:
             pkg_table.add_row("Kernel", f"{len(package.kernel):,} bytes")
@@ -5848,7 +6031,9 @@ def run(args: argparse.Namespace) -> None:
         if sig_status == "signed":
             pkg_table.add_row("Signature", "[green]Verified (D-Central signed)[/green]")
         elif sig_status == "unverifiable":
-            pkg_table.add_row("Signature", "[red]UNVERIFIABLE — release key or verifier missing[/red]")
+            pkg_table.add_row(
+                "Signature", "[red]UNVERIFIABLE — release key or verifier missing[/red]"
+            )
         elif sig_status == "invalid":
             pkg_table.add_row("Signature", "[red]INVALID — package may be tampered[/red]")
         else:
@@ -5860,17 +6045,23 @@ def run(args: argparse.Namespace) -> None:
         allow_unsigned = os.environ.get("DCENT_ALLOW_UNSIGNED_INSTALL") == "1"
         if sig_status != "signed" and not allow_unsigned:
             if fmt == "json":
-                print(_install_json_envelope(
-                    success=False,
-                    mode="plan",
-                    state=INSTALL_STATE_BLOCKED,
-                    errors=[_json_error(
-                        "unsigned_package_blocked",
-                        "Unsigned install packages are blocked by default for live-board safety.",
-                        "input",
-                        details={"hint": "Set DCENT_ALLOW_UNSIGNED_INSTALL=1 only for controlled lab/dev workflows."},
-                    )],
-                ))
+                print(
+                    _install_json_envelope(
+                        success=False,
+                        mode="plan",
+                        state=INSTALL_STATE_BLOCKED,
+                        errors=[
+                            _json_error(
+                                "unsigned_package_blocked",
+                                "Unsigned install packages are blocked by default for live-board safety.",
+                                "input",
+                                details={
+                                    "hint": "Set DCENT_ALLOW_UNSIGNED_INSTALL=1 only for controlled lab/dev workflows."
+                                },
+                            )
+                        ],
+                    )
+                )
             elif fmt == "csv":
                 _print_install_error_csv(
                     mode="plan",
@@ -5907,20 +6098,17 @@ def run(args: argparse.Namespace) -> None:
     if args.firmware:
         ioc_report, ioc_error = _ioc_audit_firmware_path(args.firmware)
         should_block, ioc_blockers, ioc_warnings = _ioc_preflight_decision(
-            ioc_report, accept_vendor_warnings,
+            ioc_report,
+            accept_vendor_warnings,
         )
         # Visualize warnings in table mode regardless of block decision.
         if fmt == "table" and ioc_warnings:
-            console.print(
-                "[yellow]Vendor IOC preflight — warnings (continuing):[/yellow]"
-            )
+            console.print("[yellow]Vendor IOC preflight — warnings (continuing):[/yellow]")
             for w in ioc_warnings:
                 console.print(f"  [yellow]- {w}[/yellow]")
             console.print()
         if fmt == "table" and ioc_error:
-            console.print(
-                f"[yellow]Vendor IOC preflight skipped: {ioc_error}[/yellow]"
-            )
+            console.print(f"[yellow]Vendor IOC preflight skipped: {ioc_error}[/yellow]")
         if should_block:
             block_message = (
                 "Vendor IOC preflight refused install — see findings above. "
@@ -5938,17 +6126,21 @@ def run(args: argparse.Namespace) -> None:
                 ),
             }
             if fmt == "json":
-                print(_install_json_envelope(
-                    success=False,
-                    mode="plan",
-                    state=INSTALL_STATE_BLOCKED,
-                    errors=[_json_error(
-                        "vendor_ioc_preflight_blocked",
-                        block_message,
-                        "input",
-                        details=details,
-                    )],
-                ))
+                print(
+                    _install_json_envelope(
+                        success=False,
+                        mode="plan",
+                        state=INSTALL_STATE_BLOCKED,
+                        errors=[
+                            _json_error(
+                                "vendor_ioc_preflight_blocked",
+                                block_message,
+                                "input",
+                                details=details,
+                            )
+                        ],
+                    )
+                )
             elif fmt == "csv":
                 _print_install_error_csv(
                     mode="plan",
@@ -5958,9 +6150,7 @@ def run(args: argparse.Namespace) -> None:
                     phase="input",
                 )
             else:
-                console.print(
-                    "[red]Vendor IOC preflight refused install:[/red]"
-                )
+                console.print("[red]Vendor IOC preflight refused install:[/red]")
                 for b in ioc_blockers:
                     console.print(f"  [red]- {b}[/red]")
                 console.print(
@@ -5986,15 +6176,17 @@ def run(args: argparse.Namespace) -> None:
         return
 
     if _guided_am2_persistent_requested(args) and not dry_run:
-        guided_result = asyncio.run(_run_guided_am2_persistent_preproof(
-            args,
-            miners[0],
-            package,
-            artifact_dir=Path(artifact_dir),
-            password=password,
-            console=console,
-            fmt=fmt,
-        ))
+        guided_result = asyncio.run(
+            _run_guided_am2_persistent_preproof(
+                args,
+                miners[0],
+                package,
+                artifact_dir=Path(artifact_dir),
+                password=password,
+                console=console,
+                fmt=fmt,
+            )
+        )
         if not guided_result.get("success"):
             _emit_guided_am2_persistent_block(
                 console,
@@ -6006,7 +6198,9 @@ def run(args: argparse.Namespace) -> None:
 
     if dry_run:
         if fmt == "table":
-            console.print("[bold yellow]DRY RUN — pre-flight checks only, no NAND writes[/bold yellow]\n")
+            console.print(
+                "[bold yellow]DRY RUN — pre-flight checks only, no NAND writes[/bold yellow]\n"
+            )
 
     # Create plans for all targets
     if fmt == "table":
@@ -6025,16 +6219,10 @@ def run(args: argparse.Namespace) -> None:
             artifact_dir=artifact_dir,
             force_runtime_only=runtime_only,
             accept_degraded_hardware=getattr(args, "accept_degraded_hardware", False),
-            accept_am2_persistent_beta=getattr(
-                args, "accept_am2_persistent_beta", False
-            ),
+            accept_am2_persistent_beta=getattr(args, "accept_am2_persistent_beta", False),
             am2_recovery_staged=getattr(args, "i_have_recovery", False),
-            accept_bcb100_passthrough_lab=getattr(
-                args, "accept_bcb100_passthrough_lab", False
-            ),
-            accept_vnish_aml_rootfs_window=getattr(
-                args, "accept_vnish_aml_rootfs_window", False
-            ),
+            accept_bcb100_passthrough_lab=getattr(args, "accept_bcb100_passthrough_lab", False),
+            accept_vnish_aml_rootfs_window=getattr(args, "accept_vnish_aml_rootfs_window", False),
             accept_unsigned_package_lab_only=getattr(
                 args, "accept_unsigned_package_lab_only", False
             ),
@@ -6043,15 +6231,23 @@ def run(args: argparse.Namespace) -> None:
         )
         return BatchResult(miner=miner, success=not plan.is_blocked, data=plan)
 
-    plan_results = asyncio.run(run_batch(
-        miners, plan_op, concurrency=5, label="Planning", show_progress=(fmt == "table"),
-    ))
+    plan_results = asyncio.run(
+        run_batch(
+            miners,
+            plan_op,
+            concurrency=5,
+            label="Planning",
+            show_progress=(fmt == "table"),
+        )
+    )
 
     for result in plan_results:
         plan: InstallPlan = result.data
         if plan is None:
             if fmt == "table":
-                console.print(f"  [red]{result.miner.ip}: Failed to create plan — {result.error}[/red]")
+                console.print(
+                    f"  [red]{result.miner.ip}: Failed to create plan — {result.error}[/red]"
+                )
             continue
 
         # Display plan
@@ -6071,6 +6267,7 @@ def run(args: argparse.Namespace) -> None:
         check_circuit_profile,
         resolve_circuit_profile,
     )
+
     circuit_budget = resolve_circuit_profile(
         getattr(args, "circuit_profile", None),
         getattr(args, "circuit_volts", None),
@@ -6092,9 +6289,7 @@ def run(args: argparse.Namespace) -> None:
             if fmt == "table":
                 for chk in circuit_checks:
                     if chk.severity == Severity.BLOCKER:
-                        console.print(
-                            f"[red]Circuit gate BLOCKS {miner.ip}: {chk.label}[/red]"
-                        )
+                        console.print(f"[red]Circuit gate BLOCKS {miner.ip}: {chk.label}[/red]")
                     elif chk.severity == Severity.WARNING:
                         console.print(
                             f"[yellow]Circuit gate WARNING on {miner.ip}: {chk.label}[/yellow]"
@@ -6115,6 +6310,7 @@ def run(args: argparse.Namespace) -> None:
         resolve_sku_psu_facts,
         verify_sku_psu_compatibility,
     )
+
     accept_sku_psu_mismatch = bool(getattr(args, "accept_sku_psu_mismatch", False))
     if plans:
         for miner, plan in plans:
@@ -6140,14 +6336,10 @@ def run(args: argparse.Namespace) -> None:
             if fmt == "table":
                 for chk in sku_psu_checks:
                     if chk.severity == Severity.BLOCKER:
-                        console.print(
-                            f"[red]SKUxPSU gate BLOCKS {miner.ip}: "
-                            f"{chk.label}[/red]"
-                        )
+                        console.print(f"[red]SKUxPSU gate BLOCKS {miner.ip}: {chk.label}[/red]")
                     elif chk.severity == Severity.WARNING:
                         console.print(
-                            f"[yellow]SKUxPSU gate WARNING on {miner.ip}: "
-                            f"{chk.label}[/yellow]"
+                            f"[yellow]SKUxPSU gate WARNING on {miner.ip}: {chk.label}[/yellow]"
                         )
 
     # ------------------------------------------------------------------
@@ -6164,6 +6356,7 @@ def run(args: argparse.Namespace) -> None:
         is_am2_xil_target,
         run_xil_install_gates,
     )
+
     declared_psu_config = getattr(args, "psu_config", None)
     accept_partial_yield = bool(getattr(args, "accept_partial_yield_lab_only", False))
     accept_ac_cycle = bool(getattr(args, "accept_ac_cycle_per_attempt_lab_only", False))
@@ -6180,7 +6373,9 @@ def run(args: argparse.Namespace) -> None:
             # manifest JSON) — normalize that empty string to None so G5's
             # legacy-default path still fires for packages without the key.
             manifest = getattr(package, "manifest", None) if package is not None else None
-            target_psu_mode = getattr(manifest, "psu_config_mode", None) if manifest is not None else None
+            target_psu_mode = (
+                getattr(manifest, "psu_config_mode", None) if manifest is not None else None
+            )
             if not target_psu_mode:
                 target_psu_mode = None
             # Yield evidence is captured by the runtime proof harness and
@@ -6210,14 +6405,10 @@ def run(args: argparse.Namespace) -> None:
             if fmt == "table":
                 for chk in xil_checks:
                     if chk.severity == Severity.BLOCKER:
-                        console.print(
-                            f"[red]XIL gate BLOCKS {miner.ip}: "
-                            f"{chk.label}[/red]"
-                        )
+                        console.print(f"[red]XIL gate BLOCKS {miner.ip}: {chk.label}[/red]")
                     elif chk.severity == Severity.WARNING:
                         console.print(
-                            f"[yellow]XIL gate WARNING on {miner.ip}: "
-                            f"{chk.label}[/yellow]"
+                            f"[yellow]XIL gate WARNING on {miner.ip}: {chk.label}[/yellow]"
                         )
 
     # ------------------------------------------------------------------
@@ -6247,6 +6438,7 @@ def run(args: argparse.Namespace) -> None:
     # `plan.sig_bypass_decision`, never `plan.blockers` /
     # `plan.planner_outcome`).
     from dcent_toolbox.preflight.sig_bypass_matrix import classify_sig_bypass
+
     if plans:
         for miner, plan in plans:
             state_obj = getattr(plan, "miner_state", None)
@@ -6268,12 +6460,17 @@ def run(args: argparse.Namespace) -> None:
             # machine-readable JSON/CSV consumers (report-only metadata).
             try:
                 family_hint = {
-                    "am1": "zynq", "am2": "zynq", "zynq": "zynq",
-                    "am3-bb": "beaglebone", "amlogic": "amlogic",
+                    "am1": "zynq",
+                    "am2": "zynq",
+                    "zynq": "zynq",
+                    "am3-bb": "beaglebone",
+                    "amlogic": "amlogic",
                     "cv1835": "cvitek",
                 }.get((plan.board_family or "").lower())
                 plan.sig_bypass_decision = classify_sig_bypass(
-                    model, fw_version, explicit_board_class=family_hint,
+                    model,
+                    fw_version,
+                    explicit_board_class=family_hint,
                 )
             except Exception:
                 # Pure-data classifier; on any unexpected error leave the
@@ -6295,13 +6492,11 @@ def run(args: argparse.Namespace) -> None:
                 for chk in sig_checks:
                     if chk.severity == Severity.WARNING:
                         console.print(
-                            f"[yellow]Sig-bypass visibility on {miner.ip}: "
-                            f"{chk.label}[/yellow]"
+                            f"[yellow]Sig-bypass visibility on {miner.ip}: {chk.label}[/yellow]"
                         )
                     else:
                         console.print(
-                            f"[cyan]Sig-bypass visibility on {miner.ip}: "
-                            f"{chk.label}[/cyan]"
+                            f"[cyan]Sig-bypass visibility on {miner.ip}: {chk.label}[/cyan]"
                         )
 
     # ------------------------------------------------------------------
@@ -6320,19 +6515,16 @@ def run(args: argparse.Namespace) -> None:
             report, error = await _audit_miner_live(miner, password)
             return (miner, plan, report, error)
 
-        live_audit_results = asyncio.run(asyncio.gather(
-            *(_live_audit_op(item) for item in plans)
-        ))
+        live_audit_results = asyncio.run(asyncio.gather(*(_live_audit_op(item) for item in plans)))
         for miner, plan, report, error in live_audit_results:
             if error:
                 # Soft-skip: log + continue. Live audit is best-effort.
                 if fmt == "table":
-                    console.print(
-                        f"[yellow]Live IOC scan skipped on {miner.ip}: {error}[/yellow]"
-                    )
+                    console.print(f"[yellow]Live IOC scan skipped on {miner.ip}: {error}[/yellow]")
                 continue
             should_block, blockers, warnings = _live_audit_decision(
-                report, accept_vendor_warnings,
+                report,
+                accept_vendor_warnings,
             )
             if fmt == "table" and warnings:
                 console.print(
@@ -6346,21 +6538,25 @@ def run(args: argparse.Namespace) -> None:
                 for b in blockers:
                     plan.blockers.append(f"Live IOC: {b}")
                 if fmt == "table":
-                    console.print(
-                        f"[red]Live IOC scan blocks install on {miner.ip}:[/red]"
-                    )
+                    console.print(f"[red]Live IOC scan blocks install on {miner.ip}:[/red]")
                     for b in blockers:
                         console.print(f"  [red]- {b}[/red]")
 
     if not plans:
         if fmt == "json":
-            print(_install_json_envelope(
-                success=False,
-                mode="plan",
-                state=INSTALL_STATE_BLOCKED,
-                errors=[_json_error("no_viable_install_plans", "No viable install plans", "planning")],
-                proof_scope=PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
-            ))
+            print(
+                _install_json_envelope(
+                    success=False,
+                    mode="plan",
+                    state=INSTALL_STATE_BLOCKED,
+                    errors=[
+                        _json_error(
+                            "no_viable_install_plans", "No viable install plans", "planning"
+                        )
+                    ],
+                    proof_scope=PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
+                )
+            )
         elif fmt == "csv":
             _print_install_error_csv(
                 mode="plan",
@@ -6376,7 +6572,11 @@ def run(args: argparse.Namespace) -> None:
 
     # Check for blockers and non-executable evidence gaps
     blocked = [ip for ip, plan in plans if plan.is_blocked]
-    unready = [ip for ip, plan in plans if not plan.is_blocked and plan.planner_outcome not in ("supported", "runtime-only")]
+    unready = [
+        ip
+        for ip, plan in plans
+        if not plan.is_blocked and plan.planner_outcome not in ("supported", "runtime-only")
+    ]
     viable = [
         (ip, plan)
         for ip, plan in plans
@@ -6391,22 +6591,29 @@ def run(args: argparse.Namespace) -> None:
                     continue
                 hint = ""
                 if "auth-ssh" in plan.available_capabilities:
-                    if plan.runtime_action_state in ("available", "locked") and plan.runtime_action_guidance:
+                    if (
+                        plan.runtime_action_state in ("available", "locked")
+                        and plan.runtime_action_guidance
+                    ):
                         hint = plan.runtime_action_guidance
                         if plan.runtime_action_command:
                             hint += f" Next: {plan.runtime_action_command}"
-                    elif plan.lab_action_state in ("available", "locked") and plan.lab_action_guidance:
+                    elif (
+                        plan.lab_action_state in ("available", "locked")
+                        and plan.lab_action_guidance
+                    ):
                         hint = plan.lab_action_guidance
                         if plan.lab_action_command:
                             hint += f" Next: {plan.lab_action_command}"
-                    elif plan.guarded_action_state in ("available", "locked") and plan.guarded_action_guidance:
+                    elif (
+                        plan.guarded_action_state in ("available", "locked")
+                        and plan.guarded_action_guidance
+                    ):
                         hint = plan.guarded_action_guidance
                         if plan.guarded_action_command:
                             hint += f" Next: {plan.guarded_action_command}"
                 if hint:
-                    console.print(
-                        f"  [yellow]{miner.ip}: {hint}[/yellow]"
-                    )
+                    console.print(f"  [yellow]{miner.ip}: {hint}[/yellow]")
                 elif plan.planner_reason:
                     console.print(f"  [yellow]{miner.ip}: {plan.planner_reason}[/yellow]")
 
@@ -6424,21 +6631,27 @@ def run(args: argparse.Namespace) -> None:
             ),
         }
         if fmt == "json":
-            print(_install_json_envelope(
-                success=False,
-                mode="plan",
-                state=aggregate_state,
-                summary={
-                    **counts,
-                    "execution_state": EXECUTION_STATE_NOT_STARTED,
-                    "proof_ladder_state": aggregate_state,
-                    "confirmation_state": CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
-                    **summary_stage,
-                },
-                plans=_install_plan_payloads(plans),
-                errors=[_json_error("no_viable_miners", "No miners can proceed with install", "planning")],
-                proof_scope=_proof_scope_for_plans(plans),
-            ))
+            print(
+                _install_json_envelope(
+                    success=False,
+                    mode="plan",
+                    state=aggregate_state,
+                    summary={
+                        **counts,
+                        "execution_state": EXECUTION_STATE_NOT_STARTED,
+                        "proof_ladder_state": aggregate_state,
+                        "confirmation_state": CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
+                        **summary_stage,
+                    },
+                    plans=_install_plan_payloads(plans),
+                    errors=[
+                        _json_error(
+                            "no_viable_miners", "No miners can proceed with install", "planning"
+                        )
+                    ],
+                    proof_scope=_proof_scope_for_plans(plans),
+                )
+            )
         elif fmt == "csv":
             _print_install_csv(_install_plan_rows(plans))
         else:
@@ -6453,9 +6666,7 @@ def run(args: argparse.Namespace) -> None:
             next_action = _s19k_track1_next_action(plans[0][1])
         else:
             envelope_state = INSTALL_STATE_DRY_RUN_READY
-            next_action = (
-                "review ready rows and rerun with --yes only when recovery media is ready"
-            )
+            next_action = "review ready rows and rerun with --yes only when recovery media is ready"
         summary_stage = {
             "attempted": "target detection, management preflight, and route planning",
             "observed": f"{counts['ready']} ready, {counts['blocked']} blocked, {counts['not_ready']} not ready",
@@ -6463,31 +6674,37 @@ def run(args: argparse.Namespace) -> None:
             "next_action": next_action,
         }
         if fmt == "json":
-            print(_install_json_envelope(
-                success=True,
-                mode="plan",
-                state=envelope_state,
-                summary={
-                    **counts,
-                    "execution_state": EXECUTION_STATE_NOT_STARTED,
-                    "proof_ladder_state": envelope_state,
-                    "confirmation_state": CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
-                    **summary_stage,
-                },
-                plans=_install_plan_payloads(plans),
-                proof_scope=_proof_scope_for_plans(plans),
-            ))
+            print(
+                _install_json_envelope(
+                    success=True,
+                    mode="plan",
+                    state=envelope_state,
+                    summary={
+                        **counts,
+                        "execution_state": EXECUTION_STATE_NOT_STARTED,
+                        "proof_ladder_state": envelope_state,
+                        "confirmation_state": CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
+                        **summary_stage,
+                    },
+                    plans=_install_plan_payloads(plans),
+                    proof_scope=_proof_scope_for_plans(plans),
+                )
+            )
         elif fmt == "csv":
             _print_install_csv(_install_plan_rows(plans))
         else:
             console.print(f"  State: {envelope_state} - {_install_state_meaning(envelope_state)}")
-            console.print(f"  Execution: {EXECUTION_STATE_NOT_STARTED} - {_execution_state_meaning(EXECUTION_STATE_NOT_STARTED)}")
+            console.print(
+                f"  Execution: {EXECUTION_STATE_NOT_STARTED} - {_execution_state_meaning(EXECUTION_STATE_NOT_STARTED)}"
+            )
             console.print(f"  Confirmation: {CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN}")
             console.print(f"  Next: {next_action}")
             console.print(
                 f"\n[bold green]Dry run complete — {len(viable)} miner(s) named for route action[/bold green]"
             )
-            console.print("[green]Runtime-only routes do not write NAND; persistent routes still require route-specific recovery proof.[/green]")
+            console.print(
+                "[green]Runtime-only routes do not write NAND; persistent routes still require route-specific recovery proof.[/green]"
+            )
         return
 
     # Confirmation. Machine-readable output must not become an implicit
@@ -6495,42 +6712,59 @@ def run(args: argparse.Namespace) -> None:
     if not getattr(args, "yes", False):
         if fmt == "json":
             summary_stage = _install_stage_fields_for_confirmation_summary(plans)
-            print(_install_json_envelope(
-                success=False,
-                mode="execute",
-                state=INSTALL_STATE_CONFIRMATION_REQUIRED,
-                summary={
-                    "execution_state": EXECUTION_STATE_NOT_STARTED,
-                    "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
-                    "confirmation_state": CONFIRMATION_STATE_REQUIRED,
-                    **summary_stage,
-                },
-                plans=_install_plan_payloads(plans),
-                errors=[_json_error(
-                    "confirmation_required",
-                    "Install execution requires --yes after reviewing the plan.",
-                    "confirmation",
-                    details={
-                        "hint": "Run with --dry-run/--plan first, then rerun with --yes to execute.",
+            print(
+                _install_json_envelope(
+                    success=False,
+                    mode="execute",
+                    state=INSTALL_STATE_CONFIRMATION_REQUIRED,
+                    summary={
                         "execution_state": EXECUTION_STATE_NOT_STARTED,
+                        "proof_ladder_state": INSTALL_STATE_CONFIRMATION_REQUIRED,
                         "confirmation_state": CONFIRMATION_STATE_REQUIRED,
-                        "safety_note": (
-                            "Machine-readable output never implies confirmation; "
-                            "--yes is still required for destructive actions."
-                        ),
+                        **summary_stage,
                     },
-                )],
-                proof_scope=_proof_scope_for_plans(plans),
-            ))
+                    plans=_install_plan_payloads(plans),
+                    errors=[
+                        _json_error(
+                            "confirmation_required",
+                            "Install execution requires explicit acknowledgement: type yes interactively or supply --yes after reviewing the plan. Experimental routes remain installable and are acknowledged by this confirmation.",
+                            "confirmation",
+                            details={
+                                "hint": "Run with --dry-run/--plan first, then rerun with --yes to execute.",
+                                "execution_state": EXECUTION_STATE_NOT_STARTED,
+                                "confirmation_state": CONFIRMATION_STATE_REQUIRED,
+                                "safety_note": (
+                                    "Machine-readable output never implies confirmation; "
+                                    "--yes is still required for destructive actions."
+                                ),
+                            },
+                        )
+                    ],
+                    proof_scope=_proof_scope_for_plans(plans),
+                )
+            )
             return
         if fmt == "csv":
             _print_install_csv(_install_confirmation_rows(plans))
             return
-        console.print(f"\n[bold yellow]About to execute DCENT_OS route action on {len(viable)} miner(s).[/bold yellow]")
-        console.print("[yellow]Persistent routes may modify NAND/eMMC/SD; runtime-only routes stage validation on the running firmware and do not persist across reboot.[/yellow]")
-        console.print("[yellow]Proceed only if the chosen route's board-specific recovery media and rollback proof are already prepared.[/yellow]")
-        console.print(f"[yellow]State: {INSTALL_STATE_CONFIRMATION_REQUIRED}; execution_state={EXECUTION_STATE_NOT_STARTED}; confirmation_state={CONFIRMATION_STATE_REQUIRED}.[/yellow]")
-        console.print("[yellow]Review the recovery first step and artifact/device guidance in the plan output before confirming.[/yellow]")
+        console.print(
+            f"\n[bold yellow]About to execute DCENT_OS route action on {len(viable)} miner(s).[/bold yellow]"
+        )
+        console.print(
+            "[yellow]Persistent routes may modify NAND/eMMC/SD; runtime-only routes stage validation on the running firmware and do not persist across reboot.[/yellow]"
+        )
+        console.print(
+            "[yellow]Proceed only if the chosen route's board-specific recovery media and rollback proof are already prepared.[/yellow]"
+        )
+        console.print(
+            "[bold yellow]EXPERIMENTAL routes are installable but not yet live-validated; typing yes explicitly acknowledges that maturity.[/bold yellow]"
+        )
+        console.print(
+            f"[yellow]State: {INSTALL_STATE_CONFIRMATION_REQUIRED}; execution_state={EXECUTION_STATE_NOT_STARTED}; confirmation_state={CONFIRMATION_STATE_REQUIRED}.[/yellow]"
+        )
+        console.print(
+            "[yellow]Review the recovery first step, artifact/device guidance, and route maturity in the plan output before confirming.[/yellow]"
+        )
         confirm = console.input("\nProceed? (yes/no): ")
         if confirm.strip().lower() != "yes":
             console.print("Aborted.")
@@ -6538,7 +6772,9 @@ def run(args: argparse.Namespace) -> None:
 
     # Execute installs
     if fmt == "table":
-        console.print(f"\n[bold]Installing on {len(viable)} miner(s) (concurrency={concurrency})...[/bold]\n")
+        console.print(
+            f"\n[bold]Installing on {len(viable)} miner(s) (concurrency={concurrency})...[/bold]\n"
+        )
 
     plan_by_ip = {m.ip: p for m, p in viable}
     braiins_pkg = getattr(args, "braiins_package", None)
@@ -6568,7 +6804,11 @@ def run(args: argparse.Namespace) -> None:
             )
         else:
             result = await execute_install(
-                miner, plan, package, password, on_progress,
+                miner,
+                plan,
+                package,
+                password,
+                on_progress,
                 braiins_package_path=braiins_pkg,
             )
         return BatchResult(
@@ -6580,37 +6820,55 @@ def run(args: argparse.Namespace) -> None:
         )
 
     install_miners = [m for m, _ in viable]
-    results = asyncio.run(run_batch(
-        install_miners, install_op, concurrency=concurrency,
-        label="Installing DCENTos", show_progress=(fmt == "table"),
-    ))
+    results = asyncio.run(
+        run_batch(
+            install_miners,
+            install_op,
+            concurrency=concurrency,
+            label="Installing DCENTos",
+            show_progress=(fmt == "table"),
+        )
+    )
 
     if fmt == "json":
         planning_errors = []
         for pr in plan_results:
             if pr.data is None:
-                planning_errors.append(_json_error("plan_creation_failed", pr.error or "Failed to create plan", "planning", ip=pr.miner.ip))
+                planning_errors.append(
+                    _json_error(
+                        "plan_creation_failed",
+                        pr.error or "Failed to create plan",
+                        "planning",
+                        ip=pr.miner.ip,
+                    )
+                )
 
         result_payload = [_install_result_payload(r) for r in results]
         result_proof_scope = _proof_scope_for_results(results)
         summary_stage = _install_stage_fields_for_results_summary(results)
         summary_ladder = _proof_ladder_state_for_results(results)
 
-        print(_install_json_envelope(
-            success=all(r.success for r in results),
-            mode="execute",
-            state=INSTALL_STATE_EXECUTED if all(r.success for r in results) else INSTALL_STATE_FAILED,
-            summary={
-                "execution_state": EXECUTION_STATE_COMPLETED if all(r.success for r in results) else EXECUTION_STATE_FAILED,
-                "proof_ladder_state": summary_ladder,
-                "confirmation_state": CONFIRMATION_STATE_ACKNOWLEDGED_YES,
-                **summary_stage,
-            },
-            plans=_install_plan_payloads(plans),
-            results=result_payload,
-            errors=planning_errors,
-            proof_scope=result_proof_scope,
-        ))
+        print(
+            _install_json_envelope(
+                success=all(r.success for r in results),
+                mode="execute",
+                state=INSTALL_STATE_EXECUTED
+                if all(r.success for r in results)
+                else INSTALL_STATE_FAILED,
+                summary={
+                    "execution_state": EXECUTION_STATE_COMPLETED
+                    if all(r.success for r in results)
+                    else EXECUTION_STATE_FAILED,
+                    "proof_ladder_state": summary_ladder,
+                    "confirmation_state": CONFIRMATION_STATE_ACKNOWLEDGED_YES,
+                    **summary_stage,
+                },
+                plans=_install_plan_payloads(plans),
+                results=result_payload,
+                errors=planning_errors,
+                proof_scope=result_proof_scope,
+            )
+        )
         return
 
     if fmt == "csv":
@@ -6647,7 +6905,11 @@ def run(args: argparse.Namespace) -> None:
 def _display_plan(console: Console, plan: InstallPlan) -> None:
     """Display an install plan with checks."""
     ip = plan.miner.ip
-    runtime_method = "Runtime-only dcentrald deploy" if plan.execution_mode == "runtime_only" else "Not yet planned"
+    runtime_method = (
+        "Runtime-only dcentrald deploy"
+        if plan.execution_mode == "runtime_only"
+        else "Not yet planned"
+    )
     method_names = {
         InstallMethod.UBI_REPLACE: "UBI rootfs replace (safest)",
         InstallMethod.UBI_CREATE: "Create new UBI (full repartition)",

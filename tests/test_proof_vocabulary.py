@@ -17,7 +17,7 @@ WORKSPACE_ROOT = TOOLBOX_ROOT.parents[1]
 ACTIVE_OPERATOR_FACING_PATHS = [
     TOOLBOX_ROOT / "src" / "dcent_toolbox" / "cli",
     TOOLBOX_ROOT / "src" / "dcent_toolbox" / "transport",
-    TOOLBOX_ROOT / "src" / "dcent_toolbox" / "exploits",
+    TOOLBOX_ROOT / "src" / "dcent_toolbox" / "unlocks",
     TOOLBOX_ROOT / "src" / "dcent_toolbox" / "locked_install",
     TOOLBOX_ROOT / "src" / "dcent_toolbox" / "bitmain_bb",
     # Wave-4 audit TEST-1: tui/ is now operator-facing too (wave-3/4
@@ -28,7 +28,7 @@ ACTIVE_OPERATOR_FACING_PATHS = [
     # diagnostics/ also emit operator-facing strings (envelopes, result
     # rows, error messages, status text). The scanner now covers them —
     # any banned proof-vocabulary phrase introduced there will be caught
-    # at the same gate as cli/ / transport/ / exploits/ / tui/. This is
+    # at the same gate as cli/ / transport/ / unlocks/ / tui/. This is
     # the confirmation that the previously-noted extension landed.
     TOOLBOX_ROOT / "src" / "dcent_toolbox" / "core",
     TOOLBOX_ROOT / "src" / "dcent_toolbox" / "backends",

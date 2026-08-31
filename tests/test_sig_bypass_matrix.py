@@ -172,7 +172,7 @@ def test_s17_pre_july_2019_is_bypassable():
 
 def test_jul31_exact_is_bypassable_runme_proven():
     # 2026-06-02: the VNish Unlocker2 signature.exe first-stage payload was
-    # decrypted to a verified tar.gz (exploits.unlocker2_decrypt), so the
+    # decrypted to a verified tar.gz (unlocks.unlocker2_decrypt), so the
     # exact Jul-31-2019 build the tool is date-gated to is now PROVEN
     # bypassable via the RUNME patcher (was CONDITIONALLY_BYPASSABLE).
     d = classify_sig_bypass(

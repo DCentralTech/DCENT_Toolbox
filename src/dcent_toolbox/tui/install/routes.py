@@ -54,24 +54,24 @@ class RouteContext:
     prerequisites still pending.
     """
 
-    firmware_type: str = ""        # "stock" | "braiinsos" | "vnish" | "dcentos" | "luxos" | ""
-    family: str = ""               # see catalog.KNOWN_FAMILIES
-    asic: str = ""                 # "bm1387" | "bm1362" | "bm1398" | ...
-    hashboard_sku: str = ""        # "BHB42601" | "BHB42801" | ...
-    control_board: str = ""        # "zynq-7007s" | "amlogic-a113d" | "cv1835" | "am335x-bb"
-    host: str = ""                 # IP or hostname; used by Step 4 lab unit gate
+    firmware_type: str = ""  # "stock" | "braiinsos" | "vnish" | "dcentos" | "luxos" | ""
+    family: str = ""  # see catalog.KNOWN_FAMILIES
+    asic: str = ""  # "bm1387" | "bm1362" | "bm1398" | ...
+    hashboard_sku: str = ""  # "BHB42601" | "BHB42801" | ...
+    control_board: str = ""  # "zynq-7007s" | "amlogic-a113d" | "cv1835" | "am335x-bb"
+    host: str = ""  # IP or hostname; used by Step 4 lab unit gate
     has_root_ssh: bool = False
-    artifact_state: str = ""       # "" | "raw" | "verified" | "restore_verified"
-    package_family: str = ""       # the chosen artifact's family (for match check)
+    artifact_state: str = ""  # "" | "raw" | "verified" | "restore_verified"
+    package_family: str = ""  # the chosen artifact's family (for match check)
 
 
 @dataclass(frozen=True)
 class RoutePlan:
     """One install route plus its operator-facing metadata."""
 
-    route_key: str                 # planner vocabulary
-    family: str                    # the family this route targets
-    label: str                     # human-readable line
+    route_key: str  # planner vocabulary
+    family: str  # the family this route targets
+    label: str  # human-readable line
     risk: RiskLevel
     prerequisites: tuple[str, ...] = field(default_factory=tuple)
     contraindications: tuple[str, ...] = field(default_factory=tuple)
@@ -105,6 +105,11 @@ class RoutePlan:
     # didn't fit a target. Set by `classify_routes` post-emission so the
     # per-family `_routes_*` helpers stay focused on classification.
     match_reason: str = ""
+    # Hydrated from the authoritative executor registry by classify_routes.
+    # These fields prevent the TUI from conflating an executable experimental
+    # writer with a blank-method evidence signpost.
+    install_availability: str = "unavailable"
+    install_maturity: str = "not_applicable"
 
 
 def replace_route_plan(plan: "RoutePlan", **overrides) -> "RoutePlan":
@@ -136,60 +141,62 @@ def _routes_am1_s9(ctx: RouteContext) -> list[RoutePlan]:
     # branch, otherwise the (always-true) guard at the stock/vnish-on-
     # stock branch would swallow vnish-on-braiinsos.
     if fw in {"vnish-on-braiinsos", "vnish_braiinsos"}:
-        out.append(RoutePlan(
-            route_key="am1-vnish-on-braiinsos-cleanup",
-            family="am1-s9",
-            label="VNish-on-BraiinsOS → DCENT_OS (UBI replace + overlay cleanup)",
-            risk="safe",
-            prerequisites=(
-                "Root SSH access",
-                "VNish overlay artifacts will be removed",
-            ),
-            recommended=True,
-            install_args={"source": "vnish"},
-            executor_route_id="vnish-am1-s9-ubi_replace",
-        ))
+        out.append(
+            RoutePlan(
+                route_key="am1-vnish-on-braiinsos-cleanup",
+                family="am1-s9",
+                label="VNish-on-BraiinsOS → DCENT_OS (UBI replace + overlay cleanup)",
+                risk="safe",
+                prerequisites=(
+                    "Root SSH access",
+                    "VNish overlay artifacts will be removed",
+                ),
+                recommended=True,
+                install_args={"source": "vnish"},
+                executor_route_id="vnish-am1-s9-ubi_replace",
+            )
+        )
         return out
 
     if fw in {"vnish-on-stock", "vnish_stock"}:
-        out.append(RoutePlan(
-            route_key="stock-s9-two-reboot",
-            family="am1-s9",
-            label="VNish-on-stock → BraiinsOS bridge → DCENT_OS",
-            risk="safe",
-            prerequisites=(
-                "BraiinsOS SSH package available (bundled)",
-                "Network reachable; SSH on stock Bitmain still open",
-            ),
-            contraindications=(
-                "Two reboots required — total install takes 5-10 min",
-            ),
-            recommended=True,
-            install_args={"source": "auto"},
-            # VNish-on-stock reuses the stock 3-partition two-reboot
-            # adapter (NAND layout identical to stock Bitmain).
-            executor_route_id="vnish-am1-s9-stock_phase1",
-        ))
+        out.append(
+            RoutePlan(
+                route_key="stock-s9-two-reboot",
+                family="am1-s9",
+                label="VNish-on-stock → BraiinsOS bridge → DCENT_OS",
+                risk="safe",
+                prerequisites=(
+                    "BraiinsOS SSH package available (bundled)",
+                    "Network reachable; SSH on stock Bitmain still open",
+                ),
+                contraindications=("Two reboots required — total install takes 5-10 min",),
+                recommended=True,
+                install_args={"source": "auto"},
+                # VNish-on-stock reuses the stock 3-partition two-reboot
+                # adapter (NAND layout identical to stock Bitmain).
+                executor_route_id="vnish-am1-s9-stock_phase1",
+            )
+        )
         return out
 
     if fw == "stock":
         # Stock Bitmain S9 — NAND layout uses BraiinsOS bridge.
-        out.append(RoutePlan(
-            route_key="stock-s9-two-reboot",
-            family="am1-s9",
-            label="Stock Bitmain → BraiinsOS bridge → DCENT_OS (two reboots)",
-            risk="safe",
-            prerequisites=(
-                "BraiinsOS SSH package available (bundled)",
-                "Network reachable; SSH on stock Bitmain still open",
-            ),
-            contraindications=(
-                "Two reboots required — total install takes 5-10 min",
-            ),
-            recommended=True,
-            install_args={"source": "auto"},
-            executor_route_id="stock-am1-s9-stock_phase1",
-        ))
+        out.append(
+            RoutePlan(
+                route_key="stock-s9-two-reboot",
+                family="am1-s9",
+                label="Stock Bitmain → BraiinsOS bridge → DCENT_OS (two reboots)",
+                risk="safe",
+                prerequisites=(
+                    "BraiinsOS SSH package available (bundled)",
+                    "Network reachable; SSH on stock Bitmain still open",
+                ),
+                contraindications=("Two reboots required — total install takes 5-10 min",),
+                recommended=True,
+                install_args={"source": "auto"},
+                executor_route_id="stock-am1-s9-stock_phase1",
+            )
+        )
         return out
 
     if fw == "vnish":
@@ -201,89 +208,99 @@ def _routes_am1_s9(ctx: RouteContext) -> list[RoutePlan]:
             "ambiguous VNish underlay — verify via fingerprint before "
             "proceeding (stock vs BraiinsOS NAND layouts differ)"
         )
-        out.append(RoutePlan(
-            route_key="stock-s9-two-reboot",
-            family="am1-s9",
-            label="VNish (assume stock underlay) → BraiinsOS → DCENT_OS",
-            risk="safe",
-            prerequisites=(
-                "BraiinsOS SSH package available (bundled)",
-                "Network reachable; SSH still open",
-            ),
-            contraindications=(ambiguous,),
-            recommended=False,
-            install_args={"source": "auto"},
-            executor_route_id="vnish-am1-s9-stock_phase1",
-        ))
-        out.append(RoutePlan(
-            route_key="am1-vnish-on-braiinsos-cleanup",
-            family="am1-s9",
-            label="VNish (assume BraiinsOS underlay) → UBI replace + cleanup",
-            risk="safe",
-            prerequisites=(
-                "Root SSH access",
-                "VNish overlay artifacts will be removed",
-            ),
-            contraindications=(ambiguous,),
-            recommended=False,
-            install_args={"source": "vnish"},
-            executor_route_id="vnish-am1-s9-ubi_replace",
-        ))
+        out.append(
+            RoutePlan(
+                route_key="stock-s9-two-reboot",
+                family="am1-s9",
+                label="VNish (assume stock underlay) → BraiinsOS → DCENT_OS",
+                risk="safe",
+                prerequisites=(
+                    "BraiinsOS SSH package available (bundled)",
+                    "Network reachable; SSH still open",
+                ),
+                contraindications=(ambiguous,),
+                recommended=False,
+                install_args={"source": "auto"},
+                executor_route_id="vnish-am1-s9-stock_phase1",
+            )
+        )
+        out.append(
+            RoutePlan(
+                route_key="am1-vnish-on-braiinsos-cleanup",
+                family="am1-s9",
+                label="VNish (assume BraiinsOS underlay) → UBI replace + cleanup",
+                risk="safe",
+                prerequisites=(
+                    "Root SSH access",
+                    "VNish overlay artifacts will be removed",
+                ),
+                contraindications=(ambiguous,),
+                recommended=False,
+                install_args={"source": "vnish"},
+                executor_route_id="vnish-am1-s9-ubi_replace",
+            )
+        )
         return out
 
     if fw == "braiinsos":
-        out.append(RoutePlan(
-            route_key="am1-braiinsos-ubi-replace",
-            family="am1-s9",
-            label="BraiinsOS → DCENT_OS via UBI rootfs replace (safest)",
-            risk="safe",
-            prerequisites=(
-                "Root SSH access to BraiinsOS",
-                "Inactive UBI slot has matching volume layout",
-            ),
-            recommended=True,
-            install_args={"source": "braiinsos"},
-            executor_route_id="braiinsos-am1-s9-ubi_replace",
-        ))
+        out.append(
+            RoutePlan(
+                route_key="am1-braiinsos-ubi-replace",
+                family="am1-s9",
+                label="BraiinsOS → DCENT_OS via UBI rootfs replace (safest)",
+                risk="safe",
+                prerequisites=(
+                    "Root SSH access to BraiinsOS",
+                    "Inactive UBI slot has matching volume layout",
+                ),
+                recommended=True,
+                install_args={"source": "braiinsos"},
+                executor_route_id="braiinsos-am1-s9-ubi_replace",
+            )
+        )
         return out
 
     if fw == "dcentos":
-        out.append(RoutePlan(
-            route_key="am1-dcentos-ab-sysupgrade",
-            family="am1-s9",
-            label="DCENT_OS → DCENT_OS via A/B slot swap (in-place)",
-            risk="safe",
-            prerequisites=(
-                "Inactive slot reachable",
-                "Manifest verified (Ed25519 signature)",
-            ),
-            # INST-5: there is no shipped am1-s9 DCENT_OS→DCENT_OS support
-            # fact in iter_install_support_facts() yet, so this route
-            # carries NO authoritative executor_route_id — it is a
-            # planner-resolved-at-plan-time route (the wizard's plan step
-            # runs the executor, which will surface evidence-gap if no
-            # lane materialises). It is intentionally listed in
-            # PLANNER_RESOLVED_ROUTE_KEYS below so the drift-guard test
-            # treats the empty id as an *acknowledged* gap rather than a
-            # silent one. Do not auto-recommend it until a real executor
-            # lane exists.
-            recommended=False,
-            install_args={"source": "dcentos"},
-            executor_route_id="",
-        ))
+        out.append(
+            RoutePlan(
+                route_key="am1-dcentos-ab-sysupgrade",
+                family="am1-s9",
+                label="DCENT_OS → DCENT_OS via A/B slot swap (in-place)",
+                risk="safe",
+                prerequisites=(
+                    "Inactive slot reachable",
+                    "Manifest verified (Ed25519 signature)",
+                ),
+                # INST-5: there is no shipped am1-s9 DCENT_OS→DCENT_OS support
+                # fact in iter_install_support_facts() yet, so this route
+                # carries NO authoritative executor_route_id — it is a
+                # planner-resolved-at-plan-time route (the wizard's plan step
+                # runs the executor, which will surface evidence-gap if no
+                # lane materialises). It is intentionally listed in
+                # PLANNER_RESOLVED_ROUTE_KEYS below so the drift-guard test
+                # treats the empty id as an *acknowledged* gap rather than a
+                # silent one. Do not auto-recommend it until a real executor
+                # lane exists.
+                recommended=False,
+                install_args={"source": "dcentos"},
+                executor_route_id="",
+            )
+        )
         return out
 
     # Unknown firmware — show the safest fallback as a non-recommendation.
-    out.append(RoutePlan(
-        route_key="stock-s9-two-reboot",
-        family="am1-s9",
-        label="Auto-detect S9 firmware then bridge to DCENT_OS",
-        risk="safe",
-        prerequisites=("SSH reachable", "Firmware fingerprint not yet known"),
-        recommended=False,
-        install_args={"source": "auto"},
-        executor_route_id="stock-am1-s9-stock_phase1",
-    ))
+    out.append(
+        RoutePlan(
+            route_key="stock-s9-two-reboot",
+            family="am1-s9",
+            label="Auto-detect S9 firmware then bridge to DCENT_OS",
+            risk="safe",
+            prerequisites=("SSH reachable", "Firmware fingerprint not yet known"),
+            recommended=False,
+            install_args={"source": "auto"},
+            executor_route_id="stock-am1-s9-stock_phase1",
+        )
+    )
     return out
 
 
@@ -341,18 +358,13 @@ def _am2_persistent_lab_plan(ctx: RouteContext, family: str, source: str) -> Rou
     if not rid:
         return None
     planner_outcome = _executor_route_outcome(rid)
-    historical_gates_ready = (
-        ctx.has_root_ssh and ctx.artifact_state == "restore_verified"
-    )
+    historical_gates_ready = ctx.has_root_ssh and ctx.artifact_state == "restore_verified"
     ready = historical_gates_ready and planner_outcome == "supported"
     closure_gap = planner_outcome != "supported"
     return RoutePlan(
         route_key="am2-persistent-lab",
         family=family,
-        label=(
-            f"{source} -> DCENT_OS persistent A/B candidate "
-            f"(planner={planner_outcome})"
-        ),
+        label=(f"{source} -> DCENT_OS persistent A/B candidate (planner={planner_outcome})"),
         risk="lab",
         prerequisites=(
             f"root SSH access ({'present' if ctx.has_root_ssh else 'MISSING'})",
@@ -363,9 +375,14 @@ def _am2_persistent_lab_plan(ctx: RouteContext, family: str, source: str) -> Rou
         ),
         contraindications=(
             "LAB ONLY - not a public fleet install route until signed artifact, rollback, and first-boot manageability gates close",
-        ) + ((
-            "No executable first-install capsule/runtime closure exists for this source; the backend refuses before upload or write",
-        ) if closure_gap else ()),
+        )
+        + (
+            (
+                "No executable first-install capsule/runtime closure exists for this source; the backend refuses before upload or write",
+            )
+            if closure_gap
+            else ()
+        ),
         recommended=ready,
         install_args={"source": source, "artifact_dir": ""},
         executor_route_id=rid,
@@ -389,63 +406,69 @@ def _routes_am2(ctx: RouteContext, family: str) -> list[RoutePlan]:
     if family == "am2-s17":
         if fw != "stock":
             return []
-        return [RoutePlan(
-            route_key="stock-am2-s17-evidence-gap",
-            family=family,
-            label="Stock S17 AM2 evidence-gap signpost (no execution path)",
-            risk="lab",
-            prerequisites=(
-                "Exact held recovery analysis is available without device contact",
-                "Live runtime, cold-boot, rollback, and mining proof remain missing",
-            ),
-            contraindications=(
-                "Evidence-gap only - the package-only S17 artifact grants no SSH, update, or install authority",
-            ),
-            recommended=False,
-            install_args={"source": "stock"},
-            executor_route_id="stock-am2-s17-evidence-gap",
-        )]
+        return [
+            RoutePlan(
+                route_key="stock-am2-s17-evidence-gap",
+                family=family,
+                label="Stock S17 AM2 evidence-gap signpost (no execution path)",
+                risk="lab",
+                prerequisites=(
+                    "Exact held recovery analysis is available without device contact",
+                    "Live runtime, cold-boot, rollback, and mining proof remain missing",
+                ),
+                contraindications=(
+                    "Evidence-gap only - the package-only S17 artifact grants no SSH, update, or install authority",
+                ),
+                recommended=False,
+                install_args={"source": "stock"},
+                executor_route_id="stock-am2-s17-evidence-gap",
+            )
+        ]
 
     if family == "am2-s19":
-        return [RoutePlan(
-            route_key="stock-am2-s19-evidence-gap",
-            family=family,
-            label="Plain S19 AM2 evidence-gap signpost (no write path)",
-            risk="lab",
-            prerequisites=(
-                "Dedicated base-S19 bench evidence is missing",
-                "Exact model, SoC, HWID, /proc/mtd, cold boot, mining, and rollback proof required",
-            ),
-            contraindications=(
-                "Evidence-gap only - do not infer support from S19 Pro or S19j Pro",
-            ),
-            recommended=False,
-            install_args={"source": "stock"},
-            executor_route_id="stock-am2-s19-evidence-gap",
-        )]
+        return [
+            RoutePlan(
+                route_key="stock-am2-s19-evidence-gap",
+                family=family,
+                label="Plain S19 AM2 evidence-gap signpost (no write path)",
+                risk="lab",
+                prerequisites=(
+                    "Dedicated base-S19 bench evidence is missing",
+                    "Exact model, SoC, HWID, /proc/mtd, cold boot, mining, and rollback proof required",
+                ),
+                contraindications=(
+                    "Evidence-gap only - do not infer support from S19 Pro or S19j Pro",
+                ),
+                recommended=False,
+                install_args={"source": "stock"},
+                executor_route_id="stock-am2-s19-evidence-gap",
+            )
+        ]
 
     if fw == "dcentos":
         rid = _am2_runtime_route_id(family, "dcentos")
-        out.append(RoutePlan(
-            route_key="am2-sysupgrade-ab",
-            family=family,
-            label="DCENT_OS → DCENT_OS runtime validation (/tmp, non-persistent)",
-            risk="safe",
-            prerequisites=(
-                "Runtime binary/config available",
-                "Persistent AM2 beta route remains separately gated",
-            ),
-            contraindications=(runtime_note,),
-            # INST-5: a DCENT_OS-source runtime fact exists only for
-            # am2-s19jpro-zynq (`dcentos-am2-s19jpro-zynq-runtime`); for
-            # am2-s17 / am2-s19pro there is no dcentos-source fact yet, so
-            # `rid` is "" and this is a planner-resolved-at-plan-time
-            # route (acknowledged in PLANNER_RESOLVED_ROUTE_KEYS). It is
-            # recommended only when a real executor lane exists.
-            recommended=bool(rid),
-            install_args={"source": "dcentos"},
-            executor_route_id=rid,
-        ))
+        out.append(
+            RoutePlan(
+                route_key="am2-sysupgrade-ab",
+                family=family,
+                label="DCENT_OS → DCENT_OS runtime validation (/tmp, non-persistent)",
+                risk="safe",
+                prerequisites=(
+                    "Runtime binary/config available",
+                    "Persistent AM2 beta route remains separately gated",
+                ),
+                contraindications=(runtime_note,),
+                # INST-5: a DCENT_OS-source runtime fact exists only for
+                # am2-s19jpro-zynq (`dcentos-am2-s19jpro-zynq-runtime`); for
+                # am2-s17 / am2-s19pro there is no dcentos-source fact yet, so
+                # `rid` is "" and this is a planner-resolved-at-plan-time
+                # route (acknowledged in PLANNER_RESOLVED_ROUTE_KEYS). It is
+                # recommended only when a real executor lane exists.
+                recommended=bool(rid),
+                install_args={"source": "dcentos"},
+                executor_route_id=rid,
+            )
+        )
         lab = _am2_persistent_lab_plan(ctx, family, "dcentos")
         if lab is not None:
             out.append(lab)
@@ -453,25 +476,27 @@ def _routes_am2(ctx: RouteContext, family: str) -> list[RoutePlan]:
 
     if fw in {"braiinsos", "stock", "vnish"}:
         rid = _am2_runtime_route_id(family, fw)
-        out.append(RoutePlan(
-            route_key="am2-braiins-bridge",
-            family=family,
-            label=(
-                f"{fw or 'auto'} → BraiinsOS bridge → "
-                "DCENT_OS runtime validation (/tmp, non-persistent)"
-            ),
-            risk="safe",
-            prerequisites=(
-                "Root SSH to source firmware",
-                "Runtime binary/config available",
-            ),
-            contraindications=(runtime_note,),
-            # Always a known braiinsos-source runtime lane for the three
-            # canonical am2 targets — recommendation behaviour unchanged.
-            recommended=True,
-            install_args={"source": fw if fw in {"braiinsos", "vnish"} else "auto"},
-            executor_route_id=rid,
-        ))
+        out.append(
+            RoutePlan(
+                route_key="am2-braiins-bridge",
+                family=family,
+                label=(
+                    f"{fw or 'auto'} → BraiinsOS bridge → "
+                    "DCENT_OS runtime validation (/tmp, non-persistent)"
+                ),
+                risk="safe",
+                prerequisites=(
+                    "Root SSH to source firmware",
+                    "Runtime binary/config available",
+                ),
+                contraindications=(runtime_note,),
+                # Always a known braiinsos-source runtime lane for the three
+                # canonical am2 targets — recommendation behaviour unchanged.
+                recommended=True,
+                install_args={"source": fw if fw in {"braiinsos", "vnish"} else "auto"},
+                executor_route_id=rid,
+            )
+        )
         if fw == "braiinsos":
             lab = _am2_persistent_lab_plan(ctx, family, "braiinsos")
             if lab is not None:
@@ -479,17 +504,19 @@ def _routes_am2(ctx: RouteContext, family: str) -> list[RoutePlan]:
         return out
 
     # Unknown — fall back to auto bridge.
-    out.append(RoutePlan(
-        route_key="am2-braiins-bridge",
-        family=family,
-        label="Auto-detect → bridge → DCENT_OS runtime validation (/tmp, non-persistent)",
-        risk="safe",
-        prerequisites=("Firmware fingerprint not yet known",),
-        contraindications=(runtime_note,),
-        recommended=False,
-        install_args={"source": "auto"},
-        executor_route_id=_am2_runtime_route_id(family, "auto"),
-    ))
+    out.append(
+        RoutePlan(
+            route_key="am2-braiins-bridge",
+            family=family,
+            label="Auto-detect → bridge → DCENT_OS runtime validation (/tmp, non-persistent)",
+            risk="safe",
+            prerequisites=("Firmware fingerprint not yet known",),
+            contraindications=(runtime_note,),
+            recommended=False,
+            install_args={"source": "auto"},
+            executor_route_id=_am2_runtime_route_id(family, "auto"),
+        )
+    )
     return out
 
 
@@ -497,13 +524,9 @@ def _amlogic_rootfs_window_route_id(family: str) -> str:
     route_ids = {
         "am3-aml-s19jpro": "amlogic-s19jpro-stock-rootfs_window_lab",
         "am3-aml-s19jproplus": "amlogic-s19jproplus-stock-rootfs_window_lab",
-        "am3-aml-s19jxp": "amlogic-s19jxp-stock-rootfs_window_lab",
-        "am3-aml-s19xp": "amlogic-s19xp-stock-rootfs_window_lab",
         "am3-aml-s19kpro": "amlogic-s19k-stock-rootfs_window_lab",
         "am3-aml-s21": "amlogic-s21-stock-rootfs_window_lab",
         "am3-aml-s21pro": "amlogic-s21pro-stock-rootfs_window_lab",
-        "am3-aml-s21xp": "amlogic-s21xp-stock-rootfs_window_lab",
-        "am3-aml-t21": "amlogic-t21-stock-rootfs_window_lab",
     }
     return route_ids.get((family or "").lower(), "")
 
@@ -522,37 +545,108 @@ def _routes_am3_aml(ctx: RouteContext, family: str) -> list[RoutePlan]:
     out: list[RoutePlan] = []
 
     # Salvage-tier canonical (always shown).
-    out.append(RoutePlan(
-        route_key="am3-control-board-replacement",
-        family="am3-bb-s19jpro",
-        label=(
-            "Amlogic carrier → AM335x BeagleBone-class carrier swap "
-            "(SALVAGE-TIER, $120-160 BOM)"
+    out.append(
+        RoutePlan(
+            route_key="am3-control-board-replacement",
+            family="am3-bb-s19jpro",
+            label=(
+                "Amlogic carrier → AM335x BeagleBone-class carrier swap "
+                "(SALVAGE-TIER, $120-160 BOM)"
+            ),
+            risk="salvage",
+            prerequisites=(
+                "Operator must opt-in: this is hardware swap, not flash",
+                "Recovered miner targets BOM payback at ~$700-900 in ROI",
+            ),
+            contraindications=(
+                "Hardware modification — NOT a default fleet migration path",
+                "Stage1 NAND install on am3-bb still DISABLED until live "
+                "/proc/mtd evidence is captured",
+            ),
+            recommended=False,
+            install_args={"runtime_only": True},
+            # A physical control-board swap is NOT a planner-executable
+            # install lane — there is no support fact for it (the operator
+            # changes hardware, then installs onto the new am3-bb carrier via
+            # a separate flow). No authoritative executor_route_id.
+            executor_route_id="",
+        )
+    )
+
+    package_only = {
+        "am3-aml-s19xp": (
+            "S19 XP",
+            "stock-amlogic-s19xp-evidence-gap",
+            "Same-unit deployed hashboard and PIC/PSU identity",
         ),
-        risk="salvage",
-        prerequisites=(
-            "Operator must opt-in: this is hardware swap, not flash",
-            "Recovered miner targets BOM payback at ~$700-900 in ROI",
+        "am3-aml-s19jxp": (
+            "S19j XP",
+            "stock-amlogic-s19jxp-evidence-gap",
+            "Same-unit BHB56804 deployment and PIC/PSU identity",
         ),
-        contraindications=(
-            "Hardware modification — NOT a default fleet migration path",
-            "Stage1 NAND install on am3-bb still DISABLED until live "
-            "/proc/mtd evidence is captured",
+        "am3-aml-s21xp": (
+            "S21 XP",
+            "stock-amlogic-s21xp-evidence-gap",
+            "Exact ttyS3/ttyS2/ttyS1 chain and production PIC protocol",
         ),
-        recommended=False,
-        install_args={"runtime_only": True},
-        # A physical control-board swap is NOT a planner-executable
-        # install lane — there is no support fact for it (the operator
-        # changes hardware, then installs onto the new am3-bb carrier via
-        # a separate flow). No authoritative executor_route_id.
-        executor_route_id="",
-    ))
+        "am3-aml-t21": (
+            "T21",
+            "amlogic-t21-stock-evidence-gap",
+            "Controller-specific /proc/mtd and U-Boot environment evidence",
+        ),
+    }
+    if family in package_only:
+        model, route_key, identity_prerequisite = package_only[family]
+        out.append(
+            RoutePlan(
+                route_key=route_key,
+                family=family,
+                label=(
+                    f"{model} controller/topology reconstruction required before any "
+                    "persistent install"
+                ),
+                risk="lab",
+                prerequisites=(
+                    identity_prerequisite,
+                    f"Direct {model} storage identity and write/readback proof",
+                    "Boot and rollback witness for the exact controller variant",
+                ),
+                contraindications=(
+                    f"No {model} persistent-write geometry is admitted",
+                    "The retained tar recipe is a non-installable package-format artifact",
+                ),
+                recommended=False,
+                install_args={"evidence_only": True},
+                executor_route_id="",
+            )
+        )
+        return out
 
     # Lab rootfs-window route — gated.
-    lab_prereqs_met = (
-        ctx.has_root_ssh
-        and ctx.artifact_state == "restore_verified"
-    )
+    if family == "am3-aml-s19kpro":
+        out.append(
+            RoutePlan(
+                route_key="amlogic-s19k-persistent-evidence-gap",
+                family=family,
+                label="S19k Pro persistent install remains fail-closed",
+                risk="lab",
+                prerequisites=(
+                    "Full six-MTD verified backup and stock-restoration proof",
+                    "Weak-ECC-safe NAND transaction and power-loss recovery proof",
+                    "Firmware CLEAR_FOR_FLASH and ota-storage authority",
+                ),
+                contraindications=(
+                    "The firmware installer deliberately keeps CLEAR_FOR_FLASH=false",
+                    "The experimental sysupgrade artifact is not persistent-write authority",
+                ),
+                recommended=False,
+                install_args={"evidence_only": True},
+                executor_route_id="",
+            )
+        )
+        return out
+
+    lab_prereqs_met = ctx.has_root_ssh and ctx.artifact_state == "restore_verified"
     lab_prereqs = (
         f"root SSH access ({'present' if ctx.has_root_ssh else 'MISSING'})",
         f"artifact_state=restore_verified "
@@ -574,20 +668,22 @@ def _routes_am3_aml(ctx: RouteContext, family: str) -> list[RoutePlan]:
     route_id = _amlogic_rootfs_window_route_id(family)
     if not route_id:
         return out
-    out.append(RoutePlan(
-        route_key=route_id,
-        family=family,
-        label="Stock Amlogic → DCENT_OS via 40 MiB rootfs-window (LAB)",
-        risk="lab",
-        prerequisites=lab_prereqs,
-        contraindications=lab_contras,
-        recommended=lab_prereqs_met,
-        install_args={
-            "source": "stock",
-            "artifact_dir": "",   # filled by wizard from package picker
-        },
-        executor_route_id=route_id,
-    ))
+    out.append(
+        RoutePlan(
+            route_key=route_id,
+            family=family,
+            label="Stock Amlogic → DCENT_OS via 40 MiB rootfs-window (LAB)",
+            risk="lab",
+            prerequisites=lab_prereqs,
+            contraindications=lab_contras,
+            recommended=lab_prereqs_met,
+            install_args={
+                "source": "stock",
+                "artifact_dir": "",  # filled by wizard from package picker
+            },
+            executor_route_id=route_id,
+        )
+    )
     return out
 
 
@@ -596,63 +692,69 @@ def _routes_am3_bb(ctx: RouteContext) -> list[RoutePlan]:
     out: list[RoutePlan] = []
 
     if fw in {"luxos", ""}:
-        out.append(RoutePlan(
-            route_key="luxos-am3-bb-uninstall-then-stock-sd_first_boot",
-            family="am3-bb-s19jpro",
-            label="LuxOS AM335x BB → stock restore → DCENT_OS physical SD-first boot",
-            risk="lab",
-            prerequisites=(
-                f"Root SSH to LuxOS ({'present' if ctx.has_root_ssh else 'MISSING'})",
-                "LuxOS /uninstall.sh available through dcent install --revert-to-stock",
-                "DCENT_OS am3-bb-s19jpro payload validates with dcent sdcard am3-bb-validate",
-                "Verified S19j Pro BB AM335x boot artifacts: MLO, u-boot.img, uImage, DTB",
-                "Physical SD media and SD-boot override on the bench",
-            ),
-            contraindications=(
-                "No NAND write in this route",
-                "Current payload tar is not bootable until boot artifacts are added",
-            ),
-            recommended=(fw == "luxos" and ctx.has_root_ssh),
-            install_args={"revert_to_stock": True, "physical_sd_required": True},
-            executor_route_id="luxos-am3-bb-uninstall-then-stock-sd_first_boot",
-        ))
+        out.append(
+            RoutePlan(
+                route_key="luxos-am3-bb-uninstall-then-stock-sd_first_boot",
+                family="am3-bb-s19jpro",
+                label="LuxOS AM335x BB → stock restore → DCENT_OS physical SD-first boot",
+                risk="lab",
+                prerequisites=(
+                    f"Root SSH to LuxOS ({'present' if ctx.has_root_ssh else 'MISSING'})",
+                    "LuxOS /uninstall.sh available through dcent install --revert-to-stock",
+                    "DCENT_OS am3-bb-s19jpro payload validates with dcent sdcard am3-bb-validate",
+                    "Verified S19j Pro BB AM335x boot artifacts: MLO, u-boot.img, uImage, DTB",
+                    "Physical SD media and SD-boot override on the bench",
+                ),
+                contraindications=(
+                    "No NAND write in this route",
+                    "Current payload tar is not bootable until boot artifacts are added",
+                ),
+                recommended=(fw == "luxos" and ctx.has_root_ssh),
+                install_args={"revert_to_stock": True, "physical_sd_required": True},
+                executor_route_id="luxos-am3-bb-uninstall-then-stock-sd_first_boot",
+            )
+        )
 
     if fw in {"stock", "stock_bitmain", "bitmain", ""}:
-        out.append(RoutePlan(
-            route_key="stock-am3-bb-sd_first_boot",
-            family="am3-bb-s19jpro",
-            label="Stock AM335x BB → DCENT_OS physical SD-first boot",
-            risk="lab",
-            prerequisites=(
-                "DCENT_OS am3-bb-s19jpro payload validates with dcent sdcard am3-bb-validate",
-                "Verified S19j Pro BB AM335x boot artifacts: MLO, u-boot.img, uImage, DTB",
-                "Physical SD media and SD-boot override on the bench",
-            ),
-            contraindications=(
-                "No NAND write in this route",
-                "Current payload tar is not bootable until boot artifacts are added",
-            ),
-            recommended=(fw in {"stock", "stock_bitmain", "bitmain"}),
-            install_args={"physical_sd_required": True},
-            executor_route_id="stock-am3-bb-sd_first_boot",
-        ))
+        out.append(
+            RoutePlan(
+                route_key="stock-am3-bb-sd_first_boot",
+                family="am3-bb-s19jpro",
+                label="Stock AM335x BB → DCENT_OS physical SD-first boot",
+                risk="lab",
+                prerequisites=(
+                    "DCENT_OS am3-bb-s19jpro payload validates with dcent sdcard am3-bb-validate",
+                    "Verified S19j Pro BB AM335x boot artifacts: MLO, u-boot.img, uImage, DTB",
+                    "Physical SD media and SD-boot override on the bench",
+                ),
+                contraindications=(
+                    "No NAND write in this route",
+                    "Current payload tar is not bootable until boot artifacts are added",
+                ),
+                recommended=(fw in {"stock", "stock_bitmain", "bitmain"}),
+                install_args={"physical_sd_required": True},
+                executor_route_id="stock-am3-bb-sd_first_boot",
+            )
+        )
 
     if not out:
-        out.append(RoutePlan(
-            route_key="stock-am3-bb-sd_first_boot",
-            family="am3-bb-s19jpro",
-            label="AM335x BB carrier → DCENT_OS physical SD-first boot",
-            risk="lab",
-            prerequisites=(
-                "Confirm source firmware first",
-                "Validated am3-bb-s19jpro SD payload",
-                "Verified S19j Pro BB AM335x boot artifacts",
-            ),
-            contraindications=("No NAND write in this route",),
-            recommended=False,
-            install_args={"physical_sd_required": True},
-            executor_route_id="stock-am3-bb-sd_first_boot",
-        ))
+        out.append(
+            RoutePlan(
+                route_key="stock-am3-bb-sd_first_boot",
+                family="am3-bb-s19jpro",
+                label="AM335x BB carrier → DCENT_OS physical SD-first boot",
+                risk="lab",
+                prerequisites=(
+                    "Confirm source firmware first",
+                    "Validated am3-bb-s19jpro SD payload",
+                    "Verified S19j Pro BB AM335x boot artifacts",
+                ),
+                contraindications=("No NAND write in this route",),
+                recommended=False,
+                install_args={"physical_sd_required": True},
+                executor_route_id="stock-am3-bb-sd_first_boot",
+            )
+        )
     return out
 
 
@@ -737,18 +839,32 @@ def classify_routes(ctx: RouteContext) -> list[RoutePlan]:
     # Sort: recommended first, then by risk ladder (safe < lab < salvage),
     # then alphabetical for determinism.
     risk_rank = {"safe": 0, "lab": 1, "salvage": 2}
-    plans.sort(key=lambda p: (
-        0 if p.recommended else 1,
-        risk_rank.get(p.risk, 99),
-        p.route_key,
-    ))
+    plans.sort(
+        key=lambda p: (
+            0 if p.recommended else 1,
+            risk_rank.get(p.risk, 99),
+            p.route_key,
+        )
+    )
     # Tag every emitted plan with a match_reason so callers (especially
     # the --list-routes --explain renderer) have a single string to
     # display alongside the route_key.
-    plans = [
-        replace_route_plan(p, match_reason=_summarise_match_reason(ctx, p))
-        for p in plans
-    ]
+    from dcent_toolbox.core.route_registry import find_route_by_id
+
+    hydrated: list[RoutePlan] = []
+    for plan in plans:
+        route = find_route_by_id(plan.executor_route_id) if plan.executor_route_id else None
+        hydrated.append(replace_route_plan(
+            plan,
+            match_reason=_summarise_match_reason(ctx, plan),
+            install_availability=(
+                route.install_availability if route is not None else "unavailable"
+            ),
+            install_maturity=(
+                route.install_maturity if route is not None else "not_applicable"
+            ),
+        ))
+    plans = hydrated
     return plans
 
 
@@ -773,11 +889,14 @@ def classify_routes(ctx: RouteContext) -> list[RoutePlan]:
 #                                   plan time.
 #   * am3-control-board-replacement — physical hardware swap, not a
 #                                   planner-executable install lane.
-PLANNER_RESOLVED_ROUTE_KEYS: frozenset[str] = frozenset({
-    "am1-dcentos-ab-sysupgrade",
-    "am2-sysupgrade-ab",
-    "am3-control-board-replacement",
-})
+PLANNER_RESOLVED_ROUTE_KEYS: frozenset[str] = frozenset(
+    {
+        "am1-dcentos-ab-sysupgrade",
+        "am2-sysupgrade-ab",
+        "am3-control-board-replacement",
+        "amlogic-s19k-persistent-evidence-gap",
+    }
+)
 
 
 def authoritative_executor_route_ids() -> frozenset[str]:
@@ -813,10 +932,7 @@ def route_id_drift(plans: Iterable[RoutePlan]) -> list[RoutePlan]:
         # so the UI keeps working. (The test imports the real core, so the
         # CI drift-guard still runs against the authoritative set.)
         return []
-    return [
-        p for p in plans
-        if p.executor_route_id and p.executor_route_id not in known
-    ]
+    return [p for p in plans if p.executor_route_id and p.executor_route_id not in known]
 
 
 __all__ = [

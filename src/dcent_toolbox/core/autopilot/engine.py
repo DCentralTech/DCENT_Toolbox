@@ -14,7 +14,7 @@ Each tick:
        penalty knob.
     4. Apply the new profile via the injected ``apply_profile``
        callable (test seam — production wires the existing
-       ``exploits.freq_tuner.apply_profile`` SSH path).
+       ``unlocks.freq_tuner.apply_profile`` SSH path).
     5. Append a :class:`AutopilotDecision` row to
        ``autopilot-decisions.jsonl``.
 
@@ -319,7 +319,7 @@ def evaluate_decision(
 
 
 # (ip, profile_name) -> awaitable. Production wires this to the existing
-# `exploits.freq_tuner.apply_profile` SSH path via a thin wrapper that
+# `unlocks.freq_tuner.apply_profile` SSH path via a thin wrapper that
 # constructs a Miner instance and a TuneProfile. Tests inject a stub.
 ApplyProfileFn = Callable[[str, str], Awaitable[bool]]
 

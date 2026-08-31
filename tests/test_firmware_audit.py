@@ -29,7 +29,7 @@ from typing import Any
 import pytest
 
 from dcent_toolbox.cli.commands import audit
-from dcent_toolbox.exploits import vnish_security_audit
+from dcent_toolbox.unlocks import vnish_security_audit
 
 
 # ---------------------------------------------------------------------------

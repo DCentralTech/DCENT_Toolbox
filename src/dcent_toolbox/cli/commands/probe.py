@@ -35,7 +35,7 @@ from dcent_toolbox.cli.common import get_targets
 from dcent_toolbox.core.detector import detect_firmware
 from dcent_toolbox.core.miner import FirmwareType
 from dcent_toolbox.core.batch import run_batch, BatchResult
-from dcent_toolbox.exploits.vnish_probe import probe_vnish
+from dcent_toolbox.unlocks.vnish_probe import probe_vnish
 from dcent_toolbox.diagnostics.deep_diag import run_deep_diagnostics
 
 

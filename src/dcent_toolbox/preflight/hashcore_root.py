@@ -13,7 +13,7 @@ prefix.
 
 This module exposes a single thin detector keyed on a string path to
 `/etc/shadow` (or a copy of it). The richer artifact-tree audit lives
-in `dcent_toolbox.exploits.vnish_security_audit` (DCENT-2026-011); this
+in `dcent_toolbox.unlocks.vnish_security_audit` (DCENT-2026-011); this
 one is intended for the `dcent install` GATHER_STATE preflight where we
 already have a single shadow file in hand.
 

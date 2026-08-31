@@ -192,10 +192,7 @@ def test_list_targets_is_antminer_only(capsys) -> None:
     )
     amlogic_route_by_target = {
         "amlogic-s19jproplus": "amlogic-s19jproplus-stock-rootfs_window_lab",
-        "amlogic-s19xp": "amlogic-s19xp-stock-rootfs_window_lab",
         "amlogic-s21pro": "amlogic-s21pro-stock-rootfs_window_lab",
-        "amlogic-s21xp": "amlogic-s21xp-stock-rootfs_window_lab",
-        "amlogic-t21": "amlogic-t21-stock-rootfs_window_lab",
     }
     for target, route_id in amlogic_route_by_target.items():
         amlogic = next(row for row in payload["rows"] if row["board_target"] == target)
@@ -215,3 +212,33 @@ def test_list_targets_is_antminer_only(capsys) -> None:
             "dcent install <miner-ip> --dry-run "
             f"--route {route_id} --firmware <matching-dcentos-package>"
         )
+
+    s21xp = next(
+        row for row in payload["rows"] if row["board_target"] == "amlogic-s21xp"
+    )
+    assert s21xp["selection_scope"] == "route_guidance"
+    assert s21xp["install_route_available"] is False
+    assert s21xp["runtime_route_available"] is False
+    assert s21xp["toolbox_state"] == "package-only-install-denied"
+    assert not any(command.startswith("dcent install ") for command in s21xp["commands"])
+    for target in ("amlogic-s19xp", "amlogic-s19jxp"):
+        row = next(item for item in payload["rows"] if item["board_target"] == target)
+        assert row["selection_scope"] == "route_guidance"
+        assert row["install_route_available"] is False
+        assert row["runtime_route_available"] is False
+        assert row["toolbox_state"] == "package-only-install-denied"
+        assert not any(command.startswith("dcent install ") for command in row["commands"])
+
+    s9se = next(row for row in payload["rows"] if row["board_target"] == "am1-s9se")
+    assert s9se["route_kind"] == "evidence-gap"
+    assert s9se["selection_scope"] == "evidence_only"
+    assert s9se["install_route_available"] is False
+    assert s9se["runtime_route_available"] is False
+    assert s9se["install_route_selected"] is False
+
+    t21 = next(row for row in payload["rows"] if row["board_target"] == "amlogic-t21")
+    assert t21["toolbox_state"] == "package-only-install-denied"
+    assert t21["selection_scope"] == "route_guidance"
+    assert t21["install_route_available"] is False
+    assert t21["install_route_selected"] is False
+    assert all("dcent install" not in command for command in t21["commands"])

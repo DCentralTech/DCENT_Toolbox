@@ -44,7 +44,7 @@ from dcent_toolbox.cli.commands._secret_output import (
 )
 from dcent_toolbox.core.detector import detect_firmware
 from dcent_toolbox.core.batch import run_batch, BatchResult
-from dcent_toolbox.exploits.miner_hardener import harden_miner
+from dcent_toolbox.unlocks.miner_hardener import harden_miner
 
 
 HARDEN_STATE_DRY_RUN_READY = "dry_run_ready"

@@ -165,7 +165,7 @@ Upload acceptance is not boot, rollback, thermal, or mining proof.
 ### Is it legal to use?
 
 DCENT_Toolbox is for **authorized use only** — hardware you own or are explicitly
-authorized in writing to administer. Using its unlock, exploit, credential, or
+authorized in writing to administer. Using its unlock/enabler, credential, or
 flashing features against miners you don't control is illegal in most
 jurisdictions. The techniques it implements are based on publicly documented
 research, published CVEs, and independently reverse-engineered protocols, and
@@ -224,7 +224,7 @@ redirect on affected images.
 
 These are **defensive** capabilities — they help an owner understand and clean
 firmware running on their own hardware. The tool describes what it detects and
-removes; it does not publish exploitation walk-throughs against any named vendor.
+removes; it does not publish abuse walk-throughs against any named vendor.
 
 ---
 

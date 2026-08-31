@@ -12,8 +12,8 @@ import builtins
 
 import pytest
 
-from dcent_toolbox.exploits import uboot_console as uc
-from dcent_toolbox.exploits.uboot_console import (
+from dcent_toolbox.unlocks import uboot_console as uc
+from dcent_toolbox.unlocks.uboot_console import (
     FakeSerial,
     InterruptResult,
     SerialDriverUnavailable,

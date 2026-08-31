@@ -52,26 +52,30 @@ def test_install_amlogic_persistent_checks_variant_identity_before_flash():
     assert '. "$SCRIPT_DIR/lib/amlogic_identity_guard.sh"' in text
     assert "dcent_amlogic_sibling_rejection" in text
     assert "*t19*|*s17*|*t17*" in text
-    assert "--variant s19jpro-aml|s19jproplus|s19xp|s19jxp|s19kpro|s21|s21pro|s21xp|t21" in text
+    assert "--variant s19jpro-aml|s19jproplus|s19kpro|s21|s21pro" in text
+    assert "s19xp)" in text
+    assert "S19 XP is NOT-IMPLEMENTED and package-only; persistent install is refused" in text
+    assert "s19jxp|s19j-xp)" in text
+    assert "S19j XP is NOT-IMPLEMENTED and package-only; persistent install is refused" in text
     assert 'BOARD_PKG_NAME="am3-s19jpro-aml"' in text
     assert 'BOARD_PKG_NAME="am3-s19jproplus"' in text
-    assert 'BOARD_PKG_NAME="am3-s19xp"' in text
-    assert 'BOARD_PKG_NAME="am3-s19jxp"' in text
+    assert 'BOARD_PKG_NAME="am3-s19xp"' not in text
+    assert 'BOARD_PKG_NAME="am3-s19jxp"' not in text
     assert 'BOARD_PKG_NAME="am3-s21pro"' in text
-    assert 'BOARD_PKG_NAME="am3-s21xp"' in text
-    assert 'BOARD_PKG_NAME="am3-t21"' in text
-    assert "--variant s19jpro-aml requires exact S19j Pro Amlogic target identity before flash" in text
-    assert "--variant s19jproplus requires exact S19j Pro+ Amlogic target identity before flash" in text
+    assert 'BOARD_PKG_NAME="am3-s21xp"' not in text
+    assert 'BOARD_PKG_NAME="am3-t21"' not in text
+    assert (
+        "--variant s19jpro-aml requires exact S19j Pro Amlogic target identity before flash" in text
+    )
+    assert (
+        "--variant s19jproplus requires exact S19j Pro+ Amlogic target identity before flash"
+        in text
+    )
     assert "refusing S19 XP / S19j XP / Hydro variants" in text
-    assert "--variant s19xp requires exact S19 XP Amlogic target identity before flash" in text
-    assert "refusing S19j XP / XP+ / Hydro variants" in text
-    assert "--variant s19jxp requires exact S19j XP Amlogic target identity before flash" in text
-    assert "--variant s19jxp refuses plain S19 XP identity" in text
-    assert "--variant s19jxp refuses Hydro variants" in text
-    assert "base-S21 only; use --variant s21pro or --variant s21xp" in text
+    assert "base-S21 only; S21 Pro requires --variant s21pro and S21 XP is NOT-IMPLEMENTED" in text
     assert "--variant s21pro requires exact S21 Pro target identity before flash" in text
-    assert "--variant s21xp requires exact S21 XP target identity before flash" in text
-    assert "--variant t21 requires exact T21 target identity before flash" in text
+    assert "S21 XP is NOT-IMPLEMENTED and package-only; persistent install is refused" in text
+    assert "--variant t21" not in text
     for held_sibling in (
         "s19jproa",
         "s21plus",

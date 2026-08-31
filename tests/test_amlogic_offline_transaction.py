@@ -45,7 +45,12 @@ def test_persistent_target_contract_evidence_refs_are_held_files() -> None:
     assert requested == AMLOGIC_PERSISTENT_TARGET_CONTRACTS.keys()
     for model in requested:
         contract = AMLOGIC_PERSISTENT_TARGET_CONTRACTS[model]
-        assert contract.package_build_state == "package_build_closure_ready"
+        expected_build_state = (
+            "package_recipe_retained_noninstallable"
+            if model == "t21"
+            else "package_build_closure_ready"
+        )
+        assert contract.package_build_state == expected_build_state
         assert contract.execution_blockers
         assert not any("unpinned" in blocker for blocker in contract.execution_blockers)
         assert contract.evidence_refs
@@ -399,7 +404,7 @@ def test_same_capability_prepares_s19k_without_model_to_pcb_inference(
     assert result.bindings["package_target"] == "am3-s19k"
 
 
-def test_same_capability_prepares_s19xp_from_explicit_c81_identity(
+def test_same_capability_refuses_package_only_s19xp_from_explicit_c81_identity(
     monkeypatch: pytest.MonkeyPatch, prepared_files: tuple[Path, dict]
 ) -> None:
     root, base = prepared_files
@@ -438,11 +443,9 @@ def test_same_capability_prepares_s19xp_from_explicit_c81_identity(
         for path, content in originals.items():
             path.write_text(content, encoding="utf-8")
 
-    assert result.prepared is True
-    assert result.bindings is not None
-    assert result.bindings["model"] == "s19xp"
-    assert result.bindings["pcb"] == "C81"
-    assert result.bindings["package_target"] == "am3-s19xp"
+    assert result.prepared is False
+    assert result.bindings is None
+    assert any("policy-denied" in blocker for blocker in result.blockers)
 
 
 @pytest.mark.parametrize(
@@ -478,42 +481,12 @@ def test_same_capability_prepares_s19xp_from_explicit_c81_identity(
             "guarded_lab_executor_present",
         ),
         (
-            "Antminer S19 XP",
-            "s19xp",
-            "C81",
-            "am3-s19xp",
-            "amlogic-s19xp",
-            "BM1366",
-            "package_build_closure_ready",
-            "guarded_lab_executor_present",
-        ),
-        (
             "Antminer S21 Pro",
             "s21pro",
             "CBE",
             "am3-s21pro",
             "amlogic-s21",
             "BM1370",
-            "package_build_closure_ready",
-            "guarded_lab_executor_present",
-        ),
-        (
-            "Antminer S21 XP",
-            "s21xp",
-            "CBE",
-            "am3-s21xp",
-            "amlogic-s21",
-            "BM1370",
-            "package_build_closure_ready",
-            "guarded_lab_executor_present",
-        ),
-        (
-            "Antminer T21",
-            "t21",
-            "C83",
-            "am3-t21",
-            "amlogic",
-            "BM1368",
             "package_build_closure_ready",
             "guarded_lab_executor_present",
         ),
@@ -560,6 +533,44 @@ def test_exact_additional_products_prepare_host_contract_but_never_execution_aut
     assert payload["target_contract"]["live_executor_state"] == live_executor_state
     assert payload["execution_blockers"]
     assert model_id in AMLOGIC_PERSISTENT_TARGET_CONTRACTS
+
+
+@pytest.mark.parametrize(
+    ("marketing_model", "pcb", "package_target", "legacy_board_target"),
+    (
+        ("Antminer S19 XP", "C81", "am3-s19xp", "amlogic-s19xp"),
+        ("Antminer S19j XP", "C83", "am3-s19jxp", "amlogic-s19jxp"),
+        ("Antminer S21 XP", "CBE", "am3-s21xp", "amlogic-s21xp"),
+        ("Antminer T21", "C83", "am3-t21", "amlogic"),
+    ),
+)
+def test_package_only_products_refuse_offline_persistent_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    marketing_model: str,
+    pcb: str,
+    package_target: str,
+    legacy_board_target: str,
+) -> None:
+    specification = _materialize_exact_target(
+        tmp_path,
+        marketing_model=marketing_model,
+        pcb=pcb,
+        package_target=package_target,
+        legacy_board_target=legacy_board_target,
+    )
+    monkeypatch.setattr(
+        "dcent_toolbox.core.amlogic_offline_transaction.InstallPackage.load",
+        lambda _path: _SignedPackage(target=package_target),
+    )
+
+    result = plan_amlogic_offline_transaction(specification, base_dir=tmp_path)
+
+    assert result.prepared is False
+    assert result.status == "refused"
+    assert result.phases == ()
+    assert result.to_dict()["execution_authorized"] is False
+    assert result.to_dict()["persistent_execution_authorized"] is False
 
 
 def test_exact_target_contract_refuses_cross_product_backup_restore_identity(

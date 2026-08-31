@@ -24,11 +24,38 @@ import json
 from pathlib import Path
 
 from dcent_toolbox.core.miner import Miner
-from dcent_toolbox.exploits import firmware_backup as fb
+from dcent_toolbox.unlocks import firmware_backup as fb
 
 
 def _make_miner() -> Miner:
     return Miner(ip="10.0.0.25", model="S19j Pro")
+
+
+def test_t21_all_amlogic_window_operations_refuse_before_auth_or_io(monkeypatch, tmp_path):
+    miner = Miner(ip="10.0.0.26", model="Antminer T21 (190T)")
+    miner.platform.board_target = "unknown"
+    calls: list[str] = []
+
+    async def forbidden_auth(*args, **kwargs):
+        calls.append("auth")
+        raise AssertionError("T21 must refuse before authentication or target I/O")
+
+    monkeypatch.setattr(fb, "_resolve_ssh_auth", forbidden_auth)
+
+    operations = (
+        fb.probe_amlogic_rootfs_window(miner, tmp_path),
+        fb.backup_amlogic_rootfs_window(miner, tmp_path),
+        fb.readback_amlogic_rootfs_window(miner, tmp_path / "candidate", tmp_path),
+        fb.restore_amlogic_rootfs_window(miner, tmp_path),
+        fb.write_amlogic_rootfs_window(miner, tmp_path / "candidate", tmp_path),
+    )
+    assert [asyncio.run(operation) for operation in operations] == [None] * 5
+    assert calls == []
+    assert list(tmp_path.iterdir()) == []
+    state, guidance = fb.inspect_amlogic_artifact_state(miner, tmp_path)
+    assert state == "mismatch"
+    assert "T21 Amlogic rootfs-window access is policy-denied" in guidance
+    assert fb._amlogic_identity(miner)["board_target"] == "amlogic-t21"
 
 
 class _SSHRecorder:

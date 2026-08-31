@@ -3,18 +3,22 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import fields, replace
 import hashlib
 import io
+import os
 from pathlib import Path
 import socket
 import subprocess
 import tarfile
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
+import dcent_toolbox.core.innosilicon_t2tz_package as package_module
 from dcent_toolbox.core.innosilicon_t2tz_package import (
     INNOSILICON_T2TZ_PACKAGE_PROFILE,
+    InnosiliconT2tzAnalysis,
     InnosiliconT2tzError,
     InnosiliconT2tzMember,
     _parse_exact_tar,
@@ -29,6 +33,16 @@ from dcent_toolbox.core.innosilicon_t2tz_package import (
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SOURCE = REPO_ROOT / INNOSILICON_T2TZ_PACKAGE_PROFILE.source_relative
+_FORGED_SOURCE = b""
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _require_internal_held_corpus() -> None:
+    corpus_root = REPO_ROOT / "knowledge-base"
+    if not corpus_root.is_dir():
+        pytest.skip("internal knowledge-base corpus is absent from the public export")
+    if not SOURCE.is_file():
+        pytest.fail("internal corpus is present but the exact T2Tz package is missing")
 
 
 def test_exact_held_package_is_vnish_t2tz_integrity_evidence_only() -> None:
@@ -62,6 +76,7 @@ def test_exact_held_package_is_vnish_t2tz_integrity_evidence_only() -> None:
     assert analysis.model_gate_state == "absent-in-exact-writer"
     assert analysis.exact_held_package_admitted is True
     assert analysis.vendor_package_integrity_verified is True
+    assert analysis.receipt_verified is True
     assert analysis.vendor_package_provenance_verified is False
     assert analysis.physical_board_identity_proven is False
     assert analysis.package_materialization_authorized is False
@@ -157,6 +172,28 @@ def test_source_symlink_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(InnosiliconT2tzError, match="symlink/reparse"):
         analyze_innosilicon_t2tz_package(source=link)
+
+
+def test_windows_junction_parent_is_refused(tmp_path: Path) -> None:
+    if os.name != "nt":
+        pytest.skip("NTFS junction regression is Windows-only")
+    target = tmp_path / "junction-target"
+    target.mkdir()
+    (target / SOURCE.name).write_bytes(SOURCE.read_bytes())
+    junction = tmp_path / "junction-parent"
+    created = subprocess.run(
+        ["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(target)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if created.returncode != 0:
+        pytest.skip(f"junction creation unavailable: {created.stderr.strip()}")
+    try:
+        with pytest.raises(InnosiliconT2tzError, match="path component symlink/reparse"):
+            analyze_innosilicon_t2tz_package(source=junction / SOURCE.name)
+    finally:
+        os.rmdir(junction)
 
 
 def _member(name: str = "exact") -> InnosiliconT2tzMember:
@@ -305,3 +342,330 @@ def test_analysis_does_not_use_network_process_or_device(
     assert analysis.toolbox_route_authorized is False
     assert analysis.device_write_authorized is False
     assert analysis.persistent_install_authorized is False
+
+
+def test_direct_construction_and_replace_cannot_mint_trust_or_authority() -> None:
+    genuine = analyze_innosilicon_t2tz_package(repo_root=REPO_ROOT)
+    semantic_values = {
+        item.name: getattr(genuine, item.name)
+        for item in fields(InnosiliconT2tzAnalysis)
+        if item.init
+    }
+    direct = InnosiliconT2tzAnalysis(**semantic_values)
+    assert not direct.receipt_verified
+    assert not direct.exact_held_package_admitted
+    assert not direct.vendor_package_integrity_verified
+    assert not direct.device_write_authorized
+    forged = replace(genuine, state="forged")
+    assert forged.state == "forged"
+    assert not forged.receipt_verified
+    assert not forged.exact_held_package_admitted
+    assert not forged.vendor_package_integrity_verified
+    assert not forged.device_write_authorized
+    with pytest.raises(TypeError):
+        InnosiliconT2tzAnalysis(**(semantic_values | {"device_write_authorized": True}))
+
+
+def test_public_profile_deep_mutation_and_rebinding_cannot_change_analyzer(monkeypatch) -> None:
+    saved_analyzer = analyze_innosilicon_t2tz_package
+    baseline = saved_analyzer(repo_root=REPO_ROOT)
+    profile = INNOSILICON_T2TZ_PACKAGE_PROFILE
+    first_outer = profile.outer_members[0]
+    saved_profile_hash = profile.source_sha256
+    saved_member_hash = first_outer.sha256
+    try:
+        object.__setattr__(profile, "source_sha256", "0" * 64)
+        object.__setattr__(first_outer, "sha256", "f" * 64)
+        monkeypatch.setattr(package_module, "INNOSILICON_T2TZ_PACKAGE_PROFILE", "forged")
+        replay = saved_analyzer(repo_root=REPO_ROOT)
+        assert replay == baseline
+        assert replay.outer_members[0].sha256 == (
+            "8524eec9ca0cc1635f199efa105c3f017c2b3d4402fd265e1dc58b3eca960d14"
+        )
+    finally:
+        object.__setattr__(profile, "source_sha256", saved_profile_hash)
+        object.__setattr__(first_outer, "sha256", saved_member_hash)
+
+
+def test_prior_returned_nested_object_poisoning_cannot_change_future_receipt() -> None:
+    first = analyze_innosilicon_t2tz_package(repo_root=REPO_ROOT)
+    object.__setattr__(first.outer_members[0], "sha256", "0" * 64)
+    object.__setattr__(first.inner_members[0], "role", "forged")
+    object.__setattr__(first.storage_writes[0], "device", "/dev/forged")
+    object.__setattr__(first, "state", "forged")
+    second = analyze_innosilicon_t2tz_package(repo_root=REPO_ROOT)
+    assert second.state == "exact-held-vnish-t2tz-package-integrity-verified-install-denied"
+    assert second.outer_members[0].sha256 == (
+        "8524eec9ca0cc1635f199efa105c3f017c2b3d4402fd265e1dc58b3eca960d14"
+    )
+    assert second.inner_members[0].role.startswith("nested compatibility")
+    assert second.storage_writes[0].device == "/dev/mtd0"
+    assert first.outer_members[0] is not second.outer_members[0]
+    assert first.inner_members[0] is not second.inner_members[0]
+    assert first.storage_writes[0] is not second.storage_writes[0]
+
+
+def test_module_globals_and_builtins_cannot_change_admission_or_output(monkeypatch) -> None:
+    saved_analyzer = analyze_innosilicon_t2tz_package
+    baseline = saved_analyzer(repo_root=REPO_ROOT)
+    for name in (
+        "_ANALYZER_CANONICAL",
+        "_make_analyzer",
+        "INNOSILICON_T2TZ_PACKAGE_PROFILE",
+        "_Profile",
+        "InnosiliconT2tzMember",
+        "InnosiliconT2tzStorageWrite",
+        "InnosiliconT2tzAnalysis",
+        "InnosiliconT2tzError",
+        "_read_exact_source",
+        "_parse_exact_tar",
+        "_validate_rootfs",
+        "_validate_uimage",
+        "_validate_md5_manifest",
+        "_validate_writer",
+        "_rsa_key",
+        "_spki_sha256",
+        "_verify",
+        "Path",
+        "str",
+        "tuple",
+        "len",
+        "min",
+        "set",
+        "any",
+        "zip",
+        "range",
+        "bytes",
+        "bytearray",
+        "int",
+        "bool",
+        "isinstance",
+        "getattr",
+        "object",
+        "hashlib",
+        "io",
+        "os",
+        "stat",
+        "struct",
+        "tarfile",
+        "zlib",
+        "serialization",
+        "padding",
+        "hashes",
+        "rsa",
+        "InvalidSignature",
+    ):
+        monkeypatch.setattr(package_module, name, ("forged",), raising=False)
+    replay = saved_analyzer(repo_root=REPO_ROOT)
+    assert replay == baseline
+    assert replay.receipt_verified
+    tampered = SOURCE.read_bytes()
+    tampered_path = REPO_ROOT / "does-not-exist" / SOURCE.name
+    with pytest.raises(InnosiliconT2tzError, match="unavailable"):
+        saved_analyzer(source=tampered_path)
+    assert hashlib.sha256(tampered).hexdigest() == baseline.source_sha256
+
+
+def test_public_reader_code_poison_cannot_admit_a_nonexistent_source(monkeypatch) -> None:
+    saved_analyzer = analyze_innosilicon_t2tz_package
+    public_reader = package_module._read_exact_source
+    original_code = public_reader.__code__
+    original_defaults = public_reader.__defaults__
+    original_keyword_defaults = dict(public_reader.__kwdefaults__ or {})
+    monkeypatch.setattr(package_module, "_FORGED_SOURCE", SOURCE.read_bytes(), raising=False)
+
+    def forged_reader(source, profile, *args, **kwargs):
+        return _FORGED_SOURCE
+
+    try:
+        public_reader.__code__ = forged_reader.__code__
+        public_reader.__defaults__ = forged_reader.__defaults__
+        public_reader.__kwdefaults__ = forged_reader.__kwdefaults__
+        missing = REPO_ROOT / "does-not-exist" / SOURCE.name
+        with pytest.raises(InnosiliconT2tzError, match="unavailable"):
+            saved_analyzer(source=missing)
+    finally:
+        public_reader.__code__ = original_code
+        public_reader.__defaults__ = original_defaults
+        public_reader.__kwdefaults__ = original_keyword_defaults
+
+
+def test_mutating_shared_os_module_cannot_substitute_wrong_on_disk_bytes(tmp_path: Path) -> None:
+    source = tmp_path / SOURCE.name
+    source.write_bytes(bytes(INNOSILICON_T2TZ_PACKAGE_PROFILE.source_size_bytes))
+    assert hashlib.sha256(source.read_bytes()).hexdigest() != (
+        INNOSILICON_T2TZ_PACKAGE_PROFILE.source_sha256
+    )
+    held = SOURCE.read_bytes()
+    stable_stat = source.stat()
+    fake_calls: list[str] = []
+    fake_offset = 0
+
+    def fake_open(path, flags):
+        fake_calls.append("open")
+        return 999
+
+    def fake_fstat(descriptor):
+        fake_calls.append("fstat")
+        return stable_stat
+
+    def fake_read(descriptor, size):
+        nonlocal fake_offset
+        fake_calls.append("read")
+        chunk = held[fake_offset : fake_offset + size]
+        fake_offset += len(chunk)
+        return chunk
+
+    def fake_close(descriptor):
+        fake_calls.append("close")
+
+    original_calls = (os.open, os.fstat, os.read, os.close)
+    try:
+        os.open = fake_open
+        os.fstat = fake_fstat
+        os.read = fake_read
+        os.close = fake_close
+        with pytest.raises(InnosiliconT2tzError, match="source SHA256"):
+            analyze_innosilicon_t2tz_package(source=source)
+    finally:
+        os.open, os.fstat, os.read, os.close = original_calls
+    assert fake_calls == []
+
+
+@pytest.mark.parametrize("changed_field", ("st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"))
+def test_post_read_source_locator_replacement_is_refused(
+    tmp_path: Path, changed_field: str
+) -> None:
+    source = (tmp_path / "synthetic.tar").absolute()
+    source.write_bytes(b"x")
+    profile = replace(
+        INNOSILICON_T2TZ_PACKAGE_PROFILE,
+        source_name=source.name,
+        source_size_bytes=1,
+        source_sha256=hashlib.sha256(b"x").hexdigest(),
+    )
+    final_lstat_count = 0
+
+    def replaced_after_read(component):
+        nonlocal final_lstat_count
+        info = os.lstat(component)
+        if Path(component) != source:
+            return info
+        final_lstat_count += 1
+        if final_lstat_count == 1:
+            return info
+        values = {
+            name: getattr(info, name)
+            for name in (
+                "st_dev",
+                "st_ino",
+                "st_mode",
+                "st_nlink",
+                "st_size",
+                "st_mtime_ns",
+                "st_ctime_ns",
+            )
+        }
+        values[changed_field] += 1
+        values["st_file_attributes"] = getattr(info, "st_file_attributes", 0)
+        return SimpleNamespace(**values)
+
+    with pytest.raises(InnosiliconT2tzError, match="path component changed"):
+        _read_exact_source(source, profile, _os_lstat=replaced_after_read)
+    assert final_lstat_count == 2
+
+
+def test_admission_helper_defaults_retain_no_mutable_module_objects() -> None:
+    helper_names = (
+        "_is_reparse_point",
+        "_same_identity",
+        "_same_after_read",
+        "_read_exact_source",
+        "_parse_exact_tar",
+        "_rsa_key",
+        "_spki_sha256",
+        "_verify",
+        "_one_exact_embedded_pem",
+        "_validate_rootfs",
+        "_validate_uimage",
+        "_validate_md5_manifest",
+        "_validate_writer",
+    )
+    retained = {
+        (name, keyword): value
+        for name in helper_names
+        for keyword, value in (getattr(package_module, name).__kwdefaults__ or {}).items()
+        if isinstance(value, ModuleType)
+    }
+    assert retained == {}
+
+
+def test_public_helper_code_and_defaults_poison_cannot_change_analyzer() -> None:
+    saved_analyzer = analyze_innosilicon_t2tz_package
+    baseline = saved_analyzer(repo_root=REPO_ROOT)
+    helper_names = (
+        "_is_reparse_point",
+        "_same_identity",
+        "_same_after_read",
+        "_read_exact_source",
+        "_parse_exact_tar",
+        "_rsa_key",
+        "_spki_sha256",
+        "_verify",
+        "_one_exact_embedded_pem",
+        "_validate_rootfs",
+        "_validate_uimage",
+        "_validate_md5_manifest",
+        "_validate_writer",
+    )
+    helpers = tuple(getattr(package_module, name) for name in helper_names)
+    originals = tuple(
+        (helper.__code__, helper.__defaults__, dict(helper.__kwdefaults__ or {}))
+        for helper in helpers
+    )
+
+    def poisoned_helper(*args, **kwargs):
+        raise AssertionError("public helper object reached exact admission")
+
+    try:
+        for helper in helpers:
+            helper.__code__ = poisoned_helper.__code__
+            helper.__defaults__ = ("forged-positional-default",)
+            helper.__kwdefaults__ = {"forged_keyword_default": True}
+        replay = saved_analyzer(repo_root=REPO_ROOT)
+        assert replay == baseline
+        assert replay.receipt_verified
+    finally:
+        for helper, (code, defaults, keyword_defaults) in zip(helpers, originals):
+            helper.__code__ = code
+            helper.__defaults__ = defaults
+            helper.__kwdefaults__ = keyword_defaults
+
+
+def test_only_exact_receipt_and_internal_integrity_are_minted() -> None:
+    analysis = analyze_innosilicon_t2tz_package(repo_root=REPO_ROOT)
+    true_fields = {
+        item.name
+        for item in fields(InnosiliconT2tzAnalysis)
+        if isinstance(getattr(analysis, item.name), bool) and getattr(analysis, item.name)
+    }
+    assert true_fields == {
+        "receipt_verified",
+        "exact_held_package_admitted",
+        "vendor_package_integrity_verified",
+    }
+    protected = {
+        "receipt_verified",
+        "exact_held_package_admitted",
+        "vendor_package_integrity_verified",
+        "vendor_package_provenance_verified",
+        "physical_board_identity_proven",
+        "package_materialization_authorized",
+        "toolbox_route_authorized",
+        "device_write_authorized",
+        "persistent_install_authorized",
+        "operator_execution_authorized",
+        "dcent_payload_substitution_authorized",
+    }
+    init_fields = {item.name for item in fields(InnosiliconT2tzAnalysis) if item.init}
+    assert protected.isdisjoint(init_fields)

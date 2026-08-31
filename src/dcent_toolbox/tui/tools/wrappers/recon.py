@@ -42,7 +42,7 @@ from dcent_toolbox.tui.tools.wrappers import ToolEntry
 
 _FINGERPRINT_SPEC = ToolSpec(
     name="fingerprint",
-    title="Identify control board + applicable exploits",
+    title="Identify control board + applicable unlocks",
     risk="read",
     requires_target=True,
     supports_bulk=True,

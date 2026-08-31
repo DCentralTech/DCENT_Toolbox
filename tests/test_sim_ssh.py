@@ -84,7 +84,7 @@ def _ssh_miner(firmware=FirmwareType.STOCK_BITMAIN):
 
 
 def test_backup_config_offline_against_sim(monkeypatch):
-    from dcent_toolbox.exploits import config_backup as cb
+    from dcent_toolbox.unlocks import config_backup as cb
 
     cfg = '{"pools":[{"url":"stratum+tcp://p:3333","user":"w","pass":"x"}]}'
     fake = SimSSHCommand(_PROFILE, files={
@@ -104,7 +104,7 @@ def test_backup_config_offline_against_sim(monkeypatch):
 
 
 def test_restore_config_offline_against_sim(monkeypatch):
-    from dcent_toolbox.exploits import config_backup as cb
+    from dcent_toolbox.unlocks import config_backup as cb
 
     cfg = '{"pools":[{"url":"stratum+tcp://p:3333","user":"w","pass":"x"}]}'
     fake = SimSSHCommand(_PROFILE, files={"/config/cgminer.conf": cfg})
@@ -121,7 +121,7 @@ def test_restore_config_offline_against_sim(monkeypatch):
 
 
 def test_backup_returns_none_when_ssh_down(monkeypatch):
-    from dcent_toolbox.exploits import config_backup as cb
+    from dcent_toolbox.unlocks import config_backup as cb
 
     fake = SimSSHCommand(_PROFILE, fail=True)
     monkeypatch.setattr(cb, "ssh_command", fake)
@@ -130,7 +130,7 @@ def test_backup_returns_none_when_ssh_down(monkeypatch):
 
 
 def test_backup_skipped_when_no_ssh_port():
-    from dcent_toolbox.exploits import config_backup as cb
+    from dcent_toolbox.unlocks import config_backup as cb
 
     miner = Miner(ip="127.0.0.1", firmware=FirmwareType.STOCK_BITMAIN)  # no port 22
     assert _run(cb.backup_config(miner)) is None
@@ -141,7 +141,7 @@ def test_restore_config_preserves_single_quotes_verbatim(monkeypatch):
     through restore. Regression: a prior shell escape mangled every ``'`` into
     the literal 4-char sequence ``'\\''`` inside the QUOTED heredoc (which does
     no quote removal), silently corrupting the restored rollback config."""
-    from dcent_toolbox.exploits import config_backup as cb
+    from dcent_toolbox.unlocks import config_backup as cb
 
     cfg = "# Bob's rig\nuser = 'worker'\n"
     fake = SimSSHCommand(_PROFILE, files={"/config/cgminer.conf": cfg})
@@ -166,7 +166,7 @@ def test_restore_config_fails_closed_when_write_silently_fails(monkeypatch):
     (ssh_command surfaces stdout only, not the remote exit status), so restore
     must fail closed via the success sentinel — never report a false success at
     rollback time."""
-    from dcent_toolbox.exploits import config_backup as cb
+    from dcent_toolbox.unlocks import config_backup as cb
 
     class _WriteFailsSSH:
         def __init__(self) -> None:

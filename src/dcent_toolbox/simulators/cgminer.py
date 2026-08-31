@@ -35,7 +35,10 @@ class MockCgminerServer:
     """
 
     def __init__(
-        self, profile: DeviceProfile, host: str = "127.0.0.1", port: int = 0,
+        self,
+        profile: DeviceProfile,
+        host: str = "127.0.0.1",
+        port: int = 0,
     ) -> None:
         self.profile = profile
         self.host = host
@@ -84,7 +87,8 @@ class MockCgminerServer:
                     command = str(msg.get("command", ""))
                     parameter = msg.get("parameter")
             elif "|" in text:
-                # Avalon ascset pipe wire: "ascset|0,setpool,url,w,p" (the exact
+                # Avalon ascset pipe wire:
+                # "ascset|0,setpool,user,webpass,url,worker,poolpass" (the exact
                 # form backends/avalon.py::_send_ascset_pipe writes). Additive;
                 # the JSON path above is untouched.
                 verb, _, param = text.partition("|")

@@ -98,7 +98,7 @@ AM3AML_PLATFORM_HEX = "0x0811"
 # own U-Boot exposes a ``bitmain_usb_switch`` environment variable that, when
 # set, boots the board into Amlogic USB download mode so the Amlogic USB Burning
 # Tool can re-image it over micro-USB. This is a vendor boot-mode toggle, not an
-# exploit. Provenance: third-party OSINT (internal RE record, 2026-07-16) —
+# unlock. Provenance: third-party OSINT (internal RE record, 2026-07-16) —
 # UNVERIFIED on our fleet; the planner below is verify-first + fail-closed and
 # contacts no device.
 UBOOT_USB_SWITCH_ENV = "bitmain_usb_switch"
@@ -795,7 +795,7 @@ def plan_uboot_usb_switch_unlock(
     (the vendor SD image no longer boots), Bitmain's own U-Boot exposes a
     ``bitmain_usb_switch`` env var that boots the board into Amlogic USB download
     mode, letting the operator re-image over micro-USB with the Amlogic USB
-    Burning Tool. This is a **vendor boot-mode toggle**, not an exploit.
+    Burning Tool. This is a **vendor boot-mode toggle**, not an unlock.
 
     Fail-closed + verify-first: it reuses the board-ID gate
     (:func:`plan_am3aml_install`) — an un-identified board is refused. Because the
@@ -874,7 +874,7 @@ def enforce_backup_first(*_args: Any, **_kwargs: Any) -> None:
     raise NotImplementedError(
         "PLAN-C Milestone C2 (backup-first enforcement) is not implemented in C1 "
         "(detection + board-ID gate only). Wire the verified-backup gate via "
-        "core.flash_readiness / exploits.firmware_backup before enabling install."
+        "core.flash_readiness / unlocks.firmware_backup before enabling install."
     )
 
 

@@ -82,6 +82,12 @@ class RouteStep:
                 f"{marker} [bold {color}][{plan.risk.upper():7s}][/bold {color}]"
                 f"{star} {plan.label}{rec}"
             )
+            if plan.install_maturity == "experimental":
+                lines.append(
+                    "    [bold yellow]EXPERIMENTAL — installable with explicit confirmation[/bold yellow]"
+                )
+            elif plan.install_availability == "unavailable":
+                lines.append("    [dim]SIGNPOST — no executable writer is registered[/dim]")
             if plan.prerequisites:
                 lines.append("    Prereqs:")
                 for pre in plan.prerequisites:

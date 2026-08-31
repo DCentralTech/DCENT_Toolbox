@@ -29,7 +29,7 @@ from dcent_toolbox.core.vnish_sd_builder import BuildOutcome, FromVnishPlan
 from dcent_toolbox.core.sdcard_writer import WriteResult
 from dcent_toolbox.core.route_registry import find_route_by_id
 from dcent_toolbox.core.installer import iter_install_support_facts
-from dcent_toolbox.exploits import sd_card_builder
+from dcent_toolbox.unlocks import sd_card_builder
 
 
 # ---------------------------------------------------------------------------

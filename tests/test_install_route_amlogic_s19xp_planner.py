@@ -85,7 +85,8 @@ def _am3_s19xp_package():
         board_family="am3",
         board_target="am3-s19xp",
         target_side_sysupgrade=False,
-        toolbox_install_mode="host_driven_rootfs_window_lab",
+        installable=False,
+        toolbox_install_mode="package_only_denied",
         toolbox_target_side_sysupgrade=False,
     )
 
@@ -217,21 +218,19 @@ def test_install_support_fact_stock_amlogic_s19xp_evidence_gap():
     assert fact.product_family == "s19xp"
     assert fact.planner_outcome == "evidence-gap"
     assert fact.install_method == ""
-    assert "rootfs-window writer is not used" in fact.notes
+    assert "no staging or write" in fact.notes
 
 
 @pytest.mark.parametrize(
     ("route_id", "product_family"),
     [
-        ("amlogic-s19xp-stock-rootfs_window_lab", "s19xp"),
-        ("amlogic-s19k-stock-rootfs_window_lab", "s19k"),
         ("amlogic-s21-stock-rootfs_window_lab", "s21"),
         ("amlogic-s21pro-stock-rootfs_window_lab", "s21pro"),
-        ("amlogic-s21xp-stock-rootfs_window_lab", "s21xp"),
-        ("amlogic-t21-stock-rootfs_window_lab", "t21"),
     ],
 )
-def test_install_support_facts_register_exact_amlogic_package_ready_routes(route_id, product_family):
+def test_install_support_facts_register_exact_amlogic_package_ready_routes(
+    route_id, product_family
+):
     facts = {fact.route_id: fact for fact in installer.iter_install_support_facts()}
     fact = facts[route_id]
 
@@ -251,7 +250,23 @@ def test_install_support_facts_register_exact_amlogic_package_ready_routes(route
     }
 
 
-def test_create_install_plan_amlogic_s19xp_restore_verified_picks_s19xp_route(monkeypatch, tmp_path):
+def test_s19k_track2_registry_entry_is_a_non_authorizing_signpost():
+    facts = {fact.route_id: fact for fact in installer.iter_install_support_facts()}
+
+    runtime = facts["braiinsos-amlogic-s19k-runtime"]
+    assert runtime.planner_outcome == "runtime-only"
+    assert runtime.install_method == "runtime"
+
+    persistent = facts["amlogic-s19k-stock-rootfs_window_lab"]
+    assert persistent.product_family == "s19k"
+    assert persistent.planner_outcome == "evidence-gap"
+    assert persistent.install_method == ""
+    assert "no rootfs-window writer is reachable" in persistent.notes
+
+
+def test_create_install_plan_amlogic_s19xp_restore_verified_stays_evidence_gap(
+    monkeypatch, tmp_path
+):
     async def _ssh_port_open(ip: str, timeout: float = 3.0):
         return True
 
@@ -273,13 +288,14 @@ def test_create_install_plan_amlogic_s19xp_restore_verified_picks_s19xp_route(mo
     assert plan.source_firmware == "stock"
     assert plan.board_family == "amlogic"
     assert plan.board_target == "amlogic-s19xp"
-    assert plan.route_id == "amlogic-s19xp-stock-rootfs_window_lab"
-    assert plan.planner_outcome == "supported"
-    assert plan.method == installer.InstallMethod.AMLOGIC_ROOTFS_WINDOW
-    assert "persistent-install" in plan.available_capabilities
+    assert plan.route_id == "stock-amlogic-s19xp-evidence-gap"
+    assert plan.planner_outcome == "blocked"
+    assert plan.method is None
+    assert "persistent-install" not in plan.available_capabilities
+    assert any("policy-denied" in blocker for blocker in plan.blockers)
 
 
-def test_create_install_plan_stock_layout_s19xp_hint_picks_exact_s19xp_route(
+def test_create_install_plan_stock_layout_s19xp_hint_stays_evidence_gap(
     monkeypatch,
     tmp_path,
 ):
@@ -303,7 +319,7 @@ def test_create_install_plan_stock_layout_s19xp_hint_picks_exact_s19xp_route(
     )
 
     assert plan.board_target == "amlogic-stock"
-    assert plan.route_id == "amlogic-s19xp-stock-rootfs_window_lab"
-    assert plan.planner_outcome == "supported"
-    assert plan.method == installer.InstallMethod.AMLOGIC_ROOTFS_WINDOW
-    assert "persistent-install" in plan.available_capabilities
+    assert plan.route_id == "stock-amlogic-s19xp-evidence-gap"
+    assert plan.planner_outcome == "blocked"
+    assert plan.method is None
+    assert "persistent-install" not in plan.available_capabilities

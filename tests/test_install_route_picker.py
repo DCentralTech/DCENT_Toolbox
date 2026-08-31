@@ -187,7 +187,10 @@ def test_render_route_table_compact_default_hides_source_family_method():
     routes = list_routes()
     header = render_route_table(routes, fmt="table").splitlines()[0]
     # Customer-critical decision columns are present...
-    for col in ("route_id", "class", "target", "outcome", "proof_scope"):
+    for col in (
+        "route_id", "class", "target", "outcome", "availability", "maturity",
+        "proof_scope",
+    ):
         assert col in header, f"compact table missing {col!r}: {header!r}"
     # ...and the rarely-needed columns are hidden by default.
     for col in ("source", "family", "method"):
@@ -198,7 +201,7 @@ def test_render_route_table_wide_restores_all_columns():
     routes = list_routes()
     header = render_route_table(routes, fmt="table", wide=True).splitlines()[0]
     for col in ("route_id", "class", "source", "family", "target",
-                "outcome", "proof_scope", "method"):
+                "outcome", "availability", "maturity", "proof_scope", "method"):
         assert col in header, f"wide table missing {col!r}: {header!r}"
 
 
@@ -210,7 +213,7 @@ def test_render_route_table_csv_md_keep_full_fidelity_regardless_of_wide():
         wide = render_route_table(routes, fmt=fmt, wide=True)
         assert compact == wide, f"{fmt} output changed with wide flag"
         header = compact.splitlines()[0]
-        for col in ("source", "family", "method"):
+        for col in ("source", "family", "availability", "maturity", "method"):
             assert col in header, f"{fmt} dropped full-fidelity column {col!r}"
 
 

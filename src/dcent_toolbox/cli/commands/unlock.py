@@ -43,14 +43,14 @@ from dcent_toolbox.cli.commands._secret_output import (
     write_password_file,
 )
 from dcent_toolbox.core.batch import run_batch, BatchResult
-from dcent_toolbox.exploits.signature_bypass import (
+from dcent_toolbox.unlocks.signature_bypass import (
     build_signature_bypass,
     build_july2019_bypass,
 )
-from dcent_toolbox.exploits.ssh_enabler import build_ssh_enabler
-from dcent_toolbox.exploits.hostname_injection import enable_ssh_via_hostname
-from dcent_toolbox.exploits.network_diag_injection import enable_ssh_via_ping
-from dcent_toolbox.exploits.config_restore_injection import enable_ssh_via_config_restore
+from dcent_toolbox.unlocks.ssh_enabler import build_ssh_enabler
+from dcent_toolbox.unlocks.hostname_injection import enable_ssh_via_hostname
+from dcent_toolbox.unlocks.network_diag_injection import enable_ssh_via_ping
+from dcent_toolbox.unlocks.config_restore_injection import enable_ssh_via_config_restore
 from dcent_toolbox.transport.web_upload import web_upload_bytes
 from dcent_toolbox.transport.http import http_get
 from dcent_toolbox.utils.network import check_port
@@ -315,7 +315,7 @@ async def enable_ssh_via_web_bypass(
             "unlock_state": UNLOCK_STATE_SSH_PRE_EXISTING,
             "proof_scope": PROOF_SCOPE_SSH_ALREADY_OPEN,
             "method_used": "pre_existing",
-            "detail": "Port 22 was already open; no exploit payload was uploaded.",
+            "detail": "Port 22 was already open; no unlock payload was uploaded.",
         }
 
     def _won(method_used: str, label: str) -> dict[str, object]:
@@ -466,7 +466,7 @@ def run(args: argparse.Namespace) -> None:
                 method_used=method,
                 detail=(
                     "Unlock execution requires --yes after reviewing the plan. "
-                    f"Method {method} would upload an exploit payload to the target. "
+                    f"Method {method} would upload an unlock payload to the target. "
                     "No network checks, uploads, or SSH changes have been attempted. "
                     f"Proof pending before execution: {UNLOCK_UNPROVEN_BEFORE_EXECUTION}."
                 ),
@@ -529,7 +529,7 @@ def run(args: argparse.Namespace) -> None:
             detail = (
                 f"{r.message or 'SSH already enabled'}. "
                 "Port 22 was open before any unlock method was attempted; "
-                "no exploit payload was uploaded."
+                "no unlock payload was uploaded."
             )
             ssh_user_hint = ""  # unknown — preexisting SSH may have any creds
             ssh_password_hint = ""

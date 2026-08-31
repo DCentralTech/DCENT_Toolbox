@@ -119,7 +119,7 @@ _CLASS_MISSING = {
         "(pre-Mar-2024 stock: direct; locked Mar-2024..Aug-2025: USB-OTG "
         "downgrade or the third-party-published official-upgrade escape; "
         "post-Sept-2025 stock: third-party-published "
-        "per-label exploit rail — FR-1.12/1.76/1.104 confirmed in the held "
+        "per-label unlock rail — FR-1.12/1.76/1.104 confirmed in the held "
         "RE corpus 2026-08-14; DCENT strategy modules are the engineering "
         "lane). "
         "Then take a restore-verified backup of the unit (dcent backup "
@@ -162,7 +162,7 @@ _CLASS_MISSING = {
         "structurally impossible (BootROM eMMC-first; FIP guards the boot "
         "chain), but the OTA-from-stock rail is NOT — stock CV runs "
         "S67update-daemon (the /usr/sbin/daemons system()-listener "
-        "family this toolbox already exploits on BB tcp/22322) and the "
+        "family this toolbox already unlocks on BB tcp/22322) and the "
         "web upgrade.cgi hands update.bmu to daemonc with the "
         "verification key at etc/bitmain.pub, a FILESYSTEM file. VNish "
         "1.2.7 (build 2025-12-22) ships a CV S19j Pro installer whose "
@@ -285,9 +285,13 @@ def _classify(
         )
         # The writer exists for every matrix-backed AML target; without a
         # matrix row there is no package to write.
-        if has_writer and matrix_row is not None and matrix_row.install_authorized:
+        if (
+            has_writer
+            and matrix_row is not None
+            and matrix_row.persistent_update_allowed
+        ):
             return OTA_AFTER_UNLOCK_LAB
-        if matrix_row is not None and not matrix_row.install_authorized:
+        if matrix_row is not None and not matrix_row.persistent_update_allowed:
             return NOT_SUPPORTED
         return NO_BUILD_TARGET
     if family in ("am1", "am2"):

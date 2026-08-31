@@ -25,7 +25,7 @@ from dcent_toolbox.core.prepare_access import (
     PrepareAccessPlan,
     plan_access_preparation,
 )
-from dcent_toolbox.exploits.signature_bypass import (
+from dcent_toolbox.unlocks.signature_bypass import (
     build_july2019_bypass,
     build_signature_bypass,
 )

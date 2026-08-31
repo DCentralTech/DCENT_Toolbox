@@ -650,7 +650,7 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         ),
         (
             "src/dcent_toolbox/locked_install/uboot_console.py",
-            "src/dcent_toolbox/exploits/uboot_console.py",
+            "src/dcent_toolbox/unlocks/uboot_console.py",
         ),
         (),
         (
@@ -694,7 +694,7 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
             produces_host_artifact=True,
         ),
         (
-            "src/dcent_toolbox/exploits/sd_card_builder.py",
+            "src/dcent_toolbox/unlocks/sd_card_builder.py",
             "src/dcent_toolbox/core/recovery_media.py",
             "src/dcent_toolbox/core/am1_legacy_external_media.py",
             "src/dcent_toolbox/core/am1_sibling_external_media.py",
@@ -766,7 +766,7 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         ),
         (
             "src/dcent_toolbox/locked_install/amlogic_otg_unlock.py",
-            "src/dcent_toolbox/exploits/amlogic_unlock.py",
+            "src/dcent_toolbox/unlocks/amlogic_unlock.py",
             "src/dcent_toolbox/cli/commands/amlogic_unlock.py",
         ),
         (_S19PRO_AMLOGIC_UBOOT,),

@@ -142,7 +142,7 @@ except Exception:  # pragma: no cover - only meaningful inside PyInstaller
 
 # ---------------------------------------------------------------------------
 # Hidden imports — plugin-style modules PyInstaller's static graph can't see.
-# dcent-toolbox discovers commands/backends/exploits via lazy/dynamic import,
+# dcent-toolbox discovers commands/backends/unlocks via lazy/dynamic import,
 # so the discovery roots are declared explicitly. Each name below is a REAL
 # importable module in this checkout (the companion test asserts this).
 # ---------------------------------------------------------------------------
@@ -189,7 +189,7 @@ hiddenimports: list[str] = [
 ]
 
 # Best-effort: pull every submodule under the package so dynamically
-# imported command/exploit modules are present in the one-file binary.
+# imported command/unlock modules are present in the one-file binary.
 try:
     hiddenimports.extend(collect_submodules("dcent_toolbox"))
 except Exception:  # pragma: no cover - only meaningful inside PyInstaller

@@ -910,6 +910,13 @@ def _looks_like_s9se(text: str) -> bool:
     return "s9se" in compact
 
 
+def _looks_like_s9k(text: str) -> bool:
+    """True only for explicit S9k markers; never infer it from generic S9."""
+
+    compact = re.sub(r"[^a-z0-9]", "", text.lower())
+    return "s9k" in compact
+
+
 def _classify_board_target_heuristic(state: MinerState) -> str:
     """Model/HWID exact-target heuristic classification.
 
@@ -944,6 +951,8 @@ def _classify_board_target_heuristic(state: MinerState) -> str:
     # substring. "Antminer S9 SE" contains "s9"; "am1-s9se" contains "am1-s9".
     if _looks_like_s9se(hwid) or _looks_like_s9se(model):
         return "am1-s9se"
+    if _looks_like_s9k(hwid) or _looks_like_s9k(model):
+        return "am1-s9k"
     if "am1-s9" in hwid or (board_family == "am1" and "s9" in model):
         return "am1-s9"
     if "am2-s17" in hwid or (
@@ -1611,20 +1620,31 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
             ))
 
     # EEPROM corruption check. Healthy hashboard EEPROMs start with one of
-    # two known preambles in BraiinsOS+'s `bosminer eeprom-parse` registry:
+    # three known first bytes (format_version); dispatch is ALWAYS on byte 0,
+    # never on a SKU label (BHB56801 was held as both format 4 and 5):
     #
-    #   0x04 0x11 — BHB42xxx (BM1362, S19j Pro family). XXTEA (format 4),
-    #               closed byte-exact.
-    #   0x05 0x11 — BHB56xxx + BHB68xxx (BM1366/1368/1370 family; S19K Pro
-    #               NoPic, S19 XP, S21 family). XXTEA (format 5), closed
-    #               byte-exact — NOT AES. Decodable offline; see
+    #   0x01 — format 1 (A3HB4xxxx / A3HB7xxxx, S21 Pro/Pro+/XP/+, BM1370).
+    #          Byte 1 is board_name[0] (0x41 = 'A'), NOT a key-version
+    #          selector; board_name is plaintext NUL-padded ASCII at
+    #          raw[1:16]. The enciphered body raw[16:256] uses a key
+    #          D-Central does not hold, so 0x01 pages are classified
+    #          IDENTITY-ONLY (see classify_eeprom's format1_plaintext_name
+    #          arm) — this gate must never treat their body as decoded, and
+    #          anything beyond identity (energize/routing) stays
+    #          hardware-gated on a real A3HB page read.
+    #   0x04 — 0x04 0x11: BHB42xxx (BM1362, S19j Pro family). XXTEA
+    #          (format 4), closed byte-exact.
+    #   0x05 — 0x05 0x11: BHB56xxx + BHB68xxx (BM1366/1368 family; S19K Pro
+    #          NoPic, S19 XP, S21 family). XXTEA (format 5), closed
+    #          byte-exact — NOT AES. Decodable offline; see
     # internal development notes
     #
-    # NOT accepted by this gate (format 1): A3HB4xxxx / A3HB7xxxx (S21 Pro/XP,
-    # BM1370) use header 0x01 0x41, where 0x41 is board_name[0] ('A'), NOT a
-    # key-version selector. Accepting format 1 here would be a gate change and
-    # requires operator sign-off (see the P-1 proposal in the 2026-08-02
-    # hardware-enablement queue) — it is deliberately left out of the tuple.
+    # Historical note: the earlier "NOT accepted by this gate (format 1)"
+    # position (2026-08-02 hardware-enablement queue P-1) was superseded when
+    # the tuple was widened to include 0x01 for identity-only classification
+    # (2026-08-23) — before that, a healthy S21 Pro/Pro+/XP/+ board was
+    # false-BLOCKED as "untrusted board identity", pushing operators toward
+    # --accept-degraded-hardware.
     #
     # Live-verified on lab unit (S19K Pro NoPic, BHB56902, all 3 boards):
     # `bosminer eeprom-parse` returns full chip metadata for 0x05 0x11 (a
@@ -1633,7 +1653,8 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
     #
     # Future preambles (0x06+) should be added here as new hashboard
     # families ship — track via bosminer model-list.json updates.
-    HEALTHY_EEPROM_PREAMBLE_BYTES = ("04", "05")
+    # Unknown first bytes stay BLOCKER (fail-closed).
+    HEALTHY_EEPROM_PREAMBLE_BYTES = ("01", "04", "05")
 
     HEX_CHARS = set("0123456789abcdef")
 
@@ -1731,7 +1752,8 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
         if first not in HEALTHY_EEPROM_PREAMBLE_BYTES:
             # POPULATED but UNTRUSTED identity. We already excluded the
             # all-0xff unpopulated/absent case above, so a first byte here
-            # is present and is NEITHER 0x04 NOR 0x05 → corruption or an
+            # is present and is NONE of the whitelisted format_version
+            # bytes (0x01 identity-only / 0x04 / 0x05) → corruption or an
             # unknown/non-standard hashboard. Energizing / tuning / a
             # persistent install against an untrusted board identity
             # violates the corruption-prevention guarantee (see :1231-1238
@@ -1741,10 +1763,11 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
             # WARNING in the installer.
             out.append(PreflightCheck(
                 Severity.BLOCKER, f"EEPROM at {addr} untrusted header",
-                f"First byte 0x{first} is populated but matches neither "
-                f"expected hashboard preamble "
+                f"First byte 0x{first} is populated but matches no known "
+                f"hashboard format_version "
                 f"({', '.join('0x' + b for b in HEALTHY_EEPROM_PREAMBLE_BYTES)} "
-                f"= BHB42xxx / BHB56xxx-class). This is an untrusted board "
+                f"= format-1 identity-only / BHB42xxx / BHB56xxx-class). "
+                f"This is an untrusted board "
                 f"identity (EEPROM corruption or an unknown/non-standard "
                 f"hashboard) — refusing to energize, tune, or persistently "
                 f"install against it. (All-0xff unpopulated slots are benign "

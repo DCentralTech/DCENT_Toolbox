@@ -45,7 +45,7 @@ from dcent_toolbox.cli.commands._secret_output import (
     write_password_file,
 )
 from dcent_toolbox.core.batch import run_batch, BatchResult
-from dcent_toolbox.exploits.password_crack import test_credentials
+from dcent_toolbox.unlocks.password_crack import test_credentials
 
 
 PASSWORD_STATE_DRY_RUN_READY = "dry_run_ready"

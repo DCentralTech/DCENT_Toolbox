@@ -30,14 +30,13 @@ def _signed_payload(version: str = "20250831") -> bytes:
 
 def _merge_bmu(partitions: list[tuple[str, str, bytes]]) -> bytes:
     data_start = 0x4000
-    header = bytearray(64)
+    header = bytearray(PARTITION_TABLE_OFFSET)
     struct.pack_into("<I", header, 0x00, BMU_MAGIC)
     struct.pack_into("<I", header, 0x04, 10)
     struct.pack_into("<I", header, 0x08, 0x24)
     struct.pack_into("<I", header, 0x0C, len(partitions))
     struct.pack_into("<I", header, 0x10, PARTITION_TABLE_STRIDE)
     struct.pack_into("<I", header, 0x14, data_start)
-    header[40:54] = b"update.bmu\x00\x00\x00\x00"
 
     table = bytearray(len(partitions) * PARTITION_TABLE_STRIDE)
     payloads = bytearray()
@@ -46,13 +45,13 @@ def _merge_bmu(partitions: list[tuple[str, str, bytes]]) -> bytes:
         record = bytearray(PARTITION_TABLE_STRIDE)
         encoded_variant = variant.encode("ascii")[:32]
         encoded_hardware = hardware.encode("ascii")[:32]
-        record[0x08 : 0x08 + len(encoded_variant)] = encoded_variant
-        record[0x28 : 0x28 + len(encoded_hardware)] = encoded_hardware
-        struct.pack_into("<I", record, 0x48, cursor)
-        struct.pack_into("<I", record, 0x4C, len(payload))
-        table[
-            index * PARTITION_TABLE_STRIDE : (index + 1) * PARTITION_TABLE_STRIDE
-        ] = record
+        record[0] = len(b"update.bmu")
+        record[0x04:0x0E] = b"update.bmu"
+        record[0x64 : 0x64 + len(encoded_variant)] = encoded_variant
+        record[0x84 : 0x84 + len(encoded_hardware)] = encoded_hardware
+        struct.pack_into("<I", record, 0xA4, cursor)
+        struct.pack_into("<I", record, 0xA8, len(payload))
+        table[index * PARTITION_TABLE_STRIDE : (index + 1) * PARTITION_TABLE_STRIDE] = record
         payloads.extend(payload)
         cursor += len(payload)
 
@@ -84,9 +83,7 @@ def _write_fw_info(root: Path, *, model: str, miner: str, platform: str = "aml")
 def test_exact_runtime_bundle_reports_target_gap_and_destructive_recipe(
     tmp_path: Path,
 ) -> None:
-    _write_fw_info(
-        tmp_path, model="s19jpro-plus", miner="Antminer S19j Pro+"
-    )
+    _write_fw_info(tmp_path, model="s19jpro-plus", miner="Antminer S19j Pro+")
     (tmp_path / "vmlinux.bin").write_bytes(b"kernel")
     (tmp_path / "devicetree.dtb").write_bytes(b"dtb")
     (tmp_path / "aml_upgrade_package_enc.img").write_bytes(b"encrypted")
@@ -103,7 +100,7 @@ def test_exact_runtime_bundle_reports_target_gap_and_destructive_recipe(
     assert assessment.status is FirstInstallEvidenceStatus.EXACT_RUNTIME_EVIDENCE
     assert assessment.model_id == "s19jproplus"
     assert assessment.exact_model_identity is True
-    assert assessment.package_target is None
+    assert assessment.package_target == "am3-s19jproplus"
     assert assessment.full_flash_erase_requested is True
     assert assessment.write_command_observed is True
     assert assessment.backup_command_observed is False
@@ -127,17 +124,12 @@ def test_encrypted_sd_burn_tree_without_fw_info_is_family_only(tmp_path: Path) -
 
     assessment = inspect_amlogic_first_install_source(tmp_path)
 
-    assert (
-        assessment.status
-        is FirstInstallEvidenceStatus.FAMILY_ONLY_RECOVERY_BUNDLE
-    )
+    assert assessment.status is FirstInstallEvidenceStatus.FAMILY_ONLY_RECOVERY_BUNDLE
     assert assessment.model_id is None
     assert assessment.exact_model_identity is False
     assert assessment.signed_encrypted_amlctrl_payload is True
     assert assessment.full_flash_erase_requested is True
-    assert "directory naming is not hardware identity" in " ".join(
-        assessment.blockers
-    )
+    assert "directory naming is not hardware identity" in " ".join(assessment.blockers)
 
 
 def test_backup_write_readback_and_named_rollback_are_distinct(tmp_path: Path) -> None:
@@ -168,19 +160,14 @@ def test_conflicting_fw_info_is_refused_without_model_selection(tmp_path: Path) 
 
     assessment = inspect_amlogic_first_install_source(tmp_path)
 
-    assert (
-        assessment.status
-        is FirstInstallEvidenceStatus.REFUSED_CONFLICTING_IDENTITY
-    )
+    assert assessment.status is FirstInstallEvidenceStatus.REFUSED_CONFLICTING_IDENTITY
     assert assessment.model_id is None
     assert assessment.package_target is None
     assert assessment.first_install_authorized is False
 
 
 def test_non_amlogic_runtime_is_typed_refusal(tmp_path: Path) -> None:
-    _write_fw_info(
-        tmp_path, model="s19j", miner="Antminer S19j", platform="bb"
-    )
+    _write_fw_info(tmp_path, model="s19j", miner="Antminer S19j", platform="bb")
 
     assessment = inspect_amlogic_first_install_source(tmp_path)
 
@@ -206,10 +193,7 @@ def test_merge_bmu_exposes_exact_internal_amlctrl_model_but_not_runtime(
 
     assessment = inspect_amlogic_first_install_source(source)
 
-    assert (
-        assessment.status
-        is FirstInstallEvidenceStatus.EXACT_STOCK_CONTROLLER_EVIDENCE
-    )
+    assert assessment.status is FirstInstallEvidenceStatus.EXACT_STOCK_CONTROLLER_EVIDENCE
     assert assessment.model_id == "s19jxp"
     assert assessment.amlctrl_members == ("AMLCtrl_BHB56XXX",)
     assert assessment.signed_encrypted_amlctrl_payload is True
@@ -217,7 +201,7 @@ def test_merge_bmu_exposes_exact_internal_amlctrl_model_but_not_runtime(
     assert assessment.lock_status == "late_lock_refused"
     assert "signed/encrypted" in assessment.blockers[0]
     assert "does not override" in " ".join(assessment.blockers)
-    assert assessment.package_target is None
+    assert assessment.package_target == "am3-s19jxp"
     assert assessment.first_install_authorized is False
 
 
@@ -257,10 +241,7 @@ def test_merge_bmu_conflicting_internal_models_refuses(tmp_path: Path) -> None:
 
     assessment = inspect_amlogic_first_install_source(source)
 
-    assert (
-        assessment.status
-        is FirstInstallEvidenceStatus.REFUSED_CONFLICTING_IDENTITY
-    )
+    assert assessment.status is FirstInstallEvidenceStatus.REFUSED_CONFLICTING_IDENTITY
     assert assessment.exact_model_identity is False
     assert assessment.first_install_authorized is False
 

@@ -57,6 +57,11 @@ from dcent_toolbox.core.vnish_sd_builder import (
 # ----------------------------------------------------------------------
 
 
+def test_t21_vnish_inventory_is_pinned_to_bm1368() -> None:
+    assert VNISH_SOURCE_INVENTORY["t21-xil"].chip == "BM1368"
+    assert VNISH_SOURCE_INVENTORY["t21-aml"].chip == "BM1368"
+
+
 def _build_full_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="dcent-test")
     sub = p.add_subparsers(dest="command")

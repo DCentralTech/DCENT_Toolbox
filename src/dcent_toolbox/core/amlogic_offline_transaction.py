@@ -49,7 +49,7 @@ AMLOGIC_TRANSACTION_EVIDENCE_REFS: tuple[str, ...] = (
     "dcentos/scripts/install_amlogic_persistent.sh",
     "dcentos/scripts/amlogic_lab_rootfs.sh",
     "dcentos/scripts/lib/am3_geometry.sh",
-    "src/dcent_toolbox/exploits/firmware_backup.py",
+    "src/dcent_toolbox/unlocks/firmware_backup.py",
     "research/boot-chains/amlogic_amlctrl.md",
     "research/vnish/WAVE3_UNLOCK_TOOLS_RE.md",
     "research/firmware-archive/bitmain-amlogic-downgrade/aml_sdc_burn.ini",
@@ -96,8 +96,7 @@ _COMMON_RUNTIME_REF = (
     "vnishfarm-1.2.6-rc5-aml-nand-install/rootfs/etc/fw-info"
 )
 _COMMON_KERNEL_REF = (
-    "research/extractions/vnish-farm/{model}/"
-    "vnishfarm-1.2.6-rc5-aml-nand-install/vmlinux.bin"
+    "research/extractions/vnish-farm/{model}/vnishfarm-1.2.6-rc5-aml-nand-install/vmlinux.bin"
 )
 _COMMON_DTB_REF = (
     "research/extractions/vnish-farm/{model}/"
@@ -127,7 +126,6 @@ def _target_contract(
     build_board_dir = {
         "s19jpro": "am3-s19jpro-aml",
         "s19jproplus": "am3-s19jproplus",
-        "s19jxp": "am3-s21",
     }.get(model_id, f"am3-{model_id}")
     corpus_model = {
         "s19jproplus": "s19jpro-plus",
@@ -146,10 +144,8 @@ def _target_contract(
             _COMMON_DTB_REF.format(model=corpus_model),
             _COMMON_RUNTIME_REF.format(model=corpus_model),
             _COMMON_UPDATE_REF.format(model=corpus_model),
-            "dcentos/br2_external_dcentos/board/amlogic/"
-            f"{build_board_dir}/post-image.sh",
-            "dcentos/br2_external_dcentos/board/amlogic/"
-            "require-exact-build-inputs.sh",
+            f"dcentos/br2_external_dcentos/board/amlogic/{build_board_dir}/post-image.sh",
+            "dcentos/br2_external_dcentos/board/amlogic/require-exact-build-inputs.sh",
             "dcentos/scripts/build_inputs.manifest",
             "dcentos/scripts/lib/am3_geometry.sh",
             "dcentos/scripts/source_closure.py",
@@ -157,11 +153,11 @@ def _target_contract(
     )
 
 
-# Exact package targets exist for every row.  Only S19K/base-S21 have a live
-# shell executor identity branch today, and even those remain lab-gated.  The
-# five additional products are deliberately host-contract-only: held VNish
-# runtimes prove exact model=.../platform=aml and a common mtd5 UBI consumer,
-# but do not independently prove the DCENT rootfs offset on each PCB carrier.
+# Exact package targets exist for every row. S19j Pro, S19j Pro+, S19k,
+# S21, and S21 Pro have separate guarded lab executors; the offline transaction
+# never authorizes them. S19 XP, S19j XP, S21 XP, and T21 are package-only and
+# have no executor: their held runtimes do not independently prove a writable
+# storage window, safe lifecycle, rollback, or recovery on the exact carrier.
 AMLOGIC_PERSISTENT_TARGET_CONTRACTS: dict[str, AmlogicPersistentTargetContract] = {
     "s19jpro": _target_contract(
         "s19jpro",
@@ -195,11 +191,11 @@ AMLOGIC_PERSISTENT_TARGET_CONTRACTS: dict[str, AmlogicPersistentTargetContract] 
         "BM1366",
         ("C76", "C81", "C83"),
         package_build_state="package_build_closure_ready",
-        live_executor_state="guarded_lab_executor_present",
+        live_executor_state="not_implemented",
         execution_blockers=(
-            "this offline transaction never authorizes the separate guarded lab executor",
-            "a fresh exact-unit identity, access, geometry, backup, restore, package, and operator-authorization gate remains mandatory",
-            "cold boot, firstboot transition, and restore are not witnessed on the exact observed S19 XP PCB",
+            "the S19 XP target is package-only and has no runtime or persistent executor",
+            "deployed hashboard identity and PIC-versus-NoPic/PSU selection are unresolved",
+            "safe power/cooling lifecycle and persistent write/readback/boot/rollback/recovery are unwitnessed",
         ),
     ),
     "s19jxp": _target_contract(
@@ -208,11 +204,11 @@ AMLOGIC_PERSISTENT_TARGET_CONTRACTS: dict[str, AmlogicPersistentTargetContract] 
         "BM1366",
         ("C83",),
         package_build_state="package_build_closure_ready",
-        live_executor_state="guarded_lab_executor_present",
+        live_executor_state="not_implemented",
         execution_blockers=(
-            "this offline transaction never authorizes the separate guarded lab executor",
-            "a fresh exact-unit identity, access, geometry, backup, restore, package, and operator-authorization gate remains mandatory",
-            "exact BHB56804/BHB56804- EEPROM identity and C83 PCB capture remain mandatory before live use",
+            "the S19j XP target is package-only and has no runtime or persistent executor",
+            "BHB56804 is a software association, not a same-unit deployed-board or voltage-controller witness",
+            "safe power/cooling lifecycle and persistent write/readback/boot/rollback/recovery are unwitnessed",
         ),
     ),
     "s19kpro": _target_contract(
@@ -258,11 +254,12 @@ AMLOGIC_PERSISTENT_TARGET_CONTRACTS: dict[str, AmlogicPersistentTargetContract] 
         "BM1370",
         ("CBE",),
         package_build_state="package_build_closure_ready",
-        live_executor_state="guarded_lab_executor_present",
+        live_executor_state="not_implemented",
         execution_blockers=(
-            "this offline transaction never authorizes the separate guarded lab executor",
-            "a fresh exact-unit identity, access, geometry, backup, restore, package, and operator-authorization gate remains mandatory",
-            "cold boot, firstboot transition, and restore are not witnessed on an exact CBE S21 XP unit",
+            "the S21 XP target is package-only and has no runtime or persistent executor",
+            "the exact ttyS3/ttyS2/ttyS1 production route is not implemented in the HAL",
+            "PIC1704 is topology-declared but the production PIC protocol is unresolved",
+            "cold boot, firstboot transition, restore, and mining are not witnessed on an exact CBE S21 XP unit",
         ),
     ),
     "t21": _target_contract(
@@ -270,12 +267,12 @@ AMLOGIC_PERSISTENT_TARGET_CONTRACTS: dict[str, AmlogicPersistentTargetContract] 
         "am3-t21",
         "BM1368",
         ("C81", "C83"),
-        package_build_state="package_build_closure_ready",
-        live_executor_state="guarded_lab_executor_present",
+        package_build_state="package_recipe_retained_noninstallable",
+        live_executor_state="not_implemented",
         execution_blockers=(
-            "this offline transaction never authorizes the separate guarded lab executor",
-            "a fresh exact-unit identity, access, geometry, backup, restore, package, and operator-authorization gate remains mandatory",
-            "cold boot, firstboot transition, and restore are not witnessed on an exact C81/C83 T21 unit",
+            "no T21 persistent-write executor is registered",
+            "controller-specific storage geometry and recovery-flag offsets are unresolved",
+            "cold boot, write/readback, rollback, and restore are not witnessed on an exact C81/C83 T21 unit",
         ),
     ),
 }
@@ -462,7 +459,7 @@ def _same_unit_manifest(
         "s19kpro": "amlogic",
         "s21": "amlogic-s21",
         "s21pro": "amlogic-s21",
-        "s21xp": "amlogic-s21",
+        "s21xp": "amlogic-s21xp",
         "t21": "amlogic",
     }.get(model)
     if not board or board != legacy_expected:
@@ -628,9 +625,7 @@ def plan_amlogic_offline_transaction(
     target_contract = AMLOGIC_PERSISTENT_TARGET_CONTRACTS.get(identity.model)
     if target_contract is None:
         return _refused(
-            [
-                f"no exact persistent rootfs-window transaction contract exists for {identity.model}"
-            ],
+            [f"no exact persistent rootfs-window transaction contract exists for {identity.model}"],
             ["an exact model/package/runtime/PCB-scoped host transaction contract"],
         )
     if (
@@ -640,6 +635,12 @@ def plan_amlogic_offline_transaction(
         return _refused(
             ["route identity conflicts with the exact persistent target contract"],
             [],
+            target_contract=target_contract,
+        )
+    if target_contract.live_executor_state != "guarded_lab_executor_present":
+        return _refused(
+            [f"{identity.model} is package-only; no persistent transaction executor is admitted"],
+            list(target_contract.execution_blockers),
             target_contract=target_contract,
         )
     try:

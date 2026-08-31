@@ -39,8 +39,22 @@ from enum import IntEnum
 from typing import Any, Awaitable, Callable, Optional
 
 from dcent_toolbox.backends import register_backend
+from dcent_toolbox.backends.avalon_web import (
+    AvalonWebResult,
+    direct_credentials,
+    probe_luci,
+    reboot_luci,
+    send_raw_reboot,
+    set_direct_pools,
+    set_luci_led,
+    set_luci_pools,
+)
 from dcent_toolbox.core.miner import (
-    FirmwareType, Miner, MinerMake, MinerStatus, PoolConfig,
+    FirmwareType,
+    Miner,
+    MinerMake,
+    MinerStatus,
+    PoolConfig,
 )
 from dcent_toolbox.transport.cgminer_api import (
     get_pools as api_get_pools,
@@ -113,9 +127,9 @@ class OpOutcome:
 
 # CGMiner STATUS codes relevant to ascset (CANAAN_ECOSYSTEM_RE.md §1
 # "Status codes" / fms-core CGMinerStatusCode):
-ASCSET_INFO_CODE = 118   # ASC set info
-ASCSET_OK_CODE = 119     # ASC set OK
-ASCSET_ERR_CODE = 120    # Ascset error
+ASCSET_INFO_CODE = 118  # ASC set info
+ASCSET_OK_CODE = 119  # ASC set OK
+ASCSET_ERR_CODE = 120  # Ascset error
 INVALID_JSON_CODE = 23
 
 
@@ -218,6 +232,26 @@ def _outcome_from_reply(
     )
 
 
+def _outcome_from_web(op: str, result: AvalonWebResult) -> OpOutcome:
+    """Map the clean-room web transport result into backend vocabulary."""
+
+    if result.ok:
+        status = OP_SUCCESS
+    elif result.contacted:
+        status = OP_API_NOT_ALLOWED
+    else:
+        status = OP_UNREACHABLE
+    message = result.message
+    if result.warnings:
+        message += "; warnings: " + " | ".join(result.warnings)
+    return OpOutcome(
+        status=status,
+        message=message,
+        op=op,
+        device_contact=result.contacted,
+    )
+
+
 async def _send_ascset_pipe(
     ip: str,
     line: str,
@@ -310,8 +344,16 @@ def encode_worklevel(level: int) -> str:
     return f"ascset|0,worklevel,{int(level)}"
 
 
-def encode_setpool(url: str, worker: str, password: str) -> str:
-    return f"ascset|0,setpool,{url},{worker},{password}"
+def encode_setpool(
+    username: str,
+    web_password: str,
+    url: str,
+    worker: str,
+    pool_password: str,
+) -> str:
+    """Encode Canaan's five-field authenticated ``setpool`` command."""
+
+    return f"ascset|0,setpool,{username},{web_password},{url},{worker},{pool_password}"
 
 
 def encode_hashpower(value: int) -> str:
@@ -339,13 +381,13 @@ def encode_hashpower(value: int) -> str:
 #   file_size(4) ; offset(4) ; payload_len(2) ; reserved2(2)=0 ; payload
 # ===========================================================================
 
-UPGRADE_PAGE_LEN = 888          # fms-core default page size (transport policy, not a wire max)
-UPGRADE_HEADER_LEN_FIELD = 30   # value of the on-wire header_len byte
-UPGRADE_HEADER_SIZE = 32        # real header bytes before payload
+UPGRADE_PAGE_LEN = 888  # fms-core default page size (transport policy, not a wire max)
+UPGRADE_HEADER_LEN_FIELD = 30  # value of the on-wire header_len byte
+UPGRADE_HEADER_SIZE = 32  # real header bytes before payload
 UPGRADE_VERSION_LEN = 8
-UPGRADE_MAX_PAYLOAD = 0xFFFF    # payload_len is a 2-byte field
+UPGRADE_MAX_PAYLOAD = 0xFFFF  # payload_len is a 2-byte field
 _AUP_MAGIC = b"AUP format"
-_AUP_V0_HEADER_LEN = 92         # fms-core fallback when the AUP header isn't legal
+_AUP_V0_HEADER_LEN = 92  # fms-core fallback when the AUP header isn't legal
 
 
 class UpgradeErrCode(IntEnum):
@@ -414,16 +456,16 @@ def build_upgrade_frame(
         )
     frame = bytearray()
     frame.append(((endian_flag & 1) << 7) | (api_ver & 0x7F))  # byte0
-    frame.append(UPGRADE_HEADER_LEN_FIELD)                      # header_len = 30
-    frame += struct.pack("<H", cmd_id & 0xFFFF)                 # cmd_id (2)
-    frame.append(0)                                            # sub_cmd
-    frame += b"\x00\x00\x00"                                   # reserved1 (3)
-    frame += struct.pack("<I", uid & 0xFFFFFFFF)               # uid (4)
-    frame += _encode_upgrade_version(version)                  # version (8)
-    frame += struct.pack("<I", file_size & 0xFFFFFFFF)         # file_size (4)
-    frame += struct.pack("<I", offset & 0xFFFFFFFF)            # offset (4)
-    frame += struct.pack("<H", len(payload))                   # payload_len (2)
-    frame += b"\x00\x00"                                       # reserved2 (2)
+    frame.append(UPGRADE_HEADER_LEN_FIELD)  # header_len = 30
+    frame += struct.pack("<H", cmd_id & 0xFFFF)  # cmd_id (2)
+    frame.append(0)  # sub_cmd
+    frame += b"\x00\x00\x00"  # reserved1 (3)
+    frame += struct.pack("<I", uid & 0xFFFFFFFF)  # uid (4)
+    frame += _encode_upgrade_version(version)  # version (8)
+    frame += struct.pack("<I", file_size & 0xFFFFFFFF)  # file_size (4)
+    frame += struct.pack("<I", offset & 0xFFFFFFFF)  # offset (4)
+    frame += struct.pack("<H", len(payload))  # payload_len (2)
+    frame += b"\x00\x00"  # reserved2 (2)
     assert len(frame) == UPGRADE_HEADER_SIZE, len(frame)
     frame += bytes(payload)
     return bytes(frame)
@@ -471,7 +513,7 @@ def strip_aup_header_for_api(payload: bytes, api_ver: int) -> bytes:
     ``dcent-avalon-proto/src/aup.rs``.
     """
     if api_ver < 2:
-        return payload[aup_header_total_len(payload):]
+        return payload[aup_header_total_len(payload) :]
     return payload
 
 
@@ -729,7 +771,7 @@ def parse_avalon_version_fields(version_obj: dict[str, Any] | None) -> AvalonVer
 @register_backend(
     FirmwareType.STOCK_CANAAN,
     backend_id="canaan",
-    transports=("cgminer-rpc",),
+    transports=("cgminer-rpc", "http-form", "luci"),
     capabilities=(
         "detect",
         "inventory",
@@ -742,12 +784,15 @@ def parse_avalon_version_fields(version_obj: dict[str, Any] | None) -> AvalonVer
     ),
 )
 class AvalonBackend:
-    """Backend for Canaan AvalonMiner stock firmware (CGMiner API on :4028).
+    """Backend for Canaan AvalonMiner stock firmware.
 
     Reads use the JSON CGMiner verbs (``version``/``summary``/``stats``/
-    ``pools``/``devs``). Writes use ``ascset|0,...`` pipe lines and return a
-    structured :class:`OpOutcome`. The CLI write layer already gates with
-    ``--yes``/proof-ladder; this backend's job is to report the *why*.
+    ``pools``/``devs``). Current direct stock configuration uses
+    ``/cgconf.cgi`` plus a raw CGMiner reboot; older OpenWrt generations use
+    the recovered LuCI CBI forms. API-only units retain an explicit legacy
+    ``ascset setpool`` fallback. Every write returns a structured
+    :class:`OpOutcome`. The CLI write layer gates mutation with
+    ``--yes``/proof-ladder; this backend reports the *why*.
     """
 
     vendor = "canaan"
@@ -764,9 +809,7 @@ class AvalonBackend:
             prod = v.get("PROD", "")
             model = v.get("MODEL", "")
             miner.model = (str(prod) or str(model) or miner.model).strip()
-            miner.firmware_version = str(
-                v.get("VERSION", v.get("SWTYPE", ""))
-            ).strip()
+            miner.firmware_version = str(v.get("VERSION", v.get("SWTYPE", ""))).strip()
             mac = str(v.get("MAC", "")).strip()
             if mac:
                 miner.mac = mac
@@ -780,6 +823,11 @@ class AvalonBackend:
             miner.avalon_swtype = info.swtype
             miner.avalon_dna = info.dna
             miner.avalon_upapi = info.upapi
+        if miner.has_http:
+            # Read-only management-surface classification.  HiveON carries two
+            # independent Avalon drivers; retaining the result prevents a
+            # later write from guessing between incompatible form contracts.
+            miner.avalon_management_backend = "luci" if await probe_luci(miner.ip) else "direct"
         return miner
 
     async def get_upgrade_info(self, miner: Miner) -> AvalonVersionInfo:
@@ -884,7 +932,7 @@ class AvalonBackend:
             while key_start > i and not text[key_start - 1].isspace():
                 key_start -= 1
             key = text[key_start:open_idx].strip()
-            body = text[open_idx + 1:close_idx].strip()
+            body = text[open_idx + 1 : close_idx].strip()
             if key:
                 out[key] = body.split() if body else []
             i = close_idx + 1
@@ -924,7 +972,8 @@ class AvalonBackend:
         normalized = key.lower().strip()
         if normalized in ("workmode", "work_mode", "mode"):
             _, reply = await _send_ascset_pipe(
-                miner.ip, "ascset|0,workmode,255",
+                miner.ip,
+                "ascset|0,workmode,255",
             )
             status = _extract_status(reply) if reply else None
             if status:
@@ -959,8 +1008,13 @@ class AvalonBackend:
 
     # -- writes (structured) -----------------------------------------------
 
-    async def set_pools_op(self, miner: Miner, pools: list[PoolConfig]) -> OpOutcome:
-        """Set the primary pool via ``ascset|0,setpool,...`` (structured)."""
+    async def set_primary_pool_ascset_op(self, miner: Miner, pools: list[PoolConfig]) -> OpOutcome:
+        """Legacy API-only primary-pool setter.
+
+        Current HiveON direct-Avalon management does not use this path; it is
+        retained for units exposing :4028 without either supported web surface.
+        """
+
         if not pools:
             return OpOutcome(
                 status=OP_UNSUPPORTED,
@@ -968,12 +1022,99 @@ class AvalonBackend:
                 op="set_pools",
             )
         primary = pools[0]
-        line = encode_setpool(primary.url, primary.worker, primary.password)
+        username, web_password = direct_credentials(miner.credentials)
+        line = encode_setpool(
+            username,
+            web_password,
+            primary.url,
+            primary.worker,
+            primary.password,
+        )
         contacted, reply = await _send_ascset_pipe(miner.ip, line)
         outcome = _outcome_from_reply("set_pools", reply, contacted=contacted)
         return outcome
 
+    async def set_pools_direct_op(
+        self,
+        miner: Miner,
+        pools: list[PoolConfig],
+        *,
+        work_mode: int | str | None = None,
+    ) -> OpOutcome:
+        """Apply HiveON's three-pool direct ``/cgconf.cgi`` contract."""
+
+        if not pools:
+            return OpOutcome(
+                status=OP_UNSUPPORTED,
+                message="No pool supplied.",
+                op="set_pools",
+            )
+        result = await set_direct_pools(
+            miner.ip,
+            pools,
+            credentials=miner.credentials,
+            work_mode=work_mode,
+        )
+        return _outcome_from_web("set_pools", result)
+
+    async def set_pools_luci_op(
+        self,
+        miner: Miner,
+        pools: list[PoolConfig],
+        *,
+        work_mode: int | str | None = None,
+    ) -> OpOutcome:
+        """Apply HiveON's LuCI CBI pool/update/reboot contract."""
+
+        if not pools:
+            return OpOutcome(
+                status=OP_UNSUPPORTED,
+                message="No pool supplied.",
+                op="set_pools",
+            )
+        result = await set_luci_pools(
+            miner.ip,
+            pools,
+            credentials=miner.credentials,
+            work_mode=work_mode,
+        )
+        return _outcome_from_web("set_pools", result)
+
+    async def set_pools_op(self, miner: Miner, pools: list[PoolConfig]) -> OpOutcome:
+        """Select the evidence-backed web path, or the API-only fallback."""
+
+        management = str(getattr(miner, "avalon_management_backend", "")).casefold()
+        if not management and miner.has_http:
+            management = "luci" if await probe_luci(miner.ip) else "direct"
+            miner.avalon_management_backend = management
+        if management == "luci":
+            return await self.set_pools_luci_op(miner, pools)
+        if management == "direct" or miner.has_http:
+            return await self.set_pools_direct_op(miner, pools)
+        return await self.set_primary_pool_ascset_op(miner, pools)
+
     async def reboot_op(self, miner: Miner) -> OpOutcome:
+        management = str(getattr(miner, "avalon_management_backend", "")).casefold()
+        if not management and miner.has_http:
+            management = "luci" if await probe_luci(miner.ip) else "direct"
+            miner.avalon_management_backend = management
+        if management == "luci":
+            return _outcome_from_web(
+                "reboot",
+                await reboot_luci(miner.ip, credentials=miner.credentials),
+            )
+        if management == "direct":
+            sent = await send_raw_reboot(miner.ip)
+            return OpOutcome(
+                status=OP_SUCCESS if sent else OP_UNREACHABLE,
+                message=(
+                    "Raw 17-byte Avalon reboot command sent."
+                    if sent
+                    else "Could not send raw Avalon reboot command."
+                ),
+                op="reboot",
+                device_contact=sent,
+            )
         contacted, reply = await _send_ascset_pipe(miner.ip, encode_reboot())
         # A reboot frequently drops the connection before a STATUS comes back;
         # treat "contacted but no parseable reply" as success for reboot only,
@@ -988,6 +1129,15 @@ class AvalonBackend:
         return _outcome_from_reply("reboot", reply, contacted=contacted)
 
     async def set_led_op(self, miner: Miner, on: bool) -> OpOutcome:
+        management = str(getattr(miner, "avalon_management_backend", "")).casefold()
+        if not management and miner.has_http:
+            management = "luci" if await probe_luci(miner.ip) else "direct"
+            miner.avalon_management_backend = management
+        if management == "luci":
+            return _outcome_from_web(
+                "set_led",
+                await set_luci_led(miner.ip, on, credentials=miner.credentials),
+            )
         contacted, reply = await _send_ascset_pipe(miner.ip, encode_led(on))
         return _outcome_from_reply("set_led", reply, contacted=contacted)
 
@@ -1037,7 +1187,11 @@ class AvalonBackend:
         return _outcome_from_reply("set_hashpower", reply, contacted=contacted)
 
     async def _upgrade_send_live(
-        self, ip: str, line: str, offset: int, payload_len: int,
+        self,
+        ip: str,
+        line: str,
+        offset: int,
+        payload_len: int,
     ) -> UpgradeSendResult:
         """Socket-backed upgrade-page sender for :func:`run_upgrade_transfer`.
 
@@ -1046,7 +1200,10 @@ class AvalonBackend:
         contacted, reply = await _send_ascset_pipe(ip, line, timeout=90.0)
         if not contacted:
             return UpgradeSendResult(
-                ok=False, err_code=None, status_msg="unreachable", contacted=False,
+                ok=False,
+                err_code=None,
+                status_msg="unreachable",
+                contacted=False,
             )
         status = _extract_status(reply) if reply else None
         msg = str(status.get("Msg", "")) if status else ""
@@ -1060,7 +1217,9 @@ class AvalonBackend:
         if code in (ASCSET_OK_CODE, ASCSET_INFO_CODE) or letter in ("S", "I"):
             return UpgradeSendResult(ok=True, status_msg=msg)
         return UpgradeSendResult(
-            ok=False, err_code=decode_upgrade_err(msg), status_msg=msg,
+            ok=False,
+            err_code=decode_upgrade_err(msg),
+            status_msg=msg,
         )
 
     async def firmware_upgrade_op(
@@ -1089,7 +1248,10 @@ class AvalonBackend:
             eff_api = upapi_ver if upapi_ver else 1
         body = strip_aup_header_for_api(payload, eff_api)
         pages = plan_upgrade_frames(
-            body, api_ver=eff_api, version=version, uid=int(time.time()),
+            body,
+            api_ver=eff_api,
+            version=version,
+            uid=int(time.time()),
             page_len=page_len,
         )
         if not confirm:
@@ -1109,7 +1271,11 @@ class AvalonBackend:
             return await self._upgrade_send_live(miner.ip, line, offset, payload_len)
 
         outcome = await run_upgrade_transfer(
-            _send, body, version, api_ver=eff_api, page_len=page_len,
+            _send,
+            body,
+            version,
+            api_ver=eff_api,
+            page_len=page_len,
         )
         status = OP_SUCCESS if outcome.ok else OP_API_NOT_ALLOWED
         if not outcome.ok and outcome.message == "unreachable":
@@ -1131,7 +1297,8 @@ class AvalonBackend:
             return await self.set_workmode_op(miner, self._as_int(value))
         if normalized in ("worklevel", "work_level"):
             contacted, reply = await _send_ascset_pipe(
-                miner.ip, encode_worklevel(self._as_int(value)),
+                miner.ip,
+                encode_worklevel(self._as_int(value)),
             )
             return _outcome_from_reply("set_config", reply, contacted=contacted)
         if normalized in ("led",):

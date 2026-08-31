@@ -3,7 +3,7 @@
 Covers:
 - helper-level proof scope mapping for the four observable outcomes:
   ssh_pre_existing (port 22 was already open),
-  ssh_enabled_via_unlock (an exploit method succeeded and port 22 is open),
+  ssh_enabled_via_unlock (an unlock method succeeded and port 22 is open),
   failed (all methods failed),
   target_unreachable (port 80 closed),
 - empty-target envelope handling,
@@ -256,7 +256,7 @@ def test_run_pre_existing_ssh_emits_already_open_proof_scope(capsys, monkeypatch
     # No ssh creds hint for pre-existing SSH — we don't know what creds apply.
     assert row["ssh_user_hint"] == ""
     assert row["ssh_password_hint"] == ""
-    assert "no exploit payload was uploaded" in row["detail"]
+    assert "no unlock payload was uploaded" in row["detail"]
 
 
 def test_run_successful_ping_unlock_emits_opened_via_unlock(capsys, monkeypatch):

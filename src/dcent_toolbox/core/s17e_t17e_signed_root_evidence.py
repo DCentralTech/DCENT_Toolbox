@@ -20,8 +20,8 @@ import sys
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple, Union
 
 from dcent_toolbox.core.held_bitmain_signed_tar_corpus_manifest import (
-    HELD_PROFILES,
     HeldBitmainSignedTarManifestError,
+    SignedTarProfile,
     inspect_signed_tar,
 )
 
@@ -76,9 +76,7 @@ S17E_T17E_PROFILES: Tuple[SignedRootProfile, ...] = (
         nested_sha256="4c9ff8ca5ad2ebe1f27d9935ff612d9d7f90f5f5e82a9524ca77af675a6f98d2",
         ramdisk_size_bytes=13_389_981,
         ramdisk_sha256="ae6556734f1de9a7e1c091555736c75f9b9bce8ba8148ebb3d6a158c295f4089",
-        expanded_rootfs_sha256=(
-            "094e03d98835accdc16e01c5b3eb679e58864d2a64ef1131372b2b71c5f24033"
-        ),
+        expanded_rootfs_sha256=("094e03d98835accdc16e01c5b3eb679e58864d2a64ef1131372b2b71c5f24033"),
         bmminer_size_bytes=869_519,
         bmminer_sha256="819bd5ee790f3ce74f61a45546856e0cd7b37a62e7ec2263ebb83e35220c8243",
         jig_size_bytes=798_271,
@@ -97,9 +95,7 @@ S17E_T17E_PROFILES: Tuple[SignedRootProfile, ...] = (
         nested_sha256="1e2fdab1c7e4014f6c44b6e57aa9a2df977da41292561a91904c4927a8ef79f2",
         ramdisk_size_bytes=13_384_768,
         ramdisk_sha256="399aa8534a74ba8cf78f74e95dac4162915b47e06d8fa7c974c284169dbb8024",
-        expanded_rootfs_sha256=(
-            "7f92c7741edda5c492840c5aabf9bec9974e1cf4d1e7792049ef794e1c57165c"
-        ),
+        expanded_rootfs_sha256=("7f92c7741edda5c492840c5aabf9bec9974e1cf4d1e7792049ef794e1c57165c"),
         bmminer_size_bytes=873_951,
         bmminer_sha256="d0f14d843e35b15ffdf73d3523fa637ac318ade6c1a660764ceab5a48e135ffe",
         jig_size_bytes=804_391,
@@ -129,54 +125,67 @@ _SHARED_NESTED_PINS: Mapping[str, Tuple[int, str]] = {
 }
 
 
-def _require(condition: bool, detail: str) -> None:
+def _require(
+    condition: bool,
+    detail: str,
+    _error_type: type[S17eT17eSignedRootEvidenceError] = S17eT17eSignedRootEvidenceError,
+) -> None:
     if not condition:
-        raise S17eT17eSignedRootEvidenceError(detail)
+        raise _error_type(detail)
 
 
-def _member_map(artifact: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]]:
-    return {str(item["path"]): item for item in artifact["nested"]["members"]}
+def _member_map(
+    artifact: Mapping[str, Any],
+    _str: type[str] = str,
+) -> Dict[str, Mapping[str, Any]]:
+    return {_str(item["path"]): item for item in artifact["nested"]["members"]}
 
 
 def _validated_model_record(
     profile: SignedRootProfile,
     artifact: Mapping[str, Any],
+    _require_fn: Any = _require,
+    _member_map_fn: Any = _member_map,
+    _shared_pins: Tuple[Tuple[str, int, str], ...] = tuple(
+        (name, pin[0], pin[1]) for name, pin in _SHARED_NESTED_PINS.items()
+    ),
 ) -> Dict[str, Any]:
     context = profile.archive_filename
-    _require(artifact.get("path") == context, f"{context}: canonical path drift")
-    _require(
+    require = _require_fn
+    require(artifact.get("path") == context, f"{context}: canonical path drift")
+    require(
         artifact.get("identity_provenance", {}).get("model_claim") == profile.model_claim,
         f"{context}: filename model claim drift",
     )
-    _require(
+    require(
         artifact.get("identity_provenance", {}).get("hardware_identity_authorized") is False,
         f"{context}: canonical analyzer granted hardware identity",
     )
     outer = artifact.get("outer", {})
     nested = artifact.get("nested", {})
-    _require(outer.get("size_bytes") == profile.outer_size_bytes, f"{context}: outer size drift")
-    _require(outer.get("sha256") == profile.outer_sha256, f"{context}: outer SHA-256 drift")
-    _require(
+    require(outer.get("size_bytes") == profile.outer_size_bytes, f"{context}: outer size drift")
+    require(outer.get("sha256") == profile.outer_sha256, f"{context}: outer SHA-256 drift")
+    require(
         nested.get("size_bytes") == profile.nested_size_bytes,
         f"{context}: nested size drift",
     )
-    _require(
+    require(
         nested.get("sha256") == profile.nested_sha256,
         f"{context}: nested SHA-256 drift",
     )
     integrity = artifact.get("integrity", {})
     for key in ("exact_profile", "outer_structure", "nested_structure", "payload_signature"):
-        _require(integrity.get(key) == "verified", f"{context}: {key} is not verified")
+        require(integrity.get(key) == "verified", f"{context}: {key} is not verified")
     signature = artifact.get("signature", {})
-    _require(
+    require(
         signature.get("payload_signature_state") == "verified",
         f"{context}: payload signature is not verified",
     )
-    _require(
+    require(
         signature.get("signer_chain_state") == "self-consistent-payload-contained-root",
         f"{context}: unexpected signer-chain scope",
     )
-    _require(
+    require(
         signature.get("production_trust_authorized") is False,
         f"{context}: circular root must not authorize production trust",
     )
@@ -190,17 +199,17 @@ def _validated_model_record(
         "recovery_authority",
         "writer_semantics_authority",
     ):
-        _require(proof_scope.get(key) is False, f"{context}: canonical {key} escaped")
+        require(proof_scope.get(key) is False, f"{context}: canonical {key} escaped")
 
-    members = _member_map(artifact)
-    for member_name, (size_bytes, sha256) in _SHARED_NESTED_PINS.items():
+    members = _member_map_fn(artifact)
+    for member_name, size_bytes, sha256 in _shared_pins:
         member = members.get(member_name, {})
-        _require(
+        require(
             member.get("size_bytes") == size_bytes and member.get("sha256") == sha256,
             f"{context}: shared {member_name} pin drift",
         )
     ramdisk = members.get("uramdisk.image.gz", {})
-    _require(
+    require(
         ramdisk.get("size_bytes") == profile.ramdisk_size_bytes
         and ramdisk.get("sha256") == profile.ramdisk_sha256,
         f"{context}: ramdisk pin drift",
@@ -254,42 +263,61 @@ def _validated_model_record(
     }
 
 
-def build_s17e_t17e_signed_root_evidence(
+def _build_s17e_t17e_signed_root_evidence(
     s17e_archive: Union[str, Path],
     t17e_archive: Union[str, Path],
+    *,
+    profiles: Tuple[SignedRootProfile, ...],
+    held_profiles: Tuple[Tuple[str, SignedTarProfile], ...],
+    shared_pins: Tuple[Tuple[str, int, str], ...],
+    path_type: Any,
+    require_fn: Any,
+    inspect_fn: Any,
+    inspector_error: Any,
+    validate_fn: Any,
+    zip_fn: Any,
+    tuple_fn: Any,
+    sorted_fn: Any,
+    error_type: Any,
+    schema_version: int,
+    rejected_cgminer_sha256: str,
+    signed_cgminer_sha256: str,
 ) -> Dict[str, Any]:
     """Validate the exact two signed archives and return bounded observations."""
 
-    paths = (Path(s17e_archive), Path(t17e_archive))
-    _require(paths[0] != paths[1], "S17e and T17e archive paths must be distinct")
-    expected_names = tuple(profile.archive_filename for profile in S17E_T17E_PROFILES)
-    _require(
-        tuple(path.name for path in paths) == expected_names,
+    paths = (path_type(s17e_archive), path_type(t17e_archive))
+    require_fn(paths[0] != paths[1], "S17e and T17e archive paths must be distinct")
+    expected_names = tuple_fn(profile.archive_filename for profile in profiles)
+    require_fn(
+        tuple_fn(path.name for path in paths) == expected_names,
         "archive arguments must be exact S17e then exact T17e profile filenames",
     )
     records = []
-    for path, profile in zip(paths, S17E_T17E_PROFILES):
-        canonical_profile = HELD_PROFILES.get(profile.archive_filename)
-        _require(canonical_profile is not None, f"missing canonical profile for {profile.archive_filename}")
+    held_profile_map = {name: profile for name, profile in held_profiles}
+    for path, profile in zip_fn(paths, profiles):
+        canonical_profile = held_profile_map.get(profile.archive_filename)
+        require_fn(
+            canonical_profile is not None,
+            f"missing canonical profile for {profile.archive_filename}",
+        )
         try:
-            artifact = inspect_signed_tar(path, canonical_profile)
-        except HeldBitmainSignedTarManifestError as exc:
-            raise S17eT17eSignedRootEvidenceError(
+            artifact = inspect_fn(path, canonical_profile)
+        except inspector_error as exc:
+            raise error_type(
                 f"{profile.archive_filename}: canonical signed-tar verification failed: {exc}"
             ) from exc
-        records.append(_validated_model_record(profile, artifact))
+        records.append(validate_fn(profile, artifact))
 
-    _require(
-        REJECTED_MISFILED_CGMINER_SHA256 != SIGNED_CGMINER_SHA256,
+    require_fn(
+        rejected_cgminer_sha256 != signed_cgminer_sha256,
         "rejected and signed cgminer pins collided",
     )
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": schema_version,
         "kind": "s17e_t17e_exact_signed_root_read_only_evidence",
         "models": records,
         "shared_signed_boot": {
-            name: {"size_bytes": pin[0], "sha256": pin[1]}
-            for name, pin in sorted(_SHARED_NESTED_PINS.items())
+            name: {"size_bytes": pin[0], "sha256": pin[1]} for name, *pin in sorted_fn(shared_pins)
         },
         "shared_control_board_observations": {
             "soc": "xlnx,zynq-7000",
@@ -314,7 +342,7 @@ def build_s17e_t17e_signed_root_evidence(
             "userspace_split": {
                 "cgminer": {
                     "size_bytes": 283_195,
-                    "sha256": SIGNED_CGMINER_SHA256,
+                    "sha256": signed_cgminer_sha256,
                     "role_evidence": "libcmd_trans_a.so.0 command/API client",
                 },
                 "bmminer": "model-specific hardware process using libcmd_trans_b.so.0",
@@ -329,7 +357,7 @@ def build_s17e_t17e_signed_root_evidence(
             },
         },
         "rejected_provenance": {
-            "sha256": REJECTED_MISFILED_CGMINER_SHA256,
+            "sha256": rejected_cgminer_sha256,
             "size_bytes": 1_481_552,
             "reason": (
                 "not present in either exact signed root; byte-identical misfiled "
@@ -372,12 +400,146 @@ def build_s17e_t17e_signed_root_evidence(
     }
 
 
-def render_s17e_t17e_signed_root_evidence(
-    s17e_archive: Union[str, Path],
-    t17e_archive: Union[str, Path],
-) -> str:
-    evidence = build_s17e_t17e_signed_root_evidence(s17e_archive, t17e_archive)
-    return json.dumps(evidence, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n"
+def _make_public_builder() -> Any:
+    impl = _build_s17e_t17e_signed_root_evidence
+    path_type = Path
+    require_fn = _require
+    inspect_fn = inspect_signed_tar
+    inspector_error = HeldBitmainSignedTarManifestError
+    validate_fn = _validated_model_record
+    zip_fn = zip
+    tuple_fn = tuple
+    sorted_fn = sorted
+    error_type = S17eT17eSignedRootEvidenceError
+    rejected_sha = REJECTED_MISFILED_CGMINER_SHA256
+    signed_sha = SIGNED_CGMINER_SHA256
+    schema_version = SCHEMA_VERSION
+    shared_pins = tuple((name, pin[0], pin[1]) for name, pin in _SHARED_NESTED_PINS.items())
+    profiles = tuple(
+        SignedRootProfile(
+            profile.profile_id,
+            profile.archive_filename,
+            profile.model_claim,
+            profile.board_target,
+            profile.outer_size_bytes,
+            profile.outer_sha256,
+            profile.nested_size_bytes,
+            profile.nested_sha256,
+            profile.ramdisk_size_bytes,
+            profile.ramdisk_sha256,
+            profile.expanded_rootfs_sha256,
+            profile.bmminer_size_bytes,
+            profile.bmminer_sha256,
+            profile.jig_size_bytes,
+            profile.jig_md5,
+            profile.hashboard_code,
+            profile.config_asic_num_observation,
+        )
+        for profile in S17E_T17E_PROFILES
+    )
+    outer_members = (
+        "cert.pem",
+        "cert.pem.sig",
+        "fw.tar.gz",
+        "fw.tar.gz.sig",
+        "runme.sh",
+        "runme.sh.sig",
+        "version_number",
+    )
+    nested_members = (
+        "BOOT.bin",
+        "devicetree.dtb",
+        "md5_info",
+        "runme.sh",
+        "uImage",
+        "uramdisk.image.gz",
+        "version",
+    )
+    held_profiles = (
+        (
+            profiles[0].archive_filename,
+            SignedTarProfile(
+                profiles[0].archive_filename,
+                profiles[0].model_claim,
+                "202004221119",
+                "sig_5818",
+                profiles[0].outer_size_bytes,
+                profiles[0].outer_sha256,
+                profiles[0].nested_size_bytes,
+                profiles[0].nested_sha256,
+                "2.17997.64",
+                "5818",
+                outer_members,
+                nested_members,
+                None,
+            ),
+        ),
+        (
+            profiles[1].archive_filename,
+            SignedTarProfile(
+                profiles[1].archive_filename,
+                profiles[1].model_claim,
+                "202004221121",
+                "sig_5820",
+                profiles[1].outer_size_bytes,
+                profiles[1].outer_sha256,
+                profiles[1].nested_size_bytes,
+                profiles[1].nested_sha256,
+                "2.18097.82",
+                "5820",
+                outer_members,
+                nested_members,
+                None,
+            ),
+        ),
+    )
+
+    def build(
+        s17e_archive: Union[str, Path],
+        t17e_archive: Union[str, Path],
+    ) -> Dict[str, Any]:
+        return impl(
+            s17e_archive,
+            t17e_archive,
+            profiles=profiles,
+            held_profiles=held_profiles,
+            shared_pins=shared_pins,
+            path_type=path_type,
+            require_fn=require_fn,
+            inspect_fn=inspect_fn,
+            inspector_error=inspector_error,
+            validate_fn=validate_fn,
+            zip_fn=zip_fn,
+            tuple_fn=tuple_fn,
+            sorted_fn=sorted_fn,
+            error_type=error_type,
+            schema_version=schema_version,
+            rejected_cgminer_sha256=rejected_sha,
+            signed_cgminer_sha256=signed_sha,
+        )
+
+    return build
+
+
+build_s17e_t17e_signed_root_evidence = _make_public_builder()
+del _make_public_builder
+
+
+def _make_public_renderer(builder: Any) -> Any:
+    dumps = json.dumps
+
+    def render(
+        s17e_archive: Union[str, Path],
+        t17e_archive: Union[str, Path],
+    ) -> str:
+        evidence = builder(s17e_archive, t17e_archive)
+        return dumps(evidence, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n"
+
+    return render
+
+
+render_s17e_t17e_signed_root_evidence = _make_public_renderer(build_s17e_t17e_signed_root_evidence)
+del _make_public_renderer
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

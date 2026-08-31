@@ -186,6 +186,68 @@ def parse_eeprom_bytes(value: bytes | str) -> bytes:
     return bytes.fromhex(hex_text)
 
 
+# ─── x17 plaintext page shape (BM1397 17 family, read-only) ────────────────
+# RE-derived 2026-08-27 (agent A3, from the stock S17 bmminer of sig_5835):
+# the 17-era hashboard page at I2C 0x50|(chain&7) is PLAINTEXT with TWO
+# CRC-16/MODBUS checks — NOT an XXTEA format-4/5 page. Constants mirror
+# tools/decrypt_eeprom.py (campaign B2 reuses them read-only; field DECODE is
+# future work pending one live 256-byte dump).
+X17_PAGE_LEN = 256
+X17_MAGIC = 0x1397                    # BM1397 chip id, stored LE ("97 13")
+X17_MAGIC_OFFSETS = (0x00, 0x20)      # checked at both offsets by the stock loader
+X17_CRC1_SPAN = (0x00, 0x1E)          # CRC over bytes [0x00, 0x1E)
+X17_CRC1_AT = 0x1E                    # stored u16 LE
+X17_CRC2_SPAN = (0x20, 0xC9)          # A3 documented a +-1 boundary ambiguity
+X17_CRC2_AT = 0xC9                    # vs a CRC stored at 0xC8; first live page settles it
+
+
+def x17_crc16(data: bytes) -> int:
+    """CRC-16/MODBUS (poly 0x8005 reflected 0xA001, init 0xFFFF, no xorout).
+
+    Bit-identical to the stock bmminer table CRC (A3: FUN_0006667c).
+    Diagnostic only.
+    """
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc
+
+
+def classify_x17_page(raw: bytes | str) -> dict[str, object]:
+    """Recognize (NOT field-decode) a 17-series plaintext "x17" page.
+
+    Returns a diagnostic dict: magic agreement + both CRC verdicts. A True
+    ``is_x17`` carries ZERO identity beyond shape + CRC — the field map needs
+    one live 256-byte dump. Read-only: EEPROM pages at 0x50-0x57 are
+    write-DENIED on every DCENT surface (0x50-0x57 write-deny contract).
+    """
+    import struct as _struct
+
+    data = parse_eeprom_bytes(raw)
+    if len(data) < X17_PAGE_LEN:
+        return {"is_x17": False, "reason": f"page shorter than {X17_PAGE_LEN} bytes"}
+    magics = [_struct.unpack_from("<H", data, off)[0] for off in X17_MAGIC_OFFSETS]
+    crc1_stored = _struct.unpack_from("<H", data, X17_CRC1_AT)[0]
+    crc2_stored = _struct.unpack_from("<H", data, X17_CRC2_AT)[0]
+    shape: dict[str, object] = {
+        "is_x17": magics == [X17_MAGIC, X17_MAGIC],
+        "magic_0x00": magics[0],
+        "magic_0x20": magics[1],
+        "crc1_stored": crc1_stored,
+        "crc1_calc": x17_crc16(data[X17_CRC1_SPAN[0]:X17_CRC1_SPAN[1]]),
+        "crc2_stored": crc2_stored,
+        "crc2_calc": x17_crc16(data[X17_CRC2_SPAN[0]:X17_CRC2_SPAN[1]]),
+        "write_policy": "0x50-0x57 write-denied (read-only classification)",
+    }
+    shape["crcs_agree"] = (
+        shape["crc1_stored"] == shape["crc1_calc"]
+        and shape["crc2_stored"] == shape["crc2_calc"]
+    )
+    return shape
+
+
 def classify_eeprom(raw: bytes | str) -> EepromClassification:
     """Classify known Antminer/Braiins EEPROM parser family from header bytes."""
     data = parse_eeprom_bytes(raw)
@@ -200,6 +262,23 @@ def classify_eeprom(raw: bytes | str) -> EepromClassification:
         )
 
     preamble = f"0x{data[0]:02x} 0x{data[1]:02x}"
+    # 17-series plaintext page: magic 0x1397 ("97 13") LE at BOTH 0x00 and
+    # 0x20. Checked first so the byte pair 0x97/0x13 can never fall into the
+    # 0x04/0x05/0x01 format arms below.
+    if len(data) >= 0x22 and data[0:2] == b"\x97\x13" and data[0x20:0x22] == b"\x97\x13":
+        return EepromClassification(
+            parser="x17_plain",
+            family="BHB07601/07602/07701/07702 (BM1397 17 family)",
+            preamble="0x97 0x13",
+            encrypted=False,
+            offline_status="shape_check_only",
+            notes=(
+                "Plaintext x17 page (A3 2026-08-27): CRC-16/MODBUS at 0x1E "
+                "and 0xC9, magic 0x1397 at 0x00/0x20. Field decode pending "
+                "one live dump; classify_x17_page() gives the CRC verdict. "
+                "Read-only: 0x50-0x57 are write-denied."
+            ),
+        )
     if data[:3] == b"Br!":
         return EepromClassification(
             parser="braiinsminer",
@@ -234,6 +313,26 @@ def classify_eeprom(raw: bytes | str) -> EepromClassification:
                 "The old '0x05 = AES / shell out to bosminer' claim is retired. "
                 "A3HB70xxx (S21 Pro/XP) is NOT this format — it is format 1 "
                 "(0x01 0x41), decoded elsewhere."
+            ),
+        )
+    if data[0] == 0x01:
+        # Format 1 (A3HB4xxxx / A3HB7xxxx, S21 Pro/Pro+/XP/+, BM1370).
+        # Dispatch on byte 0 ONLY: byte 1 is board_name[0] (e.g. 0x41 = 'A'),
+        # not a key-version selector. Identity is the plaintext NUL-padded
+        # board_name at raw[1:16]; the enciphered body raw[16:256] uses a key
+        # D-Central does not hold, so classification is identity-only and
+        # never claims factory V/F or sweep values.
+        return EepromClassification(
+            parser="format1_plaintext_name",
+            family="A3HB4xxxx / A3HB7xxxx (S21 Pro/XP; BM1370)",
+            preamble=preamble,
+            encrypted=True,
+            offline_status="identity_only_plaintext_name",
+            notes=(
+                "Format 1: board_name is plaintext at raw[1:16] (byte 1 is its "
+                "first character, NOT a key selector); the body is enciphered "
+                "under an unrecovered key, so only identity is available. "
+                "Full fail-closed page decoder: tools/decrypt_eeprom.py."
             ),
         )
 

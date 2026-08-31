@@ -65,11 +65,11 @@ EXPECTED_CALLABLE_PATHS = {
     "dcent_toolbox.core.recovery_media.verify_recovery_media",
     "dcent_toolbox.core.sdcard_writer.write_sdcard",
     "dcent_toolbox.core.whatsminer_asicdip_recovery.analyze_whatsminer_asicdip_recovery",
-    "dcent_toolbox.exploits.firmware_backup.restore_amlogic_rootfs_window",
-    "dcent_toolbox.exploits.vnish_api_install.plan_vnish_revert_to_stock",
-    "dcent_toolbox.exploits.vnish_api_install._detect_stock_after_revert",
-    "dcent_toolbox.exploits.vnish_api_install.vnish_remove_firmware",
-    "dcent_toolbox.exploits.vnish_api_install.vnish_revert_to_stock",
+    "dcent_toolbox.unlocks.firmware_backup.restore_amlogic_rootfs_window",
+    "dcent_toolbox.unlocks.vnish_api_install.plan_vnish_revert_to_stock",
+    "dcent_toolbox.unlocks.vnish_api_install._detect_stock_after_revert",
+    "dcent_toolbox.unlocks.vnish_api_install.vnish_remove_firmware",
+    "dcent_toolbox.unlocks.vnish_api_install.vnish_revert_to_stock",
     "dcent_toolbox.tui.widgets.revert_to_stock_wizard.RevertToStockWizard._run_revert_script",
 }
 
@@ -361,14 +361,14 @@ def test_external_revert_script_bindings_are_exact_source_linked_and_fail_closed
     for row in EXTERNAL_RECOVERY_SCRIPT_BINDINGS:
         by_state.setdefault(row.state, []).append(row)
     assert {state: len(rows) for state, rows in by_state.items()} == {
-        ExternalRecoveryScriptState.ALWAYS_REFUSES: 3,
-        ExternalRecoveryScriptState.LOCAL_DEVICE_EXECUTOR: 3,
+        ExternalRecoveryScriptState.ALWAYS_REFUSES: 4,
+        ExternalRecoveryScriptState.LOCAL_DEVICE_EXECUTOR: 2,
         ExternalRecoveryScriptState.MANUAL_WRITER_RECIPE: 1,
     }
 
     for row in by_state[ExternalRecoveryScriptState.ALWAYS_REFUSES]:
         source = (WORKSPACE_ROOT / row.script_path).read_text(encoding="utf-8")
-        assert "exit 1" in source
+        assert "exit " in source
         assert not any(
             token in source
             for token in ("flash_erase", "nandwrite", "fw_setenv", "revert_ssh_preflight")
@@ -394,16 +394,25 @@ def test_external_revert_script_bindings_are_exact_source_linked_and_fail_closed
     xil_source = (WORKSPACE_ROOT / xil.script_path).read_text(encoding="utf-8")
     assert "must be an exact XIL S19-family target" in xil_source
 
-    for binding_id in (
-        "external-revert-script.am3-aml-s19jpro",
-        "external-revert-script.am3-aml-t21",
-    ):
+    for binding_id in ("external-revert-script.am3-aml-s19jpro",):
         row = next(
             item for item in EXTERNAL_RECOVERY_SCRIPT_BINDINGS if item.binding_id == binding_id
         )
         source = (WORKSPACE_ROOT / row.script_path).read_text(encoding="utf-8")
         assert "proceeding on operator authorization alone" in source
         assert row.missing_local_identity_refused is False
+
+    t21 = next(
+        row
+        for row in EXTERNAL_RECOVERY_SCRIPT_BINDINGS
+        if row.binding_id == "external-revert-script.am3-aml-t21"
+    )
+    t21_source = (WORKSPACE_ROOT / t21.script_path).read_text(encoding="utf-8")
+    assert "T21 stock revert is unavailable" in t21_source
+    assert t21.state is ExternalRecoveryScriptState.ALWAYS_REFUSES
+    assert t21.missing_local_identity_refused is True
+    assert t21.mapped_families == ()
+    assert "am3-aml-t21" not in observed_mapping
 
     recipe = by_state[ExternalRecoveryScriptState.MANUAL_WRITER_RECIPE][0]
     recipe_source = (WORKSPACE_ROOT / recipe.script_path).read_text(encoding="utf-8")

@@ -4,7 +4,7 @@
 """NAND Backup Wizard — recovery-grade backup before any flash.
 
 A multi-step Textual modal that surfaces the buried backup primitives in
-:mod:`dcent_toolbox.exploits.firmware_backup` and the per-family backup
+:mod:`dcent_toolbox.unlocks.firmware_backup` and the per-family backup
 scripts under dcentos/scripts (am1_nand_backup_*,
 ``am2_nand_backup_*``, ``am3_bb_nand_backup_*``) as a single guided flow.
 
@@ -16,7 +16,7 @@ firmware-family so future restore tooling can replay it.
 Six steps:
 
 1. **target**   — pick the miner IP.
-2. **fingerprint** — call :func:`exploits.board_fingerprint.fingerprint_board`
+2. **fingerprint** — call :func:`unlocks.board_fingerprint.fingerprint_board`
    to determine the board family and the available backup levels.
 3. **level**    — radio set: ``config-only`` (fast, ~1 MiB) /
    ``full-NAND`` (~256 MiB on Zynq) /
@@ -332,7 +332,7 @@ async def default_backup_executor(
     miner: Any,
     on_log: Optional[Callable[[str], None]] = None,
 ) -> dict:
-    """Dispatch to the right :mod:`exploits.firmware_backup` helper.
+    """Dispatch to the right :mod:`unlocks.firmware_backup` helper.
 
     Returns a dict with ``ok``, ``partitions`` (list of {name,path,
     sha256,size_bytes,ok}), and ``error`` keys. Never raises — every
@@ -350,7 +350,7 @@ async def default_backup_executor(
 
     try:
         if level == LEVEL_CONFIG_ONLY:
-            from ...exploits.firmware_backup import backup_full_config
+            from ...unlocks.firmware_backup import backup_full_config
 
             _log(f"[{target}] backup_full_config -> {output_dir}")
             ok = await backup_full_config(miner, output_dir, password=password)
@@ -375,7 +375,7 @@ async def default_backup_executor(
             return {"ok": True, "partitions": partitions, "error": ""}
 
         if level == LEVEL_FULL_NAND:
-            from ...exploits.firmware_backup import (
+            from ...unlocks.firmware_backup import (
                 backup_nand_partition,
                 list_mtd_partitions,
             )
@@ -416,7 +416,7 @@ async def default_backup_executor(
             }
 
         if level == LEVEL_AMLOGIC_ROOTFS_WINDOW:
-            from ...exploits.firmware_backup import (
+            from ...unlocks.firmware_backup import (
                 backup_amlogic_rootfs_window,
             )
 
@@ -941,13 +941,13 @@ class NandBackupWizard(ModalScreen[Optional[WizardOutcome]]):
             self._refresh()
 
     async def _real_fingerprint(self, target: str) -> dict:
-        """Default fingerprint path — call the live exploits helper.
+        """Default fingerprint path — call the live unlocks helper.
 
         Imported lazily so unit tests that inject ``fingerprint_async``
         never need a working SSH stack.
         """
         from ...core.miner import Miner
-        from ...exploits.board_fingerprint import fingerprint_board
+        from ...unlocks.board_fingerprint import fingerprint_board
 
         miner = self._make_miner(target)
         fp = await fingerprint_board(miner, password=self._password)
@@ -1074,13 +1074,13 @@ class NandBackupWizard(ModalScreen[Optional[WizardOutcome]]):
     async def _default_ssh_check(self, target: str) -> bool:
         """Best-effort SSH liveness check used when no seam is injected.
 
-        We call into :func:`exploits.firmware_backup._resolve_ssh_auth`
+        We call into :func:`unlocks.firmware_backup._resolve_ssh_auth`
         which the rest of the wizard depends on anyway. Falls back to
         ``True`` if the import fails (so we don't gate on a transport
         bug at preflight time).
         """
         try:
-            from ...exploits.firmware_backup import _resolve_ssh_auth
+            from ...unlocks.firmware_backup import _resolve_ssh_auth
 
             miner = self._make_miner(target)
             auth = await _resolve_ssh_auth(miner, self._password)

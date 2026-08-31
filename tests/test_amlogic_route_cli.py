@@ -30,20 +30,28 @@ def test_template_is_local_only_and_requires_observed_identity(capsys) -> None:
     assert payload["pcb_observations"] == []
     assert "Do not infer PCB" in payload["_instructions"]
     assert payload["_model_coverage"]["experimental_package_targets"]["S19 XP"] == ("am3-s19xp")
-    assert "BM1368 vs BM1370" in payload["_model_coverage"]["exact_refusals"]["S21+"]
+    s21plus_refusal = payload["_model_coverage"]["exact_refusals"]["S21+"]
+    assert "exact BM1370/55 topology" in s21plus_refusal
+    assert "stale BM1368 derivative rejected" in s21plus_refusal
     assert payload["_lock_epoch_guidance"]["package_target_is_not_lock_override"] is True
     assert "2025-09-01+" in payload["_lock_epoch_guidance"]["usb_blocked"]
 
 
-def test_model_assessment_explains_conflict_without_contact_or_authority(capsys) -> None:
+def test_model_assessment_rejects_stale_derivative_without_target_authority(capsys) -> None:
     args = _parser().parse_args(["amlogic-route", "--assess-model", "S21+"])
     args.output_format = "json"
 
     assert args.func(args) == 2
     payload = json.loads(capsys.readouterr().out)
     assert payload["model_id"] == "s21plus"
-    assert payload["status"] == "refused_asic_conflict"
-    assert "BM1368 vs BM1370" in " ".join(payload["blockers"])
+    assert payload["status"] == "refused_missing_package_target"
+    assert payload["package_target"] is None
+    assert "PIC/voltage-controller path" in " ".join(payload["blockers"])
+    assert any(
+        claim["dimension"] == "rejected_asic_derivative"
+        and claim["disposition"] == "rejected_stale_misclassified_not_selector"
+        for claim in payload["claims"]
+    )
     assert payload["pcb_inferred"] is False
     assert payload["install_authorized"] is False
     assert payload["persistent_update_authorized"] is False
@@ -93,7 +101,7 @@ def test_source_inspection_reports_exact_runtime_without_install_authority(
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "exact_runtime_evidence"
     assert payload["model_id"] == "s19jxp"
-    assert payload["package_target"] is None
+    assert payload["package_target"] == "am3-s19jxp"
     assert payload["first_install_authorized"] is False
     assert payload["recovery_authorized"] is False
     assert payload["persistent_update_authorized"] is False

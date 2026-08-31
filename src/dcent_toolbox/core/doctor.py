@@ -327,7 +327,7 @@ async def _check_fingerprint(
     start = time.monotonic()
     try:
         from dcent_toolbox.core.miner import Miner
-        from dcent_toolbox.exploits.board_fingerprint import (
+        from dcent_toolbox.unlocks.board_fingerprint import (
             BoardType,
             fingerprint_board,
         )
@@ -342,7 +342,7 @@ async def _check_fingerprint(
             status = CheckStatus.PASS
             summary = (
                 f"{fp.board_variant or fp.board_type.value} "
-                f"({fp.soc or '?'}, {len(fp.exploits)} reference exploits)"
+                f"({fp.soc or '?'}, {len(fp.unlocks)} reference unlocks)"
             )
 
         evidence = fp.to_dict() if fp else {}
@@ -470,7 +470,7 @@ async def _check_credentials(
     start = time.monotonic()
     try:
         from dcent_toolbox.core.miner import Miner
-        from dcent_toolbox.exploits.password_crack import test_credentials
+        from dcent_toolbox.unlocks.password_crack import test_credentials
 
         miner = Miner(ip=target, ports_open=[22, 80, 4028])
         extra = [password] if password else None
@@ -520,7 +520,7 @@ async def _check_vnish_audit(
     start = time.monotonic()
     try:
         from dcent_toolbox.core.miner import FirmwareType, Miner
-        from dcent_toolbox.exploits.vnish_security_audit import audit_miner
+        from dcent_toolbox.unlocks.vnish_security_audit import audit_miner
 
         miner = Miner(
             ip=target,
@@ -572,7 +572,7 @@ async def _check_vnish_probe(
     start = time.monotonic()
     try:
         from dcent_toolbox.core.miner import FirmwareType, Miner
-        from dcent_toolbox.exploits.vnish_probe import probe_vnish
+        from dcent_toolbox.unlocks.vnish_probe import probe_vnish
 
         miner = Miner(
             ip=target,
@@ -690,7 +690,7 @@ def _check_artifact_state(
         from pathlib import Path
 
         from dcent_toolbox.core.miner import FirmwareType, Miner
-        from dcent_toolbox.exploits.firmware_backup import (
+        from dcent_toolbox.unlocks.firmware_backup import (
             inspect_amlogic_artifact_state,
         )
 
@@ -759,8 +759,8 @@ def _is_vnish_firmware(firmware_label: str, fingerprint_evidence: dict) -> bool:
     if firmware_label and "vnish" in firmware_label.lower():
         return True
     # Fingerprint sometimes carries an extra hint.
-    for exploit in fingerprint_evidence.get("exploits", []) or []:
-        if "vnish" in (exploit.get("name", "") + exploit.get("notes", "")).lower():
+    for unlock in fingerprint_evidence.get("unlocks", []) or []:
+        if "vnish" in (unlock.get("name", "") + unlock.get("notes", "")).lower():
             return True
     return False
 

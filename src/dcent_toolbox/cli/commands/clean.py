@@ -33,7 +33,7 @@ from rich.panel import Panel
 from dcent_toolbox.cli.common import get_targets
 from dcent_toolbox.core.detector import detect_firmware
 from dcent_toolbox.core.batch import run_batch, BatchResult
-from dcent_toolbox.exploits.vnish_cleaner import clean_miner
+from dcent_toolbox.unlocks.vnish_cleaner import clean_miner
 
 
 CLEAN_STATE_DRY_RUN_READY = "dry_run_ready"

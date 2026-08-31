@@ -14,7 +14,7 @@ carved third-party kit shape — file names, ARM/AArch64 ELF targets), validates
 staged directory offline (ELF magic, machine class, sizes, executable
 bits), and reports an honest readiness verdict. It never uploads anything
 and never contacts a miner: staging + validation is plan-only; the upload
-itself belongs to a future post-exploit persistence executor behind the
+itself belongs to a future post-unlock persistence executor behind the
 usual gates.
 """
 

@@ -352,7 +352,7 @@ async def _run_package_inspect(*, targets, args, plan_only, on_log):
 
 _BUILD_SPEC = ToolSpec(
     name="build",
-    title="Build web-uploadable exploit packages",
+    title="Build web-uploadable unlock packages",
     risk="read",
     requires_target=False,
     supports_bulk=False,
@@ -384,7 +384,7 @@ async def _run_build(*, targets, args, plan_only, on_log):
         proof_scope=scope,
         summary=(
             "Plan: would build packages" if plan_only
-            else "Exploit packages built"
+            else "Unlock packages built"
         ),
         rows=rows,
         raw_output=captured,

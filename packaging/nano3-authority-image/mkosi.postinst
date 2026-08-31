@@ -1,0 +1,66 @@
+#!/bin/sh
+set -eu
+
+install -d -m 0700 "$BUILDROOT/etc/credstore.encrypted"
+install -d -m 0700 "$BUILDROOT/usr/lib/dcent/authority-deployment-template/credstore.encrypted"
+install -d -m 0700 "$BUILDROOT/run/dcent/nano3-authority-input"
+
+install -D -o root -g root -m 0444 /dev/null \
+    "$BUILDROOT/usr/share/dcent/nano3-k230-monotonic-authority-package.ustar"
+install -D -o root -g root -m 0555 /dev/null \
+    "$BUILDROOT/usr/libexec/dcent/nano3-k230-monotonic-authority"
+install -D -o root -g root -m 0444 /dev/null \
+    "$BUILDROOT/usr/lib/systemd/system/dcent-nano3-k230-monotonic-authority.service"
+install -D -o root -g root -m 0440 /dev/null \
+    "$BUILDROOT/etc/dcent/nano3-k230-monotonic-authority.json"
+install -D -o root -g root -m 0440 /dev/null \
+    "$BUILDROOT/etc/dcent/nano3-k230-monotonic-authority-bootstrap.json"
+install -D -o root -g root -m 0440 /dev/null \
+    "$BUILDROOT/etc/dcent/nano3-k230-monotonic-authority-image.json"
+install -D -o root -g root -m 0444 /dev/null \
+    "$BUILDROOT/usr/share/dcent/nano3-authority-image-qualification.json"
+install -D -o root -g root -m 0444 /dev/null \
+    "$BUILDROOT/etc/dcent/pki/nano3-controller-ca.pem"
+install -D -o root -g root -m 0444 /dev/null \
+    "$BUILDROOT/etc/dcent/pki/nano3-authority.pem"
+install -D -o root -g root -m 0444 /dev/null \
+    "$BUILDROOT/etc/dcent/pki/nano3-audit-ca.pem"
+install -D -o root -g root -m 0444 /dev/null \
+    "$BUILDROOT/etc/dcent/pki/nano3-authority-audit-client.pem"
+install -D -o root -g root -m 0555 /dev/null \
+    "$BUILDROOT/usr/libexec/dcent/nano3-k230-authority-hardware"
+install -D -o root -g root -m 0440 /dev/null \
+    "$BUILDROOT/etc/dcent/nano3-k230-authority-hardware.json"
+install -D -o root -g root -m 0440 /dev/null \
+    "$BUILDROOT/etc/dcent/nano3-k230-monotonic-authority-audit.json"
+install -D -o root -g root -m 0440 /dev/null \
+    "$BUILDROOT/etc/dcent/nano3-k230-authority-credentials.json"
+install -D -o root -g root -m 0444 /dev/null \
+    "$BUILDROOT/etc/systemd/network/10-dcent-nano3-authority.network"
+
+chmod 0555 \
+    "$BUILDROOT/usr/libexec/dcent/nano3-k230-authority-materialize" \
+    "$BUILDROOT/usr/libexec/dcent/nano3-k230-authority-yubihsm-connector" \
+    "$BUILDROOT/usr/libexec/dcent/nano3-k230-authority-ptp4l"
+chmod 0444 \
+    "$BUILDROOT/etc/fstab" \
+    "$BUILDROOT/etc/systemd/system/dcent-nano3-k230-monotonic-authority-materialize.service" \
+    "$BUILDROOT/etc/systemd/system/yubihsm-connector.service" \
+    "$BUILDROOT/etc/systemd/system/ptp4l-nano3-authority.service" \
+    "$BUILDROOT/usr/lib/sysusers.d/dcent-nano3-authority.conf" \
+    "$BUILDROOT/usr/lib/tmpfiles.d/dcent-nano3-authority.conf"
+
+install -d -m 0755 "$BUILDROOT/etc/systemd/system/multi-user.target.wants"
+ln -sf ../dcent-nano3-k230-monotonic-authority-materialize.service \
+    "$BUILDROOT/etc/systemd/system/multi-user.target.wants/dcent-nano3-k230-monotonic-authority-materialize.service"
+ln -sf /usr/lib/systemd/system/systemd-networkd.service \
+    "$BUILDROOT/etc/systemd/system/multi-user.target.wants/systemd-networkd.service"
+ln -sf /usr/lib/systemd/system/systemd-resolved.service \
+    "$BUILDROOT/etc/systemd/system/multi-user.target.wants/systemd-resolved.service"
+
+ln -sf /run/systemd/resolve/stub-resolv.conf "$BUILDROOT/etc/resolv.conf"
+
+test -f "$BUILDROOT/usr/lib/systemd/boot/efi/systemd-bootx64.efi"
+rm -f "$BUILDROOT/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed"
+
+find "$BUILDROOT/etc" "$BUILDROOT/usr" -xdev -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +

@@ -1,13 +1,13 @@
 # Security & Responsible-Use Policy
 
-DCENT_Toolbox is a security tool. It includes exploit, unlock, credential-recovery, EEPROM, and
+DCENT_Toolbox is a security tool. It includes unlock/enabler, credential-recovery, EEPROM, and
 firmware-audit capabilities. With that power comes responsibility — both yours and ours. This
 document covers **how to use the tool legally**, **what we expect of you**, and **how to report a
 vulnerability in the tool itself.**
 
 ## Authorized use only
 
-The unlock, exploit, credential, and flashing features in this tool are intended **solely for
+The unlock/enabler, credential, and flashing features in this tool are intended **solely for
 hardware you own or are explicitly authorized in writing to administer.** Pointing them at miners
 you do not control — to gain access, recover credentials, or alter firmware — is **illegal in most
 jurisdictions** and is never something we condone.
@@ -31,7 +31,7 @@ DCENT_Toolbox can audit certain closed-source, third-party miner firmware for hi
 phone-home telemetry, remote-access vulnerabilities, and silent dev-fee redirection — and remove
 them from hardware you own. These are **defensive** capabilities: they help an owner understand and
 clean firmware running on their own miner. We describe what the tool detects and removes; we don't
-publish exploitation walk-throughs against any named vendor.
+publish abuse walk-throughs against any named vendor.
 
 ## Export-control note
 

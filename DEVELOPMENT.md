@@ -29,7 +29,7 @@ src/dcent_toolbox/
   core/           # CLI-independent business logic: scanner, detector, installers, preflight
   backends/       # per-vendor backends: stock Antminer, BraiinsOS+, VNish, DCENT_OS, BitAxe, WhatsMiner
   transport/      # ssh (paramiko → node.js → sshpass fallback), http (httpx), cgminer RPC, web upload
-  exploits/       # unlock/bypass/recon modules (signature bypass, SSH/API enablers, EEPROM, audit)
+  unlocks/       # unlock/bypass/recon modules (signature bypass, SSH/API enablers, EEPROM, audit)
   diagnostics/    # SSH hardware probes + health reports
   preflight/      # pre-action validation, retired/degraded-hardware gates, support matrices
   locked_install/ # locked-stock recovery paths (Zynq CGI cascade, BB privesc, Amlogic OTG)

@@ -315,6 +315,7 @@ def test_am1_s9_siblings_keep_exact_targets_instead_of_inheriting_s9_writer():
     expected = {
         "Antminer S9i": "am1-s9i",
         "Antminer S9j": "am1-s9j",
+        "Antminer S9k": "am1-s9k",
         "Antminer S9D": "am1-s9d",
         "Antminer T9+": "am1-t9plus",
     }

@@ -103,6 +103,10 @@ _DEVICE_FAMILY_BY_BOARD_FAMILY: dict[str, str] = {
     "whatsminer-h616": "whatsminer",
     "avalon-k230": "avalon",
     "avalon-home": "avalon",
+    # Canaan Avalon K210 industrial line (A1246/A1246N and the coarse
+    # ``avalon-stock`` fallback target). The K210 surface is signpost-only:
+    # 0 gauntlet gates qualified, no install method, disabled_coming_later.
+    "avalon": "avalon",
     "innosilicon-armv7": "innosilicon",
 }
 
@@ -126,8 +130,23 @@ _FAMILY_BY_PREFIX: tuple[tuple[str, str], ...] = (
     # family resolution says "what kind of hardware", never "is it proven".
     ("hammer-", "esp32-s3"),
     ("lucky-", "esp32-s3"),
+    ("dcent-axe-", "esp32-s3"),
+    ("bitforge-", "esp32-s3"),
+    ("nerdq", "esp32-s3"),
+    ("nerdh", "esp32-s3"),
+    ("nerde", "esp32-s3"),
+    ("nerda", "esp32-s3"),
+    ("nerdo", "esp32-s3"),
+    ("nerdnos", "esp32-s3"),
+    ("q137", "esp32-s3"),
     ("innosilicon-", "innosilicon-armv7"),
     ("whatsminer-", "whatsminer-h616"),
+    # Canaan Avalon K210 industrial targets (avalon-k210-a1246 /
+    # avalon-k210-a1246n / the coarse avalon-stock planner fallback). The
+    # exact targets have descriptors from the install facts + research rows;
+    # this prefix keeps unknown future avalon-* strings on the avalon device
+    # family instead of "unknown".
+    ("avalon-", "avalon"),
     # Roadmap uses "xil-*" for Xilinx Zynq variants the install facts spell
     # "am2-*"/"amlogic-*"/"cv1835-*"; a Xilinx board is the am2 (Zynq) family.
     ("xil-", "am2"),
@@ -139,12 +158,14 @@ _FAMILY_BY_PREFIX: tuple[tuple[str, str], ...] = (
 # ``Platform:0x0811``, ``axg_s400_antminer.dtb``, ``/dev/nand_env`` boot-slot)
 # control board family is often labelled Bitmain "BHB56xx" in marketing notes.
 # P0 honesty (2026-08-11): do NOT fuse S19k Pro with S21 under that umbrella.
-#   * S19k Pro = BM1366 NoPic; allowlisted SKUs BHB56901/02/03/06/07
+#   * S19k Pro = BM1366 NoPic; exact evidence profiles use BHB56902 (lab unit,
+#     slots 1/2/3) or BHB56903 (.88, slots 2/3). SKU alone is not identity.
 #   * S21 / S21 Pro / S21 XP keep their own amlogic-* board_targets (BM1368 /
 #     BM1370) — routes must stay distinct
 #   * Refuse BHB68603 (and BHB686*) on the S19k path
-# These are the am3-aml boards the toolbox's vendor-SD-recovery install route
-# targets (see ``core.am3aml_install``). This is an ADDITIVE, read-only view
+# These are am3-aml board-family labels used by the Toolbox evidence planner
+# (see ``core.am3aml_install``). They confer no recovery-media or write authority.
+# This is an ADDITIVE, read-only view
 # over the existing ``amlogic-*`` catalog rows — it declares NO new board rows
 # and changes NO classification for non-S19k targets. It is the conservative
 # allow-list the fail-closed am3-aml board-ID gate consults: a board_target
@@ -166,11 +187,8 @@ AMLOGIC_AXG_BOARD_TARGETS: frozenset[str] = frozenset(
 # "BHB56xx" alone is NOT positive identity.
 AMLOGIC_S19K_BHB_ALLOWLIST: frozenset[str] = frozenset(
     {
-        "BHB56901",
         "BHB56902",
         "BHB56903",
-        "BHB56906",
-        "BHB56907",
     }
 )
 
@@ -221,6 +239,12 @@ _CLASSIFIER_FALLBACK_BOARDS: tuple[tuple[str, str], ...] = (
     ("am3-bb", "am3-bb"),
     ("bcb100", "bcb100"),
     ("bcb100-s19", "bcb100"),
+    # Coarse Canaan Avalon family-level target. The installer's
+    # stock-canaan product-string mapping resolves an UNMAPPED AvalonMiner
+    # product string to this target so the generic avalon evidence-gap
+    # signpost matches — never a wrong-model K210 route. It is a family
+    # fallback, not an installable SKU: no ASIC/SoC claim attaches to it.
+    ("avalon-stock", "avalon"),
 )
 
 # Exact board targets emitted by the classifier and referenced by offline
@@ -243,6 +267,7 @@ _NONINSTALLABLE_EVIDENCE_BOARDS: tuple[tuple[str, str], ...] = (
     ("am1-s9i", "am1"),
     ("am1-s9j", "am1"),
     ("am1-s9se", "am1"),
+    ("am1-s9k", "am1"),
     ("am1-s9d", "am1"),
     ("am1-t9plus", "am1"),
     ("am1-t15", "am1"),
@@ -251,6 +276,11 @@ _NONINSTALLABLE_EVIDENCE_BOARDS: tuple[tuple[str, str], ...] = (
     ("am2-xil-s19j", "am2"),
     ("am2-xil-s19xp", "am2"),
     ("am2-xil-t19", "am2"),
+    # Exact S19+ product/controller identity from the held Bosminer roster and
+    # VNish Xilinx NAND package. Catalog visibility is evidence-only: no
+    # BoardDesc, DCENT install fact, PIC/PSU route, or runtime is registered.
+    ("am2-s19plus", "am2"),
+    ("am2-s19j", "am2"),
     ("s21-hydro-xil", "am2"),
     ("t21-xil", "am2"),
     # Exact held VNish BeagleBone vendor-image identities. These are package
@@ -262,8 +292,13 @@ _NONINSTALLABLE_EVIDENCE_BOARDS: tuple[tuple[str, str], ...] = (
     # governed by the generated BoardDesc/install-policy matrix; catalog
     # presence exists so classifier/planner surfaces do not collapse it into
     # S19 XP.
-    ("amlogic-s19jxp", "amlogic"),
+    # amlogic-s19jxp is an install-fact target; do not also seed it as
+    # non-installable evidence (installable would become True and the
+    # noninstallable-evidence contract would fail).
     ("amlogic-s19jproplus", "amlogic"),
+    # Exact S21+ product identity. Revision/PIC/PSU/storage remain conflicted,
+    # so this is deliberately catalog-only and non-installable.
+    ("amlogic-s21plus", "amlogic"),
     # 2026-08-02: DCENT_OS registered `bcb100-s19jpro` as an all-`Denied`
     # `BoardDesc` row, so the `bcb100-s19jpro-passthrough-lab` install fact is
     # no longer published and the exact SKU left the install-fact registry.
@@ -327,6 +362,62 @@ _RESEARCH_PREVIEW_BOARDS: tuple[
         ("stock-canaan",),
         "avalonminer-home",
     ),
+    # Canaan Avalon K210 industrial line, A12 generation (manifest
+    # dcentos-avalon/gauntlet/k210_models.json targets a1246 /
+    # a1246n). Signpost-only rows: each target also carries a non-executable
+    # ``stock_canaan`` evidence-gap install fact whose gate posture comes
+    # from the K210 gauntlet snapshot (0 gates qualified). ASIC families are
+    # the held-firmware set for the line, at line (not per-unit) granularity.
+    (
+        "avalon-k210-a1246",
+        "avalon",
+        ("A3200/A3201",),
+        ("K210",),
+        ("AvalonMiner A1246",),
+        ("AvalonMiner A1246",),
+        ("stock_canaan",),
+        "avalonminer-k210",
+    ),
+    (
+        "avalon-k210-a1246n",
+        "avalon",
+        ("A3200-Plus",),
+        ("K210",),
+        ("AvalonMiner A1246N",),
+        ("AvalonMiner A1246N",),
+        ("stock_canaan",),
+        "avalonminer-k210",
+    ),
+    (
+        "future-t23",
+        "future",
+        ("BM13??",),
+        (),
+        ("Antminer T23",),
+        ("Antminer T23",),
+        (),
+        "future",
+    ),
+    (
+        "bitaxe-touch",
+        "esp32-s3",
+        ("BM1370",),
+        ("esp32-s3",),
+        ("BitAxe Touch",),
+        ("BitAxe Touch",),
+        ("dcentos-esp",),
+        "bitaxe",
+    ),
+    (
+        "bitaxe-gt-touch",
+        "esp32-s3",
+        ("BM1370",),
+        ("esp32-s3",),
+        ("BitAxe Turbo Touch",),
+        ("BitAxe Turbo Touch",),
+        ("dcentos-esp",),
+        "bitaxe",
+    ),
 )
 
 # Crosswalk from the SoC-level ``board_fingerprint.BoardType`` taxonomy to the
@@ -368,6 +459,7 @@ _PER_TARGET_ASIC: dict[str, tuple[str, ...]] = {
     "am2-t17": ("BM1397",),
     "am2-t17e": ("BM1396",),
     "am2-t17plus": ("BM1397",),
+    "am2-s19plus": ("BM1398",),
     "amlogic-s19xp": ("BM1366",),
     "amlogic-s19jxp": ("BM1366",),
     "amlogic-s19jproplus": ("BM1362",),
@@ -376,6 +468,7 @@ _PER_TARGET_ASIC: dict[str, tuple[str, ...]] = {
     "xil-s21-hydro": ("BM1368",),
     "amlogic-s21pro": ("BM1370",),
     "amlogic-s21xp": ("BM1370",),
+    "amlogic-s21plus": ("BM1370",),
 }
 
 
@@ -429,7 +522,7 @@ class BoardDescriptor:
             "board_target": self.board_target,
             "board_family": self.board_family,
             "device_family": device_family,
-            "install_target_state": install_target_state_for_device_family(device_family),
+            "install_target_state": install_target_state_for_board_target(self.board_target),
             "asic_families": list(self.asic_families),
             "asic_chips": list(self.asic_chips),
             "control_board_families": list(self.control_board_families),
@@ -722,6 +815,23 @@ def build_board_catalog() -> tuple[BoardDescriptor, ...]:
             a.generation = generation
         if "research-preview" not in a.sources:
             a.sources.append("research-preview")
+
+    # Pass 7 — ESP board-version profiles already mirror dcentaxe-hal. Ingest
+    # their board_targets so SUPPORT_MATRIX / lookup_board see Hammer, Nerd,
+    # Lucky, Gamma Duo/GT, and DCENT_axe without a second transcribed table.
+    for profile in ESP_BOARD_VERSION_PROFILES:
+        target = profile.board_target
+        if not target:
+            continue
+        a = get(target)
+        if not a.board_family:
+            a.board_family = _family_from_target(target) or "esp32-s3"
+        a._add(a.asic_families, (profile.asic,))
+        a._add(a.representative_models, (profile.model_key,))
+        if not a.generation:
+            a.generation = "bitaxe"
+        if "esp-board-version" not in a.sources:
+            a.sources.append("esp-board-version")
 
     # Per-target ASIC disambiguation (the BM1370-vs-BM1368 safety split and any
     # other documented per-target chip). REPLACES the generation set for the

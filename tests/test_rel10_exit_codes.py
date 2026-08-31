@@ -367,7 +367,7 @@ class _FakeFp:
         self.memory_mb = 256
         self.storage_type = "nand"
         self.miner_model = "S9"
-        self.exploits = []
+        self.unlocks = []
         self.feasibility = _FpFeas("easy")
 
     def to_dict(self):
@@ -391,7 +391,7 @@ def test_fingerprint_all_unreachable_returns_exit_1(monkeypatch):
     _wire_fp(monkeypatch, [Miner(ip="10.0.0.1")], raises)
     assert fingerprint.run(
         argparse.Namespace(targets=["10.0.0.1"], dry_run=False,
-                           output_format="json", runnable_exploits=False)
+                           output_format="json", runnable_unlocks=False)
     ) == 1
 
 
@@ -402,7 +402,7 @@ def test_fingerprint_identified_returns_exit_0(monkeypatch):
     _wire_fp(monkeypatch, [Miner(ip="10.0.0.1")], known)
     assert fingerprint.run(
         argparse.Namespace(targets=["10.0.0.1"], dry_run=False,
-                           output_format="json", runnable_exploits=False)
+                           output_format="json", runnable_unlocks=False)
     ) == 0
 
 
@@ -414,7 +414,7 @@ def test_fingerprint_unidentified_but_reachable_returns_exit_0(monkeypatch):
     _wire_fp(monkeypatch, [Miner(ip="10.0.0.1")], unknown_board)
     assert fingerprint.run(
         argparse.Namespace(targets=["10.0.0.1"], dry_run=False,
-                           output_format="json", runnable_exploits=False)
+                           output_format="json", runnable_unlocks=False)
     ) == 0
 
 
@@ -422,7 +422,7 @@ def test_fingerprint_no_targets_returns_exit_1(monkeypatch):
     monkeypatch.setattr(fingerprint, "get_targets", lambda args: [])
     assert fingerprint.run(
         argparse.Namespace(targets=["x"], dry_run=False,
-                           output_format="json", runnable_exploits=False)
+                           output_format="json", runnable_unlocks=False)
     ) == 1
 
 

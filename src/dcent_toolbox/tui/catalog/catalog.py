@@ -411,6 +411,7 @@ _BOARD_TARGET_ALIAS: dict[str, str] = {
     # Amlogic A113D control board).
     "am3-s19jpro": "am3-aml-s19jpro",
     "am3-s21": "am3-aml-s21",
+    "am3-s19k": "am3-aml-s19kpro",
     "am3-s19kpro": "am3-aml-s19kpro",
     # am3-bb (AM335x BeagleBone-class carrier).
     "am3-bb-s19jpro": "am3-bb-s19jpro",
@@ -448,9 +449,9 @@ _FAMILY_ROUTES: dict[str, tuple[str, ...]] = {
     "am3-aml-s19jpro":  ("am3-control-board-replacement",
                          "amlogic-s19jpro-stock-rootfs_window_lab"),
     "am3-aml-s21":      ("am3-control-board-replacement",
-                         "stock-amlogic-stock-rootfs_window_lab"),
+                         "amlogic-s21-stock-rootfs_window_lab"),
     "am3-aml-s19kpro":  ("am3-control-board-replacement",
-                         "stock-amlogic-stock-rootfs_window_lab"),
+                         "amlogic-s19k-persistent-evidence-gap"),
     "am3-bb-s19jpro":   (
         "stock-am3-bb-sd_first_boot",
         "luxos-am3-bb-uninstall-then-stock-sd_first_boot",

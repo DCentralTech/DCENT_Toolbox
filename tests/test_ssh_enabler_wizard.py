@@ -5,7 +5,7 @@ Covers:
 * IPv4 validation (Step 1 gate)
 * 5-method matrix is FIXED — never less than 5 rows, never new rows
 * Each row maps to a real BoardFingerprint capability or a clear
-  ``applicable=False`` reason — no invented exploits
+  ``applicable=False`` reason — no invented unlocks
 * VNish-firmware promotion lights up the VNish row
 * Recommended-method auto-select on Choose step
 * ProofLadderConfirm gate — Y on lab unit host requires double-Y
@@ -21,11 +21,11 @@ from typing import Any, Optional
 import pytest
 
 from dcent_toolbox.core.miner import FirmwareType
-from dcent_toolbox.exploits.board_fingerprint import (
-    ApplicableExploit,
+from dcent_toolbox.unlocks.board_fingerprint import (
+    ApplicableUnlock,
     BoardFingerprint,
     BoardType,
-    ExploitFeasibility,
+    UnlockFeasibility,
 )
 from dcent_toolbox.tui.tools import ToolResult
 from dcent_toolbox.tui.widgets.ssh_enabler_wizard import (
@@ -55,8 +55,8 @@ from dcent_toolbox.tui.widgets.ssh_enabler_wizard import (
 # ---------------------------------------------------------------------------
 
 
-def _fp_zynq_with_all_zynq_exploits(ip: str = "10.0.0.1") -> BoardFingerprint:
-    """A stock-Bitmain Zynq fingerprint with the full Zynq exploit set."""
+def _fp_zynq_with_all_zynq_unlocks(ip: str = "10.0.0.1") -> BoardFingerprint:
+    """A stock-Bitmain Zynq fingerprint with the full Zynq unlock set."""
     fp = BoardFingerprint(
         ip=ip,
         board_type=BoardType.ZYNQ,
@@ -65,30 +65,30 @@ def _fp_zynq_with_all_zynq_exploits(ip: str = "10.0.0.1") -> BoardFingerprint:
         architecture="armv7l",
         miner_model="S9",
     )
-    fp.exploits = [
-        ApplicableExploit(
+    fp.unlocks = [
+        ApplicableUnlock(
             name="Signature Bypass (CGI overwrite)",
             method="Web upload",
-            feasibility=ExploitFeasibility.EASY,
+            feasibility=UnlockFeasibility.EASY,
             notes="pre-July 2019",
         ),
-        ApplicableExploit(
+        ApplicableUnlock(
             name="Signature Bypass (runme.sh)",
             method="Web upload",
-            feasibility=ExploitFeasibility.MODERATE,
+            feasibility=UnlockFeasibility.MODERATE,
             notes="July 2019+",
         ),
-        ApplicableExploit(
+        ApplicableUnlock(
             name="Hostname Injection (CVE-2018-11220)",
             method="HTTP POST",
-            feasibility=ExploitFeasibility.MODERATE,
+            feasibility=UnlockFeasibility.MODERATE,
             notes="pre-2019",
         ),
     ]
     return fp
 
 
-def _fp_amlogic_no_zynq_exploits(ip: str = "10.0.0.2") -> BoardFingerprint:
+def _fp_amlogic_no_zynq_unlocks(ip: str = "10.0.0.2") -> BoardFingerprint:
     fp = BoardFingerprint(
         ip=ip,
         board_type=BoardType.AMLOGIC,
@@ -97,7 +97,7 @@ def _fp_amlogic_no_zynq_exploits(ip: str = "10.0.0.2") -> BoardFingerprint:
         architecture="aarch64",
         miner_model="S21",
     )
-    fp.exploits = []  # Amlogic doesn't carry the Zynq CGI surface.
+    fp.unlocks = []  # Amlogic doesn't carry the Zynq CGI surface.
     return fp
 
 
@@ -132,11 +132,11 @@ class _MockBridge:
 
 
 async def _fp_hook_zynq(ip, password):
-    return _fp_zynq_with_all_zynq_exploits(ip=ip)
+    return _fp_zynq_with_all_zynq_unlocks(ip=ip)
 
 
 async def _fp_hook_amlogic(ip, password):
-    return _fp_amlogic_no_zynq_exploits(ip=ip)
+    return _fp_amlogic_no_zynq_unlocks(ip=ip)
 
 
 async def _verify_ok(ip):
@@ -173,7 +173,7 @@ def test_is_valid_ipv4_rejects_bad_strings():
 
 
 def test_classify_returns_exactly_five_rows_on_zynq():
-    fp = _fp_zynq_with_all_zynq_exploits()
+    fp = _fp_zynq_with_all_zynq_unlocks()
     matrix = classify_routes(fp)
     assert isinstance(matrix, RouteMatrix)
     assert len(matrix.routes) == 5
@@ -189,7 +189,7 @@ def test_classify_returns_exactly_five_rows_on_zynq():
 
 def test_classify_returns_exactly_five_rows_on_amlogic():
     """Even when none of the rows are applicable, all 5 still appear."""
-    fp = _fp_amlogic_no_zynq_exploits()
+    fp = _fp_amlogic_no_zynq_unlocks()
     matrix = classify_routes(fp)
     assert len(matrix.routes) == 5
     for r in matrix.routes:
@@ -198,7 +198,7 @@ def test_classify_returns_exactly_five_rows_on_amlogic():
 
 
 def test_classify_zynq_marks_first_three_applicable():
-    fp = _fp_zynq_with_all_zynq_exploits()
+    fp = _fp_zynq_with_all_zynq_unlocks()
     matrix = classify_routes(fp)
     pre = matrix.route_for(METHOD_PRE_JULY)
     july = matrix.route_for(METHOD_JULY_2019)
@@ -215,14 +215,14 @@ def test_classify_zynq_marks_first_three_applicable():
 
 def test_classify_provides_a_reason_on_every_row():
     """Every row must carry a non-empty reason — UI prints them verbatim."""
-    fp = _fp_zynq_with_all_zynq_exploits()
+    fp = _fp_zynq_with_all_zynq_unlocks()
     matrix = classify_routes(fp)
     for r in matrix.routes:
         assert r.reason, f"row {r.method} missing reason"
 
 
 def test_upgrade_for_firmware_promotes_vnish_row():
-    fp = _fp_zynq_with_all_zynq_exploits()
+    fp = _fp_zynq_with_all_zynq_unlocks()
     matrix = classify_routes(fp)
     upgrade_for_firmware(matrix, FirmwareType.VNISH)
     vnish = matrix.route_for(METHOD_VNISH)
@@ -232,7 +232,7 @@ def test_upgrade_for_firmware_promotes_vnish_row():
 
 def test_upgrade_for_firmware_keeps_recommended_when_zynq_methods_apply():
     """Operator on Zynq + VNish still gets the first applicable Zynq method."""
-    fp = _fp_zynq_with_all_zynq_exploits()
+    fp = _fp_zynq_with_all_zynq_unlocks()
     matrix = classify_routes(fp)
     upgrade_for_firmware(matrix, FirmwareType.VNISH)
     # pre-July was already recommended; VNish doesn't displace it.
@@ -241,7 +241,7 @@ def test_upgrade_for_firmware_keeps_recommended_when_zynq_methods_apply():
 
 def test_upgrade_for_firmware_sets_vnish_recommended_when_no_zynq_methods():
     """Pure-VNish on a non-Zynq board should default to the VNish method."""
-    fp = _fp_amlogic_no_zynq_exploits()
+    fp = _fp_amlogic_no_zynq_unlocks()
     matrix = classify_routes(fp)
     upgrade_for_firmware(matrix, FirmwareType.VNISH)
     assert matrix.recommended == METHOD_VNISH
@@ -279,7 +279,7 @@ def test_wizard_classify_step_runs_fingerprint_hook():
 
     async def fp_hook(ip, password):
         calls.append((ip, password))
-        return _fp_zynq_with_all_zynq_exploits(ip=ip)
+        return _fp_zynq_with_all_zynq_unlocks(ip=ip)
 
     w = SshEnablerWizard(
         initial_target="10.0.0.7",
@@ -332,7 +332,7 @@ def test_wizard_choose_step_auto_picks_recommended_method():
 def test_wizard_choose_step_arrow_keys_move_cursor():
     w = SshEnablerWizard(initial_target="10.0.0.7")
     # Manually inject a matrix.
-    fp = _fp_zynq_with_all_zynq_exploits()
+    fp = _fp_zynq_with_all_zynq_unlocks()
     matrix = classify_routes(fp)
     w.state["matrix"] = matrix
     w._step_idx = STEP_ORDER.index(STEP_CHOOSE)
@@ -348,7 +348,7 @@ def test_wizard_choose_step_arrow_keys_move_cursor():
 
 def test_wizard_choose_step_cannot_advance_on_non_applicable_row():
     """Choose step refuses to advance if the selected row is ``applicable=False``."""
-    fp = _fp_amlogic_no_zynq_exploits()
+    fp = _fp_amlogic_no_zynq_unlocks()
     matrix = classify_routes(fp)
     w = SshEnablerWizard(initial_target="10.0.0.2")
     w.state["matrix"] = matrix
@@ -377,7 +377,7 @@ def _confirm_authorise_for_test(wizard: SshEnablerWizard) -> None:
 
 
 def test_wizard_confirm_step_requires_authorise():
-    fp = _fp_zynq_with_all_zynq_exploits()
+    fp = _fp_zynq_with_all_zynq_unlocks()
     matrix = classify_routes(fp)
     w = SshEnablerWizard(initial_target="10.0.0.1")
     w.state["matrix"] = matrix
@@ -391,7 +391,7 @@ def test_wizard_confirm_step_requires_authorise():
 
 
 def test_wizard_evidence_gap_host_requires_double_y():
-    fp = _fp_zynq_with_all_zynq_exploits(ip="192.168.1.78")
+    fp = _fp_zynq_with_all_zynq_unlocks(ip="192.168.1.78")
     matrix = classify_routes(fp)
     w = SshEnablerWizard(initial_target="192.168.1.78")
     w.state["matrix"] = matrix
@@ -446,7 +446,7 @@ async def test_execute_calls_unlock_with_chosen_method():
         initial_target="10.0.0.1",
         run_tool_async=bridge,
     )
-    w.state["matrix"] = classify_routes(_fp_zynq_with_all_zynq_exploits())
+    w.state["matrix"] = classify_routes(_fp_zynq_with_all_zynq_unlocks())
     w.state["chosen_method"] = METHOD_PRE_JULY
     # NB: leave _step_idx at 0; the bridge call still happens (it's
     # driven by chosen_method, not by the step index).
@@ -596,7 +596,7 @@ class _FakeApp:
 
 
 def _confirm_wizard(target: str) -> SshEnablerWizard:
-    fp = _fp_zynq_with_all_zynq_exploits(ip=target)
+    fp = _fp_zynq_with_all_zynq_unlocks(ip=target)
     matrix = classify_routes(fp)
     w = SshEnablerWizard(initial_target=target)
     w.state["matrix"] = matrix
@@ -777,7 +777,7 @@ def test_ssh_enabler_wizard_spec_shape():
     from dcent_toolbox.tui.tools import list_tools
 
     spec = next(s for s in list_tools() if s.name == "ssh-enabler-wizard")
-    assert spec.category == "exploit"
+    assert spec.category == "unlock"
     assert spec.risk == "destructive"
     assert spec.requires_target is True
     # CLI unlock ToolSpec stays unchanged + still present.
@@ -787,7 +787,7 @@ def test_ssh_enabler_wizard_spec_shape():
 
 @pytest.mark.asyncio
 async def test_ssh_enabler_wizard_marker_handler_returns_local_artifact_only():
-    """Headless run_tool('ssh-enabler-wizard', ...) returns a marker, not an exploit."""
+    """Headless run_tool('ssh-enabler-wizard', ...) returns a marker, not an unlock."""
     from dcent_toolbox.tui.tools import run_tool
 
     result = await run_tool("ssh-enabler-wizard", ["10.0.0.1"], {})

@@ -85,6 +85,16 @@ HELD_IMAGES = {
         "reserved_pebs": 342,
         "volume_table_sha256": "a0dada1c1a671d9a705b41b035fee5a08ac662f8faa10cea622d92fdbcbc8c6c",
     },
+    "research/firmware-archive/avalon-k230/stock/nano3s-aup-payloads/rootfs.bin": {
+        "size": 21_495_808,
+        "sha256": "69ba50d162aaed3bc821eb219e45cf87e8cbc3dcc3b59efeb2de847732bdea30",
+        "pebs": 164,
+        "image_sequence": 1_690_480_003,
+        "reserved_pebs": 331,
+        "physical_pebs": 162,
+        "volume_name": "ubi_rootfs_part",
+        "volume_table_sha256": "6fc54d07bbeeb9620790dbb9fe47c0ef32ba6e5698695abd257f7744223b8d06",
+    },
 }
 
 HELD_TRUE_JFFS2 = (
@@ -160,7 +170,20 @@ def _synthetic_ubi(
 ) -> bytes:
     peb_count = 2 + len(logical_numbers)
     image = bytearray(b"\xff" * (PEB_SIZE * peb_count))
-    payload = b"\x31\x18\x10\x06synthetic-ubifs"
+    payload = bytearray(48)
+    payload[:4] = b"\x31\x18\x10\x06"
+    struct.pack_into("<I", payload, 16, len(payload))
+    payload[20] = 6
+    struct.pack_into(
+        "<4I",
+        payload,
+        32,
+        512,
+        PEB_SIZE - DATA_OFFSET,
+        len(logical_numbers),
+        max(len(logical_numbers), 1),
+    )
+    payload = bytes(payload)
     table = _volume_table(
         reserved_pebs=max(logical_numbers, default=-1) + 1, volume_type=volume_type
     )
@@ -221,17 +244,23 @@ def test_exact_held_ubi_image(relative: str, expected: dict[str, int | str]):
     assert len(evidence.volumes) == 1
     volume = evidence.volumes[0]
     assert volume.volume_id == 0
-    assert volume.name == "rootfs"
+    assert volume.name == expected.get("volume_name", "rootfs")
     assert volume.volume_type == "dynamic"
     assert volume.reserved_pebs == expected["reserved_pebs"]
-    assert volume.physical_peb_count == expected["reserved_pebs"]
+    assert volume.physical_peb_count == expected.get("physical_pebs", expected["reserved_pebs"])
     assert volume.logical_block_min == 0
-    assert volume.logical_block_max == expected["reserved_pebs"] - 1
+    assert volume.logical_block_max == expected.get("physical_pebs", expected["reserved_pebs"]) - 1
     assert volume.logical_blocks_contiguous_from_zero is True
     assert volume.autoresize is True
     assert volume.leb_capacity_bytes == 126_976
     assert volume.first_payload_magic_hex == "31181006"
     assert volume.payload_kind == "ubifs"
+    assert volume.ubifs_min_io_size == 2_048
+    assert volume.ubifs_leb_size == 126_976
+    assert volume.ubifs_leb_count == expected.get("physical_pebs", expected["reserved_pebs"])
+    assert volume.ubifs_max_leb_count >= volume.ubifs_leb_count
+    if expected.get("volume_name") == "ubi_rootfs_part":
+        assert volume.ubifs_max_leb_count == 330
     assert evidence.authenticated is False
     assert evidence.extraction_authority is False
     assert evidence.install_authority is False
@@ -246,11 +275,26 @@ def test_synthetic_dynamic_and_static_images_verify_deterministically():
 
     assert dynamic.peb_size == PEB_SIZE
     assert dynamic.volumes[0].volume_type == "dynamic"
+    assert dynamic.volumes[0].ubifs_min_io_size == 512
+    assert dynamic.volumes[0].ubifs_leb_size == PEB_SIZE - DATA_OFFSET
     assert dynamic.static_data_crc_verified_count == 0
     assert dynamic.to_dict() == analyze_ubi_image(_synthetic_ubi()).to_dict()
     assert static.volumes[0].volume_type == "static"
     assert static.static_data_crc_verified_count == 1
     assert static.volumes[0].static_data_crc_verified_count == 1
+
+
+def test_magic_only_synthetic_ubifs_keeps_optional_geometry_unclaimed():
+    raw = bytearray(_synthetic_ubi())
+    first_payload = 2 * PEB_SIZE + DATA_OFFSET
+    raw[first_payload + 20] = 0
+
+    volume = analyze_ubi_image(bytes(raw)).volumes[0]
+    assert volume.payload_kind == "ubifs"
+    assert volume.ubifs_min_io_size is None
+    assert volume.ubifs_leb_size is None
+    assert volume.ubifs_leb_count is None
+    assert volume.ubifs_max_leb_count is None
 
 
 def test_same_suffix_true_jffs2_is_a_pinned_negative_control():
@@ -367,10 +411,10 @@ def test_refuses_non_ascii_volume_name_even_with_recomputed_crcs():
         analyze_ubi_image(bytes(raw))
 
 
-def test_refuses_impossible_volume_table_reservation():
+def test_refuses_out_of_bound_volume_table_reservation():
     raw = bytearray(_synthetic_ubi())
     for table_base in (DATA_OFFSET, PEB_SIZE + DATA_OFFSET):
-        struct.pack_into(">I", raw, table_base, 2)
+        struct.pack_into(">I", raw, table_base, 4095)
         struct.pack_into(">I", raw, table_base + 168, _crc(raw[table_base : table_base + 168]))
 
     with pytest.raises(UbiImageError, match="reservations exceed"):

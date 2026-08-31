@@ -1,0 +1,32 @@
+[Unit]
+Description=Materialize the signed DCENT Nano 3 authority deployment
+Documentation=https://github.com/DCentralTech/DCENT_Toolbox
+After=local-fs.target etc-credstore.encrypted.mount
+RequiresMountsFor=/run/dcent/nano3-authority-input /etc/credstore.encrypted
+ConditionPathExists=/run/dcent/nano3-authority-input/package.ustar
+ConditionPathExists=/etc/credstore.encrypted/dcent-nano3-authority-deployment-trust-pin.cred
+Wants=network-pre.target
+Before=network-pre.target systemd-networkd.service yubihsm-connector.service ptp4l-nano3-authority.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+ExecStart=/usr/libexec/dcent/nano3-k230-authority-materialize
+ExecStartPost=/usr/bin/systemctl daemon-reload
+ExecStartPost=/usr/bin/systemctl start --no-block dcent-nano3-k230-monotonic-authority.service
+LoadCredentialEncrypted=deployment-trust-pin:/etc/credstore.encrypted/dcent-nano3-authority-deployment-trust-pin.cred
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_ADMIN
+AmbientCapabilities=CAP_SYS_ADMIN
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service mount umount2
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

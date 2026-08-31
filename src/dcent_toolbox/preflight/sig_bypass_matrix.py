@@ -451,7 +451,7 @@ def classify_sig_bypass(
                 "CGI-overwrite BLOCKED at the Jul-31 security build. The only "
                 "attested path is the RUNME patcher — and as of 2026-06-02 it "
                 "is PROVEN: VNish's signature.exe first-stage payload was "
-                "fully decrypted (exploits.unlocker2_decrypt cracked the .NET "
+                "fully decrypted (unlocks.unlocker2_decrypt cracked the .NET "
                 "AES-256-CBC IV/salt/password derivation — SHA256('error') "
                 "password, 8-byte salt 0105060406090108, PBKDF2-SHA1(1000), "
                 "seq key32+iv16, base64-text wrapper → verified tar.gz with "

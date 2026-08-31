@@ -344,6 +344,25 @@ def test_probe_chain_profiles_present():
     assert "am2-zynq-fpga" in profs
 
 
+def test_probe_chain_amlogic_profile_is_offline_only_and_never_contacts_target():
+    calls: list[str] = []
+
+    async def fake_ssh(ip, user, password, cmd, timeout):
+        calls.append(cmd)
+        raise AssertionError("offline-only profile must not invoke SSH")
+
+    result = asyncio.run(
+        probe_chain.probe_chain(
+            "1.2.3.4", chain=0, profile="am3-aml-serial", ssh=fake_ssh
+        )
+    )
+    assert calls == []
+    assert result.command_issued == ""
+    assert result.chips_seen == 0
+    assert result.error is not None
+    assert "offline-only" in result.error
+
+
 def test_probe_chain_rejects_unknown_profile():
     with pytest.raises(KeyError):
         asyncio.run(
@@ -413,8 +432,11 @@ def test_probe_chain_chain_index_out_of_range():
     assert "out of range" in result.error
 
 
-def test_probe_chain_uart_override():
+def test_probe_chain_uart_override_cannot_escape_profile_binding():
+    calls: list[str] = []
+
     async def fake_ssh(ip, user, password, cmd, timeout):
+        calls.append(cmd)
         return "01 02 00 00"
 
     result = asyncio.run(
@@ -422,13 +444,17 @@ def test_probe_chain_uart_override():
             "1.2.3.4",
             chain=0,
             profile="am3-bb-serial",
-            uart="/dev/ttyCustom",
+            uart="/dev/ttyAML1",
             baud=3000000,
             ssh=fake_ssh,
         )
     )
-    assert result.uart == "/dev/ttyCustom"
+    assert result.uart == "/dev/ttyAML1"
     assert result.baud == 3000000
+    assert result.error is not None
+    assert "not admitted by profile" in result.error
+    assert result.command_issued == ""
+    assert calls == []
 
 
 def test_probe_chain_fpga_profile_warns_not_supported_via_shell():

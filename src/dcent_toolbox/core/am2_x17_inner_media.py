@@ -18,20 +18,19 @@ a miner, executes vendor shell, authorizes boot, or substitutes DCENT_OS.
 from __future__ import annotations
 
 import binascii
-from dataclasses import asdict, dataclass
+import builtins
+from dataclasses import dataclass
 import gzip
 import hashlib
 import io
-import json
 import os
 from pathlib import Path, PurePosixPath
-import re
-import shutil
 import stat
 import struct
 import tarfile
-import tempfile
-from typing import BinaryIO, Final, Optional
+from types import FunctionType, SimpleNamespace
+from typing import Final, Optional
+import weakref
 import zipfile
 
 from cryptography.exceptions import InvalidSignature
@@ -124,23 +123,25 @@ class X17InnerMediaAnalysis:
     proof_facets: tuple[X17ProofFacet, ...]
     blockers: tuple[str, ...]
     proof_ceiling: str
-    archive_identity_verified: bool = True
-    inner_members_verified: bool = True
-    host_artifact_materialization_authorized: bool = True
-    external_media_write_authorized: bool = False
-    operator_boot_authorized: bool = False
-    vendor_storage_write_authorized: bool = False
-    dcent_payload_substitution_authorized: bool = False
-    dcent_install_authorized: bool = False
-    persistent_install_authorized: bool = False
-    cold_boot_witnessed: bool = False
-    device_contact: str = "none"
-    network_contact: str = "none"
-    execution_state: str = "not_started"
-    proof_scope: str = "exact-held-x17-inner-host-analysis"
+
+    receipt_verified = property(lambda self: False)
+    archive_identity_verified = property(lambda self: False)
+    inner_members_verified = property(lambda self: False)
+    host_artifact_materialization_authorized = property(lambda self: False)
+    external_media_write_authorized = property(lambda self: False)
+    operator_boot_authorized = property(lambda self: False)
+    vendor_storage_write_authorized = property(lambda self: False)
+    dcent_payload_substitution_authorized = property(lambda self: False)
+    dcent_install_authorized = property(lambda self: False)
+    persistent_install_authorized = property(lambda self: False)
+    cold_boot_witnessed = property(lambda self: False)
+    device_contact = property(lambda self: "none")
+    network_contact = property(lambda self: "none")
+    execution_state = property(lambda self: "not_started")
+    proof_scope = property(lambda self: "unverified")
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        return {}
 
 
 @dataclass(frozen=True)
@@ -151,8 +152,20 @@ class X17HostArtifactResult:
     executed: bool
     message: str
 
+    receipt_verified = property(lambda self: False)
+    host_artifact_written_verified = property(lambda self: False)
+    external_media_write_authorized = property(lambda self: False)
+    operator_boot_authorized = property(lambda self: False)
+    vendor_storage_write_authorized = property(lambda self: False)
+    dcent_payload_substitution_authorized = property(lambda self: False)
+    dcent_install_authorized = property(lambda self: False)
+    persistent_install_authorized = property(lambda self: False)
+    cold_boot_witnessed = property(lambda self: False)
+    device_contact = property(lambda self: "none")
+    network_contact = property(lambda self: "none")
+
     def to_dict(self) -> dict:
-        return asdict(self)
+        return {}
 
 
 @dataclass(frozen=True)
@@ -602,6 +615,72 @@ _E_WRITES = (
 )
 
 
+_PRIVATE_PROFILE_ROWS = tuple(
+    (
+        key,
+        (
+            profile.board_target,
+            profile.model,
+            profile.relative_path,
+            profile.size_bytes,
+            profile.sha256,
+            profile.prefix_mode,
+            tuple(
+                (member.path, member.size_bytes, member.sha256, member.role)
+                for member in profile.members
+            ),
+            profile.capsule_member,
+            profile.complete_vendor_tree,
+            profile.recovery_script_sha256,
+            profile.recovery_script_bytes,
+            profile.recovery_ramdisk_uncompressed_sha256,
+            profile.held_root_relative_path,
+        ),
+    )
+    for key, profile in X17_PROFILES.items()
+)
+_PRIVATE_PLUS_CAPSULE_ROWS = tuple(
+    (key, value[0], value[1]) for key, value in _PLUS_CAPSULE_MEMBERS.items()
+)
+_PRIVATE_FIXED_ROWS = tuple(
+    (target, tuple((key, *value) for key, value in values.items()))
+    for target, values in _SIGNED_FW_FIXED_PROFILES.items()
+)
+_PRIVATE_VARIABLE_ROWS = tuple(
+    (target, tuple((key, *value) for key, value in values.items()))
+    for target, values in _SIGNED_CAPSULE_VARIABLES.items()
+)
+_PRIVATE_WRITE_ROWS = tuple(
+    (
+        target,
+        tuple(
+            (
+                item.device,
+                item.offset,
+                item.erase_blocks,
+                item.payload,
+                item.condition,
+                item.source,
+            )
+            for item in values
+        ),
+    )
+    for target, values in _SIGNED_WRITES.items()
+)
+_PRIVATE_E_WRITE_ROWS = tuple(
+    (
+        item.device,
+        item.offset,
+        item.erase_blocks,
+        item.payload,
+        item.condition,
+        item.source,
+    )
+    for item in _E_WRITES
+)
+_PRIVATE_WRITER_STATE_ROWS = tuple(_SIGNED_WRITER_STATES.items())
+
+
 def x17_inner_media_profiles() -> tuple[str, ...]:
     """Return the six exact evidence-profile identifiers without filesystem contact."""
 
@@ -613,17 +692,53 @@ def _sha256(data: bytes) -> str:
 
 
 def _is_reparse(metadata: os.stat_result) -> bool:
-    return bool(getattr(metadata, "st_file_attributes", 0) & 0x400)
+    return bool((getattr(metadata, "st_file_attributes", 0) or 0) & 0x400)
 
 
-def _identity(metadata: os.stat_result) -> tuple[int, int]:
-    return metadata.st_dev, metadata.st_ino
+def _metadata(metadata: os.stat_result) -> tuple[int, ...]:
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_mode,
+        metadata.st_nlink,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+        getattr(metadata, "st_file_attributes", 0) or 0,
+    )
+
+
+def _component_paths(path: Path) -> tuple[Path, ...]:
+    return tuple(reversed((path, *path.parents)))
+
+
+def _receipt_locator(receipt: tuple[int, ...]) -> tuple[int, ...]:
+    return receipt[0], receipt[1], receipt[2], receipt[3], receipt[7]
+
+
+def _directory_locator(receipt: tuple[int, ...]) -> tuple[int, ...]:
+    return receipt[0], receipt[1], receipt[2], receipt[7]
+
+
+def _component_receipts(path: Path) -> tuple[tuple[int, ...], ...]:
+    receipts: list[tuple[int, ...]] = []
+    for component in _component_paths(path):
+        try:
+            info = os.lstat(component)
+        except OSError as exc:
+            raise Am2X17InnerMediaError(f"path component is unavailable: {exc}") from exc
+        if stat.S_ISLNK(info.st_mode) or _is_reparse(info):
+            raise Am2X17InnerMediaError("path component symlink/reparse point refused")
+        receipts.append(_metadata(info))
+    return tuple(receipts)
 
 
 def _safe_path(name: str) -> None:
     if not name or "\x00" in name or "\\" in name:
         raise Am2X17InnerMediaError(f"unsafe archive member path: {name!r}")
-    if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
+    if name.startswith("/") or (
+        len(name) >= 2 and name[0].isascii() and name[0].isalpha() and name[1] == ":"
+    ):
         raise Am2X17InnerMediaError(f"absolute archive member refused: {name!r}")
     trimmed = name[:-1] if name.endswith("/") else name
     parts = PurePosixPath(trimmed).parts
@@ -632,7 +747,9 @@ def _safe_path(name: str) -> None:
 
 
 def _profile(target: str) -> _Profile:
-    canonical = (target or "").strip().lower()
+    if type(target) is not str:
+        raise Am2X17InnerMediaError("X17 target must be a plain string")
+    canonical = target.strip().lower()
     result = X17_PROFILES.get(canonical)
     if result is None:
         raise Am2X17InnerMediaError(
@@ -643,33 +760,86 @@ def _profile(target: str) -> _Profile:
 
 
 def _resolve_source(corpus_root: Path, profile: _Profile) -> tuple[Path, Path]:
+    if type(corpus_root) not in {str, type(Path())}:
+        raise Am2X17InnerMediaError("corpus root must be a plain string or Path")
     supplied = Path(corpus_root)
-    try:
-        root_lstat = supplied.lstat()
-        root = supplied.resolve(strict=True)
-    except OSError as exc:
-        raise Am2X17InnerMediaError(f"cannot resolve corpus root: {exc}") from exc
-    if supplied.is_symlink() or _is_reparse(root_lstat) or not stat.S_ISDIR(root_lstat.st_mode):
+    if any(part == ".." for part in supplied.parts):
+        raise Am2X17InnerMediaError("corpus root traversal is refused")
+    root = supplied if supplied.is_absolute() else Path(os.getcwd()) / supplied
+    root_receipts = _component_receipts(root)
+    if not stat.S_ISDIR(root_receipts[-1][2]):
         raise Am2X17InnerMediaError("corpus root must be a real directory")
-    candidate = root / profile.relative_path
+    relative = PurePosixPath(profile.relative_path)
+    if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
+        raise Am2X17InnerMediaError("internal held-archive path is unsafe")
+    return root.joinpath(*relative.parts), root
+
+
+def _snapshot_exact_regular_file(
+    source: Path,
+    expected_size: int,
+    expected_sha256: str,
+    maximum_size: int,
+    label: str,
+) -> bytes:
+    if expected_size < 0 or expected_size > maximum_size:
+        raise Am2X17InnerMediaError(f"{label} exceeds the parser admission ceiling")
+    before_components = _component_receipts(source)
+    before = before_components[-1]
+    if not stat.S_ISREG(before[2]) or before[3] != 1:
+        raise Am2X17InnerMediaError(f"{label} must be one singly-linked regular file")
+    if before[4] != expected_size:
+        raise Am2X17InnerMediaError(f"{label} size does not match the exact profile")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
-        resolved = candidate.resolve(strict=True)
-        common = Path(os.path.commonpath((str(root), str(resolved))))
-    except (OSError, ValueError) as exc:
-        raise Am2X17InnerMediaError(f"cannot resolve held archive: {exc}") from exc
-    if common != root:
-        raise Am2X17InnerMediaError("held archive escapes the corpus root")
-    return candidate, root
-
-
-def _hash_handle(handle: BinaryIO) -> str:
-    handle.seek(0)
-    digest = hashlib.sha256()
-    while True:
-        chunk = handle.read(1024 * 1024)
-        if not chunk:
-            return digest.hexdigest()
-        digest.update(chunk)
+        descriptor = os.open(source, flags)
+    except OSError as exc:
+        raise Am2X17InnerMediaError(f"cannot open {label} safely: {exc}") from exc
+    try:
+        opened_info = os.fstat(descriptor)
+        opened = _metadata(opened_info)
+        if (
+            not stat.S_ISREG(opened_info.st_mode)
+            or _is_reparse(opened_info)
+            or opened_info.st_nlink != 1
+            or opened[:6] + opened[7:] != before[:6] + before[7:]
+        ):
+            raise Am2X17InnerMediaError(f"{label} identity changed while opening")
+        remaining = expected_size
+        chunks: list[bytes] = []
+        digest = hashlib.sha256()
+        while remaining:
+            chunk = os.read(descriptor, min(1024 * 1024, remaining))
+            if not chunk:
+                raise Am2X17InnerMediaError(f"{label} was truncated while reading")
+            if len(chunk) > remaining:
+                raise Am2X17InnerMediaError(f"{label} reader exceeded its exact bound")
+            chunks.append(chunk)
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if os.read(descriptor, 1):
+            raise Am2X17InnerMediaError(f"{label} grew while reading")
+        final_info = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(final_info.st_mode)
+            or _is_reparse(final_info)
+            or final_info.st_nlink != 1
+            or _metadata(final_info) != opened
+        ):
+            raise Am2X17InnerMediaError(f"{label} identity changed while reading")
+        if digest.hexdigest() != expected_sha256:
+            raise Am2X17InnerMediaError(f"{label} SHA256 does not match the exact profile")
+        after_components = _component_receipts(source)
+        if after_components != before_components:
+            raise Am2X17InnerMediaError(f"{label} path changed while reading")
+        return b"".join(chunks)
+    finally:
+        os.close(descriptor)
 
 
 def _normalized_zip_members(
@@ -934,49 +1104,33 @@ def _nested_capsule(
     )
 
 
+def _register_analysis(instance: X17InnerMediaAnalysis) -> X17InnerMediaAnalysis:
+    return instance
+
+
+def _register_result(instance: X17HostArtifactResult, written: bool) -> X17HostArtifactResult:
+    del written
+    return instance
+
+
 def _inspect(
     target: str,
     corpus_root: Path,
 ) -> tuple[X17InnerMediaAnalysis, dict[str, bytes], Path, Path]:
     profile = _profile(target)
-    source, root = _resolve_source(Path(corpus_root), profile)
+    source, root = _resolve_source(corpus_root, profile)
+    archive_bytes = _snapshot_exact_regular_file(
+        source,
+        profile.size_bytes,
+        profile.sha256,
+        MAX_ARCHIVE_BYTES,
+        "held archive",
+    )
     try:
-        before = source.lstat()
-    except OSError as exc:
-        raise Am2X17InnerMediaError(f"cannot stat held archive: {exc}") from exc
-    if source.is_symlink() or _is_reparse(before) or not stat.S_ISREG(before.st_mode):
-        raise Am2X17InnerMediaError("held archive must be a real regular file")
-    if getattr(before, "st_nlink", 1) != 1:
-        raise Am2X17InnerMediaError("held archive must not have hard-link aliases")
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        descriptor = os.open(source, flags)
-    except OSError as exc:
-        raise Am2X17InnerMediaError(f"cannot open held archive safely: {exc}") from exc
-    try:
-        with os.fdopen(descriptor, "rb", closefd=True) as handle:
-            opened = os.fstat(handle.fileno())
-            if not stat.S_ISREG(opened.st_mode) or _is_reparse(opened):
-                raise Am2X17InnerMediaError("opened held archive is not a regular file")
-            if getattr(opened, "st_nlink", 1) != 1 or _identity(opened) != _identity(before):
-                raise Am2X17InnerMediaError("held archive identity changed before inspection")
-            if opened.st_size != profile.size_bytes or opened.st_size > MAX_ARCHIVE_BYTES:
-                raise Am2X17InnerMediaError("held archive size does not match exact profile")
-            digest = _hash_handle(handle)
-            if digest != profile.sha256:
-                raise Am2X17InnerMediaError("held archive SHA256 does not match exact profile")
-            handle.seek(0)
-            try:
-                with zipfile.ZipFile(handle, "r") as archive:
-                    files = _normalized_zip_members(archive, profile)
-            except zipfile.BadZipFile as exc:
-                raise Am2X17InnerMediaError(f"invalid held ZIP: {exc}") from exc
-            final = os.fstat(handle.fileno())
-            current = source.lstat()
-            if _identity(final) != _identity(opened) or _identity(current) != _identity(opened):
-                raise Am2X17InnerMediaError("held archive identity changed during inspection")
-    except OSError as exc:
-        raise Am2X17InnerMediaError(f"held archive inspection failed: {exc}") from exc
+        with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as archive:
+            files = _normalized_zip_members(archive, profile)
+    except zipfile.BadZipFile as exc:
+        raise Am2X17InnerMediaError(f"invalid held ZIP: {exc}") from exc
 
     pins = {pin.path: pin for pin in profile.members}
     if set(files) != set(pins):
@@ -994,41 +1148,19 @@ def _inspect(
 
     nested = None
     if profile.capsule_member:
-        root_path = root / profile.held_root_relative_path
-        try:
-            root_before = root_path.lstat()
-            root_resolved = root_path.resolve(strict=True)
-            common = Path(os.path.commonpath((str(root), str(root_resolved))))
-        except (OSError, ValueError) as exc:
-            raise Am2X17InnerMediaError(f"held signing root is unavailable: {exc}") from exc
-        if common != root:
-            raise Am2X17InnerMediaError("held signing root escapes the corpus root")
-        if (
-            root_path.is_symlink()
-            or _is_reparse(root_before)
-            or not stat.S_ISREG(root_before.st_mode)
-            or getattr(root_before, "st_nlink", 1) != 1
-            or root_before.st_size != 800
+        relative_root = PurePosixPath(profile.held_root_relative_path)
+        if relative_root.is_absolute() or any(
+            part in {"", ".", ".."} for part in relative_root.parts
         ):
-            raise Am2X17InnerMediaError("held signing root is not an exact regular file")
-        root_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        try:
-            root_descriptor = os.open(root_path, root_flags)
-            with os.fdopen(root_descriptor, "rb", closefd=True) as root_handle:
-                root_opened = os.fstat(root_handle.fileno())
-                held_root_pem = root_handle.read(801)
-                root_final = os.fstat(root_handle.fileno())
-        except OSError as exc:
-            raise Am2X17InnerMediaError(f"cannot read held signing root: {exc}") from exc
-        if (
-            _identity(root_before) != _identity(root_opened)
-            or _identity(root_opened) != _identity(root_final)
-            or _identity(root_opened) != _identity(root_path.lstat())
-            or len(held_root_pem) != 800
-            or _sha256(held_root_pem)
-            != "9d9c7107feab331b3a4da3f3493cf33abbd5991915ce372b2cd70c6a7af80071"
-        ):
-            raise Am2X17InnerMediaError("held signing-root identity mismatch")
+            raise Am2X17InnerMediaError("internal signing-root path is unsafe")
+        root_path = root.joinpath(*relative_root.parts)
+        held_root_pem = _snapshot_exact_regular_file(
+            root_path,
+            800,
+            "9d9c7107feab331b3a4da3f3493cf33abbd5991915ce372b2cd70c6a7af80071",
+            800,
+            "held signing root",
+        )
         nested = _nested_capsule(
             profile,
             files[profile.capsule_member],
@@ -1036,7 +1168,18 @@ def _inspect(
             root_path,
         )
     is_signed_capsule = not profile.complete_vendor_tree
-    writes = _SIGNED_WRITES[profile.board_target] if is_signed_capsule else _E_WRITES
+    canonical_writes = _SIGNED_WRITES[profile.board_target] if is_signed_capsule else _E_WRITES
+    writes = tuple(
+        X17StorageWrite(
+            item.device,
+            item.offset,
+            item.erase_blocks,
+            item.payload,
+            item.condition,
+            item.source,
+        )
+        for item in canonical_writes
+    )
     if is_signed_capsule:
         capsule_has_first_stage = bool(
             nested and any(item.path == "BOOT.bin" for item in nested.inner_artifacts)
@@ -1140,26 +1283,39 @@ def _inspect(
         blockers,
         ceiling,
     )
-    return analysis, files, source, root
+    return _register_analysis(analysis), files, source, root
 
 
 def analyze_am2_x17_inner_media(target: str, corpus_root: Path) -> X17InnerMediaAnalysis:
     """Analyze one exact held archive without producing output."""
 
-    return _inspect(target, Path(corpus_root))[0]
+    return _inspect(target, corpus_root)[0]
 
 
 def _output_allowed(path: Path) -> None:
     text = str(path).replace("\\", "/").lower()
+    if any(part == ".." for part in path.parts):
+        raise Am2X17InnerMediaError("output path traversal is refused")
     if text.startswith("/dev/") or text.startswith("/sys/") or text.startswith("/proc/"):
         raise Am2X17InnerMediaError("output must not target a device/virtual filesystem")
-    if text.startswith("//./physicaldrive") or text.startswith("//?/physicaldrive"):
-        raise Am2X17InnerMediaError("output must not target a Windows physical drive")
+    if text.startswith("//./") or text.startswith("//?/"):
+        raise Am2X17InnerMediaError("output must not target a Windows device namespace")
     if not path.name or path.name in {".", ".."}:
         raise Am2X17InnerMediaError("output directory name is invalid")
 
 
-def _write_exclusive(path: Path, data: bytes) -> None:
+def _lexists(path: Path) -> bool:
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise Am2X17InnerMediaError(f"path existence check failed closed: {exc}") from exc
+    return True
+
+
+def _write_exclusive(path: Path, data: bytes) -> tuple[int, ...]:
+    before_parent_receipts = _component_receipts(path.parent)
     flags = (
         os.O_RDWR
         | os.O_CREAT
@@ -1168,14 +1324,23 @@ def _write_exclusive(path: Path, data: bytes) -> None:
         | getattr(os, "O_NOFOLLOW", 0)
     )
     descriptor = os.open(path, flags, 0o600)
+    created_locator = None
+    completed = False
     try:
         opened = os.fstat(descriptor)
-        current = path.lstat()
+        created_locator = _receipt_locator(_metadata(opened))
+        current = os.lstat(path)
+        parent_receipts = _component_receipts(path.parent)
+        before_parent_locator = _receipt_locator(before_parent_receipts[-1])
+        opened_parent_locator = _receipt_locator(parent_receipts[-1])
         if (
             not stat.S_ISREG(opened.st_mode)
             or _is_reparse(opened)
             or getattr(opened, "st_nlink", 1) != 1
-            or _identity(opened) != _identity(current)
+            or _metadata(opened)[:6] + _metadata(opened)[7:]
+            != _metadata(current)[:6] + _metadata(current)[7:]
+            or parent_receipts[:-1] != before_parent_receipts[:-1]
+            or opened_parent_locator != before_parent_locator
         ):
             raise Am2X17InnerMediaError("exclusive output identity could not be retained")
         offset = 0
@@ -1196,10 +1361,130 @@ def _write_exclusive(path: Path, data: bytes) -> None:
             count += len(chunk)
         if count != len(data) or digest.hexdigest() != _sha256(data):
             raise Am2X17InnerMediaError("host artifact readback mismatch")
-        if _identity(os.fstat(descriptor)) != _identity(path.lstat()):
+        final = os.fstat(descriptor)
+        current = os.lstat(path)
+        if (
+            not stat.S_ISREG(final.st_mode)
+            or _is_reparse(final)
+            or final.st_nlink != 1
+            or _metadata(final)[:6] + _metadata(final)[7:]
+            != _metadata(current)[:6] + _metadata(current)[7:]
+            or _component_receipts(path.parent) != parent_receipts
+        ):
             raise Am2X17InnerMediaError("host artifact identity changed during write")
+        completed = True
+        return _metadata(current)
     finally:
-        os.close(descriptor)
+        try:
+            os.close(descriptor)
+        finally:
+            if not completed and created_locator is not None:
+                try:
+                    failed = os.lstat(path)
+                    if (
+                        stat.S_ISREG(failed.st_mode)
+                        and _receipt_locator(_metadata(failed)) == created_locator
+                    ):
+                        os.unlink(path)
+                except OSError:
+                    pass
+
+
+def _remove_exact_paths(
+    files: list[tuple[Path, tuple[int, ...]]],
+    directories: list[tuple[Path, tuple[int, ...]]],
+) -> None:
+    for path, expected in reversed(files):
+        try:
+            current = os.lstat(path)
+            if stat.S_ISREG(current.st_mode) and _receipt_locator(
+                _metadata(current)
+            ) == _receipt_locator(expected):
+                os.unlink(path)
+        except OSError:
+            pass
+    for path, expected in reversed(directories):
+        try:
+            current = os.lstat(path)
+            if stat.S_ISDIR(current.st_mode) and _receipt_locator(_metadata(current)) == expected:
+                os.rmdir(path)
+        except OSError:
+            pass
+
+
+def _verify_materialized_files(
+    output_root: Path,
+    files: dict[str, bytes],
+    manifest_bytes: bytes,
+) -> None:
+    media = output_root / "media"
+    for relative, expected in files.items():
+        path = media.joinpath(*PurePosixPath(relative).parts)
+        _snapshot_exact_regular_file(
+            path,
+            len(expected),
+            _sha256(expected),
+            MAX_MEMBER_BYTES,
+            f"materialized member {relative}",
+        )
+    _snapshot_exact_regular_file(
+        output_root / "manifest.json",
+        len(manifest_bytes),
+        _sha256(manifest_bytes),
+        1024 * 1024,
+        "materialized manifest",
+    )
+
+
+def _verify_written_receipts(files: list[tuple[Path, tuple[int, ...]]]) -> None:
+    for path, expected in files:
+        receipts = _component_receipts(path)
+        current = receipts[-1]
+        if not stat.S_ISREG(current[2]) or current[3] != 1 or current != expected:
+            raise Am2X17InnerMediaError("materialized file metadata changed after readback")
+
+
+def _json_text(value) -> str:
+    if type(value) is str:
+        escaped = []
+        for character in value:
+            codepoint = ord(character)
+            if character == '"':
+                escaped.append('\\"')
+            elif character == "\\":
+                escaped.append("\\\\")
+            elif character == "\b":
+                escaped.append("\\b")
+            elif character == "\f":
+                escaped.append("\\f")
+            elif character == "\n":
+                escaped.append("\\n")
+            elif character == "\r":
+                escaped.append("\\r")
+            elif character == "\t":
+                escaped.append("\\t")
+            elif codepoint < 0x20:
+                escaped.append(f"\\u{codepoint:04x}")
+            else:
+                escaped.append(character)
+        return '"' + "".join(escaped) + '"'
+    if type(value) is bool:
+        return "true" if value else "false"
+    if type(value) is int:
+        return str(value)
+    if value is None:
+        return "null"
+    if type(value) in {list, tuple}:
+        return "[" + ",".join(_json_text(item) for item in value) + "]"
+    if type(value) is dict:
+        if any(type(key) is not str for key in value):
+            raise Am2X17InnerMediaError("manifest contains a non-string object key")
+        return (
+            "{"
+            + ",".join(_json_text(key) + ":" + _json_text(value[key]) for key in sorted(value))
+            + "}"
+        )
+    raise Am2X17InnerMediaError("manifest contains an unsupported value type")
 
 
 def prepare_am2_x17_host_artifact(
@@ -1211,44 +1496,70 @@ def prepare_am2_x17_host_artifact(
 ) -> X17HostArtifactResult:
     """Plan or materialize an exact host directory; never touch removable media."""
 
-    analysis, files, source, _ = _inspect(target, Path(corpus_root))
+    if type(execute) is not bool:
+        raise Am2X17InnerMediaError("execute must be a plain boolean")
+    if type(output_directory) not in {str, type(Path())}:
+        raise Am2X17InnerMediaError("output directory must be a plain string or Path")
+    analysis, files, source, _ = _inspect(target, corpus_root)
     output = Path(output_directory)
     if not execute:
-        return X17HostArtifactResult(
+        result = X17HostArtifactResult(
             analysis,
             "plan-ready-no-output",
             str(output),
             False,
             "Exact source verified; no output path was contacted and no files were created.",
         )
+        return _register_result(result, False)
     _output_allowed(output)
     try:
-        parent_lstat = output.parent.lstat()
-        parent = output.parent.resolve(strict=True)
+        parent = output.parent if output.parent.is_absolute() else Path(os.getcwd()) / output.parent
+        parent_receipts = _component_receipts(parent)
     except OSError as exc:
         raise Am2X17InnerMediaError(f"cannot resolve output parent: {exc}") from exc
-    if (
-        output.parent.is_symlink()
-        or _is_reparse(parent_lstat)
-        or not stat.S_ISDIR(parent_lstat.st_mode)
-    ):
+    if not stat.S_ISDIR(parent_receipts[-1][2]):
         raise Am2X17InnerMediaError("output parent must be a real directory")
     output = parent / output.name
-    if os.path.lexists(output):
+    if _lexists(output):
         raise Am2X17InnerMediaError("output directory must not already exist")
     if output == source or source in output.parents:
         raise Am2X17InnerMediaError("output must not alias or contain the held source")
 
-    stage = Path(tempfile.mkdtemp(prefix=f".{output.name}.stage-", dir=parent))
-    stage_identity = _identity(stage.lstat())
+    try:
+        os.mkdir(output, 0o700)
+    except FileExistsError as exc:
+        raise Am2X17InnerMediaError("output directory must not already exist") from exc
+    except OSError as exc:
+        raise Am2X17InnerMediaError(f"cannot create output directory safely: {exc}") from exc
+    stage = output
+    stage_parent_receipts = _component_receipts(parent)
+    if stage_parent_receipts[:-1] != parent_receipts[:-1] or _directory_locator(
+        stage_parent_receipts[-1]
+    ) != _directory_locator(parent_receipts[-1]):
+        raise Am2X17InnerMediaError("output parent changed while creating output directory")
+    parent_receipts = stage_parent_receipts
+    stage_receipts = _component_receipts(stage)
+    created_files: list[tuple[Path, tuple[int, ...]]] = []
+    created_directories = [(stage, _receipt_locator(stage_receipts[-1]))]
     published = False
     try:
         media = stage / "media"
-        media.mkdir(mode=0o700)
+        os.mkdir(media, 0o700)
+        created_directories.append((media, _receipt_locator(_component_receipts(media)[-1])))
         for relative, data in files.items():
-            destination = media.joinpath(*PurePosixPath(relative).parts)
-            destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            _write_exclusive(destination, data)
+            parts = PurePosixPath(relative).parts
+            current = media
+            for part in parts[:-1]:
+                current = current / part
+                if not _lexists(current):
+                    os.mkdir(current, 0o700)
+                    created_directories.append(
+                        (current, _receipt_locator(_component_receipts(current)[-1]))
+                    )
+                elif not stat.S_ISDIR(_component_receipts(current)[-1][2]):
+                    raise Am2X17InnerMediaError("host artifact parent is not a directory")
+            destination = current / parts[-1]
+            created_files.append((destination, _write_exclusive(destination, data)))
         manifest = {
             "schema": MANIFEST_SCHEMA,
             "board_target": analysis.board_target,
@@ -1260,7 +1571,16 @@ def prepare_am2_x17_host_artifact(
             "proof_scope": analysis.proof_scope,
             "vendor_tree_state": analysis.vendor_tree_state,
             "media_subdirectory": "media",
-            "files": [asdict(item) for item in analysis.artifacts],
+            "files": [
+                {
+                    "path": item.path,
+                    "size_bytes": item.size_bytes,
+                    "sha256": item.sha256,
+                    "role": item.role,
+                    "format_state": item.format_state,
+                }
+                for item in analysis.artifacts
+            ],
             "host_artifact_materialization_authorized": True,
             "external_media_write_authorized": False,
             "operator_boot_authorized": False,
@@ -1272,28 +1592,534 @@ def prepare_am2_x17_host_artifact(
             "device_contact": "none",
             "network_contact": "none",
         }
-        manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
-        _write_exclusive(stage / "manifest.json", manifest_bytes)
-        if _identity(stage.lstat()) != stage_identity:
-            raise Am2X17InnerMediaError("staging directory identity changed")
-        os.replace(stage, output)
-        if not stat.S_ISDIR(output.lstat().st_mode) or _identity(output.lstat()) != stage_identity:
-            raise Am2X17InnerMediaError("published host artifact identity mismatch")
+        manifest_bytes = (_json_text(manifest) + "\n").encode("utf-8")
+        manifest_path = stage / "manifest.json"
+        created_files.append((manifest_path, _write_exclusive(manifest_path, manifest_bytes)))
+        _verify_materialized_files(stage, files, manifest_bytes)
+        _verify_written_receipts(created_files)
+        current_stage_receipts = _component_receipts(stage)
+        if current_stage_receipts[:-1] != stage_receipts[:-1] or _receipt_locator(
+            current_stage_receipts[-1]
+        ) != _receipt_locator(stage_receipts[-1]):
+            raise Am2X17InnerMediaError("output directory identity changed")
+        if _component_receipts(parent) != parent_receipts:
+            raise Am2X17InnerMediaError("output parent changed during materialization")
         published = True
     finally:
-        if not published and os.path.lexists(stage):
-            try:
-                if (
-                    stat.S_ISDIR(stage.lstat().st_mode)
-                    and _identity(stage.lstat()) == stage_identity
-                ):
-                    shutil.rmtree(stage)
-            except OSError:
-                pass
-    return X17HostArtifactResult(
+        if not published:
+            _remove_exact_paths(created_files, created_directories)
+    result = X17HostArtifactResult(
         analysis,
         "host-artifact-generated-readback-verified",
         str(output),
         True,
         "Exact vendor host files and a non-authorizing manifest were created; no media or device was contacted.",
     )
+    return _register_result(result, True)
+
+
+def _make_private_api(
+    profile_rows,
+    plus_capsule_rows,
+    fixed_rows,
+    variable_rows,
+    write_rows,
+    e_write_rows,
+    writer_state_rows,
+    *,
+    function_type,
+    builtins_mapping,
+    profile_type,
+    member_type,
+    proof_facet_type,
+    storage_write_type,
+    artifact_type,
+    nested_type,
+    analysis_type,
+    result_type,
+    object_new,
+    set_frozen,
+    weakref_ref,
+):
+    """Detach canonical admission state and helper code from public module aliases."""
+
+    def frozen_constructor(instance_type, field_names):
+        def construct(*args, **kwargs):
+            if args:
+                if kwargs or len(args) != len(field_names):
+                    raise TypeError("private receipt constructor arguments are not exact")
+                values = zip(field_names, args)
+            else:
+                if set(kwargs) != set(field_names):
+                    raise TypeError("private receipt constructor fields are not exact")
+                values = ((name, kwargs[name]) for name in field_names)
+            instance = object_new(instance_type)
+            for name, value in values:
+                set_frozen(instance, name, value)
+            return instance
+
+        return construct
+
+    member_construct = frozen_constructor(member_type, ("path", "size_bytes", "sha256", "role"))
+    profile_construct = frozen_constructor(
+        profile_type,
+        (
+            "board_target",
+            "model",
+            "relative_path",
+            "size_bytes",
+            "sha256",
+            "prefix_mode",
+            "members",
+            "capsule_member",
+            "complete_vendor_tree",
+            "recovery_script_sha256",
+            "recovery_script_bytes",
+            "recovery_ramdisk_uncompressed_sha256",
+            "held_root_relative_path",
+        ),
+    )
+    proof_construct = frozen_constructor(proof_facet_type, ("name", "state", "evidence"))
+    write_construct = frozen_constructor(
+        storage_write_type,
+        ("device", "offset", "erase_blocks", "payload", "condition", "source"),
+    )
+    artifact_construct = frozen_constructor(
+        artifact_type,
+        ("path", "size_bytes", "sha256", "role", "format_state"),
+    )
+    nested_fields = (
+        "capsule_member",
+        "capsule_sha256",
+        "signer_pem_sha256",
+        "signer_spki_sha256",
+        "signer_key_bits",
+        "held_root_path",
+        "held_root_pem_sha256",
+        "held_root_spki_sha256",
+        "signature_scheme",
+        "cert_signature_state",
+        "bootstrap_signature_state",
+        "payload_signature_state",
+        "external_trust_state",
+        "writer_sha256",
+        "writer_state",
+        "inner_artifacts",
+    )
+    nested_construct = frozen_constructor(nested_type, nested_fields)
+    analysis_fields = (
+        "board_target",
+        "model",
+        "archive_path",
+        "archive_size_bytes",
+        "archive_sha256",
+        "state",
+        "vendor_tree_state",
+        "first_stage_state",
+        "sd_load_contract_state",
+        "recovery_writer_state",
+        "artifacts",
+        "nested_capsule",
+        "storage_writes",
+        "proof_facets",
+        "blockers",
+        "proof_ceiling",
+    )
+    analysis_construct = frozen_constructor(analysis_type, analysis_fields)
+    result_fields = ("analysis", "state", "output_directory", "executed", "message")
+    result_construct = frozen_constructor(result_type, result_fields)
+
+    private_profiles = {}
+    for key, row in profile_rows:
+        members = tuple(member_construct(*member) for member in row[6])
+        private_profiles[key] = profile_construct(*row[:6], members, *row[7:])
+    private_plus_capsule = {name: (size, digest) for name, size, digest in plus_capsule_rows}
+    private_fixed = {
+        target: {name: (size, digest, role) for name, size, digest, role in rows}
+        for target, rows in fixed_rows
+    }
+    private_variables = {
+        target: {name: (size, digest) for name, size, digest in rows}
+        for target, rows in variable_rows
+    }
+    private_writes = {
+        target: tuple(write_construct(*row) for row in rows) for target, rows in write_rows
+    }
+    private_e_writes = tuple(write_construct(*row) for row in e_write_rows)
+    private_writer_states = dict(writer_state_rows)
+
+    canonical_field_rows = {
+        member_type: ("member", ("path", "size_bytes", "sha256", "role")),
+        proof_facet_type: ("facet", ("name", "state", "evidence")),
+        storage_write_type: (
+            "write",
+            ("device", "offset", "erase_blocks", "payload", "condition", "source"),
+        ),
+        artifact_type: (
+            "artifact",
+            ("path", "size_bytes", "sha256", "role", "format_state"),
+        ),
+        nested_type: ("nested", nested_fields),
+        analysis_type: ("analysis", analysis_fields),
+        result_type: ("result", result_fields),
+    }
+    type_fn = type
+    id_fn = id
+    getattr_fn = getattr
+    tuple_fn = tuple
+    caught_exception = Exception
+    primitive_types = (type(None), bool, int, str, bytes)
+    analysis_registry = {}
+    result_registry = {}
+
+    def canonical(value):
+        value_type = type_fn(value)
+        if value_type in primitive_types:
+            return value_type.__name__, value
+        if value_type is tuple:
+            return "tuple", tuple_fn(canonical(item) for item in value)
+        contract = canonical_field_rows.get(value_type)
+        if contract is None:
+            return "unsupported", value_type.__module__, value_type.__qualname__
+        tag, names = contract
+        return tag, tuple_fn((name, canonical(getattr_fn(value, name))) for name in names)
+
+    def render(value):
+        value_type = type_fn(value)
+        if value_type in primitive_types:
+            return value
+        if value_type is tuple:
+            return tuple_fn(render(item) for item in value)
+        contract = canonical_field_rows.get(value_type)
+        if contract is None:
+            return None
+        _, names = contract
+        return {name: render(getattr_fn(value, name)) for name in names}
+
+    def register_analysis(instance):
+        key = id_fn(instance)
+        reference = weakref_ref(
+            instance, lambda _reference, key=key: analysis_registry.pop(key, None)
+        )
+        analysis_registry[key] = reference, canonical(instance)
+        return instance
+
+    def analysis_valid(instance):
+        entry = analysis_registry.get(id_fn(instance))
+        if entry is None or entry[0]() is not instance:
+            return False
+        try:
+            return canonical(instance) == entry[1]
+        except caught_exception:
+            return False
+
+    def register_result(instance, written):
+        key = id_fn(instance)
+        reference = weakref_ref(
+            instance, lambda _reference, key=key: result_registry.pop(key, None)
+        )
+        result_registry[key] = reference, canonical(instance), written
+        return instance
+
+    def result_state(instance):
+        entry = result_registry.get(id_fn(instance))
+        if entry is None or entry[0]() is not instance:
+            return False, False
+        try:
+            valid = canonical(instance) == entry[1] and analysis_valid(instance.analysis)
+        except caught_exception:
+            return False, False
+        return valid, valid and entry[2]
+
+    def false_property(_instance):
+        return False
+
+    def none_property(_instance):
+        return "none"
+
+    def analysis_scope(instance):
+        return "exact-held-x17-inner-host-analysis" if analysis_valid(instance) else "unverified"
+
+    def result_valid(instance):
+        return result_state(instance)[0]
+
+    def result_written(instance):
+        return result_state(instance)[1]
+
+    def analysis_to_dict(instance):
+        payload = render(instance)
+        valid = analysis_valid(instance)
+        payload.update(
+            {
+                "receipt_verified": valid,
+                "archive_identity_verified": valid,
+                "inner_members_verified": valid,
+                "host_artifact_materialization_authorized": valid,
+                "external_media_write_authorized": False,
+                "operator_boot_authorized": False,
+                "vendor_storage_write_authorized": False,
+                "dcent_payload_substitution_authorized": False,
+                "dcent_install_authorized": False,
+                "persistent_install_authorized": False,
+                "cold_boot_witnessed": False,
+                "device_contact": "none",
+                "network_contact": "none",
+                "execution_state": "not_started",
+                "proof_scope": analysis_scope(instance),
+            }
+        )
+        return payload
+
+    def result_to_dict(instance):
+        payload = render(instance)
+        payload["analysis"] = (
+            analysis_to_dict(instance.analysis)
+            if type_fn(instance.analysis) is analysis_type
+            else {"receipt_verified": False}
+        )
+        valid, written = result_state(instance)
+        payload.update(
+            {
+                "receipt_verified": valid,
+                "host_artifact_written_verified": written,
+                "external_media_write_authorized": False,
+                "operator_boot_authorized": False,
+                "vendor_storage_write_authorized": False,
+                "dcent_payload_substitution_authorized": False,
+                "dcent_install_authorized": False,
+                "persistent_install_authorized": False,
+                "cold_boot_witnessed": False,
+                "device_contact": "none",
+                "network_contact": "none",
+            }
+        )
+        return payload
+
+    def analysis_to_dict_accessor(instance):
+        return lambda: analysis_to_dict(instance)
+
+    def result_to_dict_accessor(instance):
+        return lambda: result_to_dict(instance)
+
+    analysis_type.receipt_verified = property(analysis_valid)
+    analysis_type.archive_identity_verified = property(analysis_valid)
+    analysis_type.inner_members_verified = property(analysis_valid)
+    analysis_type.host_artifact_materialization_authorized = property(analysis_valid)
+    analysis_type.external_media_write_authorized = property(false_property)
+    analysis_type.operator_boot_authorized = property(false_property)
+    analysis_type.vendor_storage_write_authorized = property(false_property)
+    analysis_type.dcent_payload_substitution_authorized = property(false_property)
+    analysis_type.dcent_install_authorized = property(false_property)
+    analysis_type.persistent_install_authorized = property(false_property)
+    analysis_type.cold_boot_witnessed = property(false_property)
+    analysis_type.device_contact = property(none_property)
+    analysis_type.network_contact = property(none_property)
+    analysis_type.execution_state = property(lambda _instance: "not_started")
+    analysis_type.proof_scope = property(analysis_scope)
+    analysis_type.to_dict = property(analysis_to_dict_accessor)
+    result_type.receipt_verified = property(result_valid)
+    result_type.host_artifact_written_verified = property(result_written)
+    result_type.external_media_write_authorized = property(false_property)
+    result_type.operator_boot_authorized = property(false_property)
+    result_type.vendor_storage_write_authorized = property(false_property)
+    result_type.dcent_payload_substitution_authorized = property(false_property)
+    result_type.dcent_install_authorized = property(false_property)
+    result_type.persistent_install_authorized = property(false_property)
+    result_type.cold_boot_witnessed = property(false_property)
+    result_type.device_contact = property(none_property)
+    result_type.network_contact = property(none_property)
+    result_type.to_dict = property(result_to_dict_accessor)
+
+    private_os = SimpleNamespace(
+        O_RDONLY=os.O_RDONLY,
+        O_RDWR=os.O_RDWR,
+        O_CREAT=os.O_CREAT,
+        O_EXCL=os.O_EXCL,
+        O_BINARY=getattr(os, "O_BINARY", 0),
+        O_CLOEXEC=getattr(os, "O_CLOEXEC", 0),
+        O_NOFOLLOW=getattr(os, "O_NOFOLLOW", 0),
+        SEEK_SET=os.SEEK_SET,
+        getcwd=os.getcwd,
+        lstat=os.lstat,
+        open=os.open,
+        read=os.read,
+        write=os.write,
+        fstat=os.fstat,
+        fsync=os.fsync,
+        lseek=os.lseek,
+        close=os.close,
+        mkdir=os.mkdir,
+        rmdir=os.rmdir,
+        unlink=os.unlink,
+    )
+    private_globals = {
+        "__builtins__": builtins_mapping,
+        "Am2X17InnerMediaError": Am2X17InnerMediaError,
+        "X17MemberPin": member_construct,
+        "X17ProofFacet": proof_construct,
+        "X17StorageWrite": write_construct,
+        "X17Artifact": artifact_construct,
+        "X17NestedCapsule": nested_construct,
+        "X17InnerMediaAnalysis": analysis_construct,
+        "X17HostArtifactResult": result_construct,
+        "_Profile": profile_construct,
+        "_register_analysis": register_analysis,
+        "_register_result": register_result,
+        "X17_PROFILES": private_profiles,
+        "_PLUS_CAPSULE_MEMBERS": private_plus_capsule,
+        "_SIGNED_FW_FIXED_PROFILES": private_fixed,
+        "_SIGNED_CAPSULE_VARIABLES": private_variables,
+        "_SIGNED_WRITES": private_writes,
+        "_E_WRITES": private_e_writes,
+        "_SIGNED_WRITER_STATES": private_writer_states,
+        "MAX_ARCHIVE_BYTES": MAX_ARCHIVE_BYTES,
+        "MAX_ARCHIVE_MEMBERS": MAX_ARCHIVE_MEMBERS,
+        "MAX_MEMBER_BYTES": MAX_MEMBER_BYTES,
+        "MAX_DECLARED_BYTES": MAX_DECLARED_BYTES,
+        "MAX_NESTED_MEMBERS": MAX_NESTED_MEMBERS,
+        "MAX_RAMDISK_BYTES": MAX_RAMDISK_BYTES,
+        "MANIFEST_SCHEMA": MANIFEST_SCHEMA,
+        "InvalidSignature": InvalidSignature,
+        "Path": Path,
+        "PurePosixPath": PurePosixPath,
+        "binascii": SimpleNamespace(crc32=binascii.crc32),
+        "gzip": SimpleNamespace(decompress=gzip.decompress),
+        "hashlib": SimpleNamespace(sha256=hashlib.sha256),
+        "io": SimpleNamespace(BytesIO=io.BytesIO),
+        "os": private_os,
+        "stat": SimpleNamespace(
+            S_IFMT=stat.S_IFMT,
+            S_IFLNK=stat.S_IFLNK,
+            S_IFREG=stat.S_IFREG,
+            S_IFDIR=stat.S_IFDIR,
+            S_ISDIR=stat.S_ISDIR,
+            S_ISLNK=stat.S_ISLNK,
+            S_ISREG=stat.S_ISREG,
+        ),
+        "struct": SimpleNamespace(
+            error=struct.error,
+            unpack=struct.unpack,
+            unpack_from=struct.unpack_from,
+        ),
+        "tarfile": SimpleNamespace(open=tarfile.open, TarError=tarfile.TarError),
+        "zipfile": SimpleNamespace(ZipFile=zipfile.ZipFile, BadZipFile=zipfile.BadZipFile),
+        "hashes": SimpleNamespace(SHA256=hashes.SHA256),
+        "serialization": SimpleNamespace(
+            load_pem_public_key=serialization.load_pem_public_key,
+            Encoding=serialization.Encoding,
+            PublicFormat=serialization.PublicFormat,
+        ),
+        "padding": SimpleNamespace(PKCS1v15=padding.PKCS1v15),
+        "rsa": SimpleNamespace(RSAPublicKey=rsa.RSAPublicKey),
+    }
+
+    helper_names = (
+        "x17_inner_media_profiles",
+        "_sha256",
+        "_is_reparse",
+        "_metadata",
+        "_component_paths",
+        "_receipt_locator",
+        "_directory_locator",
+        "_component_receipts",
+        "_safe_path",
+        "_profile",
+        "_resolve_source",
+        "_snapshot_exact_regular_file",
+        "_normalized_zip_members",
+        "_exact_tar",
+        "_validate_uboot",
+        "_validate_zynq_boot",
+        "_validate_dtb",
+        "_embedded_script",
+        "_validate_recovery_ramdisk",
+        "_artifact_format",
+        "_verify_signature",
+        "_nested_capsule",
+        "_inspect",
+        "analyze_am2_x17_inner_media",
+        "_output_allowed",
+        "_lexists",
+        "_write_exclusive",
+        "_remove_exact_paths",
+        "_verify_materialized_files",
+        "_verify_written_receipts",
+        "_json_text",
+        "prepare_am2_x17_host_artifact",
+    )
+    original_globals = globals()
+    for name in helper_names:
+        function = original_globals[name]
+        clone = function_type(
+            function.__code__,
+            private_globals,
+            function.__name__,
+            tuple(function.__defaults__ or ()),
+            function.__closure__,
+        )
+        clone.__kwdefaults__ = dict(function.__kwdefaults__ or {})
+        private_globals[name] = clone
+    private_profiles_fn = private_globals["x17_inner_media_profiles"]
+    private_analyze = private_globals["analyze_am2_x17_inner_media"]
+    private_prepare = private_globals["prepare_am2_x17_host_artifact"]
+
+    def profiles_api():
+        """Return exact evidence-profile identifiers without filesystem contact."""
+
+        return private_profiles_fn()
+
+    def analyze_api(target, corpus_root):
+        """Analyze one exact held archive without producing output."""
+
+        return private_analyze(target, corpus_root)
+
+    def prepare_api(target, corpus_root, output_directory, *, execute=False):
+        """Plan or materialize an exact host directory; never touch removable media."""
+
+        return private_prepare(
+            target,
+            corpus_root,
+            output_directory,
+            execute=execute,
+        )
+
+    profiles_api.__name__ = "x17_inner_media_profiles"
+    analyze_api.__name__ = "analyze_am2_x17_inner_media"
+    prepare_api.__name__ = "prepare_am2_x17_host_artifact"
+    return profiles_api, analyze_api, prepare_api
+
+
+_PRIVATE_APIS = _make_private_api(
+    _PRIVATE_PROFILE_ROWS,
+    _PRIVATE_PLUS_CAPSULE_ROWS,
+    _PRIVATE_FIXED_ROWS,
+    _PRIVATE_VARIABLE_ROWS,
+    _PRIVATE_WRITE_ROWS,
+    _PRIVATE_E_WRITE_ROWS,
+    _PRIVATE_WRITER_STATE_ROWS,
+    function_type=FunctionType,
+    builtins_mapping=dict(vars(builtins)),
+    profile_type=_Profile,
+    member_type=X17MemberPin,
+    proof_facet_type=X17ProofFacet,
+    storage_write_type=X17StorageWrite,
+    artifact_type=X17Artifact,
+    nested_type=X17NestedCapsule,
+    analysis_type=X17InnerMediaAnalysis,
+    result_type=X17HostArtifactResult,
+    object_new=object.__new__,
+    set_frozen=object.__setattr__,
+    weakref_ref=weakref.ref,
+)
+globals()["x17_inner_media_profiles"] = _PRIVATE_APIS[0]
+globals()["analyze_am2_x17_inner_media"] = _PRIVATE_APIS[1]
+globals()["prepare_am2_x17_host_artifact"] = _PRIVATE_APIS[2]
+_PRIVATE_APIS = None
+_PRIVATE_PROFILE_ROWS = None
+_PRIVATE_PLUS_CAPSULE_ROWS = None
+_PRIVATE_FIXED_ROWS = None
+_PRIVATE_VARIABLE_ROWS = None
+_PRIVATE_WRITE_ROWS = None
+_PRIVATE_E_WRITE_ROWS = None
+_PRIVATE_WRITER_STATE_ROWS = None
+_make_private_api = None

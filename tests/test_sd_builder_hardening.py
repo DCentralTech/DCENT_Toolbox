@@ -27,8 +27,8 @@ from pathlib import Path
 
 import pytest
 
-from dcent_toolbox.exploits import sd_card_builder as b
-from dcent_toolbox.exploits.sd_card_builder import (
+from dcent_toolbox.unlocks import sd_card_builder as b
+from dcent_toolbox.unlocks.sd_card_builder import (
     BACKEND_HANDROLLED,
     BACKEND_MTOOLS,
     BACKEND_PYFATFS,

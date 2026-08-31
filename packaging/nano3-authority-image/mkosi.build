@@ -1,0 +1,144 @@
+#!/bin/sh
+set -eu
+
+if [ "${container:-}" != mkosi ]; then
+    exec mkosi-chroot "$CHROOT_SCRIPT" "$@"
+fi
+
+TPM2_TOOLS_COMMIT=bc25f7149372002d4d595195b2d09a1a6d18bca1
+TPM2_TOOLS_SHA256=dd3277f9d9bdad65e6a9c86a82cf816cdb142994819a953785a6c4e0b55bd9bb
+SYSTEMD_STUB_DEB_SHA256=4bd54ad65e5c4baf4b14d98db2eedabedfb97ecf65327f686284989b01046044
+SYSTEMD_STUB_SHA256=45688b1614952ccac1c0386f0d68f6018ea72a842fe1fc56d7c61c8cc3536de5
+SYSTEMD_STUB_DEB_URL=https://archive.ubuntu.com/ubuntu/pool/universe/s/systemd/systemd-boot-efi_255.4-1ubuntu8.17_amd64.deb
+YUBIHSM_WHEEL_SHA256=925fc33c44ce5318ae0947fbff92e1b2f1c4445a901ae5106bda76f552897f7d
+YUBIHSM_WHEEL_URL=https://files.pythonhosted.org/packages/63/ba/9c9c19f55097e7abedd4cbf9d343b1dfb01f4ac4ec6db72ac88df7d5761a/yubihsm-3.1.2-py3-none-any.whl
+
+work=/tmp/dcent-nano3-authority-build
+rm -rf "$work"
+mkdir -p "$work"
+
+curl --fail --location --proto '=https' --tlsv1.2 \
+    "https://github.com/tpm2-software/tpm2-tools/archive/${TPM2_TOOLS_COMMIT}.tar.gz" \
+    --output "$work/tpm2-tools.tar.gz"
+echo "${TPM2_TOOLS_SHA256}  $work/tpm2-tools.tar.gz" | sha256sum --check --strict
+mkdir "$work/tpm2-tools"
+tar --extract --gzip --file "$work/tpm2-tools.tar.gz" \
+    --directory "$work/tpm2-tools" --strip-components=1
+(
+    cd "$work/tpm2-tools"
+    grep -Fqx 'git describe --tags --always --dirty > VERSION' bootstrap
+    sed -i \
+        's/^git describe --tags --always --dirty > VERSION$/printf '\''5.8\\n'\'' > VERSION/' \
+        bootstrap
+    ./bootstrap
+    test "$(cat VERSION)" = 5.8
+    ./configure --prefix=/usr --disable-fapi
+    make -j "$(nproc)"
+    make DESTDIR="$DESTDIR" install
+)
+"$DESTDIR/usr/bin/tpm2_getcap" --version \
+    | grep -F 'version="5.8"' \
+    | grep -F 'tctis="libtss2-tctildr"' \
+    | grep -F 'tcti-default=tcti-device'
+
+boot_source=/usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed
+boot_target=$DESTDIR/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+test -f "$boot_source"
+install -D -m 0644 "$boot_source" "$boot_target"
+sbattach --remove "$boot_target"
+test "$(sbverify --list "$boot_target" 2>&1)" = 'No signature table present'
+
+curl --fail --location --proto '=https' --tlsv1.2 \
+    "$SYSTEMD_STUB_DEB_URL" --output "$work/systemd-boot-efi.deb"
+echo "${SYSTEMD_STUB_DEB_SHA256}  $work/systemd-boot-efi.deb" \
+    | sha256sum --check --strict
+test "$(dpkg-deb -f "$work/systemd-boot-efi.deb" Package)" = systemd-boot-efi
+test "$(dpkg-deb -f "$work/systemd-boot-efi.deb" Version)" = 255.4-1ubuntu8.17
+test "$(dpkg-deb -f "$work/systemd-boot-efi.deb" Architecture)" = amd64
+dpkg-deb -x "$work/systemd-boot-efi.deb" "$work/systemd-boot-efi"
+stub_source=$work/systemd-boot-efi/usr/lib/systemd/boot/efi/linuxx64.efi.stub
+echo "${SYSTEMD_STUB_SHA256}  $stub_source" | sha256sum --check --strict
+install -D -m 0644 "$stub_source" \
+    "$DESTDIR/usr/lib/systemd/boot/efi/linuxx64.efi.stub"
+
+curl --fail --location --proto '=https' --tlsv1.2 \
+    "$YUBIHSM_WHEEL_URL" --output "$work/yubihsm-3.1.2-py3-none-any.whl"
+echo "${YUBIHSM_WHEEL_SHA256}  $work/yubihsm-3.1.2-py3-none-any.whl" \
+    | sha256sum --check --strict
+python3 -m pip install \
+    --break-system-packages \
+    --disable-pip-version-check \
+    --no-compile \
+    --no-deps \
+    --no-index \
+    --root "$DESTDIR" \
+    "$work/yubihsm-3.1.2-py3-none-any.whl"
+
+source_root=$SRCDIR/dcent_toolbox
+purelib=$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+package_root=$DESTDIR$purelib/dcent_toolbox
+install -d -m 0755 "$package_root/core"
+install -m 0444 "$source_root/__init__.py" "$package_root/__init__.py"
+install -m 0444 "$source_root/core/__init__.py" "$package_root/core/__init__.py"
+
+for module in \
+    nano3_fixture_agent \
+    nano3_fixture_content_store \
+    nano3_fixture_identity \
+    nano3_fixture_k230_acquisition_profile \
+    nano3_fixture_k230_acquisition_state \
+    nano3_fixture_k230_deployment_profile \
+    nano3_fixture_k230_monotonic_authority_adapter_protocol \
+    nano3_fixture_k230_monotonic_authority_adapter_stdio \
+    nano3_fixture_k230_monotonic_authority_audit_https \
+    nano3_fixture_k230_monotonic_authority_audit_journal \
+    nano3_fixture_k230_monotonic_authority_audit_protocol \
+    nano3_fixture_k230_monotonic_authority_audit_runtime \
+    nano3_fixture_k230_monotonic_authority_backend_profile \
+    nano3_fixture_k230_monotonic_authority_bootstrap \
+    nano3_fixture_k230_monotonic_authority_credentials \
+    nano3_fixture_k230_monotonic_authority_dependencies_main \
+    nano3_fixture_k230_monotonic_authority_hardware \
+    nano3_fixture_k230_monotonic_authority_hardware_main \
+    nano3_fixture_k230_monotonic_authority_image_profile \
+    nano3_fixture_k230_monotonic_authority_image_release \
+    nano3_fixture_k230_monotonic_authority_journal \
+    nano3_fixture_k230_monotonic_authority_main \
+    nano3_fixture_k230_monotonic_authority_package \
+    nano3_fixture_k230_monotonic_authority_package_materializer \
+    nano3_fixture_k230_monotonic_authority_package_materializer_main \
+    nano3_fixture_k230_monotonic_authority_runtime \
+    nano3_fixture_k230_monotonic_authority_service \
+    nano3_fixture_k230_monotonic_authority_time_protocol \
+    nano3_fixture_k230_monotonic_authority_yubihsm_tpm2_ptp \
+    nano3_fixture_k230_monotonic_protocol \
+    nano3_fixture_mutation_protocol \
+    nano3_fixture_service
+do
+    install -m 0444 "$source_root/core/$module.py" "$package_root/core/$module.py"
+done
+
+metadata=$DESTDIR$purelib/dcent_toolbox-2.5.0.dist-info
+install -d -m 0755 "$metadata"
+printf '%s\n' \
+    'Metadata-Version: 2.4' \
+    'Name: dcent-toolbox' \
+    'Version: 2.5.0' \
+    'Summary: Minimal measured Nano 3 authority runtime' \
+    'License-Expression: GPL-3.0-only' \
+    > "$metadata/METADATA"
+printf '%s\n' 'mkosi-authority-allowlist' > "$metadata/INSTALLER"
+chmod 0444 "$metadata/METADATA" "$metadata/INSTALLER"
+
+manifest_root=$DESTDIR/usr/share/dcent
+install -d -m 0755 "$manifest_root"
+(
+    cd "$DESTDIR"
+    find "${purelib#/}/dcent_toolbox" -type f -print \
+        | LC_ALL=C sort \
+        | xargs sha256sum
+) > "$manifest_root/nano3-authority-python-source.sha256"
+chmod 0444 "$manifest_root/nano3-authority-python-source.sha256"
+
+find "$DESTDIR$purelib" -type f -exec touch -d "@$SOURCE_DATE_EPOCH" {} +
+rm -rf "$work"

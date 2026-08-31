@@ -4,11 +4,21 @@
 """S19k Pro P0 honesty UX contract (Lead-locked 2026-08-11;
 Lead GO 2026-08-12 Track1 → tryable_beta).
 
+Attempt-10 truth (2026-08-29): the bounded work proof on the live S19k
+Pro is COMPLETE with BOTH UARTs credited — required ttyS1+ttyS2,
+accepted {ttyS1, ttyS2}, v5 FIX-B dual-credit from one accepted key,
+nonce 3c8df01a diff 10000, terminal SafeOff, wrapper exit 0 (transcript
+cf128c77…/2,291,981 B). This supersedes the earlier first-share-only
+framing. Known gap: the stock-restart helper accepts mining-on-
+passthrough only — one-shot deploy modes are refused; recovery from a
+stopped runtime is the sanctioned AC power cycle. None of this changes
+the locked flags below: no NAND byte is written by Track-1 and the
+persistent lane stays fail-closed.
+
 Single source of truth for customer-facing dual-track labels and locked
-flags on doctor / install / assess surfaces. Planner internals may still
-emit ``planner_outcome="supported"`` for the stock rootfs-window lab
-adapter; this module is the customer-facing overlay that MUST NOT read
-as ``stock_go`` or customer-supported.
+flags on doctor / install / assess surfaces. The stock persistent route is
+an evidence-gap signpost with no install method; this module MUST NOT render
+it as ``stock_go`` or customer-supported.
 
 Tracks (additive — does not rename existing route ids):
   Track1 Braiins SSH tmp trial  → ``braiinsos-amlogic-s19k-runtime``
@@ -32,7 +42,9 @@ Identity (never teach ``dcentrald.toml [platform]``):
 
 BHB SKU honesty (un-fuse dangerous BHB56xx / S19k=S21 language):
   S19k Pro = BM1366 NoPic
-  Allowlist: BHB56901 / BHB56902 / BHB56903 / BHB56906 / BHB56907
+  Evidence profiles: held lab unit = 3x BHB56902 at 1/2/3;
+                     live .88 = 2x BHB56903 at 2/3
+  A board-name token alone is never physical identity authority.
   Refuse: BHB68603 (and other BHB686*)
   S21 routes remain separate (BM1368 / BM1370) — do not merge.
 """
@@ -119,31 +131,22 @@ S19K_ASIC = "BM1366"  # NoPic — NOT S21's BM1368 / BM1370
 
 # Exact hashboard / control-board SKU allowlist for S19k Pro (BM1366 NoPic).
 # Do NOT treat the umbrella "BHB56xx" string as proof that S19k == S21.
-BHB56_S19K_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "BHB56901",
-        "BHB56902",
-        "BHB56903",
-        "BHB56906",
-        "BHB56907",
-    }
-)
+BHB56_S19K_ALLOWLIST: frozenset[str] = frozenset({"BHB56902", "BHB56903"})
 
 # Refuse prefixes / exact SKUs that must never be silently accepted as S19k.
 BHB56_REFUSE_PREFIXES: tuple[str, ...] = ("BHB686",)
 BHB68603_REFUSE = "BHB68603"
 
 HELP_DOC_RELPATH = "internal development notes"
-HOST_HELPER_SCRIPT = "scripts/dcentrald_s19k_tmp_trial.sh"
+HOST_HELPER_SCRIPT = "scripts/dcentrald_s19k_tmp_deploy.sh"
 
 LAB_ONLY_BANNER = "Lab tryable beta — not customer install / not stock"
 
 IDENTITY_GUIDANCE = (
-    "Set identity via /etc/dcentos/board_target "
-    "(am3-s19k / am3-s19kpro / am3-aml-s19kpro). "
-    "dcentrald.toml [platform] board_target is required for /tmp trials; "
-    "stamp the admitted config name onto /etc/dcentos/board_target, "
-    "do not rewrite it to am3-s19k."
+    "Track1 captures a fresh process-independent live identity tuple under "
+    "dcentos.s19k-braiins-live-identity/v2. The dcentrald.toml [platform] "
+    "board_target and package target are policy inputs, not physical identity. Never stamp or rewrite "
+    "/etc/dcentos identity for a /tmp trial."
 )
 
 
@@ -283,8 +286,13 @@ def classify_bhb56_sku(sku: str) -> dict[str, Any]:
             "sku": raw,
             "allowed": True,
             "refused": False,
-            "reason": f"{raw} allowlisted for S19k Pro (BM1366 NoPic)",
+            "reason": (
+                f"{raw} occurs in one exact S19k evidence profile; SKU-only "
+                "is not identity authority and the complete count/address/EEPROM "
+                "profile is still required"
+            ),
             "asic_claim": S19K_ASIC,
+            "identity_authority": False,
         }
     if raw in {"BHB56XX", "BHB56"} or raw.startswith("BHB56"):
         return {
@@ -293,7 +301,7 @@ def classify_bhb56_sku(sku: str) -> dict[str, Any]:
             "refused": False,
             "reason": (
                 f"{raw} is an umbrella token, not positive S19k identity. "
-                "Require an allowlisted BHB56901/02/03/06/07 SKU; do not equate "
+                "Require exact held78 BHB56902 or live88 BHB56903 complete profile; do not equate "
                 "S19k with S21."
             ),
             "asic_claim": "",
@@ -612,23 +620,27 @@ _AML_S19K_TARGETS = frozenset(
 # Do not SSH/flash 192.168.1.88 from this module. FLASH stays locked.
 S19K_OS_CONTRACT: dict[str, Any] = {
     "package_target": "am3-s19k",
-    "live_identity_aliases": ("am3-s19k", "am3-s19kpro", "am3-aml-s19kpro"),
+    "config_board_target_aliases": ("am3-s19k", "am3-s19kpro", "am3-aml-s19kpro"),
+    "live_identity_schema": "dcentos.s19k-braiins-live-identity/v2",
     "clear_for_flash": False,
     "rootfs_offset": "0x05100000",
     "rootfs_mtd": "/dev/mtd5",
     "gpio437_safe_off": 1,
     "gpio437_on": 0,
     "firstboot_is_not_recover_to_stock": True,
-    "tmp_deploy_stamp": "/etc/dcentos/tmp_deploy",
+    "runtime_receipt_schema": "dcentos.s19k-tmp-runtime/v5",
+    "persistent_identity_mutation": False,
     "track1_helper": HOST_HELPER_SCRIPT,
     "operator_reported_host": "192.168.1.88",
     "live_contact": "read-only unless operator authorizes the exact action",
 }
 
 _HELPER_REQUIRED_SNIPPETS = (
-    "flash_allowed=false",
-    "customer_writable=false",
-    "mining_claimed=false",
+    "schema=dcentos.s19k-tmp-deploy/v12",
+    "persistent_mutation=false",
+    "runtime_lock=board-global-atomic-mkdir+v6-artifact-bound-owner+typed-pending-retention",
+    "work_proof_success=accepted-share-per-required-logical-uart+checked-terminal-safeoff",
+    "StrictHostKeyChecking=yes",
     "/tmp",
     "am3-s19k",
 )

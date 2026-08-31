@@ -130,11 +130,16 @@ def test_is_s19k_board_target():
 
 # ── BHB allowlist / refuse (un-fuse S19k=S21) ────────────────────────────────
 def test_bhb5690x_allowlist():
+    assert BHB56_S19K_ALLOWLIST == {"BHB56902", "BHB56903"}
     for sku in sorted(BHB56_S19K_ALLOWLIST):
         d = classify_bhb56_sku(sku)
         assert d["allowed"] is True
         assert d["refused"] is False
         assert d["asic_claim"] == "BM1366"
+        assert d["identity_authority"] is False
+        assert "complete count/address/EEPROM profile" in d["reason"]
+    for unheld in ("BHB56901", "BHB56906", "BHB56907"):
+        assert classify_bhb56_sku(unheld)["allowed"] is False
 
 
 def test_bhb68603_refused():
@@ -245,12 +250,15 @@ def test_plan_s19k_aml_stock_names_track2_and_blocks_write():
     assert plan.not_s21 is True
     assert plan.not_cv1835 is True
     assert plan.write_block
-    assert plan.prepare_strategy == "amlogic-usb-otg"
+    assert plan.prepare_strategy == "s19k-aml-access-evidence-gap"
     assert plan.os_contract["clear_for_flash"] is False
     assert plan.os_contract["rootfs_offset"] == "0x05100000"
     assert plan.os_contract["gpio437_safe_off"] == 1
     assert plan.os_contract["firstboot_is_not_recover_to_stock"] is True
-    assert "am3-s19kpro" in plan.os_contract["live_identity_aliases"]
+    assert "am3-s19kpro" in plan.os_contract["config_board_target_aliases"]
+    assert plan.os_contract["live_identity_schema"] == "dcentos.s19k-braiins-live-identity/v2"
+    assert plan.os_contract["runtime_receipt_schema"] == "dcentos.s19k-tmp-runtime/v5"
+    assert plan.os_contract["persistent_identity_mutation"] is False
 
 
 def test_plan_s19k_aml_braiins_names_track1_tmp_helper():
@@ -268,7 +276,7 @@ def test_plan_s19k_aml_braiins_names_track1_tmp_helper():
     assert plan.route_id == TRACK1_CANONICAL_ROUTE
     assert plan.track == "track1_braiins"
     assert plan.status == ROUTE_STATUS_TRYABLE_BETA
-    assert plan.host_helper == "scripts/dcentrald_s19k_tmp_trial.sh"
+    assert plan.host_helper == "scripts/dcentrald_s19k_tmp_deploy.sh"
     assert "--plan" in plan.plan_command
     assert "--yes" not in plan.plan_command
     assert plan.execution_allowed is False
@@ -374,7 +382,7 @@ def test_inspect_s19k_track1_helper_is_tmp_only_no_flash():
 
     path = resolve_s19k_track1_helper()
     assert path is not None
-    assert path.name == "dcentrald_s19k_tmp_trial.sh"
+    assert path.name == "dcentrald_s19k_tmp_deploy.sh"
     inspect = inspect_s19k_track1_helper(path)
     assert inspect["present"] is True
     assert inspect["static_ok"] is True
@@ -426,14 +434,14 @@ def test_install_cli_track1_is_never_password_dry_run_ready():
         route_id=TRACK1_CANONICAL_ROUTE,
         s19k_aml_install={
             "track": "track1_braiins",
-            "host_helper": "scripts/dcentrald_s19k_tmp_trial.sh",
+            "host_helper": "scripts/dcentrald_s19k_tmp_deploy.sh",
             "flash_allowed": False,
         },
     )
     assert install._install_state_for_plan(plan) == install.INSTALL_STATE_NOT_READY
     stage = install._install_stage_fields_for_plan(plan)
     assert "--yes" not in stage["next_action"]
-    assert "dcentrald_s19k_tmp_trial.sh" in stage["next_action"]
+    assert "dcentrald_s19k_tmp_deploy.sh" in stage["next_action"]
     assert "dry_run_ready" not in stage["next_action"]
 
 
@@ -531,10 +539,11 @@ def test_amlogic_assess_s19k_honesty_overlay():
 # ── identity guidance ────────────────────────────────────────────────────────
 def test_identity_never_teaches_dcentrald_toml_platform():
     flags = s19k_honesty_flags(board_target="amlogic-s19k", firmware="braiinsos")
-    assert "/etc/dcentos/board_target" in flags.identity_guidance
-    assert "am3-s19k" in flags.identity_guidance
+    assert "dcentos.s19k-braiins-live-identity/v2" in flags.identity_guidance
     assert "dcentrald.toml" in flags.identity_guidance
     assert "[platform]" in flags.identity_guidance
+    assert "not physical identity" in flags.identity_guidance
+    assert "Never stamp or rewrite /etc/dcentos" in flags.identity_guidance
 
 
 # ── S21 routes must remain distinct ──────────────────────────────────────────

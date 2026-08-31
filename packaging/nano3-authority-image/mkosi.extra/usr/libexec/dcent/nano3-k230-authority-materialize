@@ -1,0 +1,3 @@
+#!/usr/bin/python3 -I
+from dcent_toolbox.core.nano3_fixture_k230_monotonic_authority_package_materializer_main import main
+raise SystemExit(main())

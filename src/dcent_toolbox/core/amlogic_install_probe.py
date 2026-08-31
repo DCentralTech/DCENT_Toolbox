@@ -489,7 +489,16 @@ def probe_amlogic_install(evidence: AmlogicInstallEvidence) -> AmlogicInstallDec
     if source is None and source_text:
         blockers.append(f"unrecognized source firmware: {source_text}")
 
+    package_only_model = model in {"s19xp", "s19jxp", "s21xp", "t21"}
     if profile:
+        if package_only_model:
+            blockers.append(
+                f"{model} Amlogic persistent installation is policy-denied: the held "
+                "package is an offline engineering artifact with no writer authority"
+            )
+            assessment = assess_amlogic_package_model(model)
+            blockers.extend(assessment.blockers)
+            required.extend(assessment.required_evidence)
         if profile.dcent_package_target is None:
             blockers.append(
                 f"{model} has no implemented DCENT_OS Amlogic Buildroot package target; "
@@ -511,12 +520,12 @@ def probe_amlogic_install(evidence: AmlogicInstallEvidence) -> AmlogicInstallDec
                     f"{sorted(profile.vendor_package_targets)} for {model}"
                 )
 
-    if storage and storage != AM3_ROOTFS_GEOMETRY:
+    if not package_only_model and storage and storage != AM3_ROOTFS_GEOMETRY:
         blockers.append(
             "storage geometry does not exactly match the current am3-aml rootfs-window "
             f"contract: observed={storage.to_dict()} expected={AM3_ROOTFS_GEOMETRY.to_dict()}"
         )
-    if rootfs_window is not EvidenceState.AVAILABLE:
+    if not package_only_model and rootfs_window is not EvidenceState.AVAILABLE:
         required.append(
             "verified rootfs-window compatibility including boot persistence and recovery flag"
         )

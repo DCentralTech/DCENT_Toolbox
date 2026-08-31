@@ -53,7 +53,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
 
-from dcent_toolbox.exploits.firmware_unpacker import (
+from dcent_toolbox.unlocks.firmware_unpacker import (
     analyze_firmware, extract_firmware,
 )
 from dcent_toolbox.core.diff_engine import (

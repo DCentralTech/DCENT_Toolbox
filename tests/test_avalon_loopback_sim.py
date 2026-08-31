@@ -39,7 +39,13 @@ def _writable_avalon() -> DeviceProfile:
 @pytest.mark.asyncio
 async def test_ascset_setpool_accepted_over_loopback():
     async with MockCgminerServer(_writable_avalon()) as srv:
-        line = avalon.encode_setpool("stratum+tcp://solo.ckpool.org:3333", "bc1q.sim", "x")
+        line = avalon.encode_setpool(
+            "root",
+            "root",
+            "stratum+tcp://solo.ckpool.org:3333",
+            "bc1q.sim",
+            "x",
+        )
         contacted, reply = await avalon._send_ascset_pipe(srv.host, line, port=srv.port)
         outcome = avalon._outcome_from_reply("set_pools", reply, contacted=contacted)
         requests = list(srv.requests)
@@ -51,7 +57,7 @@ async def test_ascset_setpool_accepted_over_loopback():
     # The ascset echo the sim recorded from the pipe wire.
     assert (
         "ascset",
-        "0,setpool,stratum+tcp://solo.ckpool.org:3333,bc1q.sim,x",
+        "0,setpool,root,root,stratum+tcp://solo.ckpool.org:3333,bc1q.sim,x",
     ) in requests
 
 
@@ -75,7 +81,13 @@ async def test_ascset_refused_on_read_only_avalon_profile():
     # The SHIPPED avalon-q-k230 profile is read-only → the ascset write must be
     # refused with Code=120 (fail-closed), proving the backend's refuse branch.
     async with MockCgminerServer(default_profile("avalon-q-k230")) as srv:
-        line = avalon.encode_setpool("stratum+tcp://solo.ckpool.org:3333", "bc1q.sim", "x")
+        line = avalon.encode_setpool(
+            "root",
+            "root",
+            "stratum+tcp://solo.ckpool.org:3333",
+            "bc1q.sim",
+            "x",
+        )
         contacted, reply = await avalon._send_ascset_pipe(srv.host, line, port=srv.port)
         outcome = avalon._outcome_from_reply("set_pools", reply, contacted=contacted)
 
@@ -92,7 +104,10 @@ async def test_ascset_unreachable_on_closed_port():
     await srv.stop()
 
     contacted, reply = await avalon._send_ascset_pipe(
-        host, avalon.encode_reboot(), port=port, timeout=1.0,
+        host,
+        avalon.encode_reboot(),
+        port=port,
+        timeout=1.0,
     )
     outcome = avalon._outcome_from_reply("reboot", reply, contacted=contacted)
 

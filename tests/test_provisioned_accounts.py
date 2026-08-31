@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from dcent_toolbox.exploits.provisioned_accounts import (
+from dcent_toolbox.unlocks.provisioned_accounts import (
     ProvisionedAccount,
     extract_from_rootfs,
     extract_from_text,

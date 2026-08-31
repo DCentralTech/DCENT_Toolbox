@@ -16,8 +16,8 @@ Honesty contract:
   registry needs next.
 * **Statuses, not promises.** ``ready`` strategies map to real existing
   toolbox executors (plan-first, ``--yes``-gated downstream). ``re_pending``
-  labels are proven exploitable by a third party (per-label exploit
-  modules / race exploit) but DCENT's own payload is not built — they are engineering
+  labels are proven unlockable by a third party (per-label unlock
+  modules / race unlock) but DCENT's own payload is not built — they are engineering
   targets, never surfaced as runnable. ``operator_gated`` strategies are
   performed by the operator in the vendor's own UI — the toolbox plans
   and verifies the result, never drives the stock push itself.
@@ -55,13 +55,13 @@ STATUS_OPERATOR_GATED = "operator_gated"
 STATUS_BLOCKED = "blocked"
 STATUS_NO_STRATEGY = "no_strategy"
 
-# Bitmain current-gen stock labels confirmed exploitable by third-party (RE corpus
+# Bitmain current-gen stock labels confirmed unlockable by third-party (RE corpus
 # 2026-08-14) — FR-<ver>(<yymmdd>[-model]). DCENT payload: not built.
 _THIRD_PARTY_PROVEN_LABELS: dict[str, str] = {
     "FR-1.12": "per-label module (251009)",
     "FR-1.76": "per-label module (251015)",
     "FR-1.104": "per-label module (251202)",
-    "FR-1.28": "race exploit (S19k Pro)",
+    "FR-1.28": "race unlock (S19k Pro)",
 }
 
 _LABEL_RE = re.compile(
@@ -321,7 +321,7 @@ def _strategies() -> tuple[UnlockStrategy, ...]:
             families=(FAMILY_AML,),
             status=STATUS_RE_PENDING,
             summary=(
-                "Sept-2025+ Amlogic stock: per-label exploit required "
+                "Sept-2025+ Amlogic stock: per-label unlock required "
                 "(third-party-proven for FR-1.12/251009-S, FR-1.76/251015-S, "
                 "FR-1.104/251202-, and the FR-1.28 'augustus' race). Vector "
                 "class decoded 2026-08-14: crafted Bitmain BMU container "

@@ -1,0 +1,4 @@
+enable dcent-nano3-k230-monotonic-authority-materialize.service
+enable systemd-networkd.service
+enable systemd-resolved.service
+disable *

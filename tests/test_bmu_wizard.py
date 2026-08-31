@@ -52,9 +52,9 @@ def _write_rsa_stock_bmu(path: Path, *, part_count: int = 0) -> Path:
     header = bytearray(64)
     struct.pack_into("<IIII", header, 0, 0xABABABAB, 1, 0x24, part_count)
     # Total file size needs to be at least
-    # PARTITION_TABLE_OFFSET (0x80) + PARTITION_TABLE_STRIDE (0xAC)
+    # PARTITION_TABLE_OFFSET (0x24) + PARTITION_TABLE_STRIDE (0xAC)
     # for parse_bmu to not bail. Pad with zeros.
-    buf = bytearray(0x80 + 0xAC * max(1, part_count))
+    buf = bytearray(0x24 + 0xAC * max(1, part_count))
     buf[:64] = header
     path.write_bytes(bytes(buf))
     return path
@@ -76,20 +76,20 @@ def _write_amlsecu(path: Path) -> Path:
     total = payload_off + payload_size
     buf = bytearray(total)
     buf[0:8] = b"AMLSECU!"
-    struct.pack_into("<I", buf, 0x08, 1)      # version
-    struct.pack_into("<I", buf, 0x0C, 0x40)   # header_size
+    struct.pack_into("<I", buf, 0x08, 1)  # version
+    struct.pack_into("<I", buf, 0x0C, 0x40)  # header_size
     struct.pack_into("<I", buf, 0x10, rsa_wrap_off)
     struct.pack_into("<I", buf, 0x14, rsa_wrap_size)
     struct.pack_into("<I", buf, 0x18, payload_off)
     struct.pack_into("<I", buf, 0x1C, payload_size)
     # AES IV at 0x20-0x2F — keep zeroed but valid length.
-    struct.pack_into("<Q", buf, 0x30, 0)      # flags
+    struct.pack_into("<Q", buf, 0x30, 0)  # flags
     # Trailer at 0x38-0x3F — zeroed.
     # Fill body with deterministic bytes.
     for i in range(rsa_wrap_size):
-        buf[rsa_wrap_off + i] = (i & 0xFF)
+        buf[rsa_wrap_off + i] = i & 0xFF
     for i in range(payload_size):
-        buf[payload_off + i] = (i & 0xFF)
+        buf[payload_off + i] = i & 0xFF
     path.write_bytes(bytes(buf))
     return path
 
@@ -316,8 +316,12 @@ def test_wizard_save_vnish_writes_4_chunks_and_manifest(tmp_path: Path):
     w._do_save()
     out_dir = w._output_dir()
     saved_names = {Path(f).name for f in w.state.saved_files}
-    assert {"vnish_sig_0.bin", "vnish_sig_1.bin",
-            "vnish_sig_2.bin", "vnish_sig_3.bin"} <= saved_names
+    assert {
+        "vnish_sig_0.bin",
+        "vnish_sig_1.bin",
+        "vnish_sig_2.bin",
+        "vnish_sig_3.bin",
+    } <= saved_names
     assert "manifest.json" in saved_names
 
 
@@ -331,8 +335,7 @@ def test_wizard_uses_parse_hook_when_provided(tmp_path: Path):
 
     def fake_parse(state):
         return "fake parse summary", [
-            {"index": 0, "variant_name": "fake_part", "part_size": 999,
-             "is_signed": False},
+            {"index": 0, "variant_name": "fake_part", "part_size": 999, "is_signed": False},
         ]
 
     w = BmuWizard(initial_path=p, parse_hook=fake_parse)

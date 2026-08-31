@@ -58,6 +58,10 @@ class UbiVolumeEvidence:
     leb_capacity_bytes: int
     first_payload_magic_hex: str | None
     payload_kind: str
+    ubifs_min_io_size: int | None
+    ubifs_leb_size: int | None
+    ubifs_leb_count: int | None
+    ubifs_max_leb_count: int | None
     static_data_crc_verified_count: int
 
 
@@ -290,6 +294,45 @@ def _parse_volume_table(table: bytes) -> tuple[_VolumeTableRecord, ...]:
     return tuple(records)
 
 
+def _parse_ubifs_superblock(
+    payload: bytes,
+    *,
+    expected_leb_size: int,
+    volume_name: str,
+) -> tuple[int, int, int, int] | None:
+    """Inspect a geometry-bearing UBIFS superblock prefix when complete.
+
+    The generic UBI verifier historically classifies payloads by magic only,
+    and several callers use deliberately minimal synthetic UBIFS markers. Keep
+    that compatibility here; stricter model profiles require non-``None``
+    geometry before admitting a donor or candidate.
+    """
+    if len(payload) < 48:
+        return None
+    node_length = struct.unpack_from("<I", payload, 16)[0]
+    node_type = payload[20]
+    group_type = payload[21]
+    if (
+        node_length < 48
+        or node_length > len(payload)
+        or node_type != 6
+        or group_type != 0
+        or payload[22:24] != b"\x00\x00"
+    ):
+        return None
+    min_io_size, leb_size, leb_count, max_leb_count = struct.unpack_from("<4I", payload, 32)
+    if (
+        min_io_size == 0
+        or min_io_size & (min_io_size - 1)
+        or min_io_size > leb_size
+        or leb_size != expected_leb_size
+        or leb_count == 0
+        or leb_count > max_leb_count
+    ):
+        return None
+    return min_io_size, leb_size, leb_count, max_leb_count
+
+
 def analyze_ubi_image(raw: bytes) -> UbiImageEvidence:
     """Verify an immutable complete UBI firmware image and summarize its volumes.
 
@@ -392,8 +435,13 @@ def analyze_ubi_image(raw: bytes) -> UbiImageEvidence:
         raise UbiImageError("volume-table names are not unique")
     if sum(bool(record.flags & 1) for record in table_records) > 1:
         raise UbiImageError("more than one volume-table record has the autoresize flag")
-    if sum(record.reserved_pebs for record in table_records) > peb_count - 2:
-        raise UbiImageError("volume-table reservations exceed non-layout PEB capacity")
+    # A ubinize update artifact may serialize only populated PEBs while its
+    # volume table reserves the eventual on-device capacity. Nano 3S stock is
+    # exactly this shape: 162 data PEBs are serialized for a 331-PEB
+    # autoresizing volume. Bound the declared geometry independently, then
+    # correlate every serialized logical block with that reservation below.
+    if sum(record.reserved_pebs for record in table_records) > MAX_PHYSICAL_ERASEBLOCKS - 2:
+        raise UbiImageError("volume-table reservations exceed the bounded UBI capacity")
 
     by_volume: dict[int, list[_VidHeader]] = {record.volume_id: [] for record in table_records}
     for vid in vid_headers:
@@ -429,12 +477,19 @@ def analyze_ubi_image(raw: bytes) -> UbiImageEvidence:
         contiguous = logical_numbers == list(range(len(logical_numbers)))
         first_magic: str | None = None
         payload_kind = "absent"
+        ubifs_geometry: tuple[int, int, int, int] | None = None
         if headers:
             first = headers[0]
             base = first.peb_index * peb_size + data_offset
             magic = raw[base : base + 4]
             first_magic = magic.hex()
             payload_kind = "ubifs" if magic == UBIFS_NODE_MAGIC else "unknown"
+            if magic == UBIFS_NODE_MAGIC:
+                ubifs_geometry = _parse_ubifs_superblock(
+                    raw[base : base + leb_size - record.data_pad],
+                    expected_leb_size=leb_size - record.data_pad,
+                    volume_name=record.name,
+                )
         static_count = sum(vid.volume_type == 2 for vid in headers)
         static_data_crc_verified_count += static_count
         volumes.append(
@@ -455,6 +510,10 @@ def analyze_ubi_image(raw: bytes) -> UbiImageEvidence:
                 leb_capacity_bytes=leb_size - record.data_pad,
                 first_payload_magic_hex=first_magic,
                 payload_kind=payload_kind,
+                ubifs_min_io_size=ubifs_geometry[0] if ubifs_geometry else None,
+                ubifs_leb_size=ubifs_geometry[1] if ubifs_geometry else None,
+                ubifs_leb_count=ubifs_geometry[2] if ubifs_geometry else None,
+                ubifs_max_leb_count=ubifs_geometry[3] if ubifs_geometry else None,
                 static_data_crc_verified_count=static_count,
             )
         )

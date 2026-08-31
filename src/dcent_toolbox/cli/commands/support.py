@@ -14,7 +14,11 @@ import sys
 from rich.console import Console
 from rich.table import Table
 
-from dcent_toolbox.core.antminer_roadmap import build_antminer_roadmap, build_antminer_roadmap_dict
+from dcent_toolbox.core.antminer_roadmap import (
+    build_antminer_roadmap,
+    build_antminer_roadmap_dict,
+    build_antminer_variant_discovery,
+)
 from dcent_toolbox.core.flash_readiness import (
     build_flash_readiness,
     build_flash_readiness_dict,
@@ -113,6 +117,8 @@ def _format_support_csv() -> str:
         "install_method",
         "is_dcent_os_install",
         "install_target_state",
+        "install_availability",
+        "install_maturity",
         "capabilities",
         "transports",
         "local_inputs",
@@ -136,6 +142,8 @@ def _format_support_csv() -> str:
             "install_method": row.install_method,
             "is_dcent_os_install": str(row.is_dcent_os_install).lower(),
             "install_target_state": row.install_target_state,
+            "install_availability": row.install_availability,
+            "install_maturity": row.install_maturity,
             "capabilities": _join(row.capabilities),
             "transports": _join(row.transports),
             "local_inputs": _join(row.local_inputs),
@@ -301,6 +309,25 @@ def _print_antminer_roadmap_table(console: Console) -> None:
         )
 
     console.print(table)
+    variants = build_antminer_variant_discovery()
+    identity = Table(title=f"Antminer held-evidence identities ({len(variants)})")
+    identity.add_column("Model", style="cyan")
+    identity.add_column("Identity evidence")
+    identity.add_column("Install availability")
+    identity.add_column("Maturity")
+    identity.add_column("Next step")
+    for row in variants:
+        identity.add_row(
+            str(row["marketing_model"]),
+            str(row["identity_evidence"]),
+            str(row["install_availability"]),
+            str(row["install_maturity"]),
+            str(row["next_step"]),
+        )
+    console.print(identity)
+    console.print(
+        "[dim]Marketing identity is informational; it never authorizes a board target or writer.[/dim]"
+    )
 
 
 def _print_install_readiness_table(console: Console) -> None:

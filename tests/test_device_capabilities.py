@@ -155,9 +155,12 @@ def test_stock_amlogic_does_not_recommend_generic_unlock():
         firmware="stock",
         ssh_authenticated=False,
     )
-    assert profile.access_prep["strategy"] == "amlogic-usb-otg"
-    assert "amlogic-unlock" in profile.access_prep["command"]
+    assert profile.access_prep["strategy"] == "s19k-aml-access-evidence-gap"
+    assert "amlogic-unlock" not in profile.access_prep["command"]
+    assert "board-advisor --board-target am3-s19k" in profile.access_prep["command"]
     assert "unlock 192.168.1.78 --plan" not in profile.access_prep["command"]
+    assert profile.recovery["usb-otg"]["classification"] == "Detect-Only"
+    assert "No exact S19k A113D USB-OTG recovery executor" in profile.recovery["usb-otg"]["reason"]
 
 
 def test_authenticated_ssh_skips_access_prep():
@@ -319,7 +322,7 @@ def test_observations_from_miner_keeps_ssh_amlogic_on_s19k():
     assert profile.customer_writable is False
     assert profile.flash_allowed is False
     assert "s21" not in profile.board_target
-    assert profile.access_prep["strategy"] == "amlogic-usb-otg"
+    assert profile.access_prep["strategy"] == "s19k-aml-access-evidence-gap"
     assert "--yes" not in (profile.next_action.get("command") or "")
     assert "https://" not in (profile.next_action.get("command") or "")
 
@@ -525,7 +528,8 @@ def test_install_simple_from_facts_s19k_soc_amlogic(capsys):
     assert payload["capability"]["identity"]["board_target"] == "amlogic-s19k"
     assert payload["capability"]["identity"]["asic"] == "BM1366"
     assert payload["capability"]["customer_writable"] is False
-    assert payload["prepare"]["strategy"] == "amlogic-usb-otg"
+    assert payload["prepare"]["strategy"] == "s19k-aml-access-evidence-gap"
+    assert payload["prepare"]["state"] == "blocked"
     assert payload["prepare"]["execution_allowed"] is False
     assert payload["first_install"]["status"] in {"evidence-gap", "refused", "unsupported"}
     dumped = json.dumps(payload)
@@ -597,7 +601,8 @@ def test_wizard_identity_feeds_ssh_soc_into_shared_profile():
     assert bundle["status"] == STATUS_EXPERIMENTAL
     assert bundle["board_target"] == "amlogic-s19k"
     assert bundle["execution_allowed"] is False
-    assert bundle["prepare"]["strategy"] == "amlogic-usb-otg"
+    assert bundle["prepare"]["strategy"] == "s19k-aml-access-evidence-gap"
+    assert bundle["prepare"]["state"] == "blocked"
     assert first_install_write_block(
         bundle.get("first_install") or {},
         capability=bundle.get("capability") or {},

@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""build command - build web-uploadable exploit packages.
+"""build command - build web-uploadable unlock packages.
 
 Local-only (no network contact). Calls the in-tree payload builders
-for the documented exploit chain (signature bypass, runme.sh patcher,
+for the documented unlock chain (signature bypass, runme.sh patcher,
 SSH enabler, CGMiner API enabler, VNish cleaner) and writes one .tar.gz
 per package to the output directory.
 
@@ -32,13 +32,13 @@ from pathlib import Path
 
 from rich.console import Console
 
-from dcent_toolbox.exploits.signature_bypass import (
+from dcent_toolbox.unlocks.signature_bypass import (
     build_signature_bypass,
     build_july2019_bypass,
 )
-from dcent_toolbox.exploits.ssh_enabler import build_ssh_enabler
-from dcent_toolbox.exploits.api_enabler import build_api_enabler
-from dcent_toolbox.exploits.vnish_cleaner import build_vnish_cleaner_payload
+from dcent_toolbox.unlocks.ssh_enabler import build_ssh_enabler
+from dcent_toolbox.unlocks.api_enabler import build_api_enabler
+from dcent_toolbox.unlocks.vnish_cleaner import build_vnish_cleaner_payload
 
 
 BUILD_STATE_DRY_RUN_READY = "dry_run_ready"
@@ -81,9 +81,9 @@ _PACKAGE_FIELDNAMES = (
 def register(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "build",
-        help="Build web-uploadable exploit packages",
+        help="Build web-uploadable unlock packages",
         description=(
-            "Local-only exploit-package builder. Reports a top-level state "
+            "Local-only unlock-package builder. Reports a top-level state "
             "(packages_built / packages_partial / packages_failed / "
             "dry_run_ready) plus a per-package row with built/failed and "
             "size_bytes. Proof scope local_artifact_only / "

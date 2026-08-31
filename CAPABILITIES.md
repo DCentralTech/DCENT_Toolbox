@@ -186,7 +186,7 @@ read the install lane through that matrix, not as a blanket "any-board OTA".
   rejection, RX-zero, and more).
 - **`dcent fleet map` + `dcent fleet matrix`** — keygen-aesthetic live
   nonce-stream + sparkline + chiptune fleet dashboard.
-- **`dcent fingerprint`** — six board types + an applicable-exploit-feasibility
+- **`dcent fingerprint`** — six board types + an applicable-unlock-feasibility
   table (unimplemented vectors are honestly marked "manual / not-automated").
 - **`dcent env-vars`** — lists the known `DCENT_*` environment gates with scope,
   default, effect, and safety classification (registry at

@@ -76,13 +76,18 @@ class _WriterSpec:
 
 
 _WRITER_SPECS: dict[str, _WriterSpec] = {
+    # 2026-08-28 C1 convergence re-pin: the three sysupgrade writers carry the
+    # kept uncommitted strict-helper rewrite from the prior session (PERSIST/
+    # TRANSACTION helpers, strict 72-byte fw_env.config admission; ~850 lines
+    # each). Bytes re-pinned to the working tree; the 23/179/210 UBI template,
+    # fw_setenv-only flip, and board markers are unchanged by that rewrite.
     "am2-s19j": _WriterSpec(
         board_target="am2-s19j",
         relative_path=(
             "dcentos/br2_external_dcentos/board/zynq/am2-s19jpro/"
             "rootfs-overlay/usr/sbin/sysupgrade"
         ),
-        sha256="b5b254051cace3269f66bf8f76a7d139afb23595238384cc289b109575109670",
+        sha256="f6b6d39efa1b28ae4e917fac18571ab7a5ac78fb417bd35dba5237959b3e2878",
         board_marker="am2-s19j",
         field_evidence=(
             "exact S19j Pro lab unit/.25 AM2 MTD map plus inactive-UBI geometry and "
@@ -96,7 +101,7 @@ _WRITER_SPECS: dict[str, _WriterSpec] = {
             "dcentos/br2_external_dcentos/board/zynq/am2-s19pro/"
             "rootfs-overlay/usr/sbin/sysupgrade"
         ),
-        sha256="6a1092ebabe896f3bb73adf64e184d737cb0448503f22e5ae64aaf3aeb0c15f7",
+        sha256="fd01be09076ae1c9ef41e015c5e2c38a73681336534dbbe1a4931618e9f59c66",
         board_marker="am2-s19pro",
         field_evidence=(
             "writer inherits the S19j Pro 23/179/210 UBI template; exact S19 Pro "
@@ -110,7 +115,7 @@ _WRITER_SPECS: dict[str, _WriterSpec] = {
             "dcentos/br2_external_dcentos/board/zynq/am2-s17pro/"
             "rootfs-overlay/usr/sbin/sysupgrade"
         ),
-        sha256="e136fdf84fc96dbc668d95732c94d6349a1183b82ede7866078cf91b4391a42a",
+        sha256="7829780bc9d368a024cbff07b024f4da3d1c1761eebac1c2de8c59b5ec60c969",
         board_marker="am2-s17p",
         field_evidence=(
             "writer inherits the S19j Pro A/B template; held raw S17 vendor runtime "

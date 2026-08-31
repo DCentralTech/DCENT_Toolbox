@@ -8,7 +8,7 @@ importer so it works whether or not pyserial is installed.
 
 This module targets ``dcent_toolbox.locked_install.uboot_console`` (the planner
 that ``plan_uboot_console_session`` lives in). The pre-existing
-``test_uboot_console.py`` covers the separate ``exploits.uboot_console`` copy.
+``test_uboot_console.py`` covers the separate ``unlocks.uboot_console`` copy.
 """
 
 from __future__ import annotations

@@ -183,14 +183,16 @@ def test_install_support_fact_braiinsos_amlogic_s21pro_runtime_bm1370():
     assert "dcentrald-asic" in fact.notes.lower()
 
 
-def test_install_support_fact_braiinsos_amlogic_s21xp_runtime_bm1370():
-    fact = _facts_by_route()["braiinsos-amlogic-s21xp-runtime"]
+def test_install_support_fact_braiinsos_amlogic_s21xp_evidence_gap():
+    fact = _facts_by_route()["braiinsos-amlogic-s21xp-evidence-gap"]
     assert fact.source_firmware == "braiinsos"
     assert fact.board_target == "amlogic-s21xp"
-    assert fact.planner_outcome == "runtime-only"
-    assert fact.install_method == "runtime"
+    assert fact.planner_outcome == "evidence-gap"
+    assert fact.install_method == ""
     assert fact.product_family == "s21xp"
     assert "bm1370" in fact.notes.lower()
+    assert "ttys3/ttys2/ttys1" in fact.notes.lower()
+    assert "ttys4/nopic" in fact.notes.lower()
 
 
 def test_install_support_fact_vnish_amlogic_s21pro_evidence_gap_bm1370():
@@ -238,7 +240,7 @@ def test_install_support_facts_register_all_six_bm1370_routes():
     routes = set(_facts_by_route())
     expected = {
         "braiinsos-amlogic-s21pro-runtime",
-        "braiinsos-amlogic-s21xp-runtime",
+        "braiinsos-amlogic-s21xp-evidence-gap",
         "vnish-amlogic-s21pro-evidence-gap",
         "vnish-amlogic-s21xp-evidence-gap",
         "stock-amlogic-s21pro-evidence-gap",

@@ -44,6 +44,7 @@ BETA_SUPPORTED_BOARD_TARGETS = {"am1-s9", "am2-s19jpro-zynq"}
 # readiness, this allowlist forces an explicit doc + gate reconciliation rather
 # than a silent promotion.
 ALLOWED_PROOF_SCOPES = {
+    "desk_evidence_only",
     "exact_target",
     "exact_target_lab_only",
     # Host-side bytes/analysis only. This is strictly below a device, boot,

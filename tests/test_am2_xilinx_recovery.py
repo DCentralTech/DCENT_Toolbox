@@ -29,6 +29,10 @@ HELD_RAW_RECOVERY_TARGETS = tuple(
 )
 
 
+def test_t21_xilinx_recovery_identity_is_bm1368_not_bm1370() -> None:
+    assert AM2_XILINX_RECOVERY_PROFILES["am2-xil-t21"].asic == "BM1368"
+
+
 @pytest.mark.parametrize(
     ("target", "marker"),
     (

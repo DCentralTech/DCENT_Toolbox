@@ -185,7 +185,7 @@ class CommandPalette(ModalScreen[Optional[tuple[ToolSpec, dict]]]):
         token = {
             "core": "dcent-cyan",
             "fleet": "dcent-cyan",
-            "exploit": "dcent-magenta",
+            "unlock": "dcent-magenta",
             "security": "dcent-amber",
             "recon": "dcent-green",
             "tuning": "dcent-amber",

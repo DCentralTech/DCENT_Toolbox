@@ -28,7 +28,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from dcent_toolbox.core.miner import FirmwareType
-from dcent_toolbox.exploits.power_target_config import PowerTargetResult
+from dcent_toolbox.unlocks.power_target_config import PowerTargetResult
 from dcent_toolbox.tui.widgets.space_heater_wizard import (
     FAN_MAX_PWM_CAP,
     VOLTAGE_MV_CAP,
@@ -97,7 +97,7 @@ async def test_wattage_is_carried_to_power_target_controller():
         )
     )
     with patch(
-        "dcent_toolbox.exploits.power_target_config.apply_power_target",
+        "dcent_toolbox.unlocks.power_target_config.apply_power_target",
         fake_apply,
     ), patch(
         "dcent_toolbox.core.detector.detect_firmware",
@@ -129,7 +129,7 @@ async def test_apply_power_target_passes_the_miner_ip():
         )
     )
     with patch(
-        "dcent_toolbox.exploits.power_target_config.apply_power_target",
+        "dcent_toolbox.unlocks.power_target_config.apply_power_target",
         fake_apply,
     ), patch(
         "dcent_toolbox.core.detector.detect_firmware", AsyncMock()
@@ -160,7 +160,7 @@ async def test_non_dcentos_reports_not_applied_with_reason_no_false_claim():
         )
     )
     with patch(
-        "dcent_toolbox.exploits.power_target_config.apply_power_target",
+        "dcent_toolbox.unlocks.power_target_config.apply_power_target",
         fake_apply,
     ), patch(
         "dcent_toolbox.core.detector.detect_firmware", AsyncMock()
@@ -227,7 +227,7 @@ async def test_cap_violation_bails_before_power_target_write():
 
     fake_apply = AsyncMock()
     with patch(
-        "dcent_toolbox.exploits.power_target_config.apply_power_target",
+        "dcent_toolbox.unlocks.power_target_config.apply_power_target",
         fake_apply,
     ), patch(
         "dcent_toolbox.tui.tools.run_tool", AsyncMock()
@@ -249,7 +249,7 @@ async def test_fan_cap_violation_also_bails_before_power_target():
     w._target_wattage = 1500
     fake_apply = AsyncMock()
     with patch(
-        "dcent_toolbox.exploits.power_target_config.apply_power_target",
+        "dcent_toolbox.unlocks.power_target_config.apply_power_target",
         fake_apply,
     ), patch(
         "dcent_toolbox.tui.tools.run_tool", AsyncMock()
@@ -267,7 +267,7 @@ async def test_within_cap_apply_advances_to_verify():
     w._fan_pwm = 25
     w._target_wattage = 1000
     with patch(
-        "dcent_toolbox.exploits.power_target_config.apply_power_target",
+        "dcent_toolbox.unlocks.power_target_config.apply_power_target",
         AsyncMock(return_value=PowerTargetResult(
             ip=w._target_ip, success=True, message="ok",
             target_watts=1000, home_mode=True,

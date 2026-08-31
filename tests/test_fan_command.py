@@ -25,7 +25,7 @@ import pytest
 
 from dcent_toolbox.cli.commands import fan
 from dcent_toolbox.core.miner import FirmwareType, Miner
-from dcent_toolbox.exploits import fan_controller
+from dcent_toolbox.unlocks import fan_controller
 
 
 class _FakeFanStatus:

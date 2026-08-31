@@ -35,7 +35,7 @@ step ordering, args, and test seams are unchanged — only the
 
 Constraints (load-bearing — do not regress):
 
-* This is a DESTRUCTIVE flow — it uploads exploit payloads and modifies
+* This is a DESTRUCTIVE flow — it uploads unlock payloads and modifies
   miner state. Step 4 is the explicit authorisation gate. The wizard
   never advances past Step 4 unless the operator authorises via the
   :class:`ProofLadderConfirm` modal.
@@ -67,11 +67,11 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, Static
 
 from ...core.miner import FirmwareType, Miner, MinerMake
-from ...exploits.board_fingerprint import (
-    ApplicableExploit,
+from ...unlocks.board_fingerprint import (
+    ApplicableUnlock,
     BoardFingerprint,
     BoardType,
-    ExploitFeasibility,
+    UnlockFeasibility,
     fingerprint_board,
 )
 from ..tools import ToolResult
@@ -124,10 +124,10 @@ class RouteMatrix:
 # ---------------------------------------------------------------------------
 
 
-def _has_exploit_name(fp: BoardFingerprint, needle: str) -> Optional[ApplicableExploit]:
-    """Best-effort: find an exploit in the board fingerprint by substring."""
+def _has_unlock_name(fp: BoardFingerprint, needle: str) -> Optional[ApplicableUnlock]:
+    """Best-effort: find an unlock in the board fingerprint by substring."""
     n = needle.lower()
-    for e in fp.exploits or []:
+    for e in fp.unlocks or []:
         if n in (e.name or "").lower():
             return e
     return None
@@ -137,8 +137,8 @@ def classify_routes(fp: BoardFingerprint) -> RouteMatrix:
     """Compute the 5-method matrix from a :class:`BoardFingerprint`.
 
     Every applicability decision below maps to one of the live
-    capabilities surfaced by :mod:`exploits.board_fingerprint` so the
-    wizard never *invents* an exploit that doesn't exist for the board.
+    capabilities surfaced by :mod:`unlocks.board_fingerprint` so the
+    wizard never *invents* an unlock that doesn't exist for the board.
 
     The 5 rows are FIXED — do not drop any of them. ``applicable=False``
     + a clear reason is the correct way to gray a row out.
@@ -153,7 +153,7 @@ def classify_routes(fp: BoardFingerprint) -> RouteMatrix:
     # Available on stock-Bitmain Zynq with pre-bypass-era CGI. The
     # fingerprinter surfaces "Signature Bypass (CGI overwrite)" when
     # the board class supports it.
-    pre_july_evidence = _has_exploit_name(fp, "Signature Bypass (CGI overwrite)")
+    pre_july_evidence = _has_unlock_name(fp, "Signature Bypass (CGI overwrite)")
     pre_july = MethodRoute(
         method=METHOD_PRE_JULY,
         title="pre-July 2019 RSA bypass",
@@ -172,7 +172,7 @@ def classify_routes(fp: BoardFingerprint) -> RouteMatrix:
     )
 
     # Method 2 — July 2019+ runme.sh patcher.
-    july_evidence = _has_exploit_name(fp, "Signature Bypass (runme.sh)")
+    july_evidence = _has_unlock_name(fp, "Signature Bypass (runme.sh)")
     july = MethodRoute(
         method=METHOD_JULY_2019,
         title="July 2019+ runme.sh patcher",
@@ -188,7 +188,7 @@ def classify_routes(fp: BoardFingerprint) -> RouteMatrix:
     )
 
     # Method 3 — hostname CVE-2018-11220.
-    host_evidence = _has_exploit_name(fp, "Hostname Injection")
+    host_evidence = _has_unlock_name(fp, "Hostname Injection")
     hostname = MethodRoute(
         method=METHOD_HOSTNAME,
         title="Hostname injection (CVE-2018-11220)",
@@ -564,7 +564,7 @@ class SshEnablerWizard(ModalScreen[Optional[ToolResult]]):
                 )
             )
         action_summary = (
-            "  • Upload exploit payload over HTTP (port 80) to the target.\n"
+            "  • Upload unlock payload over HTTP (port 80) to the target.\n"
             "  • If the bypass succeeds, upload the SSH enabler payload.\n"
             "  • Wait for Dropbear to bind port 22 (polling, max ~20 s).\n"
         )
@@ -585,7 +585,7 @@ class SshEnablerWizard(ModalScreen[Optional[ToolResult]]):
             f"Method:    [bold]{route.title}[/bold]  ({route.method})\n"
             f"Why:       {route.reason}\n"
             f"{warn}"
-            "\n[bold red]DESTRUCTIVE:[/bold red] this will upload exploit "
+            "\n[bold red]DESTRUCTIVE:[/bold red] this will upload unlock "
             "payloads to the miner over HTTP.\n"
             f"\nPlan:\n{action_summary}"
             "\nPress Y to authorise execution (Esc to cancel)."
@@ -886,10 +886,10 @@ class SshEnablerWizard(ModalScreen[Optional[ToolResult]]):
             has_plan_mode=False,
             args=(),
             description=(
-                "Upload exploit payload(s) over HTTP to the miner and "
+                "Upload unlock payload(s) over HTTP to the miner and "
                 "enable SSH/4028. Destructive — modifies miner state."
             ),
-            category="exploit",
+            category="unlock",
             applies_to_firmware=(),
         )
         try:

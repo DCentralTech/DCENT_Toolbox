@@ -1,7 +1,7 @@
-"""Tests for the board fingerprinter exploit catalog — UNLOCK-3 truth-in-advertising.
+"""Tests for the board fingerprinter unlock catalog — UNLOCK-3 truth-in-advertising.
 
-The fingerprinter (:mod:`dcent_toolbox.exploits.board_fingerprint`) advertises a
-catalog of unlock/exploit techniques per control-board class. That catalog must
+The fingerprinter (:mod:`dcent_toolbox.unlocks.board_fingerprint`) advertises a
+catalog of unlock/unlock techniques per control-board class. That catalog must
 NEVER imply the toolbox can perform a technique it cannot. UNLOCK-3 added an
 orthogonal honesty axis — :class:`AutomationStatus` — to every advertised
 technique:
@@ -19,7 +19,7 @@ manual / planner-only / evidence-gap technique to "automated capability", and
 so any ``AUTOMATED`` / ``OPERATOR_GATED`` / ``PLANNER_ONLY`` claim is backed by
 a real, importable executor / planner module.
 
-No network, no hardware — every assertion is against the pure ``_map_exploits``
+No network, no hardware — every assertion is against the pure ``_map_unlocks``
 catalog builder.
 """
 
@@ -29,19 +29,19 @@ import importlib
 
 import pytest
 
-from dcent_toolbox.exploits.board_fingerprint import (
-    ApplicableExploit,
+from dcent_toolbox.unlocks.board_fingerprint import (
+    ApplicableUnlock,
     AutomationStatus,
     BoardFingerprint,
     BoardType,
-    ExploitFeasibility,
+    UnlockFeasibility,
     _identify_board,
-    _map_exploits,
+    _map_unlocks,
     _miner_model_from_probe,
     _probe_cpu,
 )
 
-# Every board class the fingerprinter maps exploits for.
+# Every board class the fingerprinter maps unlocks for.
 ALL_BOARD_TYPES = [
     BoardType.ZYNQ,
     BoardType.BBB,
@@ -51,13 +51,13 @@ ALL_BOARD_TYPES = [
 ]
 
 
-def _mapped(board_type: BoardType) -> list[ApplicableExploit]:
+def _mapped(board_type: BoardType) -> list[ApplicableUnlock]:
     fp = BoardFingerprint(ip="10.0.0.1", board_type=board_type)
-    _map_exploits(fp)
-    return fp.exploits
+    _map_unlocks(fp)
+    return fp.unlocks
 
 
-def _by_name(board_type: BoardType, name: str) -> ApplicableExploit:
+def _by_name(board_type: BoardType, name: str) -> ApplicableUnlock:
     for e in _mapped(board_type):
         if e.name == name:
             return e
@@ -79,11 +79,11 @@ def test_automation_status_has_exactly_the_honest_values():
     }
 
 
-def test_applicable_exploit_defaults_to_manual_not_automated():
+def test_applicable_unlock_defaults_to_manual_not_automated():
     """An entry that forgets to declare a status must default to the LEAST
     capable honest value, never silently imply automation."""
-    e = ApplicableExploit(
-        name="x", method="y", feasibility=ExploitFeasibility.EASY,
+    e = ApplicableUnlock(
+        name="x", method="y", feasibility=UnlockFeasibility.EASY,
     )
     assert e.automation_status is AutomationStatus.MANUAL
     assert e.executor_ref == ""
@@ -91,8 +91,8 @@ def test_applicable_exploit_defaults_to_manual_not_automated():
 
 def test_to_dict_surfaces_automation_status_and_executor_ref():
     fp = BoardFingerprint(ip="10.0.0.1", board_type=BoardType.ZYNQ)
-    _map_exploits(fp)
-    rows = fp.to_dict()["exploits"]
+    _map_unlocks(fp)
+    rows = fp.to_dict()["unlocks"]
     assert rows, "zynq catalog must not be empty"
     for row in rows:
         assert "automation_status" in row
@@ -106,7 +106,7 @@ def test_to_dict_surfaces_automation_status_and_executor_ref():
 
 
 @pytest.mark.parametrize("board_type", ALL_BOARD_TYPES)
-def test_every_exploit_has_an_automation_status(board_type):
+def test_every_unlock_has_an_automation_status(board_type):
     for e in _mapped(board_type):
         assert isinstance(e.automation_status, AutomationStatus), (
             f"{board_type.value}/{e.name} missing AutomationStatus"
@@ -120,13 +120,13 @@ def test_every_exploit_has_an_automation_status(board_type):
 # Map a substring in executor_ref -> the importable module that must exist.
 # Asserting these prevents claiming "automated" against a deleted/renamed module.
 _EXECUTOR_MODULE_FOR_REF_SUBSTRING = {
-    "exploits/signature_bypass.py": "dcent_toolbox.exploits.signature_bypass",
-    "exploits/hostname_injection.py": "dcent_toolbox.exploits.hostname_injection",
-    "exploits/network_diag_injection.py": "dcent_toolbox.exploits.network_diag_injection",
-    "exploits/eeprom_decrypt.py": "dcent_toolbox.exploits.eeprom_decrypt",
-    "exploits/password_crack.py": "dcent_toolbox.exploits.password_crack",
-    "exploits/vnish_security_audit.py": "dcent_toolbox.exploits.vnish_security_audit",
-    "exploits/config_backup.py": "dcent_toolbox.exploits.config_backup",
+    "unlocks/signature_bypass.py": "dcent_toolbox.unlocks.signature_bypass",
+    "unlocks/hostname_injection.py": "dcent_toolbox.unlocks.hostname_injection",
+    "unlocks/network_diag_injection.py": "dcent_toolbox.unlocks.network_diag_injection",
+    "unlocks/eeprom_decrypt.py": "dcent_toolbox.unlocks.eeprom_decrypt",
+    "unlocks/password_crack.py": "dcent_toolbox.unlocks.password_crack",
+    "unlocks/vnish_security_audit.py": "dcent_toolbox.unlocks.vnish_security_audit",
+    "unlocks/config_backup.py": "dcent_toolbox.unlocks.config_backup",
     "locked_install/uboot_console.py": "dcent_toolbox.locked_install.uboot_console",
     "locked_install/amlogic_otg_unlock.py": "dcent_toolbox.locked_install.amlogic_otg_unlock",
 }
@@ -290,7 +290,17 @@ def test_bcb100_is_entirely_evidence_gap_for_board_specific_routes():
     [
         ("Antminer S21 Pro build 1", "S21 Pro"),
         ("Antminer-S21XP-release", "S21 XP"),
+        ("Antminer S21 Hydro", "S21 Hydro"),
+        ("Antminer-S21-Hyd-release", "S21 Hydro"),
+        ("Antminer S21 XP Hydro", "S21 XP Hydro"),
+        ("Antminer-S21XP-Hyd-release", "S21 XP Hydro"),
+        ("Antminer S21e XP Hydro", "S21e XP Hydro"),
+        ("U3S21EXPH FR-1.76", "S21e XP Hydro"),
+        ("Antminer S21e Hydro", "S21e Hydro"),
+        ("Antminer S21+ Hydro", "S21+ Hydro"),
         ("Antminer S21 XP Imm", "S21 XP Imm"),
+        ("Antminer S21 XP Immersion", "S21 XP Imm"),
+        ("Antminer S21 Immersion", "S21 Imm"),
         ("Antminer S21 Pro+", "S21 Pro+"),
         ("Antminer S21++", "S21++"),
         ("Antminer S21+", "S21+"),
@@ -314,7 +324,7 @@ async def test_stm32mp157_probe_populates_bcb100_soc_and_variant(monkeypatch):
         )
 
     monkeypatch.setattr(
-        "dcent_toolbox.exploits.board_fingerprint.ssh_command", fake_ssh_command
+        "dcent_toolbox.unlocks.board_fingerprint.ssh_command", fake_ssh_command
     )
     fp = BoardFingerprint(ip="192.0.2.10")
 

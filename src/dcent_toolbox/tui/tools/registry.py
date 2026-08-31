@@ -21,7 +21,7 @@ from dcent_toolbox.tui.tools.wrappers import (
     core as _core,
     diagnostics as _diagnostics,
     extras as _extras,
-    exploit as _exploit,
+    unlock as _unlock,
     firmware as _firmware,
     install as _install,
     recon as _recon,
@@ -67,7 +67,7 @@ from dcent_toolbox.tui.tools import readings_registry as _readings
 _CATEGORY_ORDER = (
     "core",
     "fleet",
-    "exploit",
+    "unlock",
     "security",
     "recon",
     "tuning",
@@ -124,7 +124,7 @@ def _build_registry() -> dict[str, ToolEntry]:
     entries: list[ToolEntry] = []
     for module in (
         _core,
-        _exploit,
+        _unlock,
         _security,
         _recon,
         _tuning,

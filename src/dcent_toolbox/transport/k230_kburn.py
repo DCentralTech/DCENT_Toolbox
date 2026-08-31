@@ -70,6 +70,29 @@ except ImportError:  # pragma: no cover - exercised when the extra is absent
         """Fallback stand-in for ``usb.core.USBError`` when pyusb is absent."""
 
 
+# On Windows there is no system libusb-1.0.dll on PATH, so pyusb's default
+# ctypes lookup fails ("No backend available"); libusb-package (the [k230]
+# extra) ships the DLL and its own locator. Linux/macOS keep the default.
+_USB_BACKEND = None
+_USB_BACKEND_RESOLVED = False
+
+
+def _get_backend() -> object:
+    global _USB_BACKEND, _USB_BACKEND_RESOLVED
+    if not _USB_BACKEND_RESOLVED:
+        _USB_BACKEND_RESOLVED = True
+        try:
+            import libusb_package  # type: ignore
+            import usb.backend.libusb1 as _libusb1  # type: ignore
+
+            _USB_BACKEND = _libusb1.get_backend(
+                find_library=libusb_package.find_library
+            )
+        except ImportError:
+            _USB_BACKEND = None
+    return _USB_BACKEND
+
+
 # ---------------------------------------------------------------------------
 # Protocol constants (ported from Canaan k230_flash_py, MIT © 2025 Canaan INC)
 # ---------------------------------------------------------------------------
@@ -107,7 +130,7 @@ CMD_DEV_GET_INFO = 0x11
 CMD_ERASE_LBA = 0x20  # Phase 4
 CMD_WRITE_LBA = 0x21  # Phase 4
 CMD_WRITE_LBA_CHUNK = 0x22  # loader-defined, unused
-CMD_READ_LBA = 0x23  # loader-defined; verify-by-readback (later phase)
+CMD_READ_LBA = 0x23
 CMD_READ_LBA_CHUNK = 0x24
 
 # Media type enum.
@@ -138,6 +161,11 @@ DEFAULT_REPLY_TIMEOUT_MS = 8000
 # flash — the vendor tool budgets 60 s for each.
 ERASE_ACK_TIMEOUT_MS = 60_000
 WRITE_DONE_TIMEOUT_MS = 60_000
+# READ_LBA is intentionally bounded here.  The official C++ implementation
+# accepts arbitrary lengths, but this transport surface is for admission
+# fingerprints and small verification windows, not whole-device backups.
+READ_CHUNK_TIMEOUT_MS = 10_000
+MAX_READ_LBA_BYTES = 256 * 1024
 # Post-REBOOT settle before the caller closes the handle (vendor: sleep 2 s).
 REBOOT_SETTLE_S = 2.0
 
@@ -158,16 +186,20 @@ __all__ = [
     "DEV_UBOOT",
     "MEDIUM_SPI_NAND",
     "PACKET_SIZE",
+    "MAX_READ_LBA_BYTES",
     "REBOOT_MARK",
     "LOADER_ADDRESS",
     "K230Error",
     "K230DependencyError",
     "K230DeviceNotFoundError",
     "K230ProtocolError",
+    "K230TopologyError",
     "K230DeviceInfo",
+    "K230UsbTopology",
     "K230Kburn",
     "encode_frame",
     "decode_frame",
+    "usb_topology_for_device",
     "list_devices",
 ]
 
@@ -191,6 +223,10 @@ class K230DeviceNotFoundError(K230Error):
 
 class K230ProtocolError(K230Error):
     """Raised on a malformed frame or a device-reported command failure."""
+
+
+class K230TopologyError(K230Error):
+    """Raised when a destructive USB target cannot be followed unambiguously."""
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +281,43 @@ class K230DeviceInfo:
     valid: bool
 
 
+@dataclass(frozen=True)
+class K230UsbTopology:
+    """Stable physical USB location used across BROM re-enumeration.
+
+    USB addresses are deliberately excluded because they change when the
+    volatile storage loader starts. This is physical-port continuity for a
+    trusted flash process, not cryptographic device identity.
+    """
+
+    bus: int
+    port_numbers: tuple[int, ...]
+
+    @property
+    def port_path(self) -> str:
+        ports = ".".join(str(item) for item in self.port_numbers)
+        return f"bus-{self.bus}-port-{ports}"
+
+
+def usb_topology_for_device(dev: object) -> Optional[K230UsbTopology]:
+    """Return a stable bus/port path, or ``None`` when the backend lacks it."""
+
+    try:
+        bus = getattr(dev, "bus", None)
+        raw_ports = getattr(dev, "port_numbers", None)
+    except (AttributeError, TypeError, ValueError, NotImplementedError, _USBError):
+        return None
+    if type(bus) is not int or bus < 0 or raw_ports is None:
+        return None
+    try:
+        ports = tuple(raw_ports)
+    except (TypeError, ValueError):
+        return None
+    if not ports or any(type(item) is not int or item <= 0 for item in ports):
+        return None
+    return K230UsbTopology(bus=bus, port_numbers=ports)
+
+
 # ---------------------------------------------------------------------------
 # Transport
 # ---------------------------------------------------------------------------
@@ -269,25 +342,106 @@ class K230Kburn:
         self.in_chunk: int = 512
         self.block_size: int = 512
         self.capacity: int = 0
+        self._unique_selection_topology: Optional[K230UsbTopology] = None
 
     # ---- acquisition -------------------------------------------------------
 
-    def find(self) -> object:
-        """Locate a K230 in BOOT/download mode via pyusb. Requires ``[k230]``."""
+    def find(
+        self, *, require_unique: bool = False, require_topology: bool = False
+    ) -> object:
+        """Locate a K230 via pyusb.
+
+        Read-only callers retain the historical first-match behavior. A
+        destructive caller must set both flags so multiple attached K230s or a
+        backend without stable physical-port data fail closed before USB open.
+        """
+        self._unique_selection_topology = None
         if not HAVE_PYUSB:
             raise K230DependencyError(
                 "pyusb is not installed. Install the K230 extra: "
                 "pip install 'dcent-toolbox[k230]'"
             )
-        dev = _usb_core.find(idVendor=K230_VID, idProduct=K230_PID)
+        if require_unique or require_topology:
+            devices = list(
+                _usb_core.find(
+                    find_all=True,
+                    idVendor=K230_VID,
+                    idProduct=K230_PID,
+                    backend=_get_backend(),
+                )
+            )
+            if require_unique and len(devices) != 1:
+                raise K230TopologyError(
+                    "destructive K230 selection requires exactly one attached "
+                    f"{K230_VID:#06x}:{K230_PID:#06x} device; found {len(devices)}"
+                )
+            dev = devices[0] if devices else None
+        else:
+            dev = _usb_core.find(
+                idVendor=K230_VID,
+                idProduct=K230_PID,
+                backend=_get_backend(),
+            )
         if dev is None:
             raise K230DeviceNotFoundError(
                 f"No K230 ({K230_VID:#06x}:{K230_PID:#06x}) found in BOOT mode. "
                 "Hold the recovery button by the USB-C port, plug the A-to-A "
                 "cable, power on, release after ~2 s."
             )
+        if require_topology and usb_topology_for_device(dev) is None:
+            raise K230TopologyError(
+                "destructive K230 selection requires stable USB bus + port_numbers "
+                "topology; the active backend did not provide it"
+            )
         self.dev = dev
+        if require_unique and require_topology:
+            self._unique_selection_topology = usb_topology_for_device(dev)
         return dev
+
+    def require_usb_topology(self) -> K230UsbTopology:
+        """Return this handle's stable physical location or fail closed."""
+
+        if self.dev is None:
+            raise K230Error("no device; call find() or inject a dev first")
+        topology = usb_topology_for_device(self.dev)
+        if topology is None:
+            raise K230TopologyError(
+                "destructive K230 operation requires stable USB bus + "
+                "port_numbers topology"
+            )
+        return topology
+
+    def require_unique_usb_selection(self) -> K230UsbTopology:
+        """Require strict selection provenance and one matching live K230."""
+
+        topology = self.require_usb_topology()
+        if self._unique_selection_topology != topology:
+            raise K230TopologyError(
+                "K230 handle lacks a current strict unique/topology selection receipt"
+            )
+        if not HAVE_PYUSB:
+            raise K230DependencyError(
+                "strict K230 selection revalidation requires pyusb ([k230] extra)"
+            )
+        devices = list(
+            _usb_core.find(
+                find_all=True,
+                idVendor=K230_VID,
+                idProduct=K230_PID,
+                backend=_get_backend(),
+            )
+        )
+        if len(devices) != 1:
+            raise K230TopologyError(
+                "strict K230 selection revalidation requires exactly one attached "
+                f"device; found {len(devices)}"
+            )
+        observed = usb_topology_for_device(devices[0])
+        if observed != topology:
+            raise K230TopologyError(
+                "strict K230 selection revalidation changed physical USB topology"
+            )
+        return topology
 
     def open(self) -> None:
         """(Re-)discover the bulk IN+OUT endpoints for the current USB mode.
@@ -474,6 +628,123 @@ class K230Kburn:
         """Convenience: ``DEV_GET_INFO`` → capacity in bytes (read-only)."""
         return self.get_info().capacity
 
+    def read_lba(self, offset: int, size: int, on_chunk=None) -> bytes:
+        """Read one bounded, block-aligned NAND window through the loader.
+
+        This is the exact READ_LBA sequence implemented by Canaan's official
+        ``k230_flash`` C++ source (``kburn_read_start/chunk/end`` at commit
+        ``4298a100fee3fe9fa4a4704d330409a2b539e34a``):
+
+        * send ``CMD_READ_LBA`` with ``<QQ> = (offset, size)`` and no command
+          ACK;
+        * receive the requested bytes in ``CMD_READ_LBA_CHUNK | 0x8000``
+          packets, each carrying a 6-byte header followed by raw data;
+        * consume one final 60-byte ``READ_LBA_CHUNK`` completion packet.
+
+        The upstream C++ wrapper rounds non-aligned sizes while allocating the
+        caller's unrounded size.  Rather than reproduce that ambiguous buffer
+        behavior, this API fails closed unless both offset and size align to
+        the block size reported by ``DEV_GET_INFO``.  Call :meth:`probe` and
+        :meth:`get_info` first.  A single call is capped at
+        :data:`MAX_READ_LBA_BYTES`; whole-device backup needs a separately
+        reviewed streaming API.
+        """
+        self._require_open()
+        if self.capacity <= 0:
+            raise K230ProtocolError("READ_LBA requires DEV_GET_INFO first (capacity is unknown)")
+        if offset < 0 or size <= 0:
+            raise K230ProtocolError(
+                f"READ_LBA requires offset >= 0 and size > 0 (got {offset}, {size})"
+            )
+        if size > MAX_READ_LBA_BYTES:
+            raise K230ProtocolError(
+                f"READ_LBA size {size} exceeds bounded maximum {MAX_READ_LBA_BYTES} bytes"
+            )
+        if offset % self.block_size or size % self.block_size:
+            raise K230ProtocolError(
+                f"READ_LBA range {offset:#x}+{size:#x} is not aligned to "
+                f"block_size {self.block_size}"
+            )
+        if offset + size > self.capacity:
+            raise K230ProtocolError(
+                f"READ_LBA range {offset:#x}..{offset + size:#x} exceeds "
+                f"capacity {self.capacity:#x}"
+            )
+        if self.in_chunk <= 0 or self.in_chunk > 0xFFFF:
+            raise K230ProtocolError(
+                f"DEV_PROBE returned invalid READ_LBA in_chunk {self.in_chunk}; "
+                "wire data_size is uint16"
+            )
+
+        self.nop()
+        self.send_cmd(CMD_READ_LBA, struct.pack("<QQ", offset, size), expect=0)
+
+        out = bytearray()
+        while len(out) < size:
+            expected = min(self.in_chunk, size - len(out))
+            out.extend(self._read_lba_chunk(expected))
+            if on_chunk is not None:
+                on_chunk(len(out), size)
+        self._read_lba_completion()
+        return bytes(out)
+
+    def _read_lba_chunk(self, expected: int) -> bytes:
+        """Read and validate one variable-length READ_LBA data packet."""
+        try:
+            raw = bytes(
+                self.dev.read(
+                    self.ep_in,
+                    HEADER_SIZE + expected,
+                    timeout=READ_CHUNK_TIMEOUT_MS,
+                )
+            )
+        except _USBError as exc:
+            raise K230ProtocolError(
+                f"READ_LBA chunk read failed while expecting {expected} bytes: {exc}"
+            ) from exc
+        rcmd, rres, rsz, data = decode_frame(raw)
+        expected_cmd = CMD_READ_LBA_CHUNK | CMD_FLAG_DEV_TO_HOST
+        if rcmd != expected_cmd:
+            raise K230ProtocolError(
+                f"READ_LBA chunk cmd mismatch: got {rcmd:#06x}, expected {expected_cmd:#06x}"
+            )
+        if rres != RESULT_OK:
+            raise K230ProtocolError(f"READ_LBA chunk device error: result {rres:#06x}")
+        if rsz != expected or len(raw) != HEADER_SIZE + expected:
+            raise K230ProtocolError(
+                f"READ_LBA chunk size mismatch: header={rsz}, "
+                f"transfer={max(0, len(raw) - HEADER_SIZE)}, expected={expected}"
+            )
+        return data
+
+    def _read_lba_completion(self) -> bytes:
+        """Consume and validate the final fixed-size READ_LBA status packet."""
+        try:
+            raw = bytes(
+                self.dev.read(
+                    self.ep_in,
+                    PACKET_SIZE,
+                    timeout=READ_CHUNK_TIMEOUT_MS,
+                )
+            )
+        except _USBError as exc:
+            raise K230ProtocolError(f"READ_LBA completion read failed: {exc}") from exc
+        if len(raw) != PACKET_SIZE:
+            raise K230ProtocolError(
+                f"READ_LBA completion transfer is {len(raw)} bytes; expected {PACKET_SIZE}"
+            )
+        rcmd, rres, rsz, data = decode_frame(raw)
+        expected_cmd = CMD_READ_LBA_CHUNK | CMD_FLAG_DEV_TO_HOST
+        if rcmd != expected_cmd:
+            raise K230ProtocolError(
+                f"READ_LBA completion cmd mismatch: got {rcmd:#06x}, expected {expected_cmd:#06x}"
+            )
+        if rres != RESULT_OK:
+            raise K230ProtocolError(f"READ_LBA completion device error: result {rres:#06x}")
+        if rsz > MAX_DATA_SIZE or len(raw) < HEADER_SIZE + rsz:
+            raise K230ProtocolError(f"READ_LBA completion payload is malformed ({rsz} bytes)")
+        return data
+
     # ---- Phase 2: BROM loader upload + re-enumeration ------------------------
 
     def upload_loader(self, loader: bytes, address: int = LOADER_ADDRESS) -> None:
@@ -500,27 +771,90 @@ class K230Kburn:
         self.prog_start(address)
 
     def wait_for_reenum(
-        self, timeout_s: float = 5.0, poll_s: float = 0.5
+        self,
+        timeout_s: float = 5.0,
+        poll_s: float = 0.5,
+        *,
+        expected_topology: Optional[K230UsbTopology] = None,
+        require_unique: bool = False,
     ) -> "K230Kburn":
         """Poll until the loader re-enumerates; return a FRESH open transport.
 
         pyusb-only (the mock path cannot re-enumerate — tests inject the new
         device directly). The returned instance has re-discovered endpoints
-        and is verified to be in loader (``DEV_UBOOT``) mode.
+        and is verified to be in loader (``DEV_UBOOT``) mode. Destructive
+        callers provide the pre-upload topology and require uniqueness; any
+        second, foreign, swapped, or topology-less instance is rejected rather
+        than guessed from the volatile USB address.
         """
         if not HAVE_PYUSB:
             raise K230DependencyError("wait_for_reenum requires pyusb ([k230] extra)")
+        if expected_topology is not None and not isinstance(
+            expected_topology, K230UsbTopology
+        ):
+            raise K230TopologyError("expected K230 USB topology has the wrong type")
+        strict_topology = expected_topology is not None
+        if strict_topology:
+            require_unique = True
         deadline = time.monotonic() + timeout_s
         last_error: Optional[str] = None
         while time.monotonic() < deadline:
             try:
-                dev = _usb_core.find(idVendor=K230_VID, idProduct=K230_PID)
+                if require_unique:
+                    devices = list(
+                        _usb_core.find(
+                            find_all=True,
+                            idVendor=K230_VID,
+                            idProduct=K230_PID,
+                            backend=_get_backend(),
+                        )
+                    )
+                    if strict_topology and devices:
+                        topologies = [usb_topology_for_device(item) for item in devices]
+                        if any(item is None for item in topologies):
+                            raise K230TopologyError(
+                                "loader re-enumeration found a K230 without stable "
+                                "USB topology"
+                            )
+                        foreign = [
+                            item for item in topologies if item != expected_topology
+                        ]
+                        if foreign:
+                            paths = ", ".join(item.port_path for item in foreign)
+                            raise K230TopologyError(
+                                "loader re-enumeration found a foreign/swapped K230 at "
+                                f"{paths}; expected {expected_topology.port_path}"
+                            )
+                    if len(devices) > 1:
+                        raise K230TopologyError(
+                            "loader re-enumeration is ambiguous: multiple K230 "
+                            "instances found"
+                        )
+                    dev = devices[0] if devices else None
+                else:
+                    dev = _usb_core.find(
+                        idVendor=K230_VID,
+                        idProduct=K230_PID,
+                        backend=_get_backend(),
+                    )
                 if dev is not None:
+                    if strict_topology:
+                        observed_topology = usb_topology_for_device(dev)
+                        if observed_topology != expected_topology:
+                            raise K230TopologyError(
+                                "loader re-enumeration physical USB topology changed"
+                            )
                     fresh = K230Kburn(dev)
                     fresh.open()
                     if fresh.detect_mode() == DEV_UBOOT:
                         return fresh
-            except K230Error as exc:
+            except K230TopologyError:
+                raise
+            except (K230Error, _USBError) as exc:
+                # _USBError too: on Windows the WinUSB bind on the
+                # re-enumerated instance completes asynchronously, so the
+                # first open/control transfer can raise EACCES for a short
+                # window — retry within the deadline instead of dying.
                 last_error = str(exc)
             time.sleep(poll_s)
         detail = f" (last error: {last_error})" if last_error else ""
@@ -628,21 +962,28 @@ class K230Kburn:
 def list_devices() -> list[dict]:
     """Enumerate ``29F1:0230`` devices via pyusb (read-only; no mode probe).
 
-    Returns a list of ``{vid, pid, bus, address}`` dicts. Empty when pyusb is
-    absent or no device is present. Mode (BROM/loader) is determined by opening
-    the device and calling :meth:`K230Kburn.detect_mode`, which is left to the
-    caller (Phase-5 CLI ``--list``).
+    Returns read-only discovery facts including the volatile address and, when
+    the backend exposes it, the stable bus/port path. Empty when pyusb is absent
+    or no device is present. Mode (BROM/loader) is determined by opening the
+    device and calling :meth:`K230Kburn.detect_mode`, which is left to the caller.
     """
     if not HAVE_PYUSB:
         return []
     devices = []
-    for dev in _usb_core.find(find_all=True, idVendor=K230_VID, idProduct=K230_PID):
+    for dev in _usb_core.find(
+        find_all=True, idVendor=K230_VID, idProduct=K230_PID, backend=_get_backend()
+    ):
+        topology = usb_topology_for_device(dev)
         devices.append(
             {
                 "vid": f"0x{K230_VID:04X}",
                 "pid": f"0x{K230_PID:04X}",
                 "bus": getattr(dev, "bus", None),
                 "address": getattr(dev, "address", None),
+                "port_numbers": (
+                    list(topology.port_numbers) if topology is not None else None
+                ),
+                "port_path": topology.port_path if topology is not None else None,
             }
         )
     return devices
@@ -714,6 +1055,7 @@ class KBurnMockDevice:
         valid: bool = True,
         bad_result_cmds: set[int] | None = None,
         mismatch_cmds: set[int] | None = None,
+        nand_ranges: dict[int, bytes] | None = None,
     ):
         self.mode = mode
         self.out_chunk = out_chunk
@@ -727,6 +1069,10 @@ class KBurnMockDevice:
         self.valid = valid
         self.bad_result_cmds = set(bad_result_cmds or ())
         self.mismatch_cmds = set(mismatch_cmds or ())
+        self.nand_ranges = {
+            int(offset): bytes(data)
+            for offset, data in (nand_ranges or {}).items()
+        }
 
         # Observability for tests.
         self.write_count = 0
@@ -742,6 +1088,7 @@ class KBurnMockDevice:
         # (offset -> payload), and the REBOOT mark (None until reboot()).
         self.erases: list[tuple[int, int]] = []
         self.nand_writes: list[tuple[int, bytes]] = []
+        self.nand_reads: list[tuple[int, int]] = []
         self.reboot_mark: Optional[int] = None
         self._pending_write: Optional[tuple[int, int]] = None
         self._write_buf = bytearray()
@@ -833,6 +1180,10 @@ class KBurnMockDevice:
         offset, expected = self._pending_write
         payload = bytes(self._write_buf[:expected])
         self.nand_writes.append((offset, payload))
+        # Make committed writes visible to subsequent READ_LBA calls.  This is
+        # intentionally updated only after the WRITE-DONE boundary, matching
+        # the real loader's commit acknowledgement.
+        self.nand_ranges[offset] = payload
         self._pending_write = None
         self._write_buf = bytearray()
         # WRITE DONE: the loader signals on-device NAND commit completion.
@@ -881,14 +1232,62 @@ class KBurnMockDevice:
         elif cmd == CMD_ERASE_LBA:
             offset, size = struct.unpack("<QQ", payload)
             self.erases.append((offset, size))
+            self._erase_nand_range(offset, size)
             self._reply_queue.append(self._reply(cmd, b"\x00" * 16))
         elif cmd == CMD_WRITE_LBA:
             offset, size, _size2, _flags = struct.unpack("<QQQQ", payload)
             self._pending_write = (offset, size)
             self._write_buf = bytearray()
             self._reply_queue.append(self._reply(cmd, b"\x00" * 8))
+        elif cmd == CMD_READ_LBA:
+            offset, size = struct.unpack("<QQ", payload)
+            self.nand_reads.append((offset, size))
+            body = self._read_nand_range(offset, size)
+            for chunk_offset in range(0, size, self.in_chunk):
+                chunk = body[chunk_offset : chunk_offset + self.in_chunk]
+                reply_cmd = CMD_READ_LBA_CHUNK | CMD_FLAG_DEV_TO_HOST
+                if cmd in self.mismatch_cmds:
+                    reply_cmd ^= 0x0001
+                result = 0 if cmd in self.bad_result_cmds else RESULT_OK
+                self._reply_queue.append(struct.pack("<HHH", reply_cmd, result, len(chunk)) + chunk)
+            self._reply_queue.append(
+                encode_frame(
+                    CMD_READ_LBA_CHUNK | CMD_FLAG_DEV_TO_HOST,
+                    b"READ DONE",
+                    result=RESULT_OK,
+                )
+            )
         elif cmd == CMD_REBOOT:
             # No reply — device reboots. Enqueue nothing so any read raises.
             (mark,) = struct.unpack("<Q", payload)
             self.reboot_mark = mark
             return
+
+    def _read_nand_range(self, offset: int, size: int) -> bytes:
+        """Materialize one sparse mock NAND range (unmapped bytes are 0xFF)."""
+        out = bytearray(b"\xff" * size)
+        end = offset + size
+        for range_offset, data in self.nand_ranges.items():
+            range_end = range_offset + len(data)
+            start = max(offset, range_offset)
+            stop = min(end, range_end)
+            if start >= stop:
+                continue
+            out[start - offset : stop - offset] = data[start - range_offset : stop - range_offset]
+        return bytes(out)
+
+    def _erase_nand_range(self, offset: int, size: int) -> None:
+        """Apply an erase to sparse mock NAND while preserving outside bytes."""
+
+        erase_end = offset + size
+        retained: dict[int, bytes] = {}
+        for range_offset, data in self.nand_ranges.items():
+            range_end = range_offset + len(data)
+            if range_end <= offset or range_offset >= erase_end:
+                retained[range_offset] = data
+                continue
+            if range_offset < offset:
+                retained[range_offset] = data[: offset - range_offset]
+            if range_end > erase_end:
+                retained[erase_end] = data[erase_end - range_offset :]
+        self.nand_ranges = retained

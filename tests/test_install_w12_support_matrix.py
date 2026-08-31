@@ -393,7 +393,7 @@ def test_w12_ioc_preflight_blocks_secure_boot_set_no_override():
     blob forward.
     """
     from dcent_toolbox.cli.commands import install as install_command
-    from dcent_toolbox.exploits import vnish_security_audit
+    from dcent_toolbox.unlocks import vnish_security_audit
 
     rep = vnish_security_audit.AuditReport(ip="<firmware_artifact>", firmware="test")
     rep.findings.append(
@@ -424,7 +424,7 @@ def test_w12_ioc_preflight_blocks_hashcore_root_hash_no_override():
     detect-and-flag at install time.
     """
     from dcent_toolbox.cli.commands import install as install_command
-    from dcent_toolbox.exploits import vnish_security_audit
+    from dcent_toolbox.unlocks import vnish_security_audit
 
     rep = vnish_security_audit.AuditReport(ip="<firmware_artifact>", firmware="test")
     rep.findings.append(
@@ -458,7 +458,7 @@ def test_w12_ioc_preflight_blocks_atlas_ssh_key_no_override():
     platforms.
     """
     from dcent_toolbox.cli.commands import install as install_command
-    from dcent_toolbox.exploits import vnish_security_audit
+    from dcent_toolbox.unlocks import vnish_security_audit
 
     rep = vnish_security_audit.AuditReport(ip="<firmware_artifact>", firmware="test")
     rep.findings.append(
@@ -484,7 +484,7 @@ def test_w12_ioc_preflight_blocks_daemons_22322_rce():
     `daemons` has recv→sprintf→system() as root on 127.0.0.1:22322.
     """
     from dcent_toolbox.cli.commands import install as install_command
-    from dcent_toolbox.exploits import vnish_security_audit
+    from dcent_toolbox.unlocks import vnish_security_audit
 
     rep = vnish_security_audit.AuditReport(ip="<firmware_artifact>", firmware="test")
     rep.findings.append(
@@ -513,7 +513,7 @@ def test_w12_ioc_preflight_warns_on_dtu_phone_home_medium():
     Aliyun China endpoint, hardcoded in stock Innosilicon dtu daemon.
     """
     from dcent_toolbox.cli.commands import install as install_command
-    from dcent_toolbox.exploits import vnish_security_audit
+    from dcent_toolbox.unlocks import vnish_security_audit
 
     rep = vnish_security_audit.AuditReport(ip="<firmware_artifact>", firmware="test")
     rep.findings.append(
@@ -587,7 +587,6 @@ def test_w12_existing_support_facts_remain_intact():
         "braiinsos-amlogic-s19k-runtime",
         "vnish-amlogic-s21-evidence-gap",
         "stock-amlogic-stock-evidence-gap",
-        "stock-amlogic-stock-rootfs_window_lab",
     }
     for route_id in expected_originals:
         assert route_id in routes, f"Original support fact {route_id} was dropped"
@@ -626,7 +625,7 @@ def test_w12_total_install_support_fact_count():
     disambiguation — so BM1370 SKUs no longer silently route through
     the BM1368 base-S21 path):
     - braiinsos-amlogic-s21pro-runtime
-    - braiinsos-amlogic-s21xp-runtime
+    - braiinsos-amlogic-s21xp-evidence-gap
     - vnish-amlogic-s21pro-evidence-gap
     - vnish-amlogic-s21xp-evidence-gap
     - stock-amlogic-s21pro-evidence-gap
@@ -717,6 +716,10 @@ def test_w12_total_install_support_fact_count():
     in-development S19 XP carrier.
     - stock-amlogic-s19xp-evidence-gap
 
+    X19 AML authority convergence replaces the two former XP writer facts with
+    one additional non-authorizing signpost:
+    - stock-amlogic-s19jxp-evidence-gap
+
     Wave 9b (2026-07-05) adds 2 visible-but-disabled DCENT_OS install
     signposts for Avalon K230 rows. They have install_method="", no caps, no
     transports, and install_target_state=disabled_coming_later; stock Canaan
@@ -751,21 +754,42 @@ def test_w12_total_install_support_fact_count():
     - stock-am3-bb-nand-first-install-lab
     - luxos-am3-bb-nand-first-install-lab
 
-    Current total: 63. The previous enablement-filtered total was 52; the first
+    K210 Avalon surface (2026-08-23) adds 3 non-executable stock-canaan
+    signposts: exact A1246/A1246N K210 routes (per-gate blockers rendered
+    from the K210 gauntlet manifest snapshot, 0 gates qualified) plus the
+    coarse ``avalon-stock`` unmapped-model fallback. All three keep
+    install_method="", no caps, no transports, disabled_coming_later:
+    - stock-avalon-k210-a1246-evidence-gap
+    - stock-avalon-k210-a1246n-evidence-gap
+    - stock-avalon-unmapped-evidence-gap
+
+    Current total: 63. The obsolete family-wide stock-Amlogic writer is absent;
+    exact product routes own the remaining policy. The former XP writer facts
+    are absent and both exact XP
+    products retain named evidence gaps. The previous enablement-filtered total was 52; the first
     +2 are the deliberately retained ``stock-am1-s11-evidence-gap`` and
-    ``stock-am1-s15-evidence-gap`` pure signposts. The second +2 are exact
-    Amlogic guarded rootfs-window lab routes for S19j XP and S19j Pro+.
-    The final +6 are exact Amlogic package-ready rootfs-window lab routes for
-    S19 XP, S19k Pro, S21, S21 Pro, S21 XP, and T21. The last +2 are the BB
-    NAND OTA typed-gap signposts above.
+    ``stock-am1-s15-evidence-gap`` pure signposts. S19j Pro+ retains its exact
+    guarded writer while S19 XP and S19j XP are package-only. The next +2 are the BB
+    NAND OTA typed-gap signposts above; the last +3 are the K210 Avalon
+    signposts above.
     The AM1 signposts keep ``planner_outcome='evidence-gap'`` and a blank
     install method, while the new Amlogic rows remain exact-target,
     restore-verified lab routes.
     The former S17 SSH runtime row is absent because exact S17 policy is now
     package-only and grants no execution authority.
+
+    2026-08-27 Antminer 17-Series Complete Unlock Armada (agent B2) adds 7
+    (BM1397 17-family install surface, desk-validated): three pure-signpost
+    stock evidence-gap facts for the previously un-signposted SKUs
+    (S17+ / T17 / T17+ — S17/S17 Pro already had one) naming the SD-trial
+    and ramdisk-swap-lab routes, and four dcentos-source persistent-lab
+    EVIDENCE-GAP candidates (am2-s17 / am2-s17plus / am2-t17 / am2-t17plus)
+    mirroring the S19j Pro vendor first-install shape: operator gates listed,
+    NO install method bound, no persistent write reachable, eFuse
+    EFUSE_STATUS 0xF800D010 bit-0x400 preflight named in the am2-s17 notes.
     """
     routes = _facts_by_route()
-    assert len(routes) == 63, (
-        f"Expected 63 install support facts after retaining the non-authorizing signposts, adding exact package-ready Amlogic lab routes, adding the BB NAND OTA typed-gap signposts, and removing the policy-invalid S17 runtime lane, got {len(routes)}: "
+    assert len(routes) == 70, (
+        f"Expected 70 install support facts after the 2026-08-27 17-series armada added its 7 desk-validated routes (3 stock signposts + 4 persistent-lab candidates), got {len(routes)}: "
         f"{sorted(routes)}"
     )

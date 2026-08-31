@@ -149,6 +149,31 @@ def test_eeprom_0x05_preamble_bhb56902_passes():
     )
 
 
+def test_eeprom_0x01_format1_preamble_passes_identity_only():
+    """A healthy format-1 (A3HB S21 Pro/XP, BM1370) EEPROM passes the preamble
+    gate as IDENTITY-ONLY INFO — not an untrusted-identity BLOCKER.
+
+    Before the whitelist gained 0x01 (2026-08-23), a healthy S21 Pro / Pro+ /
+    XP / + hashboard was false-BLOCKED as "untrusted board identity", pushing
+    operators toward --accept-degraded-hardware. Byte 1 is 0x41 = 'A' =
+    board_name[0] of "A3HB70501", NOT a key-version selector. The enciphered
+    body key is unrecovered, so the classification must stay identity-only.
+    """
+    # 01 41 33 48 42 37 ... = 0x01 + "A3HB70501" plaintext board_name prefix.
+    state = _state(eeprom_probe={"0x50": "01 41 33 48 42 37 30 35 30 31"})
+    checks = check_hardware_identity(state)
+    blockers = [c for c in checks if c.severity == Severity.BLOCKER]
+    warnings = [c for c in checks if c.severity == Severity.WARNING]
+    assert not blockers
+    assert not any("0x50" in c.label for c in warnings)
+    infos = [c for c in checks if c.severity == Severity.INFO]
+    assert any(
+        "0x50" in c.label and "preamble OK" in c.label
+        and "BM1370" in c.detail and "identity_only_plaintext_name" in c.detail
+        for c in infos
+    )
+
+
 def test_eeprom_0x06_unknown_preamble_blocks():
     """A populated but unexpected preamble (e.g. 0x06) is an untrusted
     board identity → BLOCKER, not a WARNING.

@@ -27,7 +27,10 @@ from dcent_toolbox.backends.avalon import (
     encode_workmode,
 )
 from dcent_toolbox.core.miner import (
-    FirmwareType, Miner, MinerMake, PoolConfig,
+    FirmwareType,
+    Miner,
+    MinerMake,
+    PoolConfig,
 )
 
 
@@ -86,9 +89,7 @@ def _patch_open_connection(monkeypatch, *, reply: bytes | None, refuse: bool = F
 
 
 def _status_json(code: int, msg: str = "", letter: str = "S") -> bytes:
-    return json.dumps(
-        {"STATUS": [{"STATUS": letter, "Code": code, "Msg": msg}], "id": 1}
-    ).encode()
+    return json.dumps({"STATUS": [{"STATUS": letter, "Code": code, "Msg": msg}], "id": 1}).encode()
 
 
 # ---------------------------------------------------------------------------
@@ -100,8 +101,14 @@ def test_encoders_match_ascset_rs_reference():
     assert encode_led(False) == "ascset|0,led,1-0"
     assert encode_workmode(1) == "ascset|0,workmode,1"
     assert (
-        encode_setpool("stratum+tcp://solo.ckpool.org:3333", "bc1q.test", "x")
-        == "ascset|0,setpool,stratum+tcp://solo.ckpool.org:3333,bc1q.test,x"
+        encode_setpool(
+            "root",
+            "root",
+            "stratum+tcp://solo.ckpool.org:3333",
+            "bc1q.test",
+            "x",
+        )
+        == "ascset|0,setpool,root,root,stratum+tcp://solo.ckpool.org:3333,bc1q.test,x"
     )
 
 
@@ -266,7 +273,7 @@ def test_set_pools_op_success_sends_setpool_pipe(monkeypatch):
     assert outcome.device_contact is True
     assert outcome.op == "set_pools"
     # The exact pipe line was written, mirroring ascset.rs.
-    assert sink and sink[0] == b"ascset|0,setpool,stratum+tcp://pool:3333,worker.1,pw\n"
+    assert sink and sink[0] == (b"ascset|0,setpool,root,root,stratum+tcp://pool:3333,worker.1,pw\n")
 
 
 def test_set_pools_op_empty_pools_is_unsupported(monkeypatch):
