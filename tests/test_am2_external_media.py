@@ -139,7 +139,8 @@ def test_unknown_target_refuses_before_runner(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("target", "variant"),
-    [("am2-s17p", "s17p"), ("am2-s19pro", "s19pro")],
+    [("am2-s17p", "s17p"), ("am2-s17plus", "s17plus"), ("am2-t17", "t17"),
+     ("am2-t17plus", "t17plus"), ("am2-s19pro", "s19pro")],
 )
 def test_dry_run_uses_exact_donor_verifier(
     tmp_path: Path, target: str, variant: str
@@ -403,3 +404,22 @@ def test_s19j_manifest_requires_exact_input_provenance(tmp_path: Path) -> None:
 
     assert result["state"] == "manifest_refused"
     assert "provenance for devicetree.dtb" in str(result["message"])
+
+
+def test_explicit_am2_inputs_and_output_are_forwarded(tmp_path: Path) -> None:
+    _stage_builder(tmp_path, "am2-s19pro")
+    for name in ("rootfs.squashfs", "dcentrald"):
+        (tmp_path / name).write_bytes(b"local input")
+    output = tmp_path / "candidates" / "selected.img"
+    commands = []
+
+    def runner(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="verified", stderr="")
+
+    result = prepare_am2_external_media("am2-s19pro", repo_root=tmp_path,
+        builder_inputs={"rootfs": "rootfs.squashfs", "runtime": "dcentrald", "output": str(output)},
+        runner=runner)
+    assert result["success"] and result["image_path"] == str(output)
+    assert commands[0][-7:] == ["--verify-donor-only", "--rootfs", str(tmp_path / "rootfs.squashfs"),
+                               "--runtime", str(tmp_path / "dcentrald"), "--output", str(output)]

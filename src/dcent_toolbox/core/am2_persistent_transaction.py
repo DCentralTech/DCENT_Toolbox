@@ -76,18 +76,30 @@ class _WriterSpec:
 
 
 _WRITER_SPECS: dict[str, _WriterSpec] = {
-    # 2026-08-28 C1 convergence re-pin: the three sysupgrade writers carry the
-    # kept uncommitted strict-helper rewrite from the prior session (PERSIST/
-    # TRANSACTION helpers, strict 72-byte fw_env.config admission; ~850 lines
-    # each). Bytes re-pinned to the working tree; the 23/179/210 UBI template,
-    # fw_setenv-only flip, and board markers are unchanged by that rewrite.
+    # 2026-09-15 re-pin (05124af24, 2026-09-10 "compose native beta media and
+    # guarded recovery producers"): all three writers gained the native AM2
+    # OTA integration — they now source board/zynq/rootfs-overlay/usr/libexec/
+    # dcentos/am2-native-ota.sh, hard-require it, run am2_ota_validate_package
+    # (enforced even in -T test mode) and am2_ota_prepare before slot attach,
+    # and program the inactive slot's FPGA fabric via am2_ota_write_fabric
+    # after pre-flip readback (a NEW write target the 2026-08-28 pin did not
+    # cover — see the fabric rung in _ORDERED_WRITER_CONTRACT). Also
+    # safety-positive in the same commit: ubiattach now demands exact
+    # -O 2048 --max-beb-per1024=20 and the manual ubiformat recovery hint was
+    # removed (fail-closed retain-backup message instead). The guarded
+    # transaction contract survived the drift: 23/179/210 LEB template,
+    # ubiupdatevol-only volume writes, exact-byte readback before env
+    # mutation, single fw_setenv --script flip, board markers intact.
+    # 2026-10-06 re-pin: comment-only scrub of internal citations / lab-unit
+    # nicknames from the three writers (image-content leak gate); no shell
+    # logic, write target or ordering changed.
     "am2-s19j": _WriterSpec(
         board_target="am2-s19j",
         relative_path=(
             "dcentos/br2_external_dcentos/board/zynq/am2-s19jpro/"
             "rootfs-overlay/usr/sbin/sysupgrade"
         ),
-        sha256="f6b6d39efa1b28ae4e917fac18571ab7a5ac78fb417bd35dba5237959b3e2878",
+        sha256="37d1e765114e05893ca6b4bff5386024a0edc2510350210db81a41af457f4d76",
         board_marker="am2-s19j",
         field_evidence=(
             "exact S19j Pro lab unit/.25 AM2 MTD map plus inactive-UBI geometry and "
@@ -101,7 +113,7 @@ _WRITER_SPECS: dict[str, _WriterSpec] = {
             "dcentos/br2_external_dcentos/board/zynq/am2-s19pro/"
             "rootfs-overlay/usr/sbin/sysupgrade"
         ),
-        sha256="fd01be09076ae1c9ef41e015c5e2c38a73681336534dbbe1a4931618e9f59c66",
+        sha256="ddf77c0a7e66d575db73a8a66a256f1031f187057b3e0de8c854b6a659ae694b",
         board_marker="am2-s19pro",
         field_evidence=(
             "writer inherits the S19j Pro 23/179/210 UBI template; exact S19 Pro "
@@ -115,7 +127,7 @@ _WRITER_SPECS: dict[str, _WriterSpec] = {
             "dcentos/br2_external_dcentos/board/zynq/am2-s17pro/"
             "rootfs-overlay/usr/sbin/sysupgrade"
         ),
-        sha256="7829780bc9d368a024cbff07b024f4da3d1c1761eebac1c2de8c59b5ec60c969",
+        sha256="d78c2286c4b59f71aba3d6a50074573a40ab3eb9fee64f264ba6b7e778628b14",
         board_marker="am2-s17p",
         field_evidence=(
             "writer inherits the S19j Pro A/B template; held raw S17 vendor runtime "
@@ -266,6 +278,9 @@ _ORDERED_WRITER_CONTRACT = (
     "require kernel/rootfs volumes to match the 23/179 LEB template",
     "write kernel and rootfs with ubiupdatevol, never raw NAND writes",
     "read back the exact payload byte lengths and verify SHA-256 before env mutation",
+    "program the inactive slot's FPGA fabric via am2_ota_write_fabric after "
+    "pre-flip readback, with its own readback and complete-boot-rollback "
+    "custody, before the boot selector changes",
     "detach the inactive UBI device before changing the boot selector",
     "change firmware/upgrade_stage/first_boot in one fw_setenv --script transaction",
     "verify a CRC-valid firmware/upgrade_stage state through fw_printenv",

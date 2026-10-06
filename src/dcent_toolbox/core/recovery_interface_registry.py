@@ -77,6 +77,7 @@ class ExternalRecoveryScriptState(str, Enum):
     """Observed direct-execution behavior of one companion shell script."""
 
     ALWAYS_REFUSES = "always_refuses"
+    HOST_SSH_EXECUTOR = "host_ssh_executor"
     LOCAL_DEVICE_EXECUTOR = "local_device_executor"
     MANUAL_WRITER_RECIPE = "manual_writer_recipe"
 
@@ -239,7 +240,7 @@ _COMMON_REVERT_SOURCE: Final[tuple[str, str]] = (
 )
 _AM3_GEOMETRY_SOURCE: Final[tuple[str, str]] = (
     "dcentos/scripts/lib/am3_geometry.sh",
-    "43230842c300f80bd201bad0fbf4067f216e8cfdc5eb57e44d9ec07a7905e454",
+    "e57a7ffc4ed55bdd9b4eedc37106fc6e0adf5f8ee36143c9b5d3a7da67eb35ab",
 )
 _COMMON_ARTIFACT_OPTIONS: Final[tuple[str, ...]] = (
     "--bootbin",
@@ -253,35 +254,52 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
     sorted(
         (
             ExternalRecoveryScriptBinding(
+                binding_id="external-revert-script.host-stock-transaction",
+                script_path="dcentos/scripts/revert_to_stock_host.py",
+                mapped_families=("am1-s9", "am2-s19jpro", "am2-xil", "am3-bb-s19jpro", "am3-bb", "am3-aml-s19jpro", "am3-aml", "bcb100"),
+                source_sha256s=(("dcentos/scripts/revert_to_stock_host.py",
+                    "4bd949adc88055382088d17237604c151eb6dd2a55c35be2b542b429e3011f07"),),
+                state=ExternalRecoveryScriptState.HOST_SSH_EXECUTOR,
+                accepted_artifact_options=("--source",), tui_artifact_option="--source",
+                tui_argument_contract_matches=True, host_regular_file_write=True,
+                selected_target_network_contact=True, local_device_contact=False,
+                local_persistent_write=False, recovery_code_execution=True,
+                publishes_manual_writer_recipe=False, requires_operator_flag=True,
+                env_gate=None, requires_interactive_confirmation=False,
+                runtime_source_integrity_enforced=True,
+                missing_local_identity_refused=False,
+                authority_note="Pinned private host snapshot calls the production SSH transaction. Exact source/unit/layout, root host-key, backup/readback, checked SafeOff and explicit --yes govern all target writes; it never opens local hardware.",
+            ),
+            ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.am1-s9",
                 script_path="dcentos/scripts/revert_to_stock_s9.sh",
-                mapped_families=("am1-s9",),
+                mapped_families=(),
                 source_sha256s=(
                     (
                         "dcentos/scripts/revert_to_stock_s9.sh",
-                        "755e73d23b24e4a857fbddecc2674c72ce5ee962d112f47b01a1e0ebdd5ba25d",
+                        "8e827ee604a541db468160bf42bed797c5aefe3455c4182d971bc560183a8cd6",
                     ),
                 ),
-                state=ExternalRecoveryScriptState.ALWAYS_REFUSES,
-                accepted_artifact_options=(),
+                state=ExternalRecoveryScriptState.HOST_SSH_EXECUTOR,
+                accepted_artifact_options=("--source",),
                 tui_artifact_option="--artifact",
                 tui_argument_contract_matches=False,
-                host_regular_file_write=False,
-                selected_target_network_contact=False,
+                host_regular_file_write=True,
+                selected_target_network_contact=True,
                 local_device_contact=False,
                 local_persistent_write=False,
-                recovery_code_execution=False,
+                recovery_code_execution=True,
                 publishes_manual_writer_recipe=False,
-                requires_operator_flag=False,
+                requires_operator_flag=True,
                 env_gate=None,
                 requires_interactive_confirmation=False,
                 missing_local_identity_refused=False,
-                authority_note="Every invocation exits before inspecting input or invoking an external tool.",
+                authority_note="Host-only S9 entry delegates to the source-bound stock transaction with an exact am1-s9 constraint. Obsolete direct-image arguments refuse; execute/resume/rollback require --yes before contact. This wrapper opens no local hardware.",
             ),
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.am2-xil",
                 script_path="dcentos/scripts/revert_to_stock_xil.sh",
-                mapped_families=("am2-s19jpro", "am2-xil"),
+                mapped_families=(),
                 source_sha256s=tuple(
                     sorted(
                         (
@@ -315,7 +333,7 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.am3-aml-s19jpro",
                 script_path="dcentos/scripts/revert_to_stock_am3_aml_s19jpro.sh",
-                mapped_families=("am3-aml", "am3-aml-s19jpro"),
+                mapped_families=(),
                 source_sha256s=tuple(
                     sorted(
                         (
@@ -323,7 +341,7 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
                             _COMMON_REVERT_SOURCE,
                             (
                                 "dcentos/scripts/revert_to_stock_am3_aml_s19jpro.sh",
-                                "ec0b19ecc30d9118a2ff1a59c0ca790bc58f79c748a9a998b1cc1d17abe66bdc",
+                                "61ab829566684196f6d746d748387d7dceb75bb458fa854af35a160cbe46c1a9",
                             ),
                         )
                     )
@@ -379,7 +397,7 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.am3-bb",
                 script_path="dcentos/scripts/revert_to_stock_am335x_bb.sh",
-                mapped_families=("am3-bb",),
+                mapped_families=(),
                 source_sha256s=(
                     (
                         "dcentos/scripts/revert_to_stock_am335x_bb.sh",
@@ -405,7 +423,7 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.am3-bb-s19jpro",
                 script_path="dcentos/scripts/revert_to_stock_am335x_bb_s19jpro.sh",
-                mapped_families=("am3-bb-s19jpro",),
+                mapped_families=(),
                 source_sha256s=(
                     (
                         "dcentos/scripts/revert_to_stock_am335x_bb_s19jpro.sh",
@@ -431,7 +449,7 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.bcb100",
                 script_path="dcentos/scripts/revert_to_stock_bcb100.sh",
-                mapped_families=("bcb100",),
+                mapped_families=(),
                 source_sha256s=tuple(
                     sorted(
                         (
@@ -717,11 +735,20 @@ _STUBS: Final = (
         "braiins-recovery.execute-stub",
         "dcent_toolbox.core.braiins_revert",
         "execute_revert_to_stock",
-        RecoveryInterfaceKind.UNIMPLEMENTED_STUB,
-        implementation_state=ImplementationState.LIVE_ACTION_UNIMPLEMENTED,
+        RecoveryInterfaceKind.DEVICE_RECOVERY_EXECUTOR,
+        network_contact=True, device_contact=True, target_persistent_write=True,
+        host_regular_file_write=True, recovery_code_execution=True,
+        requires_explicit_execute=True, requires_operator_confirmation=True,
+        authority_note="Production ParamikoStockRevertAdapter drives exact saved-stock windows through checked cutoff, complete backup, readback and fw_setenv-only commits. No automatic reboot or live hardware claim.",
+    ),
+    _interface(
+        "stock-onramp.stage-revert-kit",
+        "dcent_toolbox.core.stock_onramp_backup",
+        "stage_revert_kit",
+        RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True,
         requires_explicit_execute=True,
-        requires_operator_confirmation=True,
-        authority_note="Dry-run/gates exist; the live SSH recovery drive raises NotImplementedError before contact.",
+        authority_note="Writes and reloads actual source/v1 partition bytes for the existing stock restore executor. Inventory-only calls still refuse; no signed vendor distribution, target mutation or boot proof is inferred.",
     ),
 )
 
@@ -737,16 +764,16 @@ _AUTHORITY_BEARING: Final = (
         host_regular_file_write=True,
         network_contact=True,
         device_contact=True,
-        external_media_write=True,
+        external_media_write=False,
         target_persistent_write=True,
         recovery_code_execution=True,
         existing_surface="TUI RevertToStockWizard",
+        requires_operator_confirmation=True,
         authority_note=(
-            "The exact pinned companion sources refuse the current --artifact argv before "
-            "their network/device path. Runtime resolution does not enforce those hashes, "
-            "however: DCENT_OS_SOURCE may supply a different fixed-relative script, which "
-            "is executed at its full child authority. Typed acknowledgment and "
-            "ProofLadderConfirm exist only in the caller."
+            "Runtime verifies pinned script/helper hashes and executes a private host snapshot. "
+            "The worker itself checks typed/ProofLadder confirmation; the SSH transaction "
+            "requires explicit --yes, exact unit/layout and independently pinned host key. "
+            "No local hardware or external medium is opened."
         ),
     ),
     _interface(
@@ -901,8 +928,215 @@ _AUTHORITY_BEARING: Final = (
         existing_surface="dcent install --revert-to-stock",
         authority_note="CLI gate plus batch orchestration; its dry-run still reaches per-target detection.",
     ),
+    _interface(
+        "stock-revert.prepare-unit",
+        "dcent_toolbox.core.stock_revert_transaction",
+        "prepare_revert",
+        RecoveryInterfaceKind.DEVICE_VERIFIER,
+        network_contact=True,
+        device_contact=True,
+        authority_note="Read-only exact observe/capture through the production SSH adapter or a test peer; complete before-images are persisted on the host before writes.",
+        host_regular_file_write=True,
+    ),
+    _interface(
+        "stock-revert.execute",
+        "dcent_toolbox.core.stock_revert_transaction",
+        "execute_revert",
+        RecoveryInterfaceKind.DEVICE_RECOVERY_EXECUTOR,
+        implementation_state=ImplementationState.IMPLEMENTED,
+        network_contact=True,
+        device_contact=True,
+        target_persistent_write=True,
+        recovery_code_execution=True,
+        requires_explicit_execute=True,
+        requires_operator_confirmation=True,
+        authority_note="Model-specific window restore plus fw_setenv-only env flip driven through an adapter; env rows are never raw-written.",
+    ),
+    _interface(
+        "stock-revert.resume",
+        "dcent_toolbox.core.stock_revert_transaction",
+        "resume_revert",
+        RecoveryInterfaceKind.DEVICE_RECOVERY_EXECUTOR,
+        implementation_state=ImplementationState.IMPLEMENTED,
+        network_contact=True,
+        device_contact=True,
+        target_persistent_write=True,
+        recovery_code_execution=True,
+        requires_explicit_execute=True,
+        requires_operator_confirmation=True,
+        authority_note="Power-loss/transport-drop recovery entry; torn windows are re-driven and the env script replays idempotently.",
+    ),
 )
 
+
+# Exact current public source additions; metadata only, never a route dispatcher.
+_CURRENT_SOURCE_INTERFACES = (
+    _interface('source.am2_first_install_executor.use_recovery_client_key', 'dcent_toolbox.core.am2_first_install_executor',
+        'use_recovery_client_key', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note="Select only the original install session's protected client credential."),
+    _interface('source.am2_first_install_executor.validate_recovery_inputs', 'dcent_toolbox.core.am2_first_install_executor',
+        'validate_recovery_inputs', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Reuse the existing full-NAND verifier, without postinstall proof loops.'),
+    _interface('source.am2_stock_recovery.build_stock_kernel_recovery', 'dcent_toolbox.core.am2_stock_recovery',
+        'build_stock_kernel_recovery', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, authority_note='Prepare the exact stock kernel in the 13 MiB persistent backup window.'),
+    _interface('source.am2_stock_recovery.decode_stock_kernel_recovery', 'dcent_toolbox.core.am2_stock_recovery',
+        'decode_stock_kernel_recovery', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Validate a retained/readback container before restoring its kernel bytes.'),
+    _interface('source.am3_bb_modern_boot.recovery_identity', 'dcent_toolbox.core.am3_bb_modern_boot',
+        'recovery_identity', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.am3_bb_modern_boot.validate_recovery_pins', 'dcent_toolbox.core.am3_bb_modern_boot',
+        'validate_recovery_pins', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.classic_aml_candidate.recover_candidate', 'dcent_toolbox.core.classic_aml_candidate',
+        'recover_candidate', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, authority_note='Restore the exact preserved original to a new host file after replay.'),
+    _interface('source.classic_aml_loader.recover_host', 'dcent_toolbox.core.classic_aml_loader',
+        'recover_host', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, authority_note='Restore all original bytes into a fresh host directory; no boot commands.'),
+    _interface('source.k230_factory_recovery.build_k230_factory_recovery_authorization', 'dcent_toolbox.core.k230_factory_recovery',
+        'build_k230_factory_recovery_authorization', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Build canonical unsigned bytes for an offline recovery-key ceremony.'),
+    _interface('source.k230_factory_recovery.build_k230_factory_recovery_operator_acknowledgement', 'dcent_toolbox.core.k230_factory_recovery',
+        'build_k230_factory_recovery_operator_acknowledgement', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Build a separate exact-session operator consent record for signing.'),
+    _interface('source.k230_factory_recovery.canonical_k230_factory_recovery_bytes', 'dcent_toolbox.core.k230_factory_recovery',
+        'canonical_k230_factory_recovery_bytes', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Return the only admitted byte representation for signed manifests.'),
+    _interface('source.k230_factory_recovery.canonical_k230_factory_recovery_components', 'dcent_toolbox.core.k230_factory_recovery',
+        'canonical_k230_factory_recovery_components', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Validate and order the exact safety-critical runtime component set.'),
+    _interface('source.k230_factory_recovery.canonical_k230_factory_recovery_operator_ack_bytes', 'dcent_toolbox.core.k230_factory_recovery',
+        'canonical_k230_factory_recovery_operator_ack_bytes', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.k230_factory_recovery.k230_factory_recovery_component_identity', 'dcent_toolbox.core.k230_factory_recovery',
+        'k230_factory_recovery_component_identity', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Bind both on-disk source and currently executing Python bytecode.'),
+    _interface('source.k230_factory_recovery.k230_factory_recovery_operator_signature_message', 'dcent_toolbox.core.k230_factory_recovery',
+        'k230_factory_recovery_operator_signature_message', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.k230_factory_recovery.k230_factory_recovery_signature_message', 'dcent_toolbox.core.k230_factory_recovery',
+        'k230_factory_recovery_signature_message', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Domain-separate recovery authorization from every other signature.'),
+    _interface('source.k230_factory_recovery.reverify_k230_factory_recovery_authorization', 'dcent_toolbox.core.k230_factory_recovery',
+        'reverify_k230_factory_recovery_authorization', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Re-check retained signed bytes and expiry without filesystem lookup.'),
+    _interface('source.k230_factory_recovery.validate_nano3_factory_recovery_artifact', 'dcent_toolbox.core.k230_factory_recovery',
+        'validate_nano3_factory_recovery_artifact', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Admit only the held historical Nano 3 stock-restore container.'),
+    _interface('source.k230_factory_recovery.verify_k230_factory_recovery_bundle', 'dcent_toolbox.core.k230_factory_recovery',
+        'verify_k230_factory_recovery_bundle', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Verify the exact signed bundle and held recovery bytes without USB.'),
+    _interface('source.k230_factory_recovery_consumption.consume_k230_factory_recovery_once', 'dcent_toolbox.core.k230_factory_recovery_consumption',
+        'consume_k230_factory_recovery_once', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, authority_note='Atomically burn one authorization before the first USB open.'),
+    _interface('source.k230_factory_recovery_consumption.default_k230_factory_recovery_ledger_root', 'dcent_toolbox.core.k230_factory_recovery_consumption',
+        'default_k230_factory_recovery_ledger_root', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Return a per-user state root without accepting environment overrides.'),
+    _interface('source.nano3_fixture_k230_session_recovery.recover_nano3_fixture_k230_completed_session', 'dcent_toolbox.core.nano3_fixture_k230_session_recovery',
+        'recover_nano3_fixture_k230_completed_session', RecoveryInterfaceKind.DEVICE_VERIFIER,
+        device_contact=True, authority_note='Observes an already-open, exact USB loader and binds a completed fixture session; does not upload or erase firmware.'),
+    _interface('source.nano3_recovery_medium.canonical_nano3_recovery_capsule_bytes', 'dcent_toolbox.core.nano3_recovery_medium',
+        'canonical_nano3_recovery_capsule_bytes', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium.canonical_nano3_recovery_medium_receipt_bytes', 'dcent_toolbox.core.nano3_recovery_medium',
+        'canonical_nano3_recovery_medium_receipt_bytes', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium.parse_nano3_recovery_capsule', 'dcent_toolbox.core.nano3_recovery_medium',
+        'parse_nano3_recovery_capsule', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium.parse_nano3_recovery_medium_receipt', 'dcent_toolbox.core.nano3_recovery_medium',
+        'parse_nano3_recovery_medium_receipt', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium.verify_nano3_recovery_capsule', 'dcent_toolbox.core.nano3_recovery_medium',
+        'verify_nano3_recovery_capsule', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium.verify_nano3_recovery_medium_receipt', 'dcent_toolbox.core.nano3_recovery_medium',
+        'verify_nano3_recovery_medium_receipt', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium.verify_nano3_recovery_medium_set', 'dcent_toolbox.core.nano3_recovery_medium',
+        'verify_nano3_recovery_medium_set', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Reverify raw recovery evidence and enforce one monotonic receipt chain.'),
+    _interface('source.nano3_recovery_medium_v2.build_nano3_recovery_capsule_v2', 'dcent_toolbox.core.nano3_recovery_medium_v2',
+        'build_nano3_recovery_capsule_v2', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium_v2.build_nano3_recovery_current_checkpoint_v2', 'dcent_toolbox.core.nano3_recovery_medium_v2',
+        'build_nano3_recovery_current_checkpoint_v2', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium_v2.build_nano3_recovery_medium_receipt_v2', 'dcent_toolbox.core.nano3_recovery_medium_v2',
+        'build_nano3_recovery_medium_receipt_v2', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium_v2.build_nano3_recovery_predecessor_checkpoint_v2', 'dcent_toolbox.core.nano3_recovery_medium_v2',
+        'build_nano3_recovery_predecessor_checkpoint_v2', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium_v2.nano3_recovery_medium_attestation_binding_sha256', 'dcent_toolbox.core.nano3_recovery_medium_v2',
+        'nano3_recovery_medium_attestation_binding_sha256', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium_v2.nano3_recovery_medium_correlation_sha256', 'dcent_toolbox.core.nano3_recovery_medium_v2',
+        'nano3_recovery_medium_correlation_sha256', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium_v2.parse_nano3_recovery_capsule_v2', 'dcent_toolbox.core.nano3_recovery_medium_v2',
+        'parse_nano3_recovery_capsule_v2', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium_v2.parse_nano3_recovery_current_checkpoint_v2', 'dcent_toolbox.core.nano3_recovery_medium_v2',
+        'parse_nano3_recovery_current_checkpoint_v2', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium_v2.parse_nano3_recovery_medium_receipt_v2', 'dcent_toolbox.core.nano3_recovery_medium_v2',
+        'parse_nano3_recovery_medium_receipt_v2', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium_v2.parse_nano3_recovery_predecessor_checkpoint_v2', 'dcent_toolbox.core.nano3_recovery_medium_v2',
+        'parse_nano3_recovery_predecessor_checkpoint_v2', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.nano3_recovery_medium_v2.verify_nano3_recovery_medium_set_v2', 'dcent_toolbox.core.nano3_recovery_medium_v2',
+        'verify_nano3_recovery_medium_set_v2', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Verify exact raw v2 evidence while returning no authority.'),
+    _interface('source.nano3_recovery_payload.build_nano3_recovery_payload', 'dcent_toolbox.core.nano3_recovery_payload',
+        'build_nano3_recovery_payload', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Build a deterministic prefix plus a separate blank journal reservation.'),
+    _interface('source.nano3_recovery_payload.inspect_nano3_recovery_payload', 'dcent_toolbox.core.nano3_recovery_payload',
+        'inspect_nano3_recovery_payload', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Inspect exact bytes while leaving the trailing journal explicitly opaque.'),
+    _interface('source.nano3_recovery_set_binding.build_nano3_recovery_capsule_policy_binding', 'dcent_toolbox.core.nano3_recovery_set_binding',
+        'build_nano3_recovery_capsule_policy_binding', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Build an inert policy binding from exact raw policy fields.'),
+    _interface('source.nano3_recovery_set_binding.build_nano3_recovery_set_binding', 'dcent_toolbox.core.nano3_recovery_set_binding',
+        'build_nano3_recovery_set_binding', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Build canonical bytes after validating the complete independent set.'),
+    _interface('source.nano3_recovery_set_binding.canonical_nano3_recovery_set_binding_bytes', 'dcent_toolbox.core.nano3_recovery_set_binding',
+        'canonical_nano3_recovery_set_binding_bytes', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note="Serialize a mapping using the format's deterministic ASCII encoding."),
+    _interface('source.nano3_recovery_set_binding.nano3_recovery_capsule_policy_sha256', 'dcent_toolbox.core.nano3_recovery_set_binding',
+        'nano3_recovery_capsule_policy_sha256', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Return the domain-separated digest of exact capsule policy fields.'),
+    _interface('source.nano3_recovery_set_binding.nano3_recovery_set_binding_sha256', 'dcent_toolbox.core.nano3_recovery_set_binding',
+        'nano3_recovery_set_binding_sha256', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Return the v1 domain-separated digest of canonical binding bytes.'),
+    _interface('source.nano3_recovery_set_binding.parse_nano3_recovery_set_binding', 'dcent_toolbox.core.nano3_recovery_set_binding',
+        'parse_nano3_recovery_set_binding', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Parse one strict closed-schema canonical recovery-set record.'),
+    _interface('source.nano3_recovery_set_binding.verify_nano3_recovery_set_binding', 'dcent_toolbox.core.nano3_recovery_set_binding',
+        'verify_nano3_recovery_set_binding', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Verify exact bytes in caller-asserted-current or historical mode.'),
+    _interface('source.nopic_aml_candidate.recover_candidate', 'dcent_toolbox.core.nopic_aml_candidate',
+        'recover_candidate', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, authority_note='Revalidate both target-matched artifacts and copy the original to a new file.'),
+    _interface('source.nopic_aml_loader.recover_host', 'dcent_toolbox.core.nopic_aml_loader',
+        'recover_host', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, authority_note='Restore all original bytes into a fresh host directory; no boot commands.'),
+    _interface('source.recovery_script_source.materialize_pinned_recovery_script', 'dcent_toolbox.core.recovery_script_source',
+        'materialize_pinned_recovery_script', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, authority_note='Yield a private ordinary-file snapshot; clean it up when the child exits.'),
+    _interface('source.recovery_script_source.read_pinned_recovery_script', 'dcent_toolbox.core.recovery_script_source',
+        'read_pinned_recovery_script', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Read one exact registered script and every independently pinned helper.'),
+    _interface('source.s19k_nand_env_crc.emit_nandrecovery_env_fixture', 'dcent_toolbox._s19k_backup.s19k_nand_env_crc',
+        'emit_nandrecovery_env_fixture', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.stock_onramp.refuse_class_c_recovery_enabler', 'dcent_toolbox.core.stock_onramp',
+        'refuse_class_c_recovery_enabler', RecoveryInterfaceKind.HOST_PLANNER,
+        authority_note='Returns an explicit lost-credential recovery-enabler refusal; no target contact or mutation.'),
+)
 
 RECOVERY_INTERFACES: Final[tuple[RecoveryInterface, ...]] = tuple(
     sorted(
@@ -913,6 +1147,7 @@ RECOVERY_INTERFACES: Final[tuple[RecoveryInterface, ...]] = tuple(
             *_HOST_MATERIALIZERS,
             *_STUBS,
             *_AUTHORITY_BEARING,
+            *_CURRENT_SOURCE_INTERFACES,
         ),
         key=lambda row: row.interface_id,
     )
@@ -942,7 +1177,11 @@ RECOVERY_NAME_EXCLUSIONS: Final[tuple[RecoveryNameExclusion, ...]] = (
     ),
     RecoveryNameExclusion(
         "dcent_toolbox.tui.widgets.revert_to_stock_wizard._resolve_revert_script",
-        "host path resolver only; external script execution is recorded as a gap",
+        "host path resolver validates exact pinned companion bytes; the separate worker owns execution",
+    ),
+    RecoveryNameExclusion(
+        "dcent_toolbox.core.stock_revert_transaction._drive_restore_or_revert",
+        "internal shared drive loop behind execute/resume; not independently addressable",
     ),
 )
 
@@ -954,16 +1193,6 @@ RECOVERY_INTERFACE_GAPS: Final[tuple[RecoveryInterfaceGap, ...]] = (
         "waits for the backup submodal and then opens InstallWizard, whose separately "
         "interactive _run_execute path can invoke install with yes=True and "
         "plan_only=False; one direct-call tuple would hide that delegated authority",
-    ),
-    RecoveryInterfaceGap(
-        "braiins-restore2factory-live-drive",
-        "live-action-unimplemented",
-        "the registered core executor intentionally raises before contact after its dry-run and confirmation gates",
-    ),
-    RecoveryInterfaceGap(
-        "am3-aml-vendor-sd-recovery-orchestration",
-        "unimplemented-stub",
-        "the registered public stub raises NotImplementedError and supplies no analyzer or materializer contract",
     ),
     RecoveryInterfaceGap(
         "manual-physical-recovery-boot",

@@ -663,8 +663,8 @@ def _strategies() -> tuple[UnlockStrategy, ...]:
                 "+ RSA-SHA256 .sig vs /etc/keys/master-public.pem; "
                 "fw-info platform 'cv') + toolkit decode (rust_ffi_"
                 "plugin 'daemonc \\;' unlock ladder + 'Phoenix' CV "
-                "volatile-rootfs SSH janitor; BIBLE_2026_05_02_VNISH_"
-                "TOOLKIT_PACK.md) + stock fstab/inittab/rcS/S00partition "
+                "volatile-rootfs SSH janitor; VNish toolkit pack "
+                "notes) + stock fstab/inittab/rcS/S00partition "
                 "(p5/p6/p7 map; ZERO boot-time exec from persistent "
                 "storage) + updateporc.sh dd map (p1/p3/p4 = kernel/"
                 "ramdisk/sig)"
@@ -675,6 +675,432 @@ def _strategies() -> tuple[UnlockStrategy, ...]:
 
 def list_strategies() -> list[dict[str, Any]]:
     return [item.to_dict() for item in _strategies()]
+
+
+# ---------------------------------------------------------------------------
+# Successor-route fallback layer (I06, 2026-09-11 desk dispatch)
+#
+# The five successor-generation fallback paths, implemented under the I06
+# acceptance law: every route is a FINITE, VERSION-SPECIFIC fallback — an
+# exact stock version fingerprint resolves to exactly one exact adapter;
+# an unmatched version fails closed to "no route" (never a generic version
+# guess, never a model-only persistent route). Routes whose adapter cannot
+# reach a verified postcondition on desk fixtures stay explicitly
+# PREPARED-but-unregistered and are asserted as such in tests.
+#
+# Routing resolution lives in :func:`resolve_successor_fallback`; dispatch
+# integration (``DispatchResult.fallback_route``) is the production
+# routing surface. Adapters are stored as ``"module:callable"`` strings
+# and loaded lazily by :func:`load_route_adapter` (deferred import keeps
+# this core module free of CLI-layer imports).
+# ---------------------------------------------------------------------------
+
+ROUTE_SCHEMA_VERSION = 1
+ROUTE_REGISTERED = "registered"
+ROUTE_PREPARED = "prepared"
+
+#: Fingerprint kinds a route may key on. A registered route MUST key on at
+#: least one kind beyond ``board_family`` — a family/model-only route can
+#: never become a persistent route (I06 acceptance law).
+FINGERPRINT_BOARD_FAMILY = "board_family"
+FINGERPRINT_FR_VERSION = "fr_version"
+FINGERPRINT_BUILD_DATE = "build_date"
+FINGERPRINT_PROC_MTD_MAP = "proc_mtd_map"
+FINGERPRINT_SUBTYPE_HASH = "subtype_hash"
+FINGERPRINT_HWID_DERIVATION = "hwid_derivation"
+FINGERPRINT_KINDS = frozenset(
+    {
+        FINGERPRINT_BOARD_FAMILY,
+        FINGERPRINT_FR_VERSION,
+        FINGERPRINT_BUILD_DATE,
+        FINGERPRINT_PROC_MTD_MAP,
+        FINGERPRINT_SUBTYPE_HASH,
+        FINGERPRINT_HWID_DERIVATION,
+    }
+)
+
+#: Fingerprint kinds that pin an exact stock version (any one of these
+#: beyond the board family satisfies the version-specific law).
+_EXACT_FINGERPRINT_KINDS = frozenset(
+    {
+        FINGERPRINT_FR_VERSION,
+        FINGERPRINT_BUILD_DATE,
+        FINGERPRINT_PROC_MTD_MAP,
+        FINGERPRINT_SUBTYPE_HASH,
+        FINGERPRINT_HWID_DERIVATION,
+    }
+)
+
+
+class SuccessorRouteError(ValueError):
+    """The successor-route table violates the finite-fallback law."""
+
+
+@dataclass(frozen=True)
+class SuccessorRoute:
+    """One successor-generation fallback path: exact fingerprint -> adapter.
+
+    ``registration`` is the honest custody state:
+
+    * ``registered``   — held evidence + a desk-representable postcondition;
+      production routing dispatches this route and tests verify the adapter.
+    * ``prepared``     — the design is prepared but the adapter cannot reach
+      a verified postcondition on desk fixtures today; it is NEVER dispatched
+      as ready and ``evidence_needed`` names exactly what is still missing.
+    """
+
+    route_id: str
+    board_family: str
+    strategy_id: str
+    fingerprint_law: str
+    fingerprint_keys: tuple[str, ...]
+    adapter: str  # "module:callable", lazily imported
+    adapter_kind: str  # build | verify | match | execute
+    postcondition: str
+    registration: str  # registered | prepared
+    status: str  # honest STATUS_* label (ready only when registered + desk-verified)
+    plan_command: str
+    evidence: str = ""
+    evidence_needed: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": ROUTE_SCHEMA_VERSION,
+            "kind": "stock_successor_fallback_route",
+            "route_id": self.route_id,
+            "board_family": self.board_family,
+            "strategy_id": self.strategy_id,
+            "fingerprint_law": self.fingerprint_law,
+            "fingerprint_keys": list(self.fingerprint_keys),
+            "adapter": self.adapter,
+            "adapter_kind": self.adapter_kind,
+            "postcondition": self.postcondition,
+            "registration": self.registration,
+            "status": self.status,
+            "plan_command": self.plan_command,
+            "evidence": self.evidence,
+            "evidence_needed": self.evidence_needed,
+            "authorizes_execution": False,
+            "device_contact": "none",
+            "fail_closed_on_unmatched_version": True,
+        }
+
+
+SUCCESSOR_FALLBACK_ROUTES: tuple[SuccessorRoute, ...] = (
+    # 1. Zynq successor generations (post-Jul-2019): the physical SD-boot
+    #    fallback when no web strategy applies. Exact window, exact builder.
+    SuccessorRoute(
+        route_id="zynq-sd-boot-fallback",
+        board_family=FAMILY_XIL,
+        strategy_id="zynq-postjul2019-sd-rail",
+        fingerprint_law=(
+            "board_family=zynq AND parsed build_date >= 2019-08-01 (the "
+            "successor window after the exact Jul-31-2019 build). Earlier, "
+            "exact, or undated labels never route here."
+        ),
+        fingerprint_keys=(FINGERPRINT_BOARD_FAMILY, FINGERPRINT_BUILD_DATE),
+        adapter="dcent_toolbox.unlocks.sd_card_builder:build_sd_image",
+        adapter_kind="build",
+        postcondition=(
+            "built SD .img reads back verified (MBR signature + FAT32 VBR "
+            "+ a directory entry for every boot file); a failed verify "
+            "raises so no unverified image is ever handed on"
+        ),
+        registration=ROUTE_REGISTERED,
+        status=STATUS_READY,
+        plan_command="dcent sdcard matrix",
+        evidence=(
+            "Zynq-7000 BootROM loads an unsigned FSBL from SD (RSA_EN eFuse "
+            "unburned on Antminer Zynq boards); sig_bypass table row 9 "
+            "(sd_card rail-shift, HIGH confidence); builder readback-verify "
+            "contract pinned by the sdcard suite"
+        ),
+    ),
+    # 2. Amlogic locked/current-gen fallback: the official-upgrade escape.
+    #    The operator performs the vendor-signed upgrade; DCENT's registered
+    #    part is the read-only re-probe + re-dispatch verification loop.
+    SuccessorRoute(
+        route_id="aml-official-upgrade-escape-fallback",
+        board_family=FAMILY_AML,
+        strategy_id="aml-official-upgrade-escape",
+        fingerprint_law=(
+            "board_family=amlogic AND (build_date >= 2024-03-01 locked "
+            "window, OR a current-gen label) AND fr_version NOT in the "
+            "third-party-proven set {FR-1.12, FR-1.76, FR-1.104, FR-1.28}. "
+            "Pre-lock builds and proven labels never route here."
+        ),
+        fingerprint_keys=(
+            FINGERPRINT_BOARD_FAMILY,
+            FINGERPRINT_BUILD_DATE,
+            FINGERPRINT_FR_VERSION,
+        ),
+        adapter="dcent_toolbox.cli.commands.stock_unlock:label_from_probe_responses",
+        adapter_kind="verify",
+        postcondition=(
+            "post-upgrade read-only probe recovers a parseable stock label "
+            "and re-dispatch resolves it to a registered strategy or fails "
+            "closed; DCENT never drives the stock push itself"
+        ),
+        registration=ROUTE_REGISTERED,
+        status=STATUS_OPERATOR_GATED,
+        plan_command="dcent stock-unlock probe <ip>",
+        evidence=(
+            "vendor compatibility/FAQ guidance ('upgrade to a later stock "
+            "firmware first'); pure probe extractor desk-verified against "
+            "captured response shapes (php + cgi generations)"
+        ),
+    ),
+    # 3. BeagleBone fallback: the dtb-pinned 12-partition NAND map gate.
+    #    The partition map IS the version fingerprint — labels+offsets+sizes
+    #    must match exactly or no writer plan is produced.
+    SuccessorRoute(
+        route_id="bb-nand-map-fallback",
+        board_family=FAMILY_BB,
+        strategy_id="bb-22322-root-privesc",
+        fingerprint_law=(
+            "board_family=bb AND a strict 12-partition /proc/mtd match "
+            "against the dtb-pinned bb-am335x map (every label and size "
+            "pinned by the held sd2nand-BBCtrl 20210622 decode). The "
+            "partition map is the version fingerprint; any delta fails "
+            "closed."
+        ),
+        fingerprint_keys=(FINGERPRINT_BOARD_FAMILY, FINGERPRINT_PROC_MTD_MAP),
+        adapter="dcent_toolbox.core.stock_nand_writer_contract:match_stock_nand_map",
+        adapter_kind="match",
+        postcondition=(
+            "layout_match verdict on the pinned BB map; layout_mismatch or "
+            "layout_capture_invalid never yields a writer plan"
+        ),
+        registration=ROUTE_REGISTERED,
+        status=STATUS_READY,
+        plan_command="dcent stock-nand-writer match --family bb --proc-mtd <capture>",
+        evidence=(
+            "held antminer-stock/s19jpro stock-20210622 sd2nand-BBCtrl dtb "
+            "fixed-partitions decode (2026-08-15); matcher fail-closed "
+            "contract pinned by test_stock_nand_writer_contract.py"
+        ),
+    ),
+    # 4. AM2 XIL current-gen (8-partition) stock migration rail — the
+    #    Stock8 executor, already production-registered (commit 373eb8bd,
+    #    wheel57 accepted on both hosts). The exact /proc/mtd capture plus
+    #    the serial/MAC-derived hwid are the version fingerprints.
+    SuccessorRoute(
+        route_id="am2-stock8-migration-fallback",
+        board_family=FAMILY_XIL,
+        strategy_id="stock-8part-single-slot install rail",
+        fingerprint_law=(
+            "exact 8-partition 256 MiB NAND /proc/mtd capture "
+            "(am2_stock_recovery.PROC_MTD, sha256-pinned) AND the live "
+            "serial/MAC-derived hardware identity (derive_stock8_hwid); "
+            "any other stock layout or identity refuses"
+        ),
+        fingerprint_keys=(FINGERPRINT_PROC_MTD_MAP, FINGERPRINT_HWID_DERIVATION),
+        adapter="dcent_toolbox.core.am2_stock8_executor:execute_am2_stock8_first_install",
+        adapter_kind="execute",
+        postcondition=(
+            "exact resumed terminal receipt states (kernel_committed / "
+            "committed / stock_kernel_restored / stock_boot_window_restored) "
+            "bound to the retained session; an incomplete receipt never "
+            "passes and preserves its state for retry"
+        ),
+        registration=ROUTE_REGISTERED,
+        status=STATUS_READY,
+        plan_command="dcent am2-first-install --source stock-8part-single-slot --plan",
+        evidence=(
+            "Stock8 planner wheel accepted on both hosts; exact resumed "
+            "terminal-state postconditions accepted with 51 actual tests "
+            "per OS; source commit 373eb8bd retained (2026-09-11 campaign "
+            "record)"
+        ),
+    ),
+    # 5. CVitek fallback: the userspace overlay package rail. The package
+    #    CONTRACT + desk builder exist, but the payload waits on the dcentos
+    #    cv1835 promotion gate — this route CANNOT reach a verified
+    #    privilege postcondition on desk fixtures today, so it stays
+    #    explicitly prepared-but-unregistered (asserted in tests).
+    SuccessorRoute(
+        route_id="cv-overlay-package-fallback",
+        board_family=FAMILY_CV,
+        strategy_id="cvitek-daemons-bmu-rail",
+        fingerprint_law=(
+            "board_family=cvitek AND the exact subtype-hash fingerprint "
+            "CityHash64('CVCtrl_BHB42XXX') == 0x883b7c5d69fe738b recovered "
+            "from a captured stock /etc/subtype — a model name alone never "
+            "routes"
+        ),
+        fingerprint_keys=(FINGERPRINT_BOARD_FAMILY, FINGERPRINT_SUBTYPE_HASH),
+        adapter="dcent_toolbox.core.cv_overlay_package:build_cv_overlay_package",
+        adapter_kind="build",
+        postcondition=(
+            "NOT an unlock postcondition today: the desk builder emits a "
+            "fail-closed manifest stamped authorizes_execution=false; the "
+            "privilege-reach postcondition stays unproven until the payload "
+            "gate closes"
+        ),
+        registration=ROUTE_PREPARED,
+        status=STATUS_RE_PENDING,
+        plan_command="dcent board-advisor --family cv",
+        evidence=(
+            "held bitmain-stock-s19jpro-20221226 CVCtrl decode (2026-08-15): "
+            "volatile RAM rootfs, /nvdata staging, re-bootstrap persistence "
+            "model, no boot hook; package contract core/cv_overlay_package.py"
+        ),
+        evidence_needed=(
+            "the dcentos cv1835 promotion gate (the evidence-only board "
+            "ships no defconfig payload) PLUS one captured stock /etc/subtype "
+            "per CV board generation (the merge parts hash the PRE-update "
+            "subtype, so the build-time strings are not yet pinned); until "
+            "both land this route stays prepared-but-unregistered and never "
+            "ready"
+        ),
+    ),
+)
+
+
+def validate_successor_route_table() -> None:
+    """Enforce the finite-fallback law on :data:`SUCCESSOR_FALLBACK_ROUTES`.
+
+    Raises :class:`SuccessorRouteError` when any route violates it:
+
+    * unique route ids, known board families, known fingerprint kinds;
+    * a registered route keys on at least one exact version fingerprint
+      (never family/model-only) and carries adapter + postcondition +
+      evidence, with an honest ready-or-operator-gated status;
+    * a prepared route is never ready and names exactly what evidence it
+      still needs.
+    """
+
+    seen: set[str] = set()
+    for route in SUCCESSOR_FALLBACK_ROUTES:
+        if route.route_id in seen:
+            raise SuccessorRouteError(f"duplicate route id {route.route_id!r}")
+        seen.add(route.route_id)
+        if route.board_family not in KNOWN_FAMILIES:
+            raise SuccessorRouteError(
+                f"{route.route_id}: unknown board family {route.board_family!r}"
+            )
+        unknown = set(route.fingerprint_keys) - FINGERPRINT_KINDS
+        if unknown:
+            raise SuccessorRouteError(
+                f"{route.route_id}: unknown fingerprint kinds {sorted(unknown)}"
+            )
+        exact = set(route.fingerprint_keys) & _EXACT_FINGERPRINT_KINDS
+        if route.registration == ROUTE_REGISTERED:
+            if not exact:
+                # The no-model-only-persistent-route law, mechanically.
+                raise SuccessorRouteError(
+                    f"{route.route_id}: registered route keys on no exact "
+                    "version fingerprint (family/model-only persistent "
+                    "routes are refused by law)"
+                )
+            if not (route.adapter and route.postcondition and route.evidence):
+                raise SuccessorRouteError(
+                    f"{route.route_id}: registered route lacks adapter, "
+                    "postcondition or evidence"
+                )
+            if route.status not in (STATUS_READY, STATUS_OPERATOR_GATED):
+                raise SuccessorRouteError(
+                    f"{route.route_id}: registered route status "
+                    f"{route.status!r} is neither ready nor operator_gated"
+                )
+        elif route.registration == ROUTE_PREPARED:
+            if route.status == STATUS_READY:
+                raise SuccessorRouteError(
+                    f"{route.route_id}: a prepared route can never be ready"
+                )
+            if not route.evidence_needed:
+                raise SuccessorRouteError(
+                    f"{route.route_id}: prepared route must name the exact "
+                    "evidence it still needs"
+                )
+        else:
+            raise SuccessorRouteError(
+                f"{route.route_id}: unknown registration {route.registration!r}"
+            )
+
+
+def list_successor_routes() -> list[dict[str, Any]]:
+    validate_successor_route_table()
+    return [route.to_dict() for route in SUCCESSOR_FALLBACK_ROUTES]
+
+
+def load_route_adapter(route: SuccessorRoute):
+    """Lazily import a route's exact ``module:callable`` adapter.
+
+    Deferred on purpose: the core module must not import the CLI layer at
+    load time. Raises :class:`SuccessorRouteError` when the adapter string
+    is malformed or the callable does not exist — a route whose adapter
+    vanished must fail loudly, never silently.
+    """
+
+    module_path, _, attribute = route.adapter.partition(":")
+    if not module_path or not attribute:
+        raise SuccessorRouteError(
+            f"{route.route_id}: adapter {route.adapter!r} is not 'module:callable'"
+        )
+    import importlib
+
+    try:
+        module = importlib.import_module(module_path)
+        return getattr(module, attribute)
+    except (ImportError, AttributeError) as error:
+        raise SuccessorRouteError(
+            f"{route.route_id}: adapter {route.adapter!r} is not importable"
+        ) from error
+
+
+def _route(route_id: str) -> SuccessorRoute:
+    return next(r for r in SUCCESSOR_FALLBACK_ROUTES if r.route_id == route_id)
+
+
+def resolve_successor_fallback(raw_label: str, board_family: str) -> SuccessorRoute | None:
+    """Resolve the ONE successor fallback route for an observed stock label.
+
+    Finite and version-specific: an exact fingerprint match returns that
+    route; any unmatched version returns ``None`` (fail closed — never a
+    generic version guess, never a family/model-only persistent route).
+    Pure/offline; never contacts a miner.
+    """
+
+    validate_successor_route_table()
+    family = (board_family or "").strip().lower()
+    aliases = {"xil": FAMILY_XIL, "am1": FAMILY_XIL, "am2": FAMILY_XIL,
+               "bb": FAMILY_BB, "am3-bb": FAMILY_BB, "beaglebone": FAMILY_BB,
+               "aml": FAMILY_AML, "am3": FAMILY_AML, "cv": FAMILY_CV,
+               "cv1835": FAMILY_CV}
+    family = aliases.get(family, family)
+    if family not in KNOWN_FAMILIES:
+        raise ValueError(
+            f"unknown board family {board_family!r}; expected one of "
+            f"{', '.join(sorted(KNOWN_FAMILIES))} (aliases xil/bb/aml/cv accepted)"
+        )
+    label = parse_stock_label(raw_label)
+    build = label.build_date
+
+    if family == FAMILY_CV:
+        # The prepared CV route binds the subtype-hash law; it is never
+        # ready and never registers while the payload gate is open.
+        return _route("cv-overlay-package-fallback")
+
+    if family == FAMILY_BB:
+        # The BB route's exact fingerprint (the 12-partition map) is
+        # enforced by its adapter at match time, not by the label.
+        return _route("bb-nand-map-fallback")
+
+    if family == FAMILY_AML:
+        if build is not None and build >= AMLOGIC_LOCK_START:
+            if label.fr_version in _THIRD_PARTY_PROVEN_LABELS:
+                return None  # proven labels sit in the per-label primary lane
+            return _route("aml-official-upgrade-escape-fallback")
+        # Pre-lock (primary direct) and undated (baseline fail-closed:
+        # no fingerprint, no route) never fall back.
+        return None
+
+    # Zynq: only the successor window after the exact Jul-31-2019 build
+    # falls back to the SD rail; exact/earlier/undated never route.
+    if build is not None and build >= date(2019, 8, 1):
+        return _route("zynq-sd-boot-fallback")
+    return None
 
 
 @dataclass(frozen=True)
@@ -689,6 +1115,7 @@ class DispatchResult:
     evidence: str
     third_party_proven: bool
     alternatives: tuple[dict[str, str], ...] = ()
+    fallback_route: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -707,6 +1134,7 @@ class DispatchResult:
             "evidence": self.evidence,
             "third_party_proven_label": self.third_party_proven,
             "alternatives": [dict(item) for item in self.alternatives],
+            "fallback_route": dict(self.fallback_route) if self.fallback_route else None,
         }
 
 
@@ -750,6 +1178,7 @@ def dispatch_stock_unlock(raw_label: str, board_family: str) -> DispatchResult:
         *,
         third_party: bool = False,
         alternatives: tuple[dict[str, str], ...] = (),
+        fallback: SuccessorRoute | None = None,
     ) -> DispatchResult:
         return DispatchResult(
             strategy_id=strategy.strategy_id,
@@ -762,6 +1191,7 @@ def dispatch_stock_unlock(raw_label: str, board_family: str) -> DispatchResult:
             evidence=strategy.evidence,
             third_party_proven=third_party,
             alternatives=alternatives,
+            fallback_route=fallback.to_dict() if fallback else None,
         )
 
     if family == FAMILY_CV:
@@ -771,10 +1201,18 @@ def dispatch_stock_unlock(raw_label: str, board_family: str) -> DispatchResult:
         # rail (desk-proven present on held CV stock: daemons listener +
         # upgrade.cgi→daemonc BMU parser; VNish/ePIC install on CV through
         # it today). Honest verdict: re_pending engineering target.
-        return result(next(s for s in _strategies() if s.strategy_id == "cvitek-daemons-bmu-rail"))
+        # Successor fallback: the userspace overlay route stays
+        # prepared-but-unregistered while the cv1835 payload gate is open.
+        return result(
+            next(s for s in _strategies() if s.strategy_id == "cvitek-daemons-bmu-rail"),
+            fallback=_route("cv-overlay-package-fallback"),
+        )
 
     if family == FAMILY_BB:
-        return result(next(s for s in _strategies() if s.strategy_id == "bb-22322-root-privesc"))
+        return result(
+            next(s for s in _strategies() if s.strategy_id == "bb-22322-root-privesc"),
+            fallback=_route("bb-nand-map-fallback"),
+        )
 
     if family == FAMILY_AML:
         third_party_proven = label.fr_version in _THIRD_PARTY_PROVEN_LABELS
@@ -801,11 +1239,15 @@ def dispatch_stock_unlock(raw_label: str, board_family: str) -> DispatchResult:
                 evidence="dispatcher fail-closed default for unknown current-gen labels",
                 third_party_proven=False,
                 alternatives=(_escape_alternative(),),
+                fallback_route=_route(
+                    "aml-official-upgrade-escape-fallback"
+                ).to_dict(),
             )
         if build is not None and build >= AMLOGIC_LOCK_START:
             return result(
                 next(s for s in _strategies() if s.strategy_id == "aml-locked-otg-downgrade"),
                 alternatives=(_escape_alternative(),),
+                fallback=_route("aml-official-upgrade-escape-fallback"),
             )
         if build is not None:
             return result(next(s for s in _strategies() if s.strategy_id == "aml-prelock-direct"))
@@ -853,8 +1295,14 @@ def dispatch_stock_unlock(raw_label: str, board_family: str) -> DispatchResult:
     # Post-Jul-2019 (incl. the S19j Pro XIL era): the per-stock-label BMU
     # rail is the network lane (third-party-proven on XIL); the SD rail
     # stays the physical fallback — surfaced as an alternative, not the
-    # primary, so the operator sees the network path exists.
+    # primary, so the operator sees the network path exists. The fallback
+    # ROUTE binds only inside its exact successor window (>= 2019-08-01):
+    # the non-exact early-Jul-2019 builds below that window get NO
+    # registered fallback (fail closed — never a generic version guess).
     sd_rail = next(s for s in _strategies() if s.strategy_id == "zynq-postjul2019-sd-rail")
+    sd_fallback = (
+        _route("zynq-sd-boot-fallback") if build >= date(2019, 8, 1) else None
+    )
     return result(
         next(s for s in _strategies() if s.strategy_id == "zynq-current-gen-per-label"),
         alternatives=(
@@ -869,15 +1317,27 @@ def dispatch_stock_unlock(raw_label: str, board_family: str) -> DispatchResult:
                 ),
             },
         ),
+        fallback=sd_fallback,
     )
 
 
 __all__ = [
     "STRATEGY_SCHEMA_VERSION",
+    "ROUTE_SCHEMA_VERSION",
+    "ROUTE_REGISTERED",
+    "ROUTE_PREPARED",
     "DispatchResult",
+    "FINGERPRINT_KINDS",
     "StockLabel",
+    "SuccessorRoute",
+    "SuccessorRouteError",
+    "SUCCESSOR_FALLBACK_ROUTES",
     "UnlockStrategy",
     "dispatch_stock_unlock",
     "list_strategies",
+    "list_successor_routes",
+    "load_route_adapter",
     "parse_stock_label",
+    "resolve_successor_fallback",
+    "validate_successor_route_table",
 ]

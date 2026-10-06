@@ -62,6 +62,7 @@ from dcent_toolbox.core.artifact_contract import (
     install_rejection,
     parse_manifest_json,
 )
+from dcent_toolbox.core.image_posture import release_image_posture
 
 
 # ---------------------------------------------------------------------------
@@ -200,11 +201,15 @@ def _load_release_pubkey_bytes() -> bytes | None:
         # SEC-PIN-1: in a release image the placeholder/dev pin must NOT confer
         # production "signed" trust. Treat it as "no key configured" so signed
         # packages report UNVERIFIABLE and the executor's explicit lab override
-        # is required before any NAND write. Dev/bench builds (no
-        # DCENT_RELEASE_IMAGE) keep the convenience pin so the verify path stays
-        # exercised end-to-end. An explicit env override always wins (handled
-        # above), so a real production key set via env is unaffected.
-        if os.environ.get("DCENT_RELEASE_IMAGE") and is_placeholder_release_pubkey(pinned):
+        # is required before any NAND write. Since WS-A4 (2026-09-01) RELEASE
+        # is the DEFAULT image posture (core/image_posture.py mirrors
+        # scripts/lib/release_posture.sh), so the placeholder confers no trust
+        # unless an explicit DEV/LAB opt-out (DCENT_DEV_IMAGE=1 /
+        # DCENT_RELEASE_IMAGE=0) keeps the dev/bench convenience pin and the
+        # verify path stays exercised end-to-end. An explicit env override
+        # always wins (handled above), so a real production key set via env is
+        # unaffected.
+        if is_placeholder_release_pubkey(pinned) and release_image_posture():
             return None
         try:
             raw = bytes.fromhex(pinned)
@@ -352,6 +357,23 @@ class InstallPackage:
             and self.manifest_sig is None
             and self.embedded_pubkey is None
         )
+
+    @property
+    def self_update_denied(self) -> bool:
+        """Whether the manifest contract explicitly denies the self-update route.
+
+        AM1-A Drop-1 route scoping (owner adjudication
+        internal development notes
+        Option A, ratified 2026-09-15): an am1-s9 package whose payload exceeds
+        the live-sysupgrade window may still serve the stock FIRST-INSTALL
+        route, but its MANIFEST carries ``toolbox.install_mode=
+        first_install_only`` (with ``update_command`` null) — the typed,
+        machine-checkable self-update denial. First-install consumers ACCEPT
+        such a package; every self-update/update consumer (the planner's
+        already-DCENT_OS sysupgrade route, the OTA rail) must REFUSE it.
+        """
+
+        return self.manifest.toolbox_install_mode == "first_install_only"
 
     @property
     def rootfs_sha256(self) -> str:

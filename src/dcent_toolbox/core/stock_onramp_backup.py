@@ -782,7 +782,7 @@ def capture_backup_manifest_over_transport(
 
 
 # ---------------------------------------------------------------------------
-# §3 install-time revert-kit staging (S9) — stubbed-with-refusal
+# Install-time saved source composition; release signing remains separate.
 # ---------------------------------------------------------------------------
 
 REVERT_KIT_DEFERRED_STATE = "revert_kit_deferred_to_artifacts_lane"
@@ -802,17 +802,39 @@ class RevertStagingReceipt:
         }
 
 
-def stage_revert_kit(manifest: BackupManifest) -> RevertStagingReceipt:
-    """S9 revert-kit staging — refusal stub for this tranche.
+def stage_revert_kit(manifest: BackupManifest | None = None, *, source=None,
+                     directory: Path | None = None) -> RevertStagingReceipt:
+    """Save and independently reload the actual executable restore source.
 
-    The per-family revert sets, static env tools, and the signed kit are
-    owned by the per-platform artifacts lane (``PER_PLATFORM_INSTALL_ARTIFACTS.md``
-    §9) and are not yet published. Per REVERT_CUSTODY_DESIGN §3.1 ("no kit,
-    no install") this stub REFUSES — and the upstream C4 write is already
-    deferred for exactly that reason. The backup-manifest half of revert
-    custody (on-device backups + operator-side ledger copy) IS implemented
-    above; only the kit staging awaits the artifacts lane.
+    A legacy inventory alone still refuses: hashes without retained source
+    bytes do not constitute a restore kit. This host-local source is consumed
+    by ``dcent recovery stock`` with fresh unit, layout and shutdown checks;
+    it is not a signed vendor distributable or permission to flash a device.
+    S9's source loader enforces original-stock provenance independently.
     """
+    if source is not None or directory is not None:
+        from .stock_revert_transaction import (
+            StockRestoreSource, RevertTransactionError,
+            save_stock_restore_source, load_stock_restore_source,
+        )
+        if not isinstance(source, StockRestoreSource) or directory is None:
+            raise ValueError("actual saved restore source and fresh directory are required")
+        source.verified()
+        if manifest is not None:
+            if (manifest.capture_state != "clean"
+                    or manifest.unit_binding.mac != source.unit.get("mac")
+                    or manifest.unit_binding.model_id != source.unit.get("model")
+                    or (manifest.unit_binding.serial and manifest.unit_binding.serial != source.unit.get("serial"))):
+                raise RevertTransactionError("backup inventory and restore source identify different units")
+        destination = save_stock_restore_source(source, Path(directory))
+        retained = load_stock_restore_source(destination)
+        if retained.manifest_sha256 != source.manifest_sha256:
+            raise RevertTransactionError("staged restore source differs after readback")
+        return RevertStagingReceipt(
+            state="restore_source_staged",
+            detail="Exact retained source bytes verified for dcent recovery stock; target mutation and boot verification remain separate.",
+            backup_manifest_ref=str(destination / "source.json"),
+        )
     return RevertStagingReceipt(
         state=REVERT_KIT_DEFERRED_STATE,
         detail=(
@@ -820,7 +842,7 @@ def stage_revert_kit(manifest: BackupManifest) -> RevertStagingReceipt:
             "lane and are not published; no kit is staged and no C4 write "
             "may proceed (no staged revert, no install)"
         ),
-        backup_manifest_ref=manifest.route,
+        backup_manifest_ref=manifest.route if manifest is not None else "",
     )
 
 

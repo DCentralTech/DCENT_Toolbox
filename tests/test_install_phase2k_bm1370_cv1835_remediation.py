@@ -301,12 +301,17 @@ def test_se_f1b_planner_branch_bails_for_bm1370_hint_even_if_target_is_amlogic_s
         )
     )
 
-    # board_target was forced to amlogic-stock, yet the BM1370 hint
-    # must still keep the destructive method un-committed.
+    # board_target was forced to amlogic-stock, yet the destructive method
+    # must stay un-committed.
     assert plan.board_target == "amlogic-stock"
     assert plan.method != installer.InstallMethod.AMLOGIC_ROOTFS_WINDOW
     assert plan.planner_outcome != "supported"
-    assert any("BM1370" in b for b in plan.blockers)
+    # 2026-09 identity honesty: the ambiguous marketing-S21 identity now
+    # refuses BEFORE the BM1370 chip-vs-writer guard can be reached — a
+    # strictly-earlier, equally fail-closed gate on the same plan. The plan
+    # can never commit the BM1368 rootfs-window writer for an S21 Pro unit.
+    assert plan.blockers
+    assert any("not a control board" in b for b in plan.blockers)
 
 
 # ---------------------------------------------------------------------------

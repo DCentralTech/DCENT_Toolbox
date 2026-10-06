@@ -39,12 +39,10 @@ Dismiss value: the final :class:`ToolResult` (or None on cancel).
 from __future__ import annotations
 
 import asyncio
-import os
 import shlex
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Optional, Sequence
+from typing import Any, Awaitable, Callable, Optional
 
 from textual import work
 from textual.app import ComposeResult
@@ -54,6 +52,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Static
 
 from ..tools import ToolResult
+from ...core.install_methods import NATIVE_AM1_SD_TARGETS
 
 # Sentinel IP — flagged in the project docs as evidence-gap install target.
 # SINGLE SOURCE: imported from confirm (the canonical owner) rather than
@@ -167,6 +166,12 @@ BOARDS: tuple[BoardSpec, ...] = (
 )
 
 
+BOARDS += tuple(BoardSpec(
+    key=target, label=f"{target} (Antminer {model} native beta)",
+    description="Select the complete native SD image and manifest; hardware qualification remains experimental.",
+    default_template="native-image", template_locked=True,
+) for target, model in (("am1-s9i", "S9i"), ("am1-s9j", "S9j"), ("am1-s9se", "S9 SE / C43"), ("am1-s9k", "S9k / C43"), ("am1-s15", "S15 / BM1391"), ("am1-t15", "T15 / BM1391")))
+
 BOARD_BY_KEY: dict[str, BoardSpec] = {b.key: b for b in BOARDS}
 
 
@@ -188,6 +193,7 @@ class TemplateSpec:
 
 
 TEMPLATES: tuple[TemplateSpec, ...] = (
+    TemplateSpec(key="native-image", label="Complete native beta image", script_relpath="", estimated_size_mb=257),
     TemplateSpec(
         key="zynq-generic",
         label="Zynq generic SD (S9-family)",
@@ -227,6 +233,7 @@ TEMPLATE_BY_KEY: dict[str, TemplateSpec] = {t.key: t for t in TEMPLATES}
 # Per-board template visibility — the wizard hides templates that don't
 # apply to the selected board (plus "custom" which is always available).
 TEMPLATES_BY_BOARD: dict[str, tuple[str, ...]] = {
+    **{target: ("native-image",) for target in NATIVE_AM1_SD_TARGETS},
     "am1-s9": ("zynq-generic", "custom"),
     "am2-s19jpro": ("am2-s19jpro", "custom"),
     "am3-bb-s19jpro": ("am3-bb-default", "am3-bb-vnish-bootbin", "custom"),
@@ -272,6 +279,7 @@ class WizardState:
 
     # Payload artifact paths (absolute or repo-relative).
     payload: dict[str, str] = field(default_factory=lambda: dict(AM3_BB_DEFAULT_PAYLOAD))
+    native_media: dict[str, Any] = field(default_factory=dict)
 
     # Build step.
     output_img: str = ""
@@ -413,6 +421,7 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         Binding("down", "select_next", "Down", show=False),
         Binding("y", "authorise", "Authorise", show=False),
         Binding("s", "skip_step", "Skip", show=False),
+        Binding("e", "edit_inputs", "Choose image / device", show=False),
     ]
 
     DEFAULT_CSS = ""  # tui.tcss .sdcard-wizard*.
@@ -531,12 +540,16 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         if self.step_key == STEP_TEMPLATE:
             return "[dim]↑/↓ to pick · Enter to continue · Backspace to go back[/dim]"
         if self.step_key == STEP_PAYLOAD:
+            if self._native_image_selected():
+                return "[dim]E to select the native image · Enter to validate · Backspace to go back[/dim]"
             return "[dim]Enter to continue with defaults · Backspace to go back[/dim]"
         if self.step_key == STEP_BUILD:
             if self.state.build_result is not None:
                 return "[dim]Enter to continue to Write step[/dim]"
             if self.state.build_authorised:
                 return "[dim]building... please wait[/dim]"
+            if self._native_image_selected():
+                return "[dim]Y to validate the selected image again · Backspace to select another image[/dim]"
             return (
                 "[bold]Y[/bold] to confirm build · [bold]Esc[/bold] to cancel"
                 + self._gap_hint_suffix()
@@ -549,7 +562,7 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
             if self.state.write_authorised:
                 return "[dim]writing... please wait[/dim]"
             return (
-                "[bold]Y[/bold] to confirm write · [bold]Esc[/bold] to cancel"
+                "[bold]E[/bold] to enter the SD device · [bold]Y[/bold] to confirm write · [bold]Esc[/bold] to cancel"
                 + self._gap_hint_suffix()
             )
         if self.step_key == STEP_SIGN:
@@ -637,6 +650,8 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         if step == STEP_TEMPLATE:
             return self.state.template_key is not None
         if step == STEP_PAYLOAD:
+            if self._native_image_selected():
+                return bool(self.state.payload.get("native_image", "").strip())
             # Payload is always advance-able — the operator may use defaults.
             return True
         if step == STEP_BUILD:
@@ -683,6 +698,8 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
             self._write_cursor = (self._write_cursor + delta) % 2
             self.state.write_skip = self._write_cursor == 0
         elif step == STEP_SIGN:
+            if self._native_image_selected():
+                return
             self._sign_cursor = (self._sign_cursor + delta) % 2
             self.state.sign_skip = self._sign_cursor == 0
         self._refresh()
@@ -699,6 +716,46 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
             self._sign_cursor = 0
             self.action_advance()
 
+    def _native_image_selected(self) -> bool:
+        return self.state.board_key in NATIVE_AM1_SD_TARGETS
+
+    def _validate_native_image(self) -> dict:
+        from ...core.sd_first_install import plan_sd_first_install
+        result = plan_sd_first_install(
+            self.state.board_key or "", self.state.payload.get("native_image"),
+            dry_run=True,
+        )
+        if result.get("sd_first_state") != "dry_run_ready" or not result.get("build_plan"):
+            raise ValueError(result.get("message", "native image validation did not complete"))
+        return result["build_plan"]
+
+    def action_edit_inputs(self) -> None:
+        """Use the existing editable path form; no build or device action."""
+        from ..tools import ArgSpec
+        from .arg_prompt import ArgPromptModal
+        if self.step_key == STEP_PAYLOAD and self._native_image_selected():
+            name, title, initial = "native_image", "Choose native SD image or build directory", self.state.payload.get("native_image", "")
+        elif self.step_key == STEP_WRITE and not self.state.write_authorised:
+            name, title, initial = "device", "Choose the physical SD device", self.state.write_device
+        else:
+            return
+        def selected(result):
+            if result is None:
+                return
+            value = str(result.get(name, "")).strip()
+            if name == "native_image":
+                self.state.payload[name] = value
+                self.state.native_media.clear()
+                self.state.build_result = None
+                self.state.build_authorised = False
+            else:
+                self.state.write_device = value
+                self.state.write_result = None
+            self._refresh()
+        self.app.push_screen(ArgPromptModal(title, (
+            ArgSpec(name, "path", required=True, default=initial,
+                    description="Complete .img with its sibling manifest, or the containing directory." if name == "native_image" else "The removable SD device, such as /dev/sdX or \\\\.\\PhysicalDriveN."),
+        )), selected)
     # ------------------------------------------------------------------
     # Destructive-step authorisation — canonical ProofLadderConfirm path
     # ------------------------------------------------------------------
@@ -740,6 +797,9 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         step = self.step_key
         # Only Build / (non-skipped) Write / (non-skipped) Sign are
         # destructive steps.
+        if step == STEP_BUILD and self._native_image_selected():
+            self._run_build()
+            return
         if step == STEP_BUILD:
             if self.state.build_authorised or self.state.build_result is not None:
                 return
@@ -898,6 +958,11 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         # only after Y).
         if self.step_key == STEP_BUILD:
             self.state.build_plan_text = self._build_plan_text()
+            if self._native_image_selected() and self.is_mounted:
+                self._run_build()
+        if self.step_key == STEP_PAYLOAD and self._native_image_selected() and self.is_mounted:
+            if not self.state.payload.get("native_image"):
+                self.call_after_refresh(self.action_edit_inputs)
         # When entering Write, default to skip + a sensible device prefix.
         if self.step_key == STEP_WRITE:
             self.state.write_skip = True
@@ -930,7 +995,11 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
     def _prime_payload_for_board(self) -> None:
         """Pre-fill payload paths from canonical capture dir for am3-bb."""
         board_key = self.state.board_key or ""
-        if board_key.startswith("am3-bb"):
+        self.state.native_media.clear()
+        if self._native_image_selected():
+            self.state.payload = {"native_image": ""}
+            self.state.output_img = ""
+        elif board_key.startswith("am3-bb"):
             base = self._repo_root / AM3_BB_LIVE_ARTIFACT_REL
             self.state.payload = {
                 "uimage": str(base / "uImage"),
@@ -965,7 +1034,6 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         if script is None:
             return ["bash", "-c", "echo no template script resolved >&2; exit 2"]
         cmd: list[str] = ["bash", str(script)]
-        board_key = self.state.board_key or ""
         tpl_key = self.state.template_key or ""
 
         # AM3-BB scripts take --uimage / --dtb / --initramfs / --bootbin.
@@ -988,6 +1056,10 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         return cmd
 
     def _build_plan_text(self) -> str:
+        if self._native_image_selected():
+            return (f"Verify the complete {self.state.board_key} image and its manifest:\n"
+                    f"  {self.state.payload.get('native_image', '(choose an image)')}\n"
+                    "This reads local files and checks the target's generated SD policy. No image is rebuilt.")
         cmd = self._build_command()
         cmd_disp = " ".join(shlex.quote(a) for a in cmd)
         tpl = TEMPLATE_BY_KEY.get(self.state.template_key or "")
@@ -1004,6 +1076,21 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
 
     @work(exclusive=True)
     async def _run_build(self) -> None:
+        if self._native_image_selected():
+            try:
+                media = await asyncio.to_thread(self._validate_native_image)
+                self.state.native_media = media
+                self.state.output_img = media["image_path"]
+                result = ToolResult(ok=True, proof_ladder_state="local_artifact_only",
+                                    proof_scope=media["proof_scope"], summary="Exact native image, manifest and SD policy verified.", targets=[])
+            except Exception as exc:  # noqa: BLE001
+                self.state.native_media.clear()
+                result = ToolResult(ok=False, proof_ladder_state="failed", proof_scope="local_artifact_unreadable",
+                                    summary=f"Native image validation failed: {exc}", error=str(exc), targets=[])
+            self.state.build_result = result
+            self.state.final_result = result
+            self._refresh()
+            return
         def _log(line: str) -> None:
             self.state.build_log.append(line)
             self._refresh()
@@ -1082,12 +1169,22 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
                 return
 
         try:
+            native_args = {}
+            if self._native_image_selected():
+                # Recheck both target policy and current image immediately before
+                # the writer, and bind its byte digest to the operator's selection.
+                selected = self.state.native_media.get("image_sha256")
+                media = await asyncio.to_thread(self._validate_native_image)
+                if not selected or media["image_sha256"] != selected or Path(media["image_path"]) != img_path:
+                    raise ValueError("native image selection changed after validation")
+                native_args = {"expected_sha256": selected}
             res = await writer(  # type: ignore[misc]
                 img_path=img_path,
                 device=device,
-                verify=self.state.write_verify,
+                verify=True if self._native_image_selected() else self.state.write_verify,
                 yes=self.state.write_yes,
                 platform="auto",
+                **native_args,
             )
         except Exception as exc:  # noqa: BLE001
             self.state.write_result = ToolResult(
@@ -1130,6 +1227,9 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
 
     @work(exclusive=True)
     async def _run_sign(self) -> None:
+        if self._native_image_selected():
+            self.state.sign_skip = True
+            return
         def _log(line: str) -> None:
             self.state.sign_log.append(line)
             self._refresh()
@@ -1244,6 +1344,11 @@ def _render_template_step(wiz: SdCardWizard) -> str:
 def _render_payload_step(wiz: SdCardWizard) -> str:
     lines: list[str] = ["[bold]Step 3: payload artifacts[/bold]\n"]
     board_key = wiz.state.board_key or ""
+    if wiz._native_image_selected():
+        return ("[bold]Step 3: select the complete native beta image[/bold]\n\n"
+                f"Target: {board_key}\nImage or directory: {wiz.state.payload.get('native_image') or '(not selected)'}\n\n"
+                "Press E to enter the .img path or containing directory. Keep its .manifest.json beside the image.\n"
+                "Enter validates the whole image and exact model before the write step.")
     if board_key.startswith("am3-bb"):
         lines.append("[dim]Defaults pulled from the live lab unit capture dir.[/dim]\n")
     pl = wiz.state.payload
@@ -1269,7 +1374,8 @@ def _render_payload_step(wiz: SdCardWizard) -> str:
 
 
 def _render_build_step(wiz: SdCardWizard) -> str:
-    lines: list[str] = ["[bold]Step 4: build .img[/bold]\n"]
+    lines: list[str] = ["[bold]Step 4: validate native image[/bold]\n" if wiz._native_image_selected()
+                        else "[bold]Step 4: build .img[/bold]\n"]
     lines.append(wiz.state.build_plan_text or wiz._build_plan_text())
     if wiz.state.build_log:
         lines.append("\n[dim]Build log (last 20 lines):[/dim]")
@@ -1322,6 +1428,9 @@ def _render_write_step(wiz: SdCardWizard) -> str:
 
 
 def _render_sign_step(wiz: SdCardWizard) -> str:
+    if wiz._native_image_selected():
+        from ...core.install_ux import sd_card_instructions
+        return "[bold]Finish: boot and configure your miner[/bold]\n\n" + "\n\n".join(sd_card_instructions(wiz.state.board_key or ""))
     lines: list[str] = ["[bold]Step 6: optional sign with Ed25519[/bold]\n"]
     skip_marker = "[bold cyan]●[/bold cyan]" if wiz._sign_cursor == 0 else "○"
     sign_marker = "[bold cyan]●[/bold cyan]" if wiz._sign_cursor == 1 else "○"

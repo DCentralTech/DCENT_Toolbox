@@ -230,11 +230,15 @@ def test_list_targets_is_antminer_only(capsys) -> None:
         assert not any(command.startswith("dcent install ") for command in row["commands"])
 
     s9se = next(row for row in payload["rows"] if row["board_target"] == "am1-s9se")
-    assert s9se["route_kind"] == "evidence-gap"
-    assert s9se["selection_scope"] == "evidence_only"
-    assert s9se["install_route_available"] is False
+    # 2026-09-10 native C43 SD journeys: the S9 SE moved from evidence-gap to
+    # the exact external-removable-media rail. Media writes remain a separate
+    # operator `dcent sdcard write` step; no target contact and no runtime.
+    assert s9se["route_kind"] == "external-removable-media"
+    assert s9se["selection_scope"] == "install_route_guidance"
+    assert s9se["install_route_available"] is True
     assert s9se["runtime_route_available"] is False
     assert s9se["install_route_selected"] is False
+    assert s9se["selector_authorizes_execution"] is False
 
     t21 = next(row for row in payload["rows"] if row["board_target"] == "amlogic-t21")
     assert t21["toolbox_state"] == "package-only-install-denied"

@@ -56,7 +56,11 @@ EXTERNAL_MEDIA_RUNLEVEL_SHA256 = {
 EXTERNAL_MEDIA_ALLOWED_INIT_SHA256 = {
     "etc/init.d/S01syslogd": "04e70e4d94d046c59f4863e33b3f78ec43faceb3e31e1115c78b682b78a052de",
     "etc/init.d/S02klogd": "e2f967bf785912d605e5dd8055e1c2c668e8523a88df1c39109df00eb9564285",
-    "etc/init.d/S40network": "6fdbd927ab9c5592ee99a0c3e9bb86c9e2467846c8c44308b614e826a839c4e1",
+    # 2026-09-10 (commit 05124af24): S40network gained the hardened persisted
+    # static-network fallback (/data/network/static, strict awk validation,
+    # never shell code). The pin tracks the exact current buildroot
+    # zynq rootfs-overlay bytes; any further S40network edit must re-pin here.
+    "etc/init.d/S40network": "6dc692692f4fa8fc6b8e69a88f2bc5a55665e021279b7591fe806e4154770807",
     "etc/init.d/S41ntp": "17ceed6f66997f9d22e628f134855ff25fc77f8b02d968fd1431320044c594f2",
     "etc/init.d/S43logrotate": "6f7f8c44b22ced4c43a00465136e314b7b10da67b673144bb64bf677f0fa4a6a",
     "etc/init.d/S45persistent": "efc67721a90f8f48a9673822bfcdae9c98bc3223ab35651be9ff813ce96c90ff",

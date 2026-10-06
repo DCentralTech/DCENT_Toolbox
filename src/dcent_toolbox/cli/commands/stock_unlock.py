@@ -127,6 +127,22 @@ def _print_dispatch(payload: dict[str, Any]) -> None:
     console.print(f"  {payload['summary']}")
     if payload["gates"]:
         console.print(f"  gates: {payload['gates']}")
+    fallback = payload.get("fallback_route")
+    if fallback:
+        color = "green" if fallback["registration"] == "registered" else "yellow"
+        console.print(
+            f"  [{color}]successor fallback: {fallback['route_id']} "
+            f"({fallback['registration']}, {fallback['status']})[/{color}]"
+        )
+        console.print(f"    fingerprint: {fallback['fingerprint_law']}")
+        console.print(
+            f"    adapter: {fallback['adapter']} ({fallback['adapter_kind']})"
+        )
+        if fallback.get("evidence_needed"):
+            console.print(
+                f"    [yellow]not ready — evidence still needed: "
+                f"{fallback['evidence_needed']}[/yellow]"
+            )
     for alt in payload.get("alternatives", []):
         console.print(
             f"  [cyan]alternative: {alt['strategy_id']} ({alt['status']})[/cyan]"

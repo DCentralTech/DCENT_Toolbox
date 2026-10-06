@@ -246,5 +246,7 @@ def format_block_message(info: RetirementInfo) -> str:
     """
     return (
         f"Target MAC {info.mac} is RETIRED ({info.reason}). "
-        f"Install refused. See {info.docs_anchor}."
+        f"Install refused. See {info.docs_anchor}. "
+        "Physical-damage guard (not a maturity tier): override only after the "
+        "unit has been repaired and re-verified, with --accept-retired-target."
     )

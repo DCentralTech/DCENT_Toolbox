@@ -27,17 +27,15 @@ def _rows_by_board_target():
 
 def test_structural_na_applied_to_every_amlogic_and_cv1835_sd_cell():
     """Every amlogic + cv1835 row's SD cell is structural-na (an SD rail
-    is structurally impossible for those control boards) — and carries a
-    STRUCTURAL blocker explaining why."""
+    is structurally impossible for those control boards) and emits no SD write
+    command. Network/recovery blocker wording is a separate policy facet."""
     for row in build_flash_readiness():
         if row.board_family in ("amlogic", "cv1835"):
             assert row.sdcard_state == SDCARD_STATE_STRUCTURAL_NA, (
                 f"{row.board_target}: amlogic/cv1835 SD must be "
                 f"structural-na, got {row.sdcard_state!r}"
             )
-            assert any(b.startswith("STRUCTURAL:") for b in row.blockers), (
-                f"{row.board_target}: missing STRUCTURAL blocker rationale"
-            )
+            assert all(not command.startswith("dcent sdcard ") for command in row.sdcard_commands)
 
 
 def test_amlogic_cv1835_sd_never_mislabeled_as_a_could_do_state():
@@ -72,15 +70,17 @@ def test_bcb100_present_and_NOT_structural_na():
     assert bcb.verdict == "blocked"
 
 
-def test_s9se_is_detect_only_and_not_classic_s9():
+def test_s9se_native_card_readiness_retains_separate_nand_refusal():
+    from dcent_toolbox.core.install_methods import native_am1_sd_available
     row = _rows_by_board_target()["am1-s9se"]
     assert row.model == "Antminer S9 SE"
     assert row.board_family == "am1"
     assert row.flash_allowed is False
-    assert row.customer_writable is False
-    assert row.verdict == "detect-only-no-install-authority"
+    assert row.customer_writable is native_am1_sd_available("am1-s9se")
+    assert row.verdict == ("experimental-native-sd" if row.customer_writable else "native-sd-image-admission-pending")
     assert row.sdcard_state != "supported"
-    assert "BM1393" in " ".join(row.blockers)
+    assert "C43" in row.sd_boot_class
+    assert "no executor" not in " ".join(row.blockers).lower()
 
 
 def test_non_structural_rows_unaffected():
@@ -210,12 +210,18 @@ def test_amlogic_exact_late_targets_expose_guarded_lab_install_lanes():
         )
         assert any("separately gated installer" in blocker for blocker in row.blockers)
 
-    for target in ("amlogic-s19xp", "amlogic-s19jxp", "amlogic-s21xp", "amlogic-t21"):
+    for target in ("amlogic-s19j", "amlogic-s19xp", "amlogic-s19jxp", "amlogic-s21xp", "amlogic-t21"):
         package_only = rows[target]
         assert package_only.toolbox_state == "package-only-install-denied"
         assert package_only.verdict == "package-only"
         assert package_only.install_route_available is False
         assert package_only.toolbox_install_class == "No persistent install authority"
+
+    classic = rows["amlogic-s19j"]
+    assert classic.toolbox_routes == (
+        "vnish-amlogic-s19j-evidence-gap", "vnish-amlogic-stock-evidence-gap",
+    )
+    assert not any("rootfs_window_lab" in route for route in classic.toolbox_routes)
 
     s21xp = rows["amlogic-s21xp"]
     assert s21xp.toolbox_routes == (

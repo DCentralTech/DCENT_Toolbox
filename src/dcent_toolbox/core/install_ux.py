@@ -30,6 +30,7 @@ from dcent_toolbox.core.install_methods import (
     classify,
     human_board_label,
     recommended_method,
+    native_am1_sd_available,
 )
 
 
@@ -105,8 +106,13 @@ def success_message(human_label: str) -> str:
 # per-board jumper position, so we don't duplicate the jumper table here).
 _SD_GUIDE_MODEL: dict[str, str] = {
     "am1-s9": "s9",
+    "am1-s9i": "s9i",
+    "am1-s9j": "s9j",
+    "am1-s9se": "s9se",
+    "am1-s9k": "s9k",
     "am1-s11": "s11",
     "am1-s15": "s15",
+    "am1-t15": "t15",
     "am2-s17": "s17",
     "am2-s19": "s19",
     "am2-s19pro": "s19pro",
@@ -124,6 +130,47 @@ def sd_card_instructions(board_target: str) -> list[str]:
     """
     label = human_board_label(board_target)
     sd = classify(board_target, InstallMethod.SD_CARD)
+    if board_target in {"am1-s15", "am1-t15"} and native_am1_sd_available(board_target):
+        return [
+            f"1. Select the complete {label} SD image and its unchanged .manifest.json. "
+            "Toolbox requires qualified_full_candidate=true against the reviewed boot, runtime and root image.",
+            f"2. Prepare a new regular-file copy: dcent sdcard bm1391 prepare --board-target {board_target} "
+            "--image <candidate/dcentos-sd.img> --output <new-directory>.",
+            f"3. In the SD-card wizard choose {board_target}, enter that image path, then select the SD device. "
+            f"CLI: dcent sdcard install --board-target {board_target} --payload <prepared/dcentos-sd.img> "
+            "--device <sd-device> --yes. The exact image is revalidated and its digest bound to the guarded writer.",
+            "4. Optional SSH: copy your Ed25519 public key to DCENT_SSH_KEY.pub on FAT before first boot. "
+            "Only the public key belongs there; dashboard passwords are separate.",
+            "5. Power off and use the SD-labelled boot selection for the exact S15/T15 controller PCB. "
+            "Physical selector positions remain unverified; follow that board's silkscreen.",
+            "6. Insert the card and boot to the idle dashboard. Complete setup, save a pool and select Start Mining. "
+            "Keep the card inserted; cold boot, hashing and cooling still require physical qualification.",
+            "7. Updates use dcent sdcard bm1391 update with a clean offline full-card snapshot and its original manifest "
+            "to preserve all SD data. Recovery makes a fresh card; remove SD and restore the original boot selection "
+            "to return to the installed NAND firmware. See docs/BM1391_SD.md.",
+        ]
+    if native_am1_sd_available(board_target):
+        steps = [
+            f"1. Select the beta SD image and matching .manifest.json for {label}.",
+            f"2. In the SD-card wizard choose {board_target}, then enter the image or build-directory path. "
+            "The Toolbox verifies the exact target, complete image and manifest before writing.",
+            f"3. Select the SD device and write it. CLI: dcent sdcard install --board-target {board_target} "
+            "--payload <image-or-directory> --device <sd-device> --yes.",
+        ]
+        if board_target in {"am1-s9se", "am1-s9k"}:
+            steps.append("4. Optional SSH: copy your Ed25519 public key to DCENT_SSH_KEY.pub on the card's FAT partition before first boot. "
+                         "It is saved on SD data; dashboard passwords are separate.")
+        else:
+            steps.append("4. Complete dashboard setup after boot; use the image's operator SSH provisioning instructions if needed.")
+        steps.extend([
+            "5. Power off and select SD boot using the exact control board's boot selector/silkscreen. "
+            "C43 selector positions must be checked on that board; the S9 JP4 diagram does not identify them." if board_target in {"am1-s9se", "am1-s9k"}
+            else "5. Power off and select SD boot using the exact S9i/S9j controller's boot selector and board guide.",
+            "6. Insert the card, power on, complete dashboard setup, save a pool and select Start Mining. Keep the card inserted.",
+            "7. To return to the installed firmware, power off, remove the card and restore the original boot selection.",
+            "This is an experimental native SD route; physical hashing and cooling qualification remain with the tester.",
+        ])
+        return steps
     if sd.klass not in (MethodClass.PUBLIC_BETA_SUPPORTED,
                         MethodClass.PUBLIC_BETA_EXPERIMENTAL):
         return [

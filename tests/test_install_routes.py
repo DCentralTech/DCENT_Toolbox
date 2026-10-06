@@ -193,11 +193,34 @@ def test_planner_resolved_antminer_routes_are_not_auto_recommended():
 
 
 def test_am3_aml_shows_both_replacement_and_rootfs_window():
-    ctx = RouteContext(firmware_type="stock", family="am3-aml-s19jpro")
+    ctx = RouteContext(firmware_type="stock", family="am3-aml-s21")
     plans = classify_routes(ctx)
     keys = _route_keys(plans)
     assert "am3-control-board-replacement" in keys
-    assert "amlogic-s19jpro-stock-rootfs_window_lab" in keys
+    assert "amlogic-s21-stock-rootfs_window_lab" in keys
+
+
+@pytest.mark.parametrize('family,target,identity', [
+    ('am3-aml-s19jpro', 'am3-s19jpro-aml', 'BHB42601'),
+    ('am3-aml-s19jproa', 'am3-s19jproa', 'BHB42603'),
+    ('am3-aml-s19jproplus', 'am3-s19jproplus', 'BHB42612'),
+])
+@pytest.mark.parametrize('firmware', ['stock', 'vnish', 'dcentos'])
+def test_exact_seven_mtd_cards_never_offer_six_mtd_writer(family, target, identity, firmware):
+    plans = classify_routes(RouteContext(
+        family=family, firmware_type=firmware, has_root_ssh=True,
+        artifact_state='restore_verified',
+    ))
+    assert len(plans) == 1
+    card = plans[0]
+    assert card.route_key == target + '-install-preparation'
+    assert not card.recommended and card.executor_route_id == ''
+    assert card.install_availability == 'unavailable'
+    assert identity in ' '.join(card.prerequisites)
+    assert 'mtd5=config' in ' '.join(card.prerequisites)
+    assert 'mtd6=nvdata' in ' '.join(card.prerequisites)
+    assert ('prepare_sd_fit.py' if family == 'am3-aml-s19jpro' else 'dcent package') in ' '.join(card.prerequisites)
+    assert 'unfinished' in ' '.join(card.contraindications)
 
 
 def test_am3_aml_replacement_is_salvage_tier():
@@ -209,9 +232,9 @@ def test_am3_aml_replacement_is_salvage_tier():
 
 def test_am3_aml_rootfs_window_lab_gated_on_prereqs():
     # Without root SSH or restore_verified → NOT recommended.
-    ctx = RouteContext(family="am3-aml-s19jpro", has_root_ssh=False)
+    ctx = RouteContext(family="am3-aml-s21", has_root_ssh=False)
     plans = classify_routes(ctx)
-    lab = next(p for p in plans if p.route_key == "amlogic-s19jpro-stock-rootfs_window_lab")
+    lab = next(p for p in plans if p.route_key == "amlogic-s21-stock-rootfs_window_lab")
     assert lab.risk == "lab"
     assert lab.recommended is False
     assert any("MISSING" in p for p in lab.prerequisites)
@@ -219,12 +242,12 @@ def test_am3_aml_rootfs_window_lab_gated_on_prereqs():
 
 def test_am3_aml_rootfs_window_lab_recommended_when_gates_satisfied():
     ctx = RouteContext(
-        family="am3-aml-s19jpro",
+        family="am3-aml-s21",
         has_root_ssh=True,
         artifact_state="restore_verified",
     )
     plans = classify_routes(ctx)
-    lab = next(p for p in plans if p.route_key == "amlogic-s19jpro-stock-rootfs_window_lab")
+    lab = next(p for p in plans if p.route_key == "amlogic-s21-stock-rootfs_window_lab")
     assert lab.recommended is True
 
 
@@ -248,8 +271,6 @@ def test_am3_s19k_persistent_route_is_evidence_only_even_with_old_lab_prereqs():
 @pytest.mark.parametrize(
     ("family", "route_id"),
     [
-        ("am3-aml-s19jpro", "amlogic-s19jpro-stock-rootfs_window_lab"),
-        ("am3-aml-s19jproplus", "amlogic-s19jproplus-stock-rootfs_window_lab"),
         ("am3-aml-s21", "amlogic-s21-stock-rootfs_window_lab"),
         ("am3-aml-s21pro", "amlogic-s21pro-stock-rootfs_window_lab"),
     ],
@@ -280,8 +301,8 @@ def test_am3_s21xp_is_visible_but_has_no_executor_route():
 @pytest.mark.parametrize(
     ("family", "route_id"),
     [
-        ("am3-aml-s19xp", "stock-amlogic-s19xp-evidence-gap"),
-        ("am3-aml-s19jxp", "stock-amlogic-s19jxp-evidence-gap"),
+        ("am3-aml-s19xp", "am3-s19xp-install-preparation"),
+        ("am3-aml-s19jxp", "am3-s19jxp-install-preparation"),
     ],
 )
 def test_am3_x19xp_is_visible_but_has_no_executor_route(family, route_id):
@@ -294,13 +315,13 @@ def test_am3_x19xp_is_visible_but_has_no_executor_route(family, route_id):
 
 def test_am3_aml_78_target_contraindicated():
     ctx = RouteContext(
-        family="am3-aml-s19jpro",
+        family="am3-aml-s21",
         host="192.168.1.78",
         has_root_ssh=True,
         artifact_state="restore_verified",
     )
     plans = classify_routes(ctx)
-    lab = next(p for p in plans if p.route_key == "amlogic-s19jpro-stock-rootfs_window_lab")
+    lab = next(p for p in plans if p.route_key == "amlogic-s21-stock-rootfs_window_lab")
     assert any("evidence-gap" in c for c in lab.contraindications)
     assert any("double-Y" in c for c in lab.contraindications)
 
@@ -392,6 +413,10 @@ _DRIFT_FAMILIES = (
     "am2-s19pro",
     "am2-s19jpro",
     "am3-aml-s19jpro",
+    "am3-aml-s19jproa",
+    "am3-aml-s19jproplus",
+    "am3-aml-s19xp",
+    "am3-aml-s19jxp",
     "am3-aml-s21",
     "am3-aml-s19kpro",
     "am3-bb-s19jpro",
@@ -553,10 +578,11 @@ def test_known_route_id_mappings_are_exact():
     assert p.executor_route_id == "stock-am2-s17-evidence-gap"
     assert p.recommended is False
 
-    # am3-aml S19j Pro rootfs-window lab -> its exact-name lane.
+    # Classic's seven-MTD image cannot bind the six-MTD rootfs-window writer.
     plans = classify_routes(RouteContext(firmware_type="stock", family="am3-aml-s19jpro"))
-    lab = next(p for p in plans if p.route_key == "amlogic-s19jpro-stock-rootfs_window_lab")
-    assert lab.executor_route_id == "amlogic-s19jpro-stock-rootfs_window_lab"
+    lab = next(p for p in plans if p.route_key == "am3-s19jpro-aml-install-preparation")
+    assert lab.executor_route_id == ""
+    assert lab.recommended is False
 
     # CV1835 is intentionally absent: its only artifact is offline analysis.
     assert classify_routes(RouteContext(family="cv1835-s19jpro")) == []

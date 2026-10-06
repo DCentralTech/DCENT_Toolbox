@@ -17,6 +17,8 @@ Subcommands:
 - ``verify <img> [--manifest M]`` — re-check an emitted image against its
   manifest AND the canonical pin, entirely offline.
 - ``list`` — show producible targets + the honest maturity table.
+- ``bb-runtime`` — contact a prepared BBCtrl RAM recovery card through its
+  pinned, fixed SSH entry; native writes require a separate exact transaction.
 """
 
 from __future__ import annotations
@@ -53,16 +55,28 @@ from dcent_toolbox.core.am2_xilinx_held_media_census import (
 def register(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "recovery",
-        help="Produce/verify known-good SD recovery media (local-only, no device writes)",
+        help="Produce/verify recovery media or use a prepared BBCtrl RAM recovery card",
         description=(
             "Known-good SD recovery-media producer — the safe sibling of the "
             "full-NAND restore executor. Emits a regular .img file + sha256 "
             "manifest from held bytes; never opens a block device, never "
             "contacts a miner. Refuses NOT-MAPPED families (Amlogic/CVitek) "
-            "and targets with no held bootable SD image."
+            "and targets with no held bootable SD image. The separate bb-runtime "
+            "command contacts an explicitly addressed prepared BBCtrl recovery card."
         ),
     )
     sub = p.add_subparsers(dest="recovery_action", help="Recovery-media action")
+
+    from dcent_toolbox.cli import stock_revert
+    stock_p = sub.add_parser("stock", help="Prepare, execute or resume exact saved-stock SSH restore")
+    stock_revert.add_arguments(stock_p)
+    stock_p.set_defaults(func=stock_revert.invoke)
+
+    aml_p = sub.add_parser("amlogic-vendor", help="Verify/materialize exact Bitmain AXG vendor burn-tool inputs")
+    aml_p.add_argument("--source", type=Path, required=True)
+    aml_p.add_argument("--output", type=Path)
+    aml_p.add_argument("--execute", action="store_true")
+    aml_p.set_defaults(func=run_amlogic_vendor)
 
     media_p = sub.add_parser("media", help="Emit verbatim known-good SD recovery image + manifest")
     media_p.add_argument("board_target", help="Board target (e.g. am2-s19j, am2-s19pro)")
@@ -140,11 +154,31 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     list_p = sub.add_parser("list", help="List producible targets + maturity table")
     list_p.set_defaults(func=run_list)
 
+    from dcent_toolbox.cli import bb_recovery
+    bb_p = sub.add_parser(
+        "bb-runtime", help="Use pinned BBCtrl RAM recovery identity/transaction capabilities",
+        description=bb_recovery.__doc__,
+        epilog="Support DCENT development: https://d-central.tech/fund/",
+    )
+    bb_recovery.add_arguments(bb_p)
+    bb_p.set_defaults(func=bb_recovery.invoke)
+
     p.set_defaults(func=lambda args: p.print_help())
 
 
 def _fmt(args: argparse.Namespace) -> str:
     return getattr(args, "output_format", "table")
+
+
+def run_amlogic_vendor(args):
+    from dcent_toolbox.core.am3aml_install import prepare_vendor_sd_recovery
+    try:
+        result = prepare_vendor_sd_recovery(args.source, args.output, confirmed=args.execute)
+    except (ValueError, OSError) as error:
+        print(json.dumps({"state": "refused", "error": str(error)}))
+        return 2
+    print(json.dumps(result, indent=2))
+    return 0
 
 
 def _discover_corpus_root(explicit: str | None) -> Path:
@@ -316,6 +350,10 @@ def run_xilinx_held(args: argparse.Namespace) -> int:
         corpus_root = _discover_corpus_root(getattr(args, "corpus_root", None))
         result = analyze_xilinx_held_media(args.target, corpus_root)
         payload = result.to_dict()
+        # Local held-archive verification only: no device/network contact, so
+        # the ladder stays at the local-artifact rung (RALPH 9F/9H contract).
+        payload["proof_ladder_state"] = "local_artifact_only"
+        payload["proof_scope"] = "local-held-xilinx-media-verification-only"
         success = True
     except (XilinxHeldMediaError, OSError, ValueError) as exc:
         payload = {

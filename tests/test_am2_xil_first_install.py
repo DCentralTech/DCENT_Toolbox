@@ -476,7 +476,8 @@ def test_plan_with_ready_capsule_satisfies_contract_but_authorizes_nothing(
     stages = {s["name"]: s for s in payload["stages"]}
     assert stages["capsule contract"]["state"] == "satisfied"
     assert stages["dry-run"]["state"] == "ready_for_operator"
-    assert stages["witnessed capstone"]["state"] == "operator_gated_executor_not_built"
+    assert stages["witnessed capstone"]["state"] == "executor_inputs_incomplete"
+    assert payload["live_executor"] == "dual_ubi_posix_ssh_v1"
     assert payload["authorizes_execution"] is False
     assert payload["persistent_write_authorized"] is False
     assert payload["device_contact"] == "none"

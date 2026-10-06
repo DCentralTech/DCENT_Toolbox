@@ -97,7 +97,10 @@ _CLASS_LABELS = {
     OTA_AFTER_UNLOCK_LAB: "Network writer ready (lab) — stock needs the unlock ladder first",
     FIRST_INSTALL_CAPSULE_MISSING: "Missing: authenticated first-install capsule + writer",
     SD_FIRST_ONLY: "SD-first only — NAND OTA lane typed, gated on cold-boot witness",
-    NOT_SUPPORTED: "Not supported (policy-denied build target)",
+    NOT_SUPPORTED: (
+        "Developer/Lab preview tier — not a public-beta OTA target "
+        "(warn + --accept-risk where a writer and artifact exist)"
+    ),
     NO_BUILD_TARGET: "No DCENT_OS build target for this SKU",
     DCENT_DENIED_CV1835: (
         "No DCENT_OS CV1835 build today — but the OTA-from-stock rail is "
@@ -148,8 +151,13 @@ _CLASS_MISSING = {
         "+ restore proof, the signed capsule, and the policy flip land."
     ),
     NOT_SUPPORTED: (
-        "The hardware-enablement matrix denies this target (artifact may "
-        "exist but installable=false). No install is offered."
+        "The hardware-enablement matrix has not promoted this target to the "
+        "public beta (tier shown in install_tier_label). Operator policy "
+        "2026-10-06: where a Toolbox writer route and an installable "
+        "artifact exist, `dcent install` shows a risk warning and proceeds "
+        "after `--accept-risk` (or a typed yes). Package-only targets whose "
+        "producer marks the package non-installable (no storage geometry, "
+        "rollback or recovery contract) still have nothing to write."
     ),
     NO_BUILD_TARGET: (
         "DCENT_OS has no build target or package for this SKU (no "
@@ -228,6 +236,7 @@ class StockOtaCoverageRow:
             "ota_class_label": self.ota_class_label,
             "matrix_target": self.matrix_target,
             "install_authorization": self.install_authorization,
+            "install_tier_label": _tier_label_for(self.install_authorization),
             "readiness_verdict": self.readiness_verdict,
             "stock_route_ids": list(self.stock_route_ids),
             "missing_for_ota": self.missing_for_ota,
@@ -235,6 +244,14 @@ class StockOtaCoverageRow:
             "device_contact": "none",
             "authorizes_execution": False,
         }
+
+
+def _tier_label_for(authorization: str) -> str:
+    from dcent_toolbox.core.install_risk import tier_label
+
+    if authorization == "no_matrix_row":
+        return "Not available (no DCENT_OS build target)"
+    return tier_label(authorization)
 
 
 def validate_matrix_aliases(

@@ -43,7 +43,7 @@ from dcent_toolbox.core.stage1_builder import (
 )
 from tests.authority_package_fixtures import make_unsigned_lab_package
 
-# Live `.135` numbers (Codex 2026-06-05): BraiinsOS rootfs volume 16.23 MiB,
+# Live bench S21 numbers (2026-06-05): BraiinsOS rootfs volume 16.23 MiB,
 # DCENT_OS rootfs 19.57 MiB.
 LIVE_ROOTFS_VOL = 17_014_784
 DCENTOS_ROOTFS = 20_520_960

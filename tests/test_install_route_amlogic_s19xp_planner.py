@@ -221,6 +221,23 @@ def test_install_support_fact_stock_amlogic_s19xp_evidence_gap():
     assert "no staging or write" in fact.notes
 
 
+def test_install_support_fact_stock_amlogic_s19jxp_evidence_gap():
+    """Covering test for the InstallSupportFact proof ref of
+    ``stock-amlogic-s19jxp-evidence-gap`` (the fact previously cited this
+    test name before the test existed — route-proof refs must resolve)."""
+
+    facts = {fact.route_id: fact for fact in installer.iter_install_support_facts()}
+    fact = facts["stock-amlogic-s19jxp-evidence-gap"]
+
+    assert fact.source_firmware == "stock"
+    assert fact.board_family == "amlogic"
+    assert fact.board_target == "amlogic-s19jxp"
+    assert fact.product_family == "s19jxp"
+    assert fact.planner_outcome == "evidence-gap"
+    assert fact.install_method == ""
+    assert "no staging or write" in fact.notes
+
+
 @pytest.mark.parametrize(
     ("route_id", "product_family"),
     [

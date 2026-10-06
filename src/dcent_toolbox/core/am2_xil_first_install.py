@@ -4,11 +4,12 @@
 """Typed contract + offline verifier + staged plan for the AM2/Xilinx
 vendor-source FIRST INSTALL (Wave 3 of the stock→DCENT_OS OTA roadmap).
 
-The gap this module types (flash-readiness blockers, ``am2-s19pro`` /
-``am2-s19jpro-zynq``): vendor-to-DCENT_OS first install has no
-authenticated, versioned first-install capsule; no exact source-mode
-preflight; no /overlay-to-/data migration. Until now that gap was only
-prose in blockers. This module makes it TYPED:
+This module preserves the authenticated capsule contract and source-layout
+history for ``am2-s19pro`` / ``am2-s19jpro-zynq``. The companion
+``am2_first_install_executor`` implements the dual-UBI write, migration and
+rollback path. ``am2_stock8_executor`` implements the exact eight-partition
+stock transition through authenticated RAM recovery. Other single-slot
+layouts still require their own executor.
 
 * :func:`first_install_capsule_contract` — the exact manifest/member/
   signature contract a DCENT first-install capsule must satisfy. The
@@ -56,6 +57,7 @@ __all__ = [
     "FIRST_INSTALL_TARGETS",
     "SOURCE_LAYOUTS",
     "SOURCE_STOCK_3PART",
+    "SOURCE_STOCK_8PART",
     "SOURCE_LUXOS_DUAL_UBI",
     "MECHANISM_BOOT_CHAIN_REPARTITION",
     "MECHANISM_INACTIVE_SLOT_WRITE",
@@ -83,6 +85,9 @@ MECHANISMS = frozenset({MECHANISM_BOOT_CHAIN_REPARTITION, MECHANISM_INACTIVE_SLO
 # host DCENT_OS in place: one slot and a volatile root. The source key
 # keeps its historical name for capsule-contract stability.
 SOURCE_STOCK_3PART = "stock-3part-single-slot"
+# Independently pinned by the held 26.08.1 AM2 SSH installer; never reinterpret
+# the historical seven-partition key as this newer layout.
+SOURCE_STOCK_8PART = "stock-8part-single-slot"
 # LuxOS on AM2 XIL: BraiinsOS-derived dual-UBI is the *expected* dialect but
 # no held /proc/mtd evidence exists — registered with dialect_proven=False so
 # the planner fails closed on it until exact field evidence lands.
@@ -107,6 +112,17 @@ class _SourceSpec:
 
 
 _SOURCES: dict[str, _SourceSpec] = {
+    SOURCE_STOCK_8PART: _SourceSpec(
+        label="Bitmain stock AM2 XIL (exact 8-partition 256 MiB NAND)",
+        mechanism=MECHANISM_BOOT_CHAIN_REPARTITION,
+        can_host_dc_in_place=False,
+        dialect_proven=True,
+        dialect_note=(
+            "held 26.08.1 AM2 installer pins all eight partitions and the "
+            "8 MiB transition-kernel window at mtd0+32 MiB; the original "
+            "stock boot loader, ramfs and configs remain outside that window"
+        ),
+    ),
     SOURCE_STOCK_3PART: _SourceSpec(
         label=(
             "Bitmain stock AM2 XIL (single slot; decoded 7-partition "
@@ -171,7 +187,8 @@ _SOURCES: dict[str, _SourceSpec] = {
 SOURCE_LAYOUTS = frozenset(_SOURCES)
 
 _SINGLE_SLOT_SOURCES = frozenset(
-    {SOURCE_STOCK_3PART, LAYOUT_VNISH_LEGACY_RAMFS, LAYOUT_VNISH_XIL_ROOTFS}
+    {SOURCE_STOCK_3PART, SOURCE_STOCK_8PART,
+     LAYOUT_VNISH_LEGACY_RAMFS, LAYOUT_VNISH_XIL_ROOTFS}
 )
 _DUAL_UBI_SOURCES = frozenset({LAYOUT_BRAIINS_DUAL_UBI, SOURCE_LUXOS_DUAL_UBI})
 
@@ -186,6 +203,30 @@ class _TargetSpec:
 
 
 FIRST_INSTALL_TARGETS: dict[str, _TargetSpec] = {
+    "am2-s17p": _TargetSpec(
+        board_target="am2-s17p", model="Antminer S17 / S17 Pro (AM2 XIL)",
+        recovery_command="dcent recovery xilinx am2-xil-s17 --json",
+        capsule_name_pattern="DCENT_FIRSTINSTALL_XIL2_S17_<version>.tar.gz",
+        target_blockers=("Exact source NAND layout, native model payload and physical recovery remain per-unit requirements.",),
+    ),
+    "am2-s17plus": _TargetSpec(
+        board_target="am2-s17plus", model="Antminer S17+ (AM2 XIL)",
+        recovery_command="dcent recovery xilinx-held am2-s17plus --json",
+        capsule_name_pattern="DCENT_FIRSTINSTALL_XIL2_S17Plus_<version>.tar.gz",
+        target_blockers=("Held recovery inventory inspection does not produce a card; supply a separately verified usable recovery image.",),
+    ),
+    "am2-t17": _TargetSpec(
+        board_target="am2-t17", model="Antminer T17 (AM2 XIL)",
+        recovery_command="dcent recovery xilinx am2-xil-t17 --json",
+        capsule_name_pattern="DCENT_FIRSTINSTALL_XIL2_T17_<version>.tar.gz",
+        target_blockers=("Exact source NAND layout, native model payload and physical recovery remain per-unit requirements.",),
+    ),
+    "am2-t17plus": _TargetSpec(
+        board_target="am2-t17plus", model="Antminer T17+ (AM2 XIL)",
+        recovery_command="dcent recovery xilinx-held am2-t17plus --json",
+        capsule_name_pattern="DCENT_FIRSTINSTALL_XIL2_T17Plus_<version>.tar.gz",
+        target_blockers=("Held recovery inventory inspection does not produce a card; supply a separately verified usable recovery image.",),
+    ),
     "am2-s19pro": _TargetSpec(
         board_target="am2-s19pro",
         model="Antminer S19 Pro (AM2 XIL)",
@@ -205,9 +246,9 @@ FIRST_INSTALL_TARGETS: dict[str, _TargetSpec] = {
         recovery_command="dcent recovery xilinx am2-xil-s19jpro --json",
         capsule_name_pattern="DCENT_FIRSTINSTALL_XIL3_S19jPro_<version>.tar.gz",
         target_blockers=(
-            "BraiinsOS/VNish/LuxOS first install needs exact source-mode "
-            "preflight plus the /overlay-to-/data migration — neither "
-            "exists yet; no vendor-source upload or write is authorized.",
+            "Dual-UBI first install has an executor with exact source/slot "
+            "preflight and vendor-state archival; single-slot boot-chain "
+            "migration still requires its separate transition implementation.",
             "Home-unit lab unit (EEPROM 0x51 / dsPIC 0x22) is NOT public "
             "install GO evidence.",
         ),
@@ -215,6 +256,9 @@ FIRST_INSTALL_TARGETS: dict[str, _TargetSpec] = {
 }
 
 _TARGET_ALIASES = {
+    "am2-s17": "am2-s17p", "am2-s17p": "am2-s17p",
+    "am2-s17pro": "am2-s17p", "am2-s17pro-zynq": "am2-s17p",
+    "am2-s17plus": "am2-s17plus", "am2-t17": "am2-t17", "am2-t17plus": "am2-t17plus",
     "am2-s19pro": "am2-s19pro",
     "am2-s19pro-zynq": "am2-s19pro",
     "am2-s19jpro": "am2-s19jpro-zynq",
@@ -233,7 +277,7 @@ def _canonical_target(target: str) -> str:
 
 
 def canonical_first_install_target(target: str) -> str:
-    """Public target canonicalizer (aliases → the two readiness targets)."""
+    """Public exact AM2 target canonicalizer; source geometry is separate."""
 
     return _canonical_target(target)
 
@@ -713,9 +757,9 @@ _ALTERNATIVE_LANES = (
             "self-update, driven by a shell writer over vendor SSH"
         ),
         "missing": (
-            "the vendor-source inactive-slot shell writer (no Python/"
-            "helper/key closure on BraiinsOS); /overlay -> /data state "
-            "migration"
+            "source ARM dependency closure for the callable dual-UBI "
+            "executor; inactive-volume provisioning for other layouts; "
+            "physical boot, mining and rollback validation"
         ),
     },
     {
@@ -750,6 +794,12 @@ class Am2FirstInstallStage:
 
 
 _SOURCE_PREFLIGHT = {
+    SOURCE_STOCK_8PART: (
+        "exact held eight-partition 256 MiB /proc/mtd and actual MTD device identities",
+        "authenticated root shell, exact-unit full stock NAND backup and recovery image",
+        "verified tools initialize future environment through fw_setenv only",
+        "transition payloads and original kernel recovery read back before kernel commit",
+    ),
     SOURCE_STOCK_3PART: (
         "exact /proc/mtd capture must match the decoded 7-partition "
         "single-slot stock dialect (mtd0-mtd6; `dcent stock-nand-writer "
@@ -770,7 +820,7 @@ _SOURCE_PREFLIGHT = {
         "CAPTURE exact LuxOS /proc/mtd first — the dual-UBI dialect is inferred, not proven",
         "root shell on the exact unit (LuxOS SSH policy)",
         "inactive-slot geometry + LEB template verified against the captured map",
-        "/overlay namespace inventory staged for /data migration before the selector flip",
+        "/config namespace archived into /data before the selector flip",
     ),
     LAYOUT_VNISH_LEGACY_RAMFS: (
         "exact /proc/mtd ramfs dialect (MTD1 ramfs, MTD4 env) confirmed",
@@ -838,8 +888,8 @@ def plan_am2_first_install(
     redirected to the persistent self-update route; without a verified
     capsule the plan enumerates exactly what is missing and authorizes
     nothing. With a ``capsule_ready`` report the contract stage flips to
-    satisfied — every later stage stays plan-only and the capstone stays
-    operator-gated with no live executor built.
+    satisfied. Execution remains a separate confirmed command. Dual-UBI
+    and exact stock8 capsules must also pass their executor's admission.
     """
 
     target = _canonical_target(board_target)
@@ -852,12 +902,51 @@ def plan_am2_first_install(
     )
     capsule_state = capsule_report.verdict if capsule_report else "capsule_not_published"
 
+    dual_ubi = spec.mechanism == MECHANISM_INACTIVE_SLOT_WRITE
+    stock8 = source == SOURCE_STOCK_8PART
+    executor_available = dual_ubi or stock8
+    executor_state = ("dual_ubi_posix_ssh_v1" if dual_ubi else
+                      "stock8_ram_recovery_posix_ssh_v1" if stock8 else "not_built")
+    executor_input_error = ""
+    if dual_ubi:
+        from dcent_toolbox.core.am2_first_install_executor import executable_capsule_members
+        if capsule_path:
+            try:
+                executable_capsule_members(Path(capsule_path), target, source)
+            except ValueError as error:
+                executor_input_error = str(error)
+        else:
+            executor_input_error = "signed embedded kernel/rootfs and canonical stage1 are required"
+    elif stock8:
+        from dcent_toolbox.core.am2_stock8_executor import executable_stock8_members
+        if capsule_path:
+            try:
+                _, executable_digest = executable_stock8_members(Path(capsule_path), target)
+                if executable_digest != capsule_report.capsule_sha256:
+                    raise ValueError("capsule changed between contract and stock8 executable review")
+            except (ValueError, OSError) as error:
+                executor_input_error = str(error)
+        else:
+            executor_input_error = (
+                "signed stock8 kernel/rootfs, canonical stage1 and authenticated "
+                "RAM recovery transition inputs are required"
+            )
     blockers: list[str] = [
-        "no live first-install executor exists; this plan authorizes no "
-        "device contact and no write",
-        "the witnessed capstone (live first install + witnessed boot + "
-        "witnessed MANUAL rollback) must precede any promotion beyond lab",
+        ("the dual-UBI executor requires an exact-unit full-NAND backup, "
+         "pinned recovery media and an explicit config; this offline plan "
+         "performs no device contact or write" if dual_ubi else
+         "the stock8 executor requires an exact-unit eight-partition stock "
+         "backup, original serial/MAC identity, pinned recovery media and "
+         "explicit mining configuration; kernel commit, operator reboot and "
+         "RAM recovery resume remain separately confirmed steps" if stock8 else
+         "no stock single-slot first-install executor exists; this plan "
+         "authorizes no device contact and no write"),
+        "collect the witnessed capstone (first install, boot and manual "
+        "rollback) after qualified beta installation before claiming "
+        "hardware-validated release support",
     ]
+    if executor_input_error:
+        blockers.append("executable capsule inputs: " + executor_input_error)
     if capsule_state != "capsule_ready":
         blockers.append(
             f"first-install capsule state is {capsule_state}: publish a "
@@ -892,6 +981,9 @@ def plan_am2_first_install(
     dry_run_state = (
         "ready_for_operator" if capsule_state == "capsule_ready" else "blocked_by_capsule"
     )
+    if stock8 and executor_input_error and capsule_state == "capsule_ready":
+        contract_state = "executor_inputs_incomplete"
+        dry_run_state = "executor_inputs_incomplete"
     stages = (
         Am2FirstInstallStage(
             order=1,
@@ -921,9 +1013,13 @@ def plan_am2_first_install(
             name="full-NAND backup + readback",
             state="ready_for_operator",
             plan_command=(
+                "dcent am2-first-install backup-stock8 --help" if stock8 else
                 "dcent backup prepare-am2-persistent-lab <ip> --artifact-dir <dir>"
             ),
             gate=(
+                "capture all eight original stock NAND partitions and serial "
+                "for the exact MAC; verify every saved partition before "
+                "building the original-kernel recovery and migration inputs" if stock8 else
                 "external-recovery-root backup of the exact unit with "
                 "SHA-256 readback verification of every MTD partition "
                 "before any write"
@@ -938,19 +1034,33 @@ def plan_am2_first_install(
                 f"--source {source} --capsule <path>"
             ),
             gate=(
-                "every stage gate green and operator-reviewed with the "
-                "capsule attached; still zero device contact"
+                "offline stock8 executable capsule inputs reviewed; this plan "
+                "contacts no device. The executor verifies the exact live "
+                "stock map, unit identity, backup and configuration before "
+                "committing the transition kernel last" if stock8 else
+                "offline capsule and recovery inputs reviewed; this plan "
+                "contacts no device. The executor checks the live unit and "
+                "inactive storage before its first write"
             ),
         ),
         Am2FirstInstallStage(
             order=5,
             name="witnessed capstone",
-            state="operator_gated_executor_not_built",
-            plan_command="(no live executor exists — build only after stages 1-4)",
+            state=("executor_inputs_incomplete" if executor_input_error else
+                   "ready_for_qualified_tester") if executor_available else "operator_gated_executor_not_built",
+            plan_command=("dcent am2-first-install execute --help" if executor_available else
+                          "(stock boot-chain transition implementation required)"),
             gate=(
-                "operator-authorized live first install on a bench unit "
-                "with witnessed boot health AND witnessed manual rollback "
-                "to the verified backup"
+                "confirmed stock8 execution commits the transition kernel "
+                "last and never reboots. After operator reboot into admitted "
+                "RAM recovery, resume with --recovery-boot --action install "
+                "--yes using the retained session and SSH custody. Preserve "
+                "the original backup for restore-stock8; collect boot health, "
+                "accepted shares and manual rollback evidence afterward" if stock8 else
+                "confirmed experimental install with exact-unit backup and "
+                "usable recovery media. Collect boot health, accepted shares "
+                "and manual rollback evidence AFTER the first install; these "
+                "are not prerequisites for its first experimental execution"
             ),
         ),
     )
@@ -970,4 +1080,5 @@ def plan_am2_first_install(
         preflight=_SOURCE_PREFLIGHT[source],
         stages=stages,
         blockers=tuple(blockers),
+        live_executor=executor_state,
     )

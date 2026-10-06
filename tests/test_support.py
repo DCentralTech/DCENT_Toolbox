@@ -335,7 +335,10 @@ def test_build_flash_readiness_covers_active_dcentos_lanes():
         ("Antminer S9", "Xilinx Zynq AM1"),
         ("Antminer S9i", "Xilinx Zynq AM1 / C5-class"),
         ("Antminer S9j", "Xilinx Zynq AM1 / C5-class"),
-        ("Antminer S9k", "Xilinx Zynq; exact production revision unresolved"),
+        # 2026-09-10 native C43 SD reconciliation: S9k resolves to the exact
+        # Ctrl_C43 / XC7Z007S 256 MiB descriptor via _native_c43_sd_row, not
+        # the old "exact production revision unresolved" placeholder.
+        ("Antminer S9k", "Ctrl_C43 / XC7Z007S 256 MiB"),
         ("Antminer S9D / S9 Dual", "Xilinx Zynq AM1 / C5-class"),
         ("Antminer T9+", "Xilinx Zynq AM1 / C5-class"),
         ("Antminer S11", "Xilinx 7010 or Xilinx 7007"),
@@ -531,8 +534,17 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     # SDC-burn is AES-signed by per-SoC OTP, so an SD rail can never
     # exist: the canonical state is now `structural-na`.
     assert aml["sdcard_state"] == "structural-na"
-    assert "amlogic-s19jpro-stock-rootfs_window_lab" in aml["toolbox_routes"]
+    # 2026-09-10 native-journeys reconciliation: the generic Amlogic
+    # rootfs-window lab routes were retired from this row. The exact
+    # am3-s19jpro-aml recipe resolves to package-only + named VNish
+    # evidence-gap signposts; no rootfs-window writer is advertised.
+    assert "amlogic-s19jpro-stock-rootfs_window_lab" not in aml["toolbox_routes"]
+    assert "amlogic-vnish-rootfs_window_lab" not in aml["toolbox_routes"]
     assert "stock-amlogic-stock-rootfs_window_lab" not in aml["toolbox_routes"]
+    assert aml["toolbox_state"] == "package-only-install-denied"
+    assert aml["verdict"] == "package-only"
+    assert "vnish-amlogic-s19j-evidence-gap" in aml["toolbox_routes"]
+    assert "vnish-amlogic-stock-evidence-gap" in aml["toolbox_routes"]
 
     cv = next(row for row in rows if row["board_target"] == "cv1835-s19jpro")
     assert cv["toolbox_state"] == "candidate-plus-external-janitor-experimental"

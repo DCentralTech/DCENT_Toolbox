@@ -1070,7 +1070,7 @@ async def _revert_to_stock_one(
                 "observed": "exact T21 identity is package-only/management-only",
                 "unproven": (
                     "T21 stock-revert storage, boot-selection, recovery, and rollback "
-                    "contracts are unproven"
+                    "contracts remain evidence gaps"
                 ),
                 "next_action": (
                     "retain the unit unchanged and reconstruct an exact T21 recovery "
@@ -3224,6 +3224,29 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help=("Firmware package (.dcent, directory, rootfs.squashfs, or ESP update/factory .bin)"),
     )
     p.add_argument(
+        "--image",
+        help=(
+            "Guided ('Homer friendly') install entry: a local image path "
+            "(capsule .tar / SD media .img) or a model key (s9, s19j-pro, "
+            "s17, t17, s19k-pro, ...). A model key never auto-downloads — "
+            "no signed image is published yet, so it prints the honest "
+            "publish state and the expected artifact name. Use "
+            "`--image list` to see every known key with its live route "
+            "state. Local-image + admitted pairings continue into the "
+            "standard pipeline (all gates, --dry-run, --yes unchanged)."
+        ),
+    )
+    p.add_argument("--first-install-capsule", metavar="PATH",
+                   help="Signed AM2 first-install capsule; detects the exact source and captures a new --artifact-dir before deployment")
+    p.add_argument("--recovery-image", metavar="PATH", help="Recovery image for first install")
+    p.add_argument("--recovery-sha256", help="Optional cross-check digest of the recovery image; when omitted it is hashed automatically (drift is still refused at execution)")
+    p.add_argument("--install-config", metavar="PATH", help="Mining configuration to retain on the installed image")
+    p.add_argument("--known-hosts", metavar="PATH", help="Pinned SSH host keys for first install")
+    p.add_argument("--identity-file", metavar="PATH", help="SSH private key for first install")
+    p.add_argument("--install-session", metavar="PATH", help="Retained first-install session (defaults beneath artifact directory)")
+    p.add_argument("--resume-first-install", action="store_true", help="Resume the retained AM2 journey with the same capsule/config and explicit --yes")
+    p.add_argument("--first-install-stop-after-commit", action="store_true", help="Stop the AM2 journey after checked target commit; leave reboot/verification pending")
+    p.add_argument(
         "--runtime-binary",
         help="Local dcentrald binary for runtime-only deploys on AM2/Amlogic",
     )
@@ -3595,6 +3618,23 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         dest="accept_am2_persistent_beta",
         help=argparse.SUPPRESS,
+    )
+    p.add_argument(
+        "--accept-risk",
+        action="store_true",
+        dest="accept_risk",
+        help=(
+            "Acknowledge the maturity-tier warning for a Lab preview or "
+            "Developer preview (hardware validation pending) target and "
+            "proceed. Without it the install stops after showing the warning "
+            "(an interactive terminal is asked to type yes instead). Also "
+            "implies the route-specific maturity acknowledgements "
+            "(--accept-am2-persistent-lab, --accept-vnish-aml-rootfs-window). "
+            "It never waives signature/integrity checks, wrong-target identity "
+            "checks, or hardware-safety guards (--accept-degraded-hardware, "
+            "--accept-retired-target and the evidence-gap double gate keep "
+            "their own explicit overrides)."
+        ),
     )
     p.add_argument(
         "--guided-am2-persistent-lab",
@@ -5540,15 +5580,146 @@ def _load_validated_install_package(
     return package, False
 
 
+def _apply_accept_risk_aliases(args: argparse.Namespace) -> None:
+    """``--accept-risk`` is the one generic maturity acknowledgement.
+
+    It implies the older route-specific maturity acknowledgements (the same
+    set beta enrollment fills). Physical-recovery preconditions such as
+    ``--i-have-recovery`` and hardware-safety overrides are NOT implied.
+    """
+    if not getattr(args, "accept_risk", False):
+        return
+    for name in ("accept_am2_persistent_beta", "accept_vnish_aml_rootfs_window"):
+        if hasattr(args, name):
+            setattr(args, name, True)
+
+
+def _risk_pending_plans(
+    plans: list[tuple[Miner, InstallPlan]],
+) -> list[tuple[Miner, InstallPlan]]:
+    from dcent_toolbox.core.installer import plan_risk_ack_pending
+
+    return [(miner, plan) for miner, plan in plans if plan_risk_ack_pending(plan)]
+
+
+def _resolve_plan_risk_acknowledgements(
+    console: Console,
+    fmt: str,
+    plans: list[tuple[Miner, InstallPlan]],
+    *,
+    dry_run: bool,
+    interactive: bool | None = None,
+) -> None:
+    """Warn + acknowledge step for maturity-tier plans (policy 2026-10-06).
+
+    Plans planned with ``--accept-risk`` arrive already acknowledged. For the
+    rest, an interactive table session is shown the warning and asked to type
+    ``yes``; otherwise the plan keeps its single acknowledgement blocker whose
+    text names ``--accept-risk``. Machine-readable output never prompts.
+    """
+    from dcent_toolbox.core.install_risk import (
+        ACK_METHOD_PROMPT,
+        RISK_ACK_BLOCKER_PREFIX,
+        resolve_acknowledgement,
+        stdin_is_interactive,
+    )
+    from dcent_toolbox.core.installer import acknowledge_plan_risk
+
+    pending = _risk_pending_plans(plans)
+    if not pending or fmt != "table" or dry_run:
+        return
+    if interactive is None:
+        interactive = stdin_is_interactive()
+    if not interactive:
+        return
+    for miner, plan in pending:
+        other_blockers = [
+            blocker
+            for blocker in plan.blockers
+            if not blocker.startswith(RISK_ACK_BLOCKER_PREFIX)
+        ]
+        if other_blockers:
+            # Acknowledging would not unblock this plan; do not ask.
+            continue
+        console.print(f"\n[bold yellow]{miner.ip}: maturity-tier warning[/bold yellow]")
+        resolved = resolve_acknowledgement(
+            plan.risk_warning,
+            accept_risk=False,
+            interactive=True,
+            prompt=console.input,
+            emit=lambda line: console.print(f"[yellow]{line}[/yellow]"),
+        )
+        if resolved.acknowledged:
+            acknowledge_plan_risk(plan, ACK_METHOD_PROMPT)
+            console.print(f"[green]{miner.ip}: risk acknowledged; continuing.[/green]")
+        else:
+            console.print(
+                f"[yellow]{miner.ip}: not acknowledged — re-run with --accept-risk "
+                "to proceed non-interactively.[/yellow]"
+            )
+
+
+def _risk_acknowledgement_json_error(
+    plans: list[tuple[Miner, InstallPlan]],
+) -> dict[str, object] | None:
+    pending = _risk_pending_plans(plans)
+    if not pending:
+        return None
+    return _json_error(
+        "risk_acknowledgement_required",
+        "One or more targets are Lab preview / Developer preview tier. Review "
+        "each plan's risk_warning, then re-run with --accept-risk to proceed.",
+        "risk_acknowledgement",
+        details={
+            "flag": "--accept-risk",
+            "targets": [miner.ip for miner, _ in pending],
+            "tiers": {
+                miner.ip: plan.risk_warning.tier_label for miner, plan in pending
+            },
+        },
+    )
+
+
 def run(args: argparse.Namespace) -> None:
+    from dcent_toolbox.core.beta_enrollment import apply_enrollment
+    apply_enrollment(args)
+    _apply_accept_risk_aliases(args)
     console = Console()
     fmt = getattr(args, "output_format", "table")
     confirm_non_fan_install = getattr(args, "confirm_non_fan_install", False)
+
+    if getattr(args, "first_install_capsule", None):
+        from dcent_toolbox.cli.commands.am2_install_entry import run_am2_capsule_install
+        capsule_targets = list(getattr(args, "targets", None) or [])
+        if "10.0.0.25" in capsule_targets and not confirm_non_fan_install:
+            _emit_xil25_non_fan_install_block(console, fmt, mode="am2_first_install", targets=capsule_targets)
+            return
+        if any(target in EVIDENCE_GAP_IPS for target in capsule_targets):
+            reason = _evidence_gap_block_reason(args, capsule_targets)
+            if reason is not None:
+                _emit_evidence_gap_block(console, fmt, mode="am2_first_install", targets=capsule_targets, reason=reason)
+                return
+        run_am2_capsule_install(args, console, fmt)
+        return
 
     # ─── Homer-friendly plain-language plan (local-only, no device contact) ──
     if getattr(args, "simple", False):
         _handle_simple_plan(args, console, fmt)
         return
+
+    # ─── C2 guided install: --image <path|model> ────────────────────────────
+    # Local-only front gate: resolves the image, runs the honest compat gate
+    # (train route catalog x generated enablement matrix), renders the guided
+    # plan. Only an admitted pairing with a LOCAL capsule falls through into
+    # this command's standard pipeline (args.firmware set below); every
+    # standard gate, the --dry-run posture and --yes authority stay in force.
+    image_spec = (getattr(args, "image", None) or "").strip()
+    if image_spec:
+        from dcent_toolbox.core.guided_install import handle_image_flag
+
+        if handle_image_flag(args, console, fmt, image_spec):
+            return
+        # fall-through: args.firmware now holds the resolved local image path.
 
     # ─── stock on-ramp: --from-stock has its own plan-first pipeline ──
     # (STOCK_ONRAMP_BLUEPRINT S1-S6 + S3/S7 gates; without --yes this only
@@ -6228,6 +6399,7 @@ def run(args: argparse.Namespace) -> None:
             ),
             accept_retired_target=bool(getattr(args, "accept_retired_target", False)),
             route_id_override=getattr(args, "route", None) or None,
+            accept_risk=bool(getattr(args, "accept_risk", False)),
         )
         return BatchResult(miner=miner, success=not plan.is_blocked, data=plan)
 
@@ -6570,6 +6742,11 @@ def run(args: argparse.Namespace) -> None:
             console.print("\n[red]No viable install plans[/red]")
         return
 
+    # Warn + acknowledge (operator policy 2026-10-06): maturity-tier plans
+    # stop on one acknowledgement blocker unless --accept-risk was passed or
+    # an interactive operator types yes at the warning prompt.
+    _resolve_plan_risk_acknowledgements(console, fmt, plans, dry_run=dry_run)
+
     # Check for blockers and non-executable evidence gaps
     blocked = [ip for ip, plan in plans if plan.is_blocked]
     unready = [
@@ -6648,6 +6825,11 @@ def run(args: argparse.Namespace) -> None:
                         _json_error(
                             "no_viable_miners", "No miners can proceed with install", "planning"
                         )
+                    ]
+                    + [
+                        error
+                        for error in (_risk_acknowledgement_json_error(plans),)
+                        if error is not None
                     ],
                     proof_scope=_proof_scope_for_plans(plans),
                 )
@@ -6656,6 +6838,11 @@ def run(args: argparse.Namespace) -> None:
             _print_install_csv(_install_plan_rows(plans))
         else:
             console.print("[red]No miners can proceed with install[/red]")
+            if _risk_pending_plans(plans):
+                console.print(
+                    "[yellow]Maturity-tier warning not acknowledged. Review the "
+                    "warning above, then re-run with --accept-risk to proceed.[/yellow]"
+                )
         return
 
     if dry_run:
@@ -6970,6 +7157,11 @@ def _display_plan(console: Console, plan: InstallPlan) -> None:
 
     if plan.identity.mac:
         console.print(f"    MAC: {plan.identity.mac}")
+
+    risk_warning = getattr(plan, "risk_warning", None)
+    if risk_warning is not None:
+        for line in risk_warning.render_lines():
+            console.print(f"    [yellow]{line}[/yellow]")
 
     # Display blockers from install plan (firmware-type logic)
     for blocker in plan.blockers:

@@ -15,12 +15,16 @@ Subcommands:
 * ``plan``    — the staged ladder for one board target + source layout:
   capsule → recovery media → full-NAND backup → dry-run → witnessed
   capstone. Plan-only; never contacts a miner, never authorizes a write.
+* ``execute`` — confirmed dual-UBI transaction through pinned root SSH.
+* ``resume`` — status, interrupted-write resume, or saved boot-tuple rollback.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+from pathlib import Path
 import sys
 from typing import Any
 
@@ -51,19 +55,21 @@ _STAGE_COLORS = {
     "ready_for_operator": "cyan",
     "blocked_by_capsule": "yellow",
     "operator_gated_executor_not_built": "yellow",
+    "executor_inputs_incomplete": "yellow",
+    "ready_for_qualified_tester": "cyan",
 }
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "am2-first-install",
-        help="AM2/XIL vendor-source first-install capsule contract + staged plan",
+        help="AM2/XIL first-install capsule, plan, dual-UBI execution and rollback",
         description=(
-            "The typed contract for the AM2/XIL first-install capsule "
-            "(the Wave-3 evidence gap), an offline capsule inspector, and "
-            "the staged plan (capsule → recovery media → backup → dry-run → "
-            "witnessed capstone). Fail-closed and plan-only: no device "
-            "contact, no write authorization."
+            "Inspect and plan AM2/XIL first-install capsules offline. "
+            "The execute command installs a qualified tester's exact dual-UBI "
+            "capsule through authenticated SSH with a full NAND backup and "
+            "recovery image. Resume can inspect, continue or roll back the "
+            "retained transaction. No command reboots automatically."
         ),
         epilog=(
             "Examples:\n"
@@ -111,6 +117,37 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         metavar="PATH",
         help="Optional candidate capsule to bind into the plan",
     )
+    execute = subs.add_parser(
+        "execute", help="Execute an admitted dual-UBI or stock8 transition capsule; no reboot",
+        description="Requires full NAND backup and physically usable recovery media. "
+                    "--yes confirms this experimental first install; no prior DCENT boot proof is required.",
+    )
+    for flag in ("capsule", "board-target", "source", "mac", "hwid", "artifact-dir",
+                 "recovery-image", "recovery-sha256", "config", "session"):
+        execute.add_argument("--" + flag, required=True)
+    execute.add_argument("--network-config", type=Path,
+                         help="Stock8 explicit IP/MASK/GW/DNS data; empty file preserves DHCP")
+    resume = subs.add_parser("resume", help="Inspect, resume or roll back a retained first-install session")
+    resume.add_argument("--session", required=True)
+    resume.add_argument("--action", choices=("status", "install", "rollback", "restore-kernel", "restore-stock-kernel"), default="status")
+    resume.add_argument("--postboot", action="store_true",
+                        help="Use dual-UBI preserved /data transaction and saved recovery SSH credential")
+    resume.add_argument("--recovery-boot", action="store_true",
+                        help="Stock8: reconnect to the authenticated RAM recovery stage with the saved SSH credential")
+    backup = subs.add_parser("backup-stock8", help="Read all eight stock NAND partitions and capture the original serial")
+    for flag in ("board-target", "mac", "artifact-dir"):
+        backup.add_argument("--" + flag, required=True)
+    restore = subs.add_parser("restore-stock8", help="Restore full retained stock NAND from RAM recovery; kernel last, no reboot")
+    for flag in ("session", "artifact-dir", "capsule", "restore-session"):
+        restore.add_argument("--" + flag, required=True)
+    for command in (execute, resume, backup, restore):
+        command.add_argument("--host", required=True)
+        command.add_argument("--known-hosts", required=True,
+                             help="Operator-pinned SSH known_hosts file; new keys are rejected")
+        command.add_argument("--identity-file", help="SSH private-key file")
+        command.add_argument("--password-env", default="DCENT_MINER_PASSWORD",
+                             help="Environment variable containing SSH password")
+        command.add_argument("--yes", action="store_true")
     parser.set_defaults(func=run)
 
 
@@ -214,6 +251,57 @@ def _print_plan(payload: dict[str, Any]) -> None:
 
 def run(args: argparse.Namespace) -> int:
     output_format = getattr(args, "output_format", "table")
+
+    if args.mode in {"execute", "resume", "backup-stock8", "restore-stock8"}:
+        from dcent_toolbox.core.am2_first_install_executor import (
+            Am2FirstInstallInputs, ParamikoAm2TargetTransport,
+            execute_am2_first_install, resume_am2_first_install,
+        )
+        transport = ParamikoAm2TargetTransport(
+            target_host=args.host, known_hosts=Path(args.known_hosts),
+            password=os.environ.get(args.password_env), key_filename=args.identity_file,
+        )
+        try:
+            if args.mode == "backup-stock8":
+                from dcent_toolbox.core.am2_stock_backup_capture import capture_am2_stock8_backup
+                result = capture_am2_stock8_backup(transport, Path(args.artifact_dir), args.board_target, args.mac)
+            elif args.mode == "restore-stock8":
+                from dcent_toolbox.core.am2_stock_restore import execute_am2_stock8_restore
+                result = execute_am2_stock8_restore(Path(args.session), transport,
+                    artifact_dir=Path(args.artifact_dir), capsule=Path(args.capsule),
+                    restore_session=Path(args.restore_session), confirm=args.yes)
+            elif args.mode == "execute":
+                from dcent_toolbox.core.am2_stock8_executor import Am2Stock8Inputs, SOURCE, execute_am2_stock8_first_install
+                stock = args.source == SOURCE
+                input_class = Am2Stock8Inputs if stock else Am2FirstInstallInputs
+                options = {"network_config": getattr(args, "network_config", None)} if stock else {}
+                inputs = input_class(
+                    capsule=Path(args.capsule), board_target=args.board_target,
+                    source_layout=args.source, mac=args.mac, hwid=args.hwid,
+                    artifact_dir=Path(args.artifact_dir), recovery_image=Path(args.recovery_image),
+                    recovery_sha256=args.recovery_sha256, config=Path(args.config), **options,
+                )
+                executor = execute_am2_stock8_first_install if stock else execute_am2_first_install
+                result = executor(inputs, transport, Path(args.session), confirm=args.yes)
+            else:
+                from dcent_toolbox.core.am2_first_install_executor import _load_json
+                from dcent_toolbox.core.am2_stock8_executor import SESSION_SCHEMA, resume_am2_stock8_first_install
+                session = Path(args.session)
+                if _load_json(session).get("schema") == SESSION_SCHEMA:
+                    if args.postboot:
+                        raise ValueError("stock8 uses --recovery-boot for its RAM recovery phase")
+                    result = resume_am2_stock8_first_install(session, transport,
+                        action=args.action, confirm=args.yes, recovery_boot=getattr(args, "recovery_boot", False))
+                else:
+                    if getattr(args, "recovery_boot", False):
+                        raise ValueError("--recovery-boot requires a stock8 session")
+                    result = resume_am2_first_install(session, transport,
+                        action=args.action, confirm=args.yes, postboot=args.postboot)
+        except (ValueError, OSError) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2))
+        return 0
 
     if args.mode == "contract":
         payload = first_install_capsule_contract()

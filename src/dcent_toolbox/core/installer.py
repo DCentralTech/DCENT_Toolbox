@@ -308,6 +308,14 @@ class InstallPlan:
     # writer authority; it only preserves the most precise evidence-gap name
     # through final metadata refresh.
     _policy_denied_route_id: str | None = None
+    # Operator policy 2026-10-06 (warn + explicit acknowledge): a route whose
+    # admission depends only on a maturity tier (Lab preview / Developer
+    # preview) is planned, but carries a ``risk_warning`` and stays blocked
+    # by a single acknowledgement blocker until ``--accept-risk`` (or the
+    # interactive prompt) acknowledges it. ``accept_risk`` is that operator
+    # acknowledgement; it never waives integrity, identity or hardware gates.
+    accept_risk: bool = False
+    risk_warning: Any = None
 
     @property
     def is_blocked(self) -> bool:
@@ -467,6 +475,12 @@ class InstallPlan:
             "s19k_aml_install": dict(self.s19k_aml_install) if self.s19k_aml_install else None,
             "blockers": list(self.blockers),
             "warnings": list(self.warnings),
+            "risk_warning": (
+                self.risk_warning.to_dict() if self.risk_warning is not None else None
+            ),
+            "risk_acknowledged": bool(
+                self.risk_warning is not None and self.risk_warning.acknowledged
+            ),
             "actions": {
                 "runtime": self.runtime_action.to_dict(),
                 "lab": self.lab_action.to_dict(),
@@ -798,7 +812,29 @@ def _policy_targets_for_fact(fact: InstallSupportFact) -> tuple[str, ...]:
     return (_POLICY_TARGET_ALIASES.get(fact.board_target, fact.board_target),)
 
 
-def _install_fact_allowed_by_enablement(fact: InstallSupportFact) -> bool:
+_FACT_ALLOWED = "allowed"
+_FACT_RISK_GATED = "risk_gated"
+_FACT_REFUSED = "refused"
+
+
+def _install_fact_allowed_by_enablement(
+    fact: InstallSupportFact, *, accept_risk: bool = False
+) -> bool:
+    """True when the fact is admitted (risk-gated facts only with ``accept_risk``)."""
+
+    verdict = _install_fact_enablement_verdict(fact)
+    if verdict == _FACT_ALLOWED:
+        return True
+    return accept_risk and verdict == _FACT_RISK_GATED
+
+
+def install_fact_is_risk_gated(fact: InstallSupportFact) -> bool:
+    """True when ``fact`` is admitted only behind a maturity-risk acknowledgement."""
+
+    return _install_fact_enablement_verdict(fact) == _FACT_RISK_GATED
+
+
+def _install_fact_enablement_verdict(fact: InstallSupportFact) -> str:
     """Apply the generated DCENT_OS artifact/maturity contract.
 
     A known denied target cannot publish a runtime lane or an executable writer.
@@ -811,6 +847,16 @@ def _install_fact_allowed_by_enablement(fact: InstallSupportFact) -> bool:
 
     An absent policy no longer authorizes an install — see the fail-closed
     branch below.
+
+    Returns one of :data:`_FACT_ALLOWED`, :data:`_FACT_RISK_GATED` or
+    :data:`_FACT_REFUSED`. ``risk_gated`` (operator policy 2026-10-06) means
+    the ONLY thing standing between the fact and admission is the matrix's
+    maturity tier (``install_authorization`` / ``public_beta_install``): the
+    Toolbox writer named by the fact exists and the row carries an installable
+    artifact. Such facts are admitted only with an explicit risk
+    acknowledgement (``--accept-risk`` or the interactive prompt). Absent
+    artifacts, absent policy rows, CV1835 and matrix corruption stay refused —
+    an acknowledgement cannot create a writer or an artifact.
     """
 
     policy_targets = _policy_targets_for_fact(fact)
@@ -821,7 +867,7 @@ def _install_fact_allowed_by_enablement(fact: InstallSupportFact) -> bool:
         # packaging drift invalidates every install fact; board-family guesses
         # must never reconstruct authority that the typed policy failed to load.
         log.critical("invalid bundled DCENT_OS enablement matrix: %s", exc)
-        return False
+        return _FACT_REFUSED
     policies = tuple(policy_for(target, rows) for target in policy_targets)
     if any(policy is None for policy in policies):
         # FAIL CLOSED (2026-08-02).  An unregistered board family/target has
@@ -840,7 +886,7 @@ def _install_fact_allowed_by_enablement(fact: InstallSupportFact) -> bool:
         # non-executable CV1835 signpost through on the strength of the
         # matrix's silence.
         if fact.board_family == "cv1835":
-            return False
+            return _FACT_REFUSED
         # Unknown names in an Antminer-controlled family retain only pure
         # evidence-gap signposts. Runtime staging still contacts and executes
         # on a target, so naming drift cannot authorize it.
@@ -849,12 +895,12 @@ def _install_fact_allowed_by_enablement(fact: InstallSupportFact) -> bool:
             or fact.board_family == "amlogic"
         )
         if governed:
-            return _fact_is_non_authorizing_signpost(fact)
+            return _FACT_ALLOWED if _fact_is_non_authorizing_signpost(fact) else _FACT_REFUSED
         # Platforms outside the Antminer BoardDesc spine keep their vendor
         # facts (ESP32-S3 / WhatsMiner / Avalon / Innosilicon).  Widening this
         # matrix to cover them is the correct fix; guessing on their behalf
         # from an Antminer policy is not.
-        return True
+        return _FACT_ALLOWED
     typed_policies = tuple(policy for policy in policies if policy is not None)
     vendor_first_install_claim = (
         fact.source_firmware != "dcentos"
@@ -865,37 +911,69 @@ def _install_fact_allowed_by_enablement(fact: InstallSupportFact) -> bool:
             for policy in typed_policies
         )
     )
-    if vendor_first_install_claim and not all(
+    vendor_tier_gap = vendor_first_install_claim and not all(
         policy.public_beta_install for policy in typed_policies
-    ):
-        log.error(
-            "install fact %s exceeds %s public_beta_install policy",
+    )
+    verdict = _install_fact_capability_verdict(fact, typed_policies)
+    if vendor_tier_gap and verdict == _FACT_ALLOWED:
+        log.info(
+            "install fact %s exceeds %s public_beta_install policy "
+            "(admitted only with a risk acknowledgement)",
             fact.route_id,
             ",".join(policy_targets),
         )
-        return False
+        return _FACT_RISK_GATED
+    return verdict
+
+
+def _install_fact_capability_verdict(
+    fact: InstallSupportFact, typed_policies: tuple[Any, ...]
+) -> str:
+    """Tier + artifact verdict for a fact whose policy rows all exist."""
     # A registered Denied row still owns hardware identity and is therefore a
     # better place for an honest named signpost than a generic planner
     # fall-through. This exception grants no runtime or write authority: the
     # predicate requires planner_outcome=evidence-gap + install_method="".
     if _fact_is_non_authorizing_signpost(fact):
-        return True
+        return _FACT_ALLOWED
     if fact.install_method == "runtime":
-        return all(policy.install_authorized for policy in typed_policies)
+        # Runtime staging needs no DCENT_OS artifact (the operator supplies
+        # the binary) and writes nothing persistent: only the maturity tier
+        # can withhold it, so a denied tier is risk-gated, not refused.
+        if all(policy.install_authorized for policy in typed_policies):
+            return _FACT_ALLOWED
+        return _FACT_RISK_GATED
     if fact.install_method in _PERSISTENT_DEVICE_INSTALL_METHODS:
-        return all(
+        if all(
             policy.install_authorized
             and policy.installable_artifact
             and policy.persistent_update_allowed
             for policy in typed_policies
-        )
-    return all(
+        ):
+            return _FACT_ALLOWED
+        # The Toolbox writer named by the fact exists and the board has a
+        # sysupgrade artifact: the remaining gap is the maturity tier.
+        if all(policy.artifact_kind == "sysupgrade" for policy in typed_policies):
+            return _FACT_RISK_GATED
+        return _FACT_REFUSED
+    if all(
         policy.install_authorized and policy.installable_artifact for policy in typed_policies
-    )
+    ):
+        return _FACT_ALLOWED
+    if all(policy.installable_artifact for policy in typed_policies):
+        return _FACT_RISK_GATED
+    return _FACT_REFUSED
 
 
-def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
-    """Return install lanes admitted by tests and the typed artifact policy."""
+def iter_install_support_facts(*, accept_risk: bool = False) -> tuple[InstallSupportFact, ...]:
+    """Return install lanes admitted by tests and the typed artifact policy.
+
+    ``accept_risk=True`` additionally returns lanes held back only by a
+    maturity tier (see :func:`install_fact_is_risk_gated`). The default stays
+    the tier-admitted set so support matrices and route listings keep
+    describing the public-beta surface; the planner matches against the
+    widened set and then requires the acknowledgement itself.
+    """
     facts = (
         InstallSupportFact(
             source_firmware="braiinsos",
@@ -1272,6 +1350,7 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
             ),
             proof=(
                 "tests:test_create_install_plan_dcentos_am2_restore_verified_unlocks_target_sysupgrade",
+                "tests:test_am2_s19pro_restore_verified_emits_target_sysupgrade",
             ),
         ),
         # ─── Phase 4 (XIL S19j Pro OTA breadth, 2026-06-07) — am2 Zynq
@@ -2947,7 +3026,7 @@ def iter_install_support_facts() -> tuple[InstallSupportFact, ...]:
         fact
         for fact in facts
         if fact.route_id not in _RETIRED_INSTALL_ROUTE_IDS
-        and _install_fact_allowed_by_enablement(fact)
+        and _install_fact_allowed_by_enablement(fact, accept_risk=accept_risk)
     )
 
 
@@ -4034,7 +4113,9 @@ def _validate_amlogic_rootfs_window_route(plan: InstallPlan, package: InstallPac
 
 
 def _find_install_support_fact(route_id: str) -> InstallSupportFact | None:
-    for fact in iter_install_support_facts():
+    # Risk-gated lanes are resolvable by id; the planner's risk gate (in
+    # ``_finalize_plan``) owns the acknowledgement requirement.
+    for fact in iter_install_support_facts(accept_risk=True):
         if fact.route_id == route_id:
             return fact
     return None
@@ -4064,7 +4145,7 @@ def _specific_sibling_for_product_family(
 ) -> InstallSupportFact | None:
     if not product_hint or fact.product_family:
         return None
-    for candidate in iter_install_support_facts():
+    for candidate in iter_install_support_facts(accept_risk=True):
         if candidate is fact:
             continue
         if candidate.product_family != product_hint:
@@ -4205,7 +4286,10 @@ def _matched_install_support_fact(plan: InstallPlan) -> InstallSupportFact | Non
     product_hint = _product_family_hint_for_plan(plan)
 
     fallback: InstallSupportFact | None = None
-    for fact in iter_install_support_facts():
+    # Match against the risk-widened set: a lane held back only by its
+    # maturity tier is still the honest route for this hardware. The risk
+    # gate in ``_finalize_plan`` then blocks it until acknowledged.
+    for fact in iter_install_support_facts(accept_risk=True):
         if route_id_filter and fact.route_id != route_id_filter:
             continue
         if fact.source_firmware != source or not _install_fact_target_matches_detected(
@@ -4319,6 +4403,81 @@ def _deployment_state_from_detected_facts(
     )
 
 
+def _am2_s19pro_runtime_lane_matched(plan: InstallPlan) -> bool:
+    """True when the REGISTERED braiinsos-source runtime-only lane resolves
+    for this exact plan (``braiinsos-am2-s19pro-runtime``).
+
+    Structured provenance, NOT the raw ``--runtime-binary`` flag (C1 F2,
+    2026-09-15): fact matching itself requires the detected source firmware
+    to be ``braiinsos`` and the canonical target to be ``am2-s19pro``, so a
+    stock / LuxOS / VNish S19 Pro runtime request resolves its own
+    vendor-source row (or none) and never passes here. This mirrors how
+    the S19k Track1 carve-out resolves a structured track instead of
+    trusting the request flag. The registered fact carries exactly
+    ``planner_outcome="runtime-only"`` / ``install_method="runtime"`` — a
+    lane that writes nothing persistent — so no new trust is invented.
+    """
+    matched = _matched_install_support_fact(plan)
+    return bool(
+        matched is not None
+        and matched.route_id == "braiinsos-am2-s19pro-runtime"
+        and matched.planner_outcome == "runtime-only"
+        and matched.install_method == "runtime"
+    )
+
+
+def _am2_s19pro_designed_route_context(plan: InstallPlan) -> bool:
+    """True when this plan's request context is one of the two DESIGNED
+    non-first-install routes for the live `lab unit` S19 Pro fleet shape.
+
+    2026-09-15 adjudication (brief 3): the stock-first-install SKU veto for
+    ``SKU_S19_PRO`` stays fully intact for every first-install-shaped
+    request. Only the two registered InstallSupportFact routes are exempt:
+
+    (i) the runtime-only lane (``braiinsos-am2-s19pro-runtime``): an
+        explicit ``--runtime-binary`` request for which the REGISTERED
+        braiinsos-source runtime fact itself resolves
+        (``_am2_s19pro_runtime_lane_matched``; C1 F2, 2026-09-15 — the raw
+        CLI flag alone is not provenance and used to fire for ANY firmware
+        type). It writes nothing persistent (reversible bench runs stage
+        ``dcentrald`` to ``/tmp``), mirroring the S19k Track1 carve-out's
+        "Never authorizes a write" reasoning.
+    (ii) the DCENT_OS→DCENT_OS persistent-lab refresh
+         (``dcentos-am2-s19pro-zynq-persistent-lab``): mirrors the early
+         gate terms of the planner's own dcentos persistent-lab branch —
+         a dcentos source unit, ``--accept-am2-persistent-lab`` plus
+         ``--i-have-recovery``, root SSH, and a supplied artifact dir.
+         The branch itself still re-validates restore-verified evidence,
+         signed-package identity, and the determinable-consistent slot
+         AFTER this point, so the exemption only lets the plan REACH gates
+         that are strictly stronger identification than the SKU heuristic
+         (the same reasoning as ``guarded_amlogic_route``).
+
+    The exemption deliberately does NOT fire for the braiinsos-source
+    persistent path: route (ii) requires ``firmware_type == "dcentos"``,
+    and route (i) requires the runtime fact whose source is braiinsos —
+    fact matching resolves the vendor persistent-lab evidence-gap row
+    instead when the accept gates are armed — so a vendor-source request
+    keeps its first-install SKU blocker AND the planner's independent
+    BraiinsOS first-install refusal.
+    """
+
+    if _canonical_board_target(plan.board_target) != "am2-s19pro":
+        return False
+    if getattr(plan, "_runtime_binary_request", False) and (
+        _am2_s19pro_runtime_lane_matched(plan)
+    ):
+        return True
+    state = getattr(plan, "miner_state", None)
+    return bool(
+        getattr(state, "firmware_type", "") == "dcentos"
+        and getattr(plan, "am2_persistent_beta_accepted", False)
+        and getattr(plan, "am2_recovery_staged", False)
+        and "root-ssh" in plan.available_capabilities
+        and getattr(plan, "_artifact_dir_request", False)
+    )
+
+
 def _attach_capability_profile(plan: InstallPlan) -> None:
     """Stamp the fail-closed Identify profile onto the install plan.
 
@@ -4385,6 +4544,17 @@ def _attach_capability_profile(plan: InstallPlan) -> None:
             _add_unique(
                 plan.planner_evidence,
                 "first_install:refused-not-track1-blocker",
+            )
+        elif _am2_s19pro_designed_route_context(plan):
+            # Scoped exemption (2026-09-15 adjudication, brief 3): the
+            # am2-s19pro request is one of the two designed NON-first-install
+            # routes (runtime-only / dcentos persistent-lab). The stock
+            # first-install veto itself is untouched — see
+            # _am2_s19pro_designed_route_context for why this cannot widen a
+            # first-install or vendor-source persistent path.
+            _add_unique(
+                plan.planner_evidence,
+                "first_install:refused-not-am2-s19pro-route-blocker",
             )
         else:
             _add_unique(plan.blockers, write_block)
@@ -5033,6 +5203,73 @@ def _s19k_track1_runtime_detected(plan: InstallPlan) -> bool:
     return is_s19k_board_target(target) and s19k_track_for_firmware(firmware) == "track1_braiins"
 
 
+def _am2_s19pro_designed_route_detected(plan: InstallPlan) -> bool:
+    """True when this plan is one of the two DESIGNED am2-s19pro
+    non-first-install routes at EXECUTION time.
+
+    Executor-side counterpart of the planning-layer exemption
+    (``_am2_s19pro_designed_route_context``, brief 3 + C1 F1, 2026-09-15):
+    ``execute_install`` / ``resume_install`` re-run
+    ``first_install_write_block`` with only the S19k Track1 carve-out, so
+    both designed am2-s19pro routes planned green and then died at
+    execution on the stock-first-install SKU heuristic. This detector
+    recognizes EXACTLY the structured shapes the planning layer admits —
+    never more:
+
+    (i) the registered runtime-only lane: a runtime-only plan (no method,
+        resolved binary staged to ``/tmp``) for which the REGISTERED
+        ``braiinsos-am2-s19pro-runtime`` fact itself resolves
+        (``_am2_s19pro_runtime_lane_matched``). Never authorizes a write.
+    (ii) the COMMITTED DCENT_OS→DCENT_OS persistent-lab refresh: the
+        planner's gated branch only sets ``method=TARGET_SYSUPGRADE``
+        after restore-verified evidence, signed-package identity
+        (``package_archive_sha256``, bound from the exact validated
+        archive), and the determinable-consistent active slot all passed,
+        and the registered supported fact
+        (``dcentos-am2-s19pro-zynq-persistent-lab``) must resolve — its
+        match subsumes ``--accept-am2-persistent-lab`` +
+        ``--i-have-recovery`` + root SSH + ``restore_verified``. The
+        executor still re-validates package identity, the central
+        restore-verified gate, and the source/live-route guards AFTER
+        this point (mirroring ``_plan_committed_guarded_amlogic_route``).
+
+    Every other shape returns False and keeps the
+    ``first_install_write_block`` refusal — fail-closed default.
+    """
+
+    if _canonical_board_target(plan.board_target) != "am2-s19pro":
+        return False
+    if (
+        plan.execution_mode == "runtime_only"
+        and plan.method is None
+        and bool(plan.runtime_binary_path)
+        and _am2_s19pro_runtime_lane_matched(plan)
+    ):
+        return True
+    if plan.method != InstallMethod.TARGET_SYSUPGRADE:
+        return False
+    if plan.source_firmware != "dcentos":
+        return False
+    matched = _matched_install_support_fact(plan)
+    slot = plan.active_slot
+    slot_consistent = bool(slot) and not (
+        plan.ubi_mtd_num
+        and (
+            (slot == "1" and plan.ubi_mtd_num != "7")
+            or (slot == "2" and plan.ubi_mtd_num != "8")
+        )
+    )
+    return bool(
+        matched is not None
+        and matched.route_id == "dcentos-am2-s19pro-zynq-persistent-lab"
+        and matched.planner_outcome == "supported"
+        and matched.install_method == InstallMethod.TARGET_SYSUPGRADE.value
+        and plan.artifact_state == "restore_verified"
+        and bool(plan.package_archive_sha256)
+        and slot_consistent
+    )
+
+
 def _detect_ssh_already_authenticated(plan: InstallPlan) -> bool:
     miner = plan.miner
     if miner.credentials:
@@ -5112,12 +5349,131 @@ def _apply_s19k_track1_runtime_honesty(plan: InstallPlan) -> None:
     plan.blockers = kept
 
 
+def _policy_row_for_plan(plan: InstallPlan) -> Any:
+    target = _canonical_board_target(plan.board_target)
+    if not target or target == "unknown":
+        return None
+    policy_target = _POLICY_TARGET_ALIASES.get(target, target)
+    try:
+        return policy_for(policy_target, load_enablement_matrix())
+    except EnablementMatrixError:
+        return None
+
+
+def _apply_install_risk_gate(plan: InstallPlan) -> None:
+    """Warn + acknowledge for maturity-tier policy (operator policy 2026-10-06).
+
+    * Matched route admitted only behind its maturity tier -> attach a
+      ``risk_warning`` that requires acknowledgement; without
+      ``plan.accept_risk`` add exactly one acknowledgement blocker whose text
+      says how to proceed.
+    * Any other plan on a Lab-preview / Developer-preview target -> attach an
+      informational warning (no extra acknowledgement: the route's own lab
+      flags and the ``--yes`` confirmation already cover it).
+
+    Idempotent; never touches integrity, identity, or hardware-safety gates.
+    """
+    from dcent_toolbox.core.install_risk import (
+        ACK_METHOD_FLAG,
+        RISK_ACK_BLOCKER_PREFIX,
+        requires_acknowledgement,
+        warning_for_row,
+    )
+
+    plan.blockers[:] = [
+        blocker for blocker in plan.blockers if not blocker.startswith(RISK_ACK_BLOCKER_PREFIX)
+    ]
+    matched = _matched_install_support_fact(plan)
+    if (
+        matched is not None
+        and install_fact_is_risk_gated(matched)
+        # Only an executable lane is worth acknowledging: asking for an
+        # acknowledgement that would still end in an evidence gap is a
+        # refusal wearing a warning's clothes.
+        and matched.planner_outcome in ("supported", "runtime-only")
+    ):
+        try:
+            rows = load_enablement_matrix()
+        except EnablementMatrixError:
+            rows = ()
+        policies = [policy_for(target, rows) for target in _policy_targets_for_fact(matched)]
+        row = next(
+            (
+                policy
+                for policy in policies
+                if policy is not None
+                and (
+                    requires_acknowledgement(policy.install_authorization)
+                    or not policy.public_beta_install
+                )
+            ),
+            None,
+        )
+        if row is not None:
+            tier = row.install_authorization
+            if not requires_acknowledgement(tier):
+                # Public-beta row whose first-install promotion is pending.
+                tier = "lab_only"
+            warning = warning_for_row(row, route_id=matched.route_id, tier=tier)
+            if plan.accept_risk:
+                plan.risk_warning = warning.acknowledge(ACK_METHOD_FLAG)
+                _add_unique(plan.planner_evidence, "risk:acknowledged")
+            else:
+                plan.risk_warning = warning
+                _add_unique(plan.blockers, warning.blocker_text())
+                _add_unique(plan.planner_evidence, "risk:acknowledgement-required")
+            return
+    row = _policy_row_for_plan(plan)
+    if row is not None and requires_acknowledgement(row.install_authorization):
+        warning = warning_for_row(
+            row, route_id=matched.route_id if matched is not None else ""
+        )
+        plan.risk_warning = replace(warning, acknowledgement_required=False)
+    else:
+        plan.risk_warning = None
+
+
+def acknowledge_plan_risk(plan: InstallPlan, method: str) -> InstallPlan:
+    """Record an operator acknowledgement (e.g. the TTY prompt) on a plan.
+
+    Removes only the acknowledgement blocker; every other blocker stays.
+    """
+    from dcent_toolbox.core.install_risk import RISK_ACK_BLOCKER_PREFIX
+
+    warning = plan.risk_warning
+    if warning is None or not warning.pending:
+        return plan
+    plan.accept_risk = True
+    plan.risk_warning = warning.acknowledge(method)
+    plan.blockers[:] = [
+        blocker for blocker in plan.blockers if not blocker.startswith(RISK_ACK_BLOCKER_PREFIX)
+    ]
+    plan.planner_evidence = [
+        item for item in plan.planner_evidence if item != "risk:acknowledgement-required"
+    ]
+    _add_unique(plan.planner_evidence, "risk:acknowledged")
+    plan.runtime_action_state, plan.runtime_action_guidance, plan.runtime_action_command = (
+        _runtime_action(plan)
+    )
+    plan.lab_action_state, plan.lab_action_guidance, plan.lab_action_command = _lab_action(plan)
+    plan.guarded_action_state, plan.guarded_action_guidance, plan.guarded_action_command = (
+        _guarded_action(plan)
+    )
+    return _refresh_planner_metadata(plan)
+
+
+def plan_risk_ack_pending(plan: InstallPlan) -> bool:
+    warning = getattr(plan, "risk_warning", None)
+    return bool(warning is not None and warning.pending)
+
+
 def _finalize_plan(plan: InstallPlan) -> InstallPlan:
     _apply_s19k_track1_runtime_honesty(plan)
     _apply_package_signature_gate(plan)
     _apply_package_board_mismatch_override_gate(plan)
     _apply_install_rail_gate(plan)
     _apply_route_override_compatibility_gate(plan)
+    _apply_install_risk_gate(plan)
     plan.runtime_action_state, plan.runtime_action_guidance, plan.runtime_action_command = (
         _runtime_action(plan)
     )
@@ -5468,6 +5824,7 @@ async def create_install_plan(
     accept_unsigned_package_lab_only: bool = False,
     accept_retired_target: bool = False,
     route_id_override: str | None = None,
+    accept_risk: bool = False,
 ) -> InstallPlan:
     """SSH to miner, gather state, select install method.
 
@@ -5483,6 +5840,7 @@ async def create_install_plan(
     route-fallback.
     """
     plan = InstallPlan(miner=miner, method=None, source_firmware="unknown")
+    plan.accept_risk = bool(accept_risk)
     plan.am2_persistent_beta_accepted = bool(accept_am2_persistent_beta)
     plan.am2_recovery_staged = bool(am2_recovery_staged)
     if plan.am2_recovery_staged:
@@ -5492,6 +5850,11 @@ async def create_install_plan(
     # variable may mint a persistent-install capability.
     plan.bcb100_passthrough_lab_accepted = bool(accept_bcb100_passthrough_lab)
     plan.vnish_aml_rootfs_window_accepted = bool(accept_vnish_aml_rootfs_window)
+    # Route request context threaded for the am2-s19pro first-install
+    # carve-out (brief 3): _attach_capability_profile runs before route
+    # commit, so it can only see the request shape on the plan.
+    plan._runtime_binary_request = bool(runtime_binary_path.strip())
+    plan._artifact_dir_request = bool(artifact_dir.strip())
     # Phase 1E (2026-05-15) — operator opt-in to accept an unsigned
     # sysupgrade package in a lab context. Read by the package-signing
     # gate below.
@@ -5522,7 +5885,7 @@ async def create_install_plan(
     else:
         plan._route_id_override = None
     if plan._route_id_override:
-        valid_ids = {f.route_id for f in iter_install_support_facts()}
+        valid_ids = {f.route_id for f in iter_install_support_facts(accept_risk=True)}
         if plan._route_id_override not in valid_ids:
             plan.blockers.append(
                 f"Unknown --route key: {plan._route_id_override!r}. "
@@ -5756,7 +6119,7 @@ async def create_install_plan(
             plan.blockers,
             f"{package_only_product} Amlogic install is policy-denied: the package "
             "is non-installable and exact storage, boot, rollback, recovery, "
-            "and safe hardware-lifecycle contracts are unproven.",
+            "and safe hardware-lifecycle contracts remain evidence gaps.",
         )
         plan.method = None
         return _finalize_plan(plan)
@@ -5906,6 +6269,32 @@ async def create_install_plan(
             )
 
     if plan.blockers:
+        return _finalize_plan(plan)
+
+    # AM1-A Drop-1 route scoping (owner adjudication
+    # internal development notes
+    # Option A, ratified 2026-09-15): a package whose manifest carries the
+    # typed first-install-only contract has explicitly DENIED the
+    # live-sysupgrade (self-update) route. Every already-DCENT_OS unit is by
+    # definition the self-update side (this choke point sits above ALL
+    # dcentos dispatch branches — the am2 persistent-lab TARGET_SYSUPGRADE
+    # rail, the plain SYSUPGRADE branch, and the OTA update-fleet fan-out
+    # over this same planner), so refuse such a package with a typed blocker
+    # before any method is selected. First-install rails (stock /
+    # vendor-source units below) are unaffected.
+    if (
+        package is not None
+        and package.self_update_denied
+        and state.firmware_type == "dcentos"
+    ):
+        plan.blockers.append(
+            "Package manifest denies the self-update route "
+            "(toolbox.install_mode=first_install_only; Drop-1 scoping per "
+            "owner adjudication AM1_S9_ROOTFS_WINDOW_ADJUDICATION Option A): "
+            "this already-DCENT_OS update path is not admitted for this "
+            "package. Re-install from stock via the first-install route, or "
+            "wait for the Drop-2 self-update artifact."
+        )
         return _finalize_plan(plan)
 
     # BraiinsOS AM2 first-install evidence boundary. This runs before the
@@ -6368,6 +6757,9 @@ async def create_install_plan(
     plan.ubi_mtd_num = state.ubi_mtd_num
 
     if state.firmware_type == "dcentos":
+        # (First-install-only packages were already refused with a typed
+        # blocker at the planner choke point above; every dcentos branch
+        # here is a self-update dispatch.)
         # DCENTos → sysupgrade (A/B slot swap)
         if not state.active_firmware_slot:
             plan.blockers.append(
@@ -7016,7 +7408,11 @@ async def execute_install(
         board_target=plan.board_target,
         guarded_amlogic_route=_plan_committed_guarded_amlogic_route(plan),
     )
-    if write_block and not _s19k_track1_runtime_detected(plan):
+    if (
+        write_block
+        and not _s19k_track1_runtime_detected(plan)
+        and not _am2_s19pro_designed_route_detected(plan)
+    ):
         return InstallResult(
             success=False,
             plan=plan,
@@ -9101,7 +9497,11 @@ async def resume_install(
         board_target=plan.board_target,
         guarded_amlogic_route=_plan_committed_guarded_amlogic_route(plan),
     )
-    if write_block and not _s19k_track1_runtime_detected(plan):
+    if (
+        write_block
+        and not _s19k_track1_runtime_detected(plan)
+        and not _am2_s19pro_designed_route_detected(plan)
+    ):
         return InstallResult(
             success=False,
             plan=plan,

@@ -44,9 +44,12 @@ from dcent_toolbox.core.installer import (
     _canonical_board_target,
     _runtime_service_recovery_plan,
     create_install_plan,
+    execute_install,
+    resume_install,
 )
-from dcent_toolbox.core.miner import Miner
+from dcent_toolbox.core.miner import FirmwareType, Miner
 from dcent_toolbox.core.preflight import detect_board_family, detect_board_target, MinerState
+from dcent_toolbox.core.stage1_builder import InstallMethod
 
 
 # ---------------------------------------------------------------------------
@@ -1097,3 +1100,213 @@ def test_create_install_plan_vnish_am2_s19jpro_zynq_is_evidence_gap_no_flash(
     assert plan.route_id == "vnish-am2-s19jpro-zynq-persistent-lab"
     assert plan.planner_outcome == "evidence-gap"
     assert plan.method is None
+
+
+# ---------------------------------------------------------------------------
+# C1 F1 (2026-09-15) — executor-side carve-out for the two DESIGNED
+# am2-s19pro non-first-install routes.
+#
+# execute_install / resume_install re-run first_install_write_block, which
+# previously had only the S19k Track1 carve-out — so both designed routes
+# planned green (runtime-only / TARGET_SYSUPGRADE) and then died at
+# execution on the stock-first-install SKU heuristic. These tests pin the
+# executor carve-out: the designed shapes get PAST the SKU refusal (and are
+# immediately re-caught by strictly stronger executor gates), while every
+# shape that drops one designed-route condition keeps the refusal.
+# ---------------------------------------------------------------------------
+
+_SKU_REFUSAL = "refuses stock first-install"
+
+
+def _s19pro_sku_first_install() -> dict:
+    # The planner-stamped shape that makes first_install_write_block refuse
+    # for SKU_S19_PRO (sku_class in _STOCK_FIRST_INSTALL_BLOCK_SKUS).
+    return {"status": "refused", "sku_class": "s19-pro"}
+
+
+def _runtime_lane_plan(tmp_path) -> InstallPlan:
+    binary = tmp_path / "dcentrald"
+    binary.write_bytes(b"\x7fELF" + b"\x00" * 32)
+    return InstallPlan(
+        miner=Miner(ip="10.0.0.129", model="Antminer S19 Pro"),
+        method=None,
+        source_firmware="braiinsos",
+        board_family="am2",
+        board_target="am2-s19pro",
+        execution_mode="runtime_only",
+        planner_outcome="runtime-only",
+        route_id="braiinsos-am2-s19pro-runtime",
+        first_install=_s19pro_sku_first_install(),
+        runtime_binary_path=str(binary),
+        available_capabilities=["auth-ssh", "runtime-install"],
+    )
+
+
+def _persistent_lab_plan(*, source: str = "dcentos") -> InstallPlan:
+    miner = Miner(ip="10.0.0.129", model="Antminer S19 Pro")
+    miner.firmware = FirmwareType.DCENTOS
+    miner.platform.board_family = "am2"
+    miner.platform.board_target = "am2-s19pro"
+    return InstallPlan(
+        miner=miner,
+        method=InstallMethod.TARGET_SYSUPGRADE,
+        source_firmware=source,
+        board_family="am2",
+        board_target="am2-s19pro",
+        planner_outcome="supported",
+        route_id="dcentos-am2-s19pro-zynq-persistent-lab",
+        artifact_state="restore_verified",
+        active_slot="1",
+        ubi_mtd_num="7",
+        package_archive_sha256="ab" * 32,
+        am2_persistent_beta_accepted=True,
+        am2_recovery_staged=True,
+        first_install=_s19pro_sku_first_install(),
+        available_capabilities=[
+            "auth-ssh",
+            "root-ssh",
+            "backup",
+            "restore-verified",
+            "recovery-staged",
+            "persistent-install",
+        ],
+    )
+
+
+def test_execute_install_am2_s19pro_runtime_lane_passes_sku_write_block(
+    monkeypatch, tmp_path
+):
+    """Designed route (i): the runtime-only lane no longer dies on the SKU
+    heuristic — it enters the runtime-only executor (proved by the SSH
+    staging failure, not the first_install refusal)."""
+
+    async def _no_session(ip: str, password: str = ""):
+        return None
+
+    monkeypatch.setattr(installer, "_try_ssh_connect", _no_session)
+    plan = _runtime_lane_plan(tmp_path)
+
+    result = asyncio.run(execute_install(plan.miner, plan, package=None, password=""))
+
+    assert result.success is False
+    assert _SKU_REFUSAL not in (result.error or "")
+    assert "SSH connection failed" in (result.error or "")
+
+
+def test_execute_install_am2_s19pro_runtime_lane_without_registered_fact_keeps_refusal(
+    monkeypatch, tmp_path
+):
+    """F2 counter-proof: the same runtime request on a NON-braiinsos source
+    (stock) resolves no registered runtime fact, so the SKU refusal stays."""
+
+    async def _no_session(ip: str, password: str = ""):
+        return None
+
+    monkeypatch.setattr(installer, "_try_ssh_connect", _no_session)
+    plan = _runtime_lane_plan(tmp_path)
+    plan.source_firmware = "stock"
+
+    result = asyncio.run(execute_install(plan.miner, plan, package=None, password=""))
+
+    assert result.success is False
+    assert _SKU_REFUSAL in (result.error or "")
+
+
+def test_execute_install_am2_s19pro_persistent_lab_passes_sku_write_block():
+    """Designed route (ii): the COMMITTED DCENT_OS→DCENT_OS persistent-lab
+    refresh gets past the SKU heuristic and is immediately re-caught by the
+    strictly stronger package-identity executor gate (no target session)."""
+
+    plan = _persistent_lab_plan()
+
+    result = asyncio.run(execute_install(plan.miner, plan, package=None, password=""))
+
+    assert result.success is False
+    assert _SKU_REFUSAL not in (result.error or "")
+    assert "Install package identity changed after planning" in (result.error or "")
+
+
+def test_execute_install_am2_s19pro_persistent_lab_without_root_ssh_keeps_refusal():
+    """Drop one designed-route condition (root SSH ⇒ the registered
+    supported fact no longer resolves) and the SKU refusal returns."""
+
+    plan = _persistent_lab_plan()
+    plan.available_capabilities = [
+        cap for cap in plan.available_capabilities if cap != "root-ssh"
+    ]
+
+    result = asyncio.run(execute_install(plan.miner, plan, package=None, password=""))
+
+    assert result.success is False
+    assert _SKU_REFUSAL in (result.error or "")
+
+
+def test_execute_install_am2_s19pro_persistent_lab_inconsistent_slot_keeps_refusal():
+    """Drop the slot-consistency leg (active slot 1 mounted on mtd8) and the
+    SKU refusal returns — the carve-out never widens beyond the planner's
+    own determinable-consistent-slot gate."""
+
+    plan = _persistent_lab_plan()
+    plan.ubi_mtd_num = "8"
+
+    result = asyncio.run(execute_install(plan.miner, plan, package=None, password=""))
+
+    assert result.success is False
+    assert _SKU_REFUSAL in (result.error or "")
+
+
+def test_execute_install_am2_s19pro_vendor_source_sysupgrade_keeps_refusal():
+    """A vendor-source (braiinsos) TARGET_SYSUPGRADE shape is NOT a designed
+    route — the executor source guard and the SKU refusal both stand."""
+
+    plan = _persistent_lab_plan(source="braiinsos")
+
+    result = asyncio.run(execute_install(plan.miner, plan, package=None, password=""))
+
+    assert result.success is False
+    assert _SKU_REFUSAL in (result.error or "")
+
+
+def test_resume_install_am2_s19pro_runtime_lane_passes_sku_write_block(tmp_path):
+    """resume_install inherits the same carve-out: the runtime-only plan
+    proceeds to the (fail-closed) resume probe instead of the SKU refusal."""
+
+    plan = _runtime_lane_plan(tmp_path)
+
+    result = asyncio.run(resume_install(plan.miner, plan, package=None, password=""))
+
+    assert result.success is False
+    assert _SKU_REFUSAL not in (result.error or "")
+    assert "phase=ambiguous" in " ".join(plan.warnings)
+    assert "safe_to_resume=False" in " ".join(plan.warnings)
+
+
+def test_resume_install_am2_s19pro_persistent_lab_passes_sku_write_block(monkeypatch):
+    """resume_install for the persistent-lab refresh gets past the SKU
+    heuristic; with the probe transport down it fails closed on the resume
+    decision, never the first_install refusal."""
+
+    async def _no_session(ip: str, password: str = ""):
+        return None
+
+    monkeypatch.setattr(installer, "_try_ssh_connect", _no_session)
+    plan = _persistent_lab_plan()
+
+    result = asyncio.run(resume_install(plan.miner, plan, package=None, password=""))
+
+    assert result.success is False
+    assert _SKU_REFUSAL not in (result.error or "")
+    assert "Resume refused (fail-closed)" in (result.error or "")
+
+
+def test_resume_install_am2_s19pro_persistent_lab_without_accept_flag_keeps_refusal():
+    """Drop the operator accept gate and the SKU refusal returns on resume
+    too (fail-closed default for every non-designed shape)."""
+
+    plan = _persistent_lab_plan()
+    plan.am2_persistent_beta_accepted = False
+
+    result = asyncio.run(resume_install(plan.miner, plan, package=None, password=""))
+
+    assert result.success is False
+    assert _SKU_REFUSAL in (result.error or "")

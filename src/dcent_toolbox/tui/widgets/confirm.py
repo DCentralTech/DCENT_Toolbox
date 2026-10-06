@@ -593,6 +593,14 @@ class ProofLadderConfirm(ModalScreen[Optional[ToolResult]]):
         # Tools without a --yes gate ignore the extra key.
         # Write-blocked install identities never reach this branch.
         execute_args = {**self._args, "yes": True}
+        if self._spec.name in {"host-package", "native-sd-files"}:
+            # Carry the exact displayed local package identities into the
+            # existing consumer; never ask operators to copy a digest.
+            import copy
+            execute_args["_host_package_plan"] = copy.deepcopy(
+                self._plan_result.rows[0].get("plan")
+                if self._plan_result and self._plan_result.ok and self._plan_result.rows else None
+            )
         try:
             async for line in stream_tool(
                 self._spec.name,

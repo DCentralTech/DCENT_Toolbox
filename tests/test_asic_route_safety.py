@@ -29,7 +29,9 @@ _PERSISTENT_METHODS = frozenset({
 _S21_EXPECTED = {
     "amlogic-s21": "BM1368",
     "cv1835-s21": "BM1368",
-    "xil-s21-hydro": "BM1368",
+    # 2026-09-13: renamed from xil-s21-hydro to the catalog/roadmap spelling
+    # (s21-hydro-xil) so the per-target pin is actually asserted again.
+    "s21-hydro-xil": "BM1368",
     "amlogic-s21pro": "BM1370",
     "amlogic-s21xp": "BM1370",
 }

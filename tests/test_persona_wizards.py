@@ -674,7 +674,9 @@ def test_revert_wizard_ack_mismatch_sets_failed_result():
 
 
 def test_revert_wizard_ack_match_advances_to_confirm():
-    w = RevertToStockWizard()
+    from dcent_toolbox.core.stock_revert_ssh import StockRevertSshConfig
+    w = RevertToStockWizard(ssh_config=StockRevertSshConfig(
+        "192.168.1.42", Path("offline-known-hosts"), "a" * 64))
     w._step = REV_STEP_ACKNOWLEDGE
     w._target_ip = "192.168.1.42"
     w._log_line = MagicMock()  # type: ignore[method-assign]

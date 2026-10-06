@@ -281,6 +281,11 @@ _NONINSTALLABLE_EVIDENCE_BOARDS: tuple[tuple[str, str], ...] = (
     # BoardDesc, DCENT install fact, PIC/PSU route, or runtime is registered.
     ("am2-s19plus", "am2"),
     ("am2-s19j", "am2"),
+    # Antminer S19j classic (non-Pro, hashboard BHB42701). Registered BoardDesc
+    # row (Gauntlet B5b, 2026-09-02): stock-settled BM1362 identity/geometry
+    # (108/chain), Denied/capture-first, deliberately NO install fact, PIC/PSU
+    # live contract, or runtime. Distinct from the S19j Pro's "am2-s19j" key.
+    ("am2-s19j-classic", "am2"),
     ("s21-hydro-xil", "am2"),
     ("t21-xil", "am2"),
     # Exact held VNish BeagleBone vendor-image identities. These are package
@@ -465,7 +470,10 @@ _PER_TARGET_ASIC: dict[str, tuple[str, ...]] = {
     "amlogic-s19jproplus": ("BM1362",),
     "amlogic-s21": ("BM1368",),
     "cv1835-s21": ("BM1368",),
-    "xil-s21-hydro": ("BM1368",),
+    # 2026-09-13: target renamed xil-s21-hydro -> s21-hydro-xil; the old key
+    # silently no-op'd (`if target in acc`) and dropped the S21 Hydro unit
+    # from the BM1368-vs-BM1370 per-target safety split.
+    "s21-hydro-xil": ("BM1368",),
     "amlogic-s21pro": ("BM1370",),
     "amlogic-s21xp": ("BM1370",),
     "amlogic-s21plus": ("BM1370",),

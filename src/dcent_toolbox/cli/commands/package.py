@@ -74,6 +74,77 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     sub = p.add_subparsers(dest="package_action", help="Package action")
 
+    classic = sub.add_parser(
+        "classic-candidate", help="Inspect or stage a local Classic AML candidate and its original recovery artifact",
+        epilog="Support DCENT_: https://d-central.tech/fund/",
+    )
+    classic_sub = classic.add_subparsers(dest="classic_action", required=True)
+    for action in ("inspect", "prepare", "update", "recovery"):
+        action_p = classic_sub.add_parser(action, help=action.capitalize() + " local regular files only")
+        action_p.add_argument("path", type=Path, help="Candidate TAR, or committed update directory for recovery")
+        if action != "inspect":
+            action_p.add_argument("--output", required=True, type=Path,
+                                  help="New host directory (prepare/update) or file (recovery)")
+        if action == "update":
+            action_p.add_argument("--original", required=True, type=Path)
+            action_p.add_argument("--expected-original-sha256", required=True)
+        action_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS)
+        action_p.set_defaults(func=run_classic_candidate)
+
+    nopic = sub.add_parser(
+        "nopic-candidate", help="Inspect or stage exact A126/Plus120 local candidate and recovery files",
+        epilog="Support DCENT_: https://d-central.tech/fund/",
+    )
+    nopic_sub = nopic.add_subparsers(dest="nopic_action", required=True)
+    for action in ("inspect", "prepare", "update", "recovery"):
+        action_p = nopic_sub.add_parser(action, help=action.capitalize() + " local regular files only")
+        action_p.add_argument("path", type=Path, help="Candidate TAR, or committed update directory for recovery")
+        action_p.add_argument("--target", choices=("am3-s19jproa", "am3-s19jproplus"), required=True)
+        if action != "inspect":
+            action_p.add_argument("--output", required=True, type=Path,
+                                  help="New host directory (prepare/update) or file (recovery)")
+        if action == "update":
+            action_p.add_argument("--original", required=True, type=Path)
+            action_p.add_argument("--expected-original-sha256", required=True)
+        action_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS)
+        action_p.set_defaults(func=run_nopic_candidate)
+
+    nopic_loader = sub.add_parser(
+        "nopic-loader", help="Inspect, prepare or recover exact NoPIC loader files on this host",
+        epilog="Support DCENT_: https://d-central.tech/fund/",
+    )
+    loader_sub = nopic_loader.add_subparsers(dest="nopic_loader_action", required=True)
+    for action in ("inspect", "inspect-transaction", "prepare-host", "update", "recovery"):
+        action_p = loader_sub.add_parser(action, help=action.capitalize() + " local regular files only")
+        action_p.add_argument("path", type=Path, help="Seven-file loader directory or committed host transaction")
+        action_p.add_argument("--target", choices=("am3-s19jproa", "am3-s19jproplus"), required=True)
+        if action not in ("inspect", "inspect-transaction"):
+            action_p.add_argument("--output", required=True, type=Path, help="New host directory")
+        if action == "update":
+            action_p.add_argument("--original", required=True, type=Path)
+        if action in ("update", "recovery"):
+            action_p.add_argument("--expected-original-sha256", required=action == "update")
+        action_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS)
+        action_p.set_defaults(func=run_nopic_loader)
+
+    classic_loader = sub.add_parser(
+        "classic-loader", help="Inspect, prepare or recover exact Classic AML loader files on this host",
+        epilog="Support DCENT_: https://d-central.tech/fund/",
+    )
+    loader_sub = classic_loader.add_subparsers(dest="classic_loader_action", required=True)
+    for action in ("inspect", "inspect-transaction", "prepare-host", "update", "recovery"):
+        action_p = loader_sub.add_parser(action, help=action.capitalize() + " local regular files only")
+        action_p.add_argument("path", type=Path, help="Seven-file Classic loader directory or committed host transaction")
+        action_p.add_argument("--target", choices=("am3-s19jpro-aml",), required=True)
+        if action not in ("inspect", "inspect-transaction"):
+            action_p.add_argument("--output", required=True, type=Path, help="New host directory")
+        if action == "update":
+            action_p.add_argument("--original", required=True, type=Path)
+        if action in ("update", "recovery"):
+            action_p.add_argument("--expected-original-sha256", required=action == "update")
+        action_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS)
+        action_p.set_defaults(func=run_classic_loader)
+
     inspect_p = sub.add_parser(
         "inspect",
         help="Inspect local DCENT_axe package or typed DCENT_OS artifact; no device contact",
@@ -252,6 +323,119 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     am3_bb_p.set_defaults(func=run_am3_bb_evidence)
 
     p.set_defaults(func=lambda args: p.print_help())
+
+
+def run_classic_candidate(args: argparse.Namespace) -> int:
+    from dcent_toolbox.core.classic_aml_candidate import (
+        BOUNDARIES, ClassicCandidateError, inspect_candidate, prepare_candidate, recover_candidate,
+    )
+    try:
+        if args.classic_action == "inspect":
+            result = inspect_candidate(args.path)
+        elif args.classic_action == "recovery":
+            result = recover_candidate(args.path, args.output)
+        else:
+            result = prepare_candidate(args.path, args.output,
+                                       original=getattr(args, "original", None),
+                                       expected_original_sha256=getattr(args, "expected_original_sha256", None))
+    except (ClassicCandidateError, OSError, KeyError, TypeError) as error:
+        result = {"status": "local_candidate_refused", "reason": str(error), **BOUNDARIES}
+        code = 2
+    else:
+        code = 0
+    if getattr(args, "output_format", "table") == "json":
+        sys.stdout.write(json.dumps(result, indent=2) + "\n")
+    else:
+        Console().print(result["status"])
+        if "reason" in result:
+            Console().print(result["reason"])
+        Console().print("Local files only. Boot entry validation and signed release admission remain pending.")
+    return code
+
+
+def run_nopic_candidate(args: argparse.Namespace) -> int:
+    from dcent_toolbox.core.nopic_aml_candidate import BOUNDARIES, inspect_candidate, prepare_candidate, recover_candidate
+    try:
+        if args.nopic_action == "inspect":
+            result = inspect_candidate(args.path, expected_target=args.target)
+        elif args.nopic_action == "recovery":
+            result = recover_candidate(args.path, args.output, expected_target=args.target)
+        else:
+            result = prepare_candidate(args.path, args.output, expected_target=args.target,
+                                       original=getattr(args, "original", None),
+                                       expected_original_sha256=getattr(args, "expected_original_sha256", None))
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        result = {"status": "local_nopic_candidate_refused", "reason": str(error), **BOUNDARIES}
+        code = 2
+    else:
+        code = 0
+    if getattr(args, "output_format", "table") == "json":
+        sys.stdout.write(json.dumps(result, indent=2) + "\n")
+    elif code:
+        Console(stderr=True).print(result["status"] + ": " + result["reason"])
+    else:
+        Console().print(result["status"])
+    return code
+
+
+def run_nopic_loader(args: argparse.Namespace) -> int:
+    from dcent_toolbox.core.nopic_aml_loader import (
+        BOUNDARIES, inspect_package, inspect_transaction, prepare_host, recover_host,
+    )
+    try:
+        if args.nopic_loader_action == "inspect":
+            result = inspect_package(args.path, expected_target=args.target)
+        elif args.nopic_loader_action == "inspect-transaction":
+            result = inspect_transaction(args.path, expected_target=args.target)
+        elif args.nopic_loader_action == "recovery":
+            result = recover_host(args.path, args.output, expected_target=args.target,
+                                  expected_original_sha256=getattr(args, "expected_original_sha256", None))
+        else:
+            result = prepare_host(args.path, args.output, expected_target=args.target,
+                                  original=getattr(args, "original", None),
+                                  expected_original_sha256=getattr(args, "expected_original_sha256", None))
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        result = {"status": "local_nopic_loader_refused", "reason": str(error), **BOUNDARIES}
+        code = 2
+    else:
+        code = 0
+    if getattr(args, "output_format", "table") == "json":
+        sys.stdout.write(json.dumps(result, indent=2) + "\n")
+    elif code:
+        Console(stderr=True).print(result["status"] + ": " + result["reason"])
+    else:
+        Console().print(result["status"])
+    return code
+
+
+def run_classic_loader(args: argparse.Namespace) -> int:
+    from dcent_toolbox.core.classic_aml_loader import (
+        BOUNDARIES, inspect_package, inspect_transaction, prepare_host, recover_host,
+    )
+    try:
+        if args.classic_loader_action == "inspect":
+            result = inspect_package(args.path, expected_target=args.target)
+        elif args.classic_loader_action == "inspect-transaction":
+            result = inspect_transaction(args.path, expected_target=args.target)
+        elif args.classic_loader_action == "recovery":
+            result = recover_host(args.path, args.output, expected_target=args.target,
+                                  expected_original_sha256=getattr(args, "expected_original_sha256", None))
+        else:
+            result = prepare_host(args.path, args.output, expected_target=args.target,
+                                  original=getattr(args, "original", None),
+                                  expected_original_sha256=getattr(args, "expected_original_sha256", None))
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        result = {"status": "local_classic_loader_refused", "reason": str(error), **BOUNDARIES}
+        code = 2
+    else:
+        code = 0
+    if getattr(args, "output_format", "table") == "json":
+        sys.stdout.write(json.dumps(result, indent=2) + "\n")
+    elif code:
+        Console(stderr=True).print(result["status"] + ": " + result["reason"])
+    else:
+        Console().print(result["status"])
+    return code
 
 
 def run_readiness(args: argparse.Namespace) -> int:
@@ -538,6 +722,8 @@ def run_am3_bb_evidence(args: argparse.Namespace) -> int:
                 "Pinned profile declarations only; no held source was opened and "
                 "no vendor or DCENT_OS boot was proved."
             ),
+            "proof_ladder_state": "local_artifact_only",
+            "proof_scope": "local-am3-bb-profile-inventory-only",
             "device_contact_authorized": False,
             "network_contact_authorized": False,
             "block_device_write_authorized": False,
@@ -599,6 +785,8 @@ def run_am3_bb_evidence(args: argparse.Namespace) -> int:
                 "vendor_host_artifact": materialized,
                 "vendor_host_artifact_is_dcentos": False,
                 "host_file_materialization_available": True,
+                "proof_ladder_state": "local_artifact_only",
+                "proof_scope": "local-am3-bb-evidence-analysis-only",
                 "device_contact_authorized": False,
                 "network_contact_authorized": False,
                 "block_device_write_authorized": False,
@@ -621,6 +809,8 @@ def run_am3_bb_evidence(args: argparse.Namespace) -> int:
             ),
             "proof_ceiling": "no exact held artifact identity established",
             "host_file_materialization_available": True,
+            "proof_ladder_state": "local_artifact_only",
+            "proof_scope": "local-am3-bb-evidence-analysis-only",
             "device_contact_authorized": False,
             "network_contact_authorized": False,
             "block_device_write_authorized": False,
@@ -688,6 +878,12 @@ def _render_am3_bb_evidence(
 
 def inspect_package(input_path: Path) -> dict[str, Any]:
     input_path = input_path.expanduser()
+    nopic_result = _maybe_inspect_nopic_candidate(input_path)
+    if nopic_result is not None:
+        return nopic_result
+    classic_result = _maybe_inspect_classic_candidate(input_path)
+    if classic_result is not None:
+        return classic_result
     # The S19k check must run first: the sysupgrade-tar branch below
     # preempts non-sysupgrade tars with an "Invalid typed artifact
     # contract" _empty_result, and an S19k transition capsule would be
@@ -769,6 +965,46 @@ def inspect_package(input_path: Path) -> dict[str, Any]:
         "next_step_state": "local_ok_target_action_required" if valid else "blocked_local_invalid",
         "device_contact": DEVICE_CONTACT,
     }
+
+
+def _maybe_inspect_nopic_candidate(path: Path) -> dict[str, Any] | None:
+    from dcent_toolbox.core.nopic_aml_candidate import inspect_candidate
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        with path.open("rb") as source:
+            recognized = source.read(100).split(b"\0", 1)[0] == b"nopic-aml-candidate/CANDIDATE.json"
+        if not recognized:
+            return None
+        report = inspect_candidate(path)
+    except (ValueError, OSError) as error:
+        return _empty_result(path, None, False, "Invalid NoPIC AML candidate: " + str(error))
+    result = _empty_result(path, Path("CANDIDATE.json"), True, "Compact local NoPIC candidate verified")
+    result.update({"package_family": "dcentos", "product": "DCENT_OS", "package_type": "nopic_aml_install_candidate",
+                   "board_target": report["board_target"], "sha_status": "verified", "signature_status": "unsigned",
+                   "recommended_command": "dcent package nopic-candidate inspect|prepare|update|recovery --target " + report["board_target"],
+                   "next_step_state": "entry_and_release_admission_pending", "candidate": report})
+    return result
+
+
+def _maybe_inspect_classic_candidate(path: Path) -> dict[str, Any] | None:
+    from dcent_toolbox.core.classic_aml_candidate import ClassicCandidateError, inspect_candidate
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        with path.open("rb") as source:
+            recognized = source.read(100).split(b"\0", 1)[0] == b"classic-aml-candidate/CANDIDATE.json"
+        if not recognized:
+            return None
+        report = inspect_candidate(path)
+    except (ClassicCandidateError, OSError) as error:
+        return _empty_result(path, None, False, "Invalid Classic AML candidate: " + str(error))
+    result = _empty_result(path, Path("CANDIDATE.json"), True, "Compact local Classic candidate verified; boot entry pending")
+    result.update({"package_family": "dcentos", "product": "DCENT_OS", "package_type": "classic_aml_install_candidate",
+                   "board_target": report["board_target"], "sha_status": "verified", "signature_status": "unsigned",
+                   "recommended_command": "dcent package classic-candidate inspect|prepare|update|recovery",
+                   "next_step_state": "entry_and_release_admission_pending", "candidate": report})
+    return result
 
 
 def _empty_result(

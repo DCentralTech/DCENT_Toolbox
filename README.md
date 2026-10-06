@@ -185,7 +185,8 @@ misrouting or MITM during install.
 DCENT_Toolbox separates route availability from validation maturity.
 `supported` means a real writer has retained live install evidence.
 `experimental` also means a real compatible artifact and writer exist, so the
-route remains installable, but equivalent live validation is incomplete. The
+route remains installable, but equivalent live validation has not yet been
+witnessed. The
 operator explicitly acknowledges experimental maturity by typing `yes` or
 supplying `--yes` after reviewing the plan. Missing test evidence alone never
 disables an install.
@@ -210,6 +211,42 @@ witnessed live capstone still required) · **Lab route** (requires exact
 backup/recovery/proof gates) · **No customer write route**
 (named, intentionally no write path) · **Hardware/manual route required** (requires physical
 media/console) · **Hardware-limited** (hardware-fused, board swap/external flash).
+
+### Maturity tiers: warned, never prevented
+
+You are never prevented from installing DCENT_OS on hardware you own because
+of a maturity label. Each board carries a tier from the generated
+hardware-enablement matrix:
+
+| Tier | Matrix value | What happens |
+|---|---|---|
+| **Public beta** | `public_beta` / `production` | Plan, review, confirm with `yes` / `--yes`. |
+| **Lab preview** | `lab_only` | The plan shows a risk warning (tier, what still awaits proof, what could go wrong, how to recover). Acknowledge it once, then confirm as usual. |
+| **Developer preview** (hardware validation pending) | `denied` | Same warn-and-acknowledge step, with a stronger warning. |
+
+Acknowledge interactively by typing `yes` at the warning prompt, or
+non-interactively with the single flag **`--accept-risk`**
+(`dcent install`, `dcent ota update-fleet`, and the guided `--image` flow).
+Without it the command stops after printing the warning and tells you exactly
+how to proceed; `--json` output carries `risk_warning` (tier, tier label,
+facts still awaiting proof, risks, recovery steps) and `risk_acknowledged`, plus a
+`risk_acknowledgement_required` error naming the flag. `--accept-risk` also
+implies the older route-specific maturity acknowledgements
+(`--accept-am2-persistent-lab`, `--accept-vnish-aml-rootfs-window`).
+
+What `--accept-risk` never waives:
+
+- **Integrity** — a bad, unsigned, or tampered image is still refused (the
+  existing unsigned-lab override is unchanged).
+- **Identity** — wrong-target / mismatched package and board checks.
+- **Physical-damage guards**, which keep their own explicit overrides:
+  dsPIC `fw=0x86` and untrusted hashboard EEPROM headers
+  (`--accept-degraded-hardware`), retired units
+  (`--accept-retired-target`), and the evidence-gap brick-guard targets
+  (`--accept-evidence-gap-target` + typed acknowledgement + `--yes`).
+- **Missing capability** — if no writer, artifact, or storage contract exists
+  for a board (package-only targets, CV1835 eMMC, a dead dsPIC), there is
+  nothing to acknowledge into existence; the plan says so.
 
 | Control board · generation | Software SSH-enable on LOCKED stock | DCENT_OS install readiness | Verdict |
 |---|---|---|---|

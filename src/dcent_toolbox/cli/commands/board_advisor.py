@@ -137,21 +137,30 @@ def _print_families(rows: list[dict[str, str]]) -> None:
     Console().print(table)
 
 
+def _installable_text(row: dict[str, Any]) -> str:
+    """yes / with --accept-risk / no (operator policy 2026-10-06)."""
+    if row.get("dcentos_installable"):
+        return "yes"
+    if row.get("installable_with_risk_ack"):
+        return "with --accept-risk"
+    return "no"
+
+
 def _print_model_rows(rows: list[dict[str, Any]]) -> None:
     table = Table(title="Control boards for this miner model (never unique-picked)")
     table.add_column("Model")
     table.add_column("Board target")
     table.add_column("Family")
-    table.add_column("Authorization")
+    table.add_column("Tier")
     table.add_column("DCENT_OS installable")
     table.add_column("Notes")
     for row in rows:
-        installable = "yes" if row["dcentos_installable"] else "no"
+        installable = _installable_text(row)
         table.add_row(
             row["model"],
             row["board_target"],
             row["family"],
-            row["install_authorization"],
+            row.get("install_tier_label", row["install_authorization"]),
             installable,
             row["notes"],
         )
@@ -285,14 +294,14 @@ def _print_playbook(playbook: Mapping[str, Any]) -> None:
     if targets:
         pkgs = Table(title="DCENT_OS package targets (hardware-enablement matrix)")
         pkgs.add_column("board_target")
-        pkgs.add_column("authorization")
+        pkgs.add_column("tier")
         pkgs.add_column("artifact")
         pkgs.add_column("mechanism")
         pkgs.add_column("public beta")
         for row in targets:
             pkgs.add_row(
                 row["board_target"],
-                row["install_authorization"],
+                row.get("install_tier_label", row["install_authorization"]),
                 row["artifact_kind"],
                 row["update_mechanism"],
                 "yes" if row["public_beta_install"] else "no",
@@ -303,15 +312,15 @@ def _print_playbook(playbook: Mapping[str, Any]) -> None:
         swap = Table(title="Control-board swap options (same miner model)")
         swap.add_column("Board target")
         swap.add_column("Family")
-        swap.add_column("Authorization")
+        swap.add_column("Tier")
         swap.add_column("DCENT_OS installable")
         swap.add_column("Notes")
         for row in playbook["swap_options"]:
             swap.add_row(
                 row["board_target"],
                 row["family"],
-                row["install_authorization"],
-                "yes" if row["dcentos_installable"] else "no",
+                row.get("install_tier_label", row["install_authorization"]),
+                _installable_text(row),
                 row["notes"],
             )
         console.print(swap)
@@ -471,6 +480,10 @@ def run(args: argparse.Namespace) -> int:
                         "dcentos_installable",
                         "notes",
                     ),
+                    # Additive tier fields (install_tier_label,
+                    # installable_with_risk_ack) stay JSON-only so the CSV
+                    # header contract is unchanged.
+                    extrasaction="ignore",
                 )
                 writer.writeheader()
                 writer.writerows(rows)

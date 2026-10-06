@@ -43,6 +43,30 @@ AM2_MEDIA_SPECS: Mapping[str, Am2MediaSpec] = {
         manifest_schema="dcentos.sd_boot_media_manifest.v1",
         manifest_target="am2-s17p-sd",
     ),
+    "am2-s17plus": Am2MediaSpec(
+        board_target="am2-s17plus",
+        builder_relative="dcentos/scripts/build_sd_s19pro.sh",
+        fixed_args=("--variant", "s17plus"),
+        image_relative="dcentos/output/dcentos-s17plus-sd.img",
+        manifest_schema="dcentos.sd_boot_media_manifest.v1",
+        manifest_target="am2-s17plus-sd",
+    ),
+    "am2-t17": Am2MediaSpec(
+        board_target="am2-t17",
+        builder_relative="dcentos/scripts/build_sd_s19pro.sh",
+        fixed_args=("--variant", "t17"),
+        image_relative="dcentos/output/dcentos-t17-sd.img",
+        manifest_schema="dcentos.sd_boot_media_manifest.v1",
+        manifest_target="am2-t17-sd",
+    ),
+    "am2-t17plus": Am2MediaSpec(
+        board_target="am2-t17plus",
+        builder_relative="dcentos/scripts/build_sd_s19pro.sh",
+        fixed_args=("--variant", "t17plus"),
+        image_relative="dcentos/output/dcentos-t17plus-sd.img",
+        manifest_schema="dcentos.sd_boot_media_manifest.v1",
+        manifest_target="am2-t17plus-sd",
+    ),
     "am2-s19pro": Am2MediaSpec(
         board_target="am2-s19pro",
         builder_relative="dcentos/scripts/build_sd_s19pro.sh",
@@ -194,10 +218,21 @@ def _builder_command(
 ) -> tuple[list[str], list[str]]:
     blockers: list[str] = []
     command = ["bash", str(root / spec.builder_relative), *spec.fixed_args]
-    if spec.board_target in {"am2-s17p", "am2-s19pro"}:
+    if spec.manifest_schema == "dcentos.sd_boot_media_manifest.v1":
         if verify_donor_only:
             command.append("--verify-donor-only")
-        unexpected = sorted(key for key, value in inputs.items() if value not in (None, ""))
+        for name in ("rootfs", "runtime", "output"):
+            value = inputs.get(name)
+            if value in (None, ""):
+                continue
+            candidate = Path(str(value)).expanduser()
+            if not candidate.is_absolute():
+                candidate = root / candidate
+            if name != "output" and (not candidate.is_file() or candidate.is_symlink()):
+                blockers.append(f"{name} must be an existing regular file: {candidate}")
+            command.extend(("--" + name, str(candidate)))
+        unexpected = sorted(key for key, value in inputs.items()
+                            if value not in (None, "") and key not in {"rootfs", "runtime", "output"})
         if unexpected:
             blockers.append(
                 "this builder does not accept per-run inputs: " + ", ".join(unexpected)
@@ -207,6 +242,8 @@ def _builder_command(
     for name in spec.required_inputs:
         if not inputs.get(name):
             blockers.append(f"missing required AM2 builder input: {name}")
+    if any(inputs.get(key) for key in ("rootfs", "runtime", "output")):
+        blockers.append("rootfs/runtime/output are S17-family or S19 Pro builder inputs")
     if inputs.get("payload_tar") and inputs.get("payload_dir"):
         blockers.append("payload_tar and payload_dir are mutually exclusive")
     path_kinds = {
@@ -392,7 +429,7 @@ def prepare_am2_external_media(
         result.update(
             state="unsupported_target",
             message=f"no typed AM2 external-media builder for {target!r}",
-            next_step="Choose am2-s17p, am2-s19pro, or am2-s19j.",
+            next_step="Choose an exact S17-family, S19 Pro, or S19j Pro target.",
         )
         return result
 
@@ -420,7 +457,8 @@ def prepare_am2_external_media(
 
     root = _repo_root(repo_root)
     builder = root / spec.builder_relative
-    image = root / spec.image_relative
+    selected_output = dict(builder_inputs or {}).get("output")
+    image = (root / Path(str(selected_output)).expanduser()) if selected_output else root / spec.image_relative
     result["image_path"] = str(image)
     result["manifest_path"] = f"{image}.manifest.json"
     if not builder.is_file() or builder.is_symlink():

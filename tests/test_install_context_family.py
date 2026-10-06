@@ -34,9 +34,13 @@ def test_extract_family_does_not_infer_modern_controller_from_model_only():
 
 
 def test_extract_family_preserves_non_amlogic_s19j_controllers():
+    # 2026-09 identity honesty: the marketing "S19j Pro" name alone no longer
+    # promotes to am2-s19jpro — the exact controller must be observed. A bare
+    # "Xilinx Zynq" board token is not an exact AM2 identity, so extraction
+    # stays empty; an exact BB token (AM335x/BB18) still maps.
     assert _extract_family(
         SimpleNamespace(model="Antminer S19j Pro", control_board="Xilinx Zynq")
-    ) == "am2-s19jpro"
+    ) == ""
     assert _extract_family(
         SimpleNamespace(model="Antminer S19j Pro", control_board="AM335x BB18")
     ) == "am3-bb-s19jpro"

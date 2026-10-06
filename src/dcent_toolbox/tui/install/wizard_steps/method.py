@@ -149,6 +149,14 @@ class MethodStep:
             )
         lines.append("")
 
+        if bt in {"am3-s19jpro-aml", "am3-s19jproa", "am3-s19jproplus"}:
+            lines.extend([
+                "[bold]Have a local Classic, A126 or Plus120 seven-file package?[/bold]",
+                "Close this wizard and search the command palette for 'host-package'.",
+                "It inspects, prepares, updates or recovers files in a host folder. It does not install or boot the miner.",
+                "",
+            ])
+
         for method in _METHOD_ORDER:
             cls = options.get(method)
             conf = cls.confidence_label if cls is not None else "Not supported yet"

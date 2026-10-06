@@ -34,10 +34,11 @@ def test_inventory_pins_exact_dcent_writers_and_distinct_storage_dialects() -> N
 
     assert set(by_target) == {"am2-s17p", "am2-s19j", "am2-s19pro"}
     assert by_target["am2-s19j"].integrity_state == "exact-hash-verified"
-    # 2026-08-28 re-pin: bytes follow the kept strict-helper sysupgrade
-    # rewrite (see the _WRITER_SPECS note in core/am2_persistent_transaction.py).
+    # 2026-09-15 re-pin: bytes follow the native AM2 OTA integration landed
+    # by 05124af24 (see the _WRITER_SPECS note in
+    # core/am2_persistent_transaction.py).
     assert by_target["am2-s19j"].actual_sha256 == (
-        "f6b6d39efa1b28ae4e917fac18571ab7a5ac78fb417bd35dba5237959b3e2878"
+        "37d1e765114e05893ca6b4bff5386024a0edc2510350210db81a41af457f4d76"
     )
     assert by_target["am2-s19j"].ubi_leb_template == (23, 179, 210)
     assert by_target["am2-s19j"].exact_field_layout_proven is True

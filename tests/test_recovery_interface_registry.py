@@ -40,6 +40,10 @@ EXPECTED_CALLABLE_PATHS = {
     "dcent_toolbox.cli.commands.install._run_revert_ssh_command",
     "dcent_toolbox.cli.commands.install._run_revert_to_stock",
     "dcent_toolbox.cli.commands.install._wait_for_stock_bitmain",
+    "dcent_toolbox.core.stock_revert_transaction.prepare_revert",
+    "dcent_toolbox.core.stock_revert_transaction.execute_revert",
+    "dcent_toolbox.core.stock_revert_transaction.resume_revert",
+    "dcent_toolbox.core.stock_onramp_backup.stage_revert_kit",
     "dcent_toolbox.cli.commands.recover.run_recover",
     "dcent_toolbox.core.am1_legacy_external_media.analyze_am1_legacy_bundle",
     "dcent_toolbox.core.am1_legacy_external_media.build_am1_legacy_external_media",
@@ -71,6 +75,61 @@ EXPECTED_CALLABLE_PATHS = {
     "dcent_toolbox.unlocks.vnish_api_install.vnish_remove_firmware",
     "dcent_toolbox.unlocks.vnish_api_install.vnish_revert_to_stock",
     "dcent_toolbox.tui.widgets.revert_to_stock_wizard.RevertToStockWizard._run_revert_script",
+    'dcent_toolbox.core.am2_first_install_executor.use_recovery_client_key',
+    'dcent_toolbox.core.am2_first_install_executor.validate_recovery_inputs',
+    'dcent_toolbox.core.am2_stock_recovery.build_stock_kernel_recovery',
+    'dcent_toolbox.core.am2_stock_recovery.decode_stock_kernel_recovery',
+    'dcent_toolbox.core.am3_bb_modern_boot.recovery_identity',
+    'dcent_toolbox.core.am3_bb_modern_boot.validate_recovery_pins',
+    'dcent_toolbox.core.classic_aml_candidate.recover_candidate',
+    'dcent_toolbox.core.classic_aml_loader.recover_host',
+    'dcent_toolbox.core.k230_factory_recovery.build_k230_factory_recovery_authorization',
+    'dcent_toolbox.core.k230_factory_recovery.build_k230_factory_recovery_operator_acknowledgement',
+    'dcent_toolbox.core.k230_factory_recovery.canonical_k230_factory_recovery_bytes',
+    'dcent_toolbox.core.k230_factory_recovery.canonical_k230_factory_recovery_components',
+    'dcent_toolbox.core.k230_factory_recovery.canonical_k230_factory_recovery_operator_ack_bytes',
+    'dcent_toolbox.core.k230_factory_recovery.k230_factory_recovery_component_identity',
+    'dcent_toolbox.core.k230_factory_recovery.k230_factory_recovery_operator_signature_message',
+    'dcent_toolbox.core.k230_factory_recovery.k230_factory_recovery_signature_message',
+    'dcent_toolbox.core.k230_factory_recovery.reverify_k230_factory_recovery_authorization',
+    'dcent_toolbox.core.k230_factory_recovery.validate_nano3_factory_recovery_artifact',
+    'dcent_toolbox.core.k230_factory_recovery.verify_k230_factory_recovery_bundle',
+    'dcent_toolbox.core.k230_factory_recovery_consumption.consume_k230_factory_recovery_once',
+    'dcent_toolbox.core.k230_factory_recovery_consumption.default_k230_factory_recovery_ledger_root',
+    'dcent_toolbox.core.nano3_fixture_k230_session_recovery.recover_nano3_fixture_k230_completed_session',
+    'dcent_toolbox.core.nano3_recovery_medium.canonical_nano3_recovery_capsule_bytes',
+    'dcent_toolbox.core.nano3_recovery_medium.canonical_nano3_recovery_medium_receipt_bytes',
+    'dcent_toolbox.core.nano3_recovery_medium.parse_nano3_recovery_capsule',
+    'dcent_toolbox.core.nano3_recovery_medium.parse_nano3_recovery_medium_receipt',
+    'dcent_toolbox.core.nano3_recovery_medium.verify_nano3_recovery_capsule',
+    'dcent_toolbox.core.nano3_recovery_medium.verify_nano3_recovery_medium_receipt',
+    'dcent_toolbox.core.nano3_recovery_medium.verify_nano3_recovery_medium_set',
+    'dcent_toolbox.core.nano3_recovery_medium_v2.build_nano3_recovery_capsule_v2',
+    'dcent_toolbox.core.nano3_recovery_medium_v2.build_nano3_recovery_current_checkpoint_v2',
+    'dcent_toolbox.core.nano3_recovery_medium_v2.build_nano3_recovery_medium_receipt_v2',
+    'dcent_toolbox.core.nano3_recovery_medium_v2.build_nano3_recovery_predecessor_checkpoint_v2',
+    'dcent_toolbox.core.nano3_recovery_medium_v2.nano3_recovery_medium_attestation_binding_sha256',
+    'dcent_toolbox.core.nano3_recovery_medium_v2.nano3_recovery_medium_correlation_sha256',
+    'dcent_toolbox.core.nano3_recovery_medium_v2.parse_nano3_recovery_capsule_v2',
+    'dcent_toolbox.core.nano3_recovery_medium_v2.parse_nano3_recovery_current_checkpoint_v2',
+    'dcent_toolbox.core.nano3_recovery_medium_v2.parse_nano3_recovery_medium_receipt_v2',
+    'dcent_toolbox.core.nano3_recovery_medium_v2.parse_nano3_recovery_predecessor_checkpoint_v2',
+    'dcent_toolbox.core.nano3_recovery_medium_v2.verify_nano3_recovery_medium_set_v2',
+    'dcent_toolbox.core.nano3_recovery_payload.build_nano3_recovery_payload',
+    'dcent_toolbox.core.nano3_recovery_payload.inspect_nano3_recovery_payload',
+    'dcent_toolbox.core.nano3_recovery_set_binding.build_nano3_recovery_capsule_policy_binding',
+    'dcent_toolbox.core.nano3_recovery_set_binding.build_nano3_recovery_set_binding',
+    'dcent_toolbox.core.nano3_recovery_set_binding.canonical_nano3_recovery_set_binding_bytes',
+    'dcent_toolbox.core.nano3_recovery_set_binding.nano3_recovery_capsule_policy_sha256',
+    'dcent_toolbox.core.nano3_recovery_set_binding.nano3_recovery_set_binding_sha256',
+    'dcent_toolbox.core.nano3_recovery_set_binding.parse_nano3_recovery_set_binding',
+    'dcent_toolbox.core.nano3_recovery_set_binding.verify_nano3_recovery_set_binding',
+    'dcent_toolbox.core.nopic_aml_candidate.recover_candidate',
+    'dcent_toolbox.core.nopic_aml_loader.recover_host',
+    'dcent_toolbox.core.recovery_script_source.materialize_pinned_recovery_script',
+    'dcent_toolbox.core.recovery_script_source.read_pinned_recovery_script',
+    'dcent_toolbox._s19k_backup.s19k_nand_env_crc.emit_nandrecovery_env_fixture',
+    'dcent_toolbox.core.stock_onramp.refuse_class_c_recovery_enabler',
 }
 
 
@@ -120,12 +179,13 @@ def _qualified_symbol(path: Path, symbol: str) -> ast.AST:
 
 
 def test_registry_is_exact_unique_sorted_metadata_only() -> None:
-    assert len(RECOVERY_INTERFACES) == 42
+    # Exact current operation inventory, including the reviewed public source additions.
+    assert len(RECOVERY_INTERFACES) == 101
     assert tuple(row.interface_id for row in RECOVERY_INTERFACES) == tuple(
         sorted(row.interface_id for row in RECOVERY_INTERFACES)
     )
-    assert len({row.interface_id for row in RECOVERY_INTERFACES}) == 42
-    assert len({row.callable_path for row in RECOVERY_INTERFACES}) == 42
+    assert len({row.interface_id for row in RECOVERY_INTERFACES}) == 101
+    assert len({row.callable_path for row in RECOVERY_INTERFACES}) == 101
     assert {row.callable_path for row in RECOVERY_INTERFACES} == EXPECTED_CALLABLE_PATHS
     assert all(row.registry_dispatch_authorized is False for row in RECOVERY_INTERFACES)
     assert all(row.support_promotion_authorized is False for row in RECOVERY_INTERFACES)
@@ -233,7 +293,8 @@ def test_authority_classes_are_fail_closed_and_distinct() -> None:
             assert row.target_persistent_write is False
             assert row.host_only is False
         elif row.kind is RecoveryInterfaceKind.DEVICE_VERIFIER:
-            assert row.network_contact is True, row.interface_id
+            usb_only = row.module == "dcent_toolbox.core.nano3_fixture_k230_session_recovery"
+            assert row.network_contact is (not usb_only), row.interface_id
             assert row.device_contact is True, row.interface_id
             assert row.external_media_write is False, row.interface_id
             assert row.target_persistent_write is False, row.interface_id
@@ -243,10 +304,10 @@ def test_authority_classes_are_fail_closed_and_distinct() -> None:
             assert row.host_regular_file_write is True, row.interface_id
             assert row.network_contact is True, row.interface_id
             assert row.device_contact is True, row.interface_id
-            assert row.external_media_write is True, row.interface_id
+            assert row.external_media_write is False, row.interface_id
             assert row.target_persistent_write is True, row.interface_id
             assert row.recovery_code_execution is True, row.interface_id
-            assert row.requires_operator_confirmation is False, row.interface_id
+            assert row.requires_operator_confirmation is True, row.interface_id
         elif row.kind is RecoveryInterfaceKind.DEVICE_RECOVERY_EXECUTOR:
             assert row.network_contact is True, row.interface_id
             assert row.device_contact is True, row.interface_id
@@ -284,9 +345,9 @@ def test_dangerous_direct_call_boundaries_are_not_overstated() -> None:
 
     braiins = find_recovery_interface("braiins-recovery.execute-stub")
     assert braiins is not None
-    assert braiins.implementation_state is ImplementationState.LIVE_ACTION_UNIMPLEMENTED
-    assert braiins.network_contact is False
-    assert braiins.device_contact is False
+    assert braiins.implementation_state is ImplementationState.IMPLEMENTED
+    assert braiins.network_contact is True
+    assert braiins.device_contact is True
 
     auto_unlock = find_recovery_interface("install-cli-recovery.auto-unlock-phase")
     assert auto_unlock is not None
@@ -294,7 +355,7 @@ def test_dangerous_direct_call_boundaries_are_not_overstated() -> None:
 
 
 def test_external_revert_script_bindings_are_exact_source_linked_and_fail_closed() -> None:
-    assert len(EXTERNAL_RECOVERY_SCRIPT_BINDINGS) == 7
+    assert len(EXTERNAL_RECOVERY_SCRIPT_BINDINGS) == 8
     assert list_external_recovery_script_bindings() is EXTERNAL_RECOVERY_SCRIPT_BINDINGS
     assert tuple(row.binding_id for row in EXTERNAL_RECOVERY_SCRIPT_BINDINGS) == tuple(
         sorted(row.binding_id for row in EXTERNAL_RECOVERY_SCRIPT_BINDINGS)
@@ -329,16 +390,17 @@ def test_external_revert_script_bindings_are_exact_source_linked_and_fail_closed
         "_run_revert_script",
     )
     run_script_source = ast.unparse(run_script)
-    assert "'--artifact'" in run_script_source
+    assert "'--source'" in run_script_source
     assert "asyncio.create_subprocess_exec" in run_script_source
-    assert "await self._run_verify_reachable(rc)" in run_script_source
+    assert "materialize_pinned_recovery_script" in run_script_source
+    assert "load_stock_restore_source" in run_script_source
+    assert "_run_verify_reachable" not in run_script_source
 
     resolver = _top_level_symbols(wizard_source)["_resolve_revert_script"]
     assert isinstance(resolver, ast.FunctionDef)
     resolver_source = ast.unparse(resolver)
     assert "_dcentos_source_root()" in resolver_source
-    assert "cand.is_file()" in resolver_source
-    assert "sha256" not in resolver_source.lower()
+    assert "read_pinned_recovery_script" in resolver_source
 
     common_path = WORKSPACE_ROOT / "dcentos/scripts/lib/revert_common.sh"
     common_source = common_path.read_text(encoding="utf-8")
@@ -346,9 +408,13 @@ def test_external_revert_script_bindings_are_exact_source_linked_and_fail_closed
     assert "--artifact" not in common_source
 
     for row in EXTERNAL_RECOVERY_SCRIPT_BINDINGS:
-        assert row.tui_artifact_option == "--artifact"
-        assert row.tui_argument_contract_matches is False
-        assert row.runtime_source_integrity_enforced is False
+        if row.mapped_families:
+            assert row.tui_artifact_option == "--source"
+            assert row.tui_argument_contract_matches is True
+            assert row.runtime_source_integrity_enforced is True
+            assert row.state is ExternalRecoveryScriptState.HOST_SSH_EXECUTOR
+        else:
+            assert row.runtime_source_integrity_enforced is False
         assert tuple(path for path, _digest in row.source_sha256s) == tuple(
             sorted(path for path, _digest in row.source_sha256s)
         )
@@ -361,9 +427,10 @@ def test_external_revert_script_bindings_are_exact_source_linked_and_fail_closed
     for row in EXTERNAL_RECOVERY_SCRIPT_BINDINGS:
         by_state.setdefault(row.state, []).append(row)
     assert {state: len(rows) for state, rows in by_state.items()} == {
-        ExternalRecoveryScriptState.ALWAYS_REFUSES: 4,
+        ExternalRecoveryScriptState.ALWAYS_REFUSES: 3,
         ExternalRecoveryScriptState.LOCAL_DEVICE_EXECUTOR: 2,
         ExternalRecoveryScriptState.MANUAL_WRITER_RECIPE: 1,
+        ExternalRecoveryScriptState.HOST_SSH_EXECUTOR: 2,
     }
 
     for row in by_state[ExternalRecoveryScriptState.ALWAYS_REFUSES]:
@@ -429,12 +496,12 @@ def test_external_revert_script_bindings_are_exact_source_linked_and_fail_closed
     assert orchestrator.host_regular_file_write is True
     assert orchestrator.network_contact is True
     assert orchestrator.device_contact is True
-    assert orchestrator.external_media_write is True
+    assert orchestrator.external_media_write is False
     assert orchestrator.target_persistent_write is True
     assert orchestrator.recovery_code_execution is True
-    assert orchestrator.requires_operator_confirmation is False
-    assert "Runtime resolution does not enforce those hashes" in orchestrator.authority_note
-    assert "only in the caller" in orchestrator.authority_note
+    assert orchestrator.requires_operator_confirmation is True
+    assert "Runtime verifies pinned" in orchestrator.authority_note
+    assert "worker itself checks" in orchestrator.authority_note
 
 
 def test_recover_and_tui_orchestrator_authority_is_linked_to_source() -> None:
@@ -502,10 +569,9 @@ def test_gaps_and_name_exclusions_are_explicit_and_non_authorizing() -> None:
         "dcent_toolbox.cli.commands.install._print_revert_csv",
         "dcent_toolbox.tui.persona_bindings.app_action_open_revert_to_stock_wizard",
         "dcent_toolbox.tui.widgets.revert_to_stock_wizard._resolve_revert_script",
+        "dcent_toolbox.core.stock_revert_transaction._drive_restore_or_revert",
     }
     assert {row.surface for row in RECOVERY_INTERFACE_GAPS} == {
-        "am3-aml-vendor-sd-recovery-orchestration",
-        "braiins-restore2factory-live-drive",
         "dcent_toolbox.core.installer.execute_install",
         "dcent_toolbox.tui.widgets.recovery_wizard.RecoveryWizard._run_backup_then_install",
         "manual-physical-recovery-boot",
@@ -539,4 +605,10 @@ def test_registry_has_no_source_consumer_or_route_import() -> None:
                     for alias in node.names
                 ):
                     consumers.append(str(source.relative_to(PROJECT_ROOT)))
-    assert consumers == []
+    assert [Path(path).as_posix() for path in consumers] == [
+        "src/dcent_toolbox/core/recovery_script_source.py"
+    ]
+    consumer = ast.parse((SOURCE_ROOT / "core/recovery_script_source.py").read_text(encoding="utf-8"))
+    imports = [node for node in ast.walk(consumer) if isinstance(node, ast.ImportFrom)
+               and node.module == "dcent_toolbox.core.recovery_interface_registry"]
+    assert [[alias.name for alias in node.names] for node in imports] == [["EXTERNAL_RECOVERY_SCRIPT_BINDINGS"]]

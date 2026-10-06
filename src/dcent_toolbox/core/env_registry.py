@@ -158,12 +158,13 @@ ENV_GATES: list[EnvGate] = [
         scope="install",
         default="0",
         # 2026-08-02: no longer sufficient on its own. DCENT_OS registers
-        # bcb100-s19jpro with install_authorization=denied, so the typed policy
-        # withholds the route before this env gate is ever consulted. Kept
+        # bcb100-s19jpro with install_authorization=denied (Developer preview)
+        # and artifact_kind=none: the runtime fact is risk-gated
+        # (--accept-risk) but remains an evidence gap, so nothing executes. Kept
         # (still consumed by the HAL scaffold + the planner gate) but described
         # honestly so `dcent env-vars` does not advertise an unblock it cannot
         # deliver.
-        effect="Acknowledge the unverified STM32MP15 BCB100 scaffold (lab). Does NOT publish an install route: DCENT_OS denies bcb100-s19jpro, so no toolbox install lane exists for it",
+        effect="Acknowledge the unverified STM32MP15 BCB100 scaffold (lab). Does NOT publish an install route: bcb100-s19jpro is a Developer-preview target with no DCENT_OS artifact, so no executable toolbox install lane exists for it (an --accept-risk acknowledgement cannot create one)",
         safety="lab",
         referenced_in_file="src/dcent_toolbox/core/installer.py",
         since="Phase 1F",

@@ -223,6 +223,16 @@ def expected_filenames_for_board(board_target: str) -> tuple[str, ...]:
     for alias in _CUSTOMER_PACKAGE_ALIASES.get(target, ()):
         if _is_customer_dcentos_package(alias):
             names.append(alias)
+    # Current publication filenames come from the independently verified feed.
+    # Preserve exact target spelling and this workflow's sysupgrade-tar scope;
+    # signed SD/manual metadata does not invent an installer route here.
+    from dcent_toolbox.core.artifact_catalog import all_pins
+    for pin in all_pins():
+        if (pin.url_status == "signed_channel_feed" and target in pin.board_targets
+                and pin.artifact_kind == "sysupgrade-tar"
+                and pin.install_route in ("first_install_and_self_update", "self_update_only")
+                and _is_customer_dcentos_package(pin.filename)):
+            names.append(pin.filename)
     # Never keep a harvested name whose package family disagrees with the board.
     board_family = _package_family(target)
     filtered: list[str] = []

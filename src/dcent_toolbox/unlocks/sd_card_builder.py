@@ -63,7 +63,6 @@ D-Central Technologies, 2026
 
 from __future__ import annotations
 
-import io
 import hashlib
 import os
 import shutil
@@ -111,6 +110,46 @@ class SDCardImage:
 
 # Zynq boot mode jumper positions
 JUMPER_GUIDE = {
+    "S15": {
+        "jumper": "Exact S15 controller's SD boot selector",
+        "location": "Verify the S15 Zynq controller PCB and SD socket markings",
+        "nand_boot": "Remove SD and restore the original boot selection",
+        "sd_boot": "Use the SD-labelled boot selection for this exact PCB revision",
+        "notes": "Select only the qualified am1-s15 BM1391 full image and unchanged manifest. Physical selector positions and cold boot remain unverified. Optional SSH: copy an Ed25519 public key to DCENT_SSH_KEY.pub on FAT before first boot. Complete idle dashboard setup, save a pool and select Start Mining. Keep SD inserted; NAND is untouched.",
+        "selector_positions_verified": False,
+    },
+    "T15": {
+        "jumper": "Exact T15 controller's SD boot selector",
+        "location": "Verify the T15 Zynq controller PCB and SD socket markings",
+        "nand_boot": "Remove SD and restore the original boot selection",
+        "sd_boot": "Use the SD-labelled boot selection for this exact PCB revision",
+        "notes": "Select only the qualified am1-t15 BM1391 full image and unchanged manifest. Physical selector positions and cold boot remain unverified. Optional SSH: copy an Ed25519 public key to DCENT_SSH_KEY.pub on FAT before first boot. Complete idle dashboard setup, save a pool and select Start Mining. Keep SD inserted; NAND is untouched.",
+        "selector_positions_verified": False,
+    },
+    "S9 SE": {
+        "jumper": "C43 board-specific boot selector",
+        "location": "Ctrl_C43 / XC7Z007S controller beside its TF/SD socket; verify the PCB markings",
+        "nand_boot": "Restore the original selector position recorded before the SD trial",
+        "sd_boot": "Select the SD-labelled boot position for this exact PCB revision",
+        "notes": "Use only the am1-s9se C43 native image and manifest. The exact physical selector pin numbers remain unverified; do not use the classic S9 JP4 diagram. Optional SSH: put an Ed25519 public key in DCENT_SSH_KEY.pub on FAT before first boot. Keep the SD card inserted; NAND is untouched.",
+        "selector_positions_verified": False,
+    },
+    "S9k": {
+        "jumper": "C43 board-specific boot selector",
+        "location": "Exact C43-compatible S9k controller; verify the PCB and TF/SD socket",
+        "nand_boot": "Restore the original selector position recorded before the SD trial",
+        "sd_boot": "Select the SD-labelled boot position for this exact PCB revision",
+        "notes": "Use only the am1-s9k C43 native image and manifest. The exact physical selector pin numbers remain unverified; do not use the classic S9 JP4 diagram. Optional SSH: put an Ed25519 public key in DCENT_SSH_KEY.pub on FAT before first boot. Keep the SD card inserted; NAND is untouched.",
+        "selector_positions_verified": False,
+    },
+    "S9j": {
+        "jumper": "Exact S9j controller's SD boot selector",
+        "location": "Verify the Zynq AM1 controller PCB marking",
+        "nand_boot": "Restore the original position after removing the SD card",
+        "sd_boot": "Use the SD-labelled position on the exact controller",
+        "notes": "Select the am1-s9j native beta image and matching manifest, then complete dashboard setup and save a pool. Controller revision and cold boot still require tester qualification.",
+        "selector_positions_verified": False,
+    },
     "S9": {
         "jumper": "JP4",
         "location": "Near the Zynq SoC, 4-pin header",
@@ -1289,6 +1328,14 @@ def get_jumper_guide(model: str) -> dict:
     """
     lowered = model.lower()
     normalized = lowered.replace("antminer", "").strip()
+    compact = normalized.replace("am1-", "").replace("-", "").replace(" ", "")
+    exact_native = {"s9se": "S9 SE", "s9k": "S9k", "s9j": "S9j", "s15": "S15", "t15": "T15"}.get(compact)
+    if exact_native is not None:
+        return dict(JUMPER_GUIDE[exact_native], model=exact_native, supported=True)
+    if compact.startswith(("s15", "t15")):
+        return {"model": model, "supported": False, "jumper": "", "location": "Unmapped S15/T15 variant",
+                "nand_boot": "Keep the original boot selection", "sd_boot": "Exact model and controller required",
+                "notes": "Only exact S15 and T15 BM1391 profiles have reviewed SD candidates; variants cannot inherit them."}
     if any(token in lowered for token in ("cv1835", "cvitek", "cvctrl")):
         return {
             "model": model,
@@ -1353,6 +1400,8 @@ def get_jumper_guide(model: str) -> dict:
     # Normalize model name. Match longest keys first so "S19 Pro" does not
     # fall through to the generic "S19" entry.
     for key in sorted(JUMPER_GUIDE, key=len, reverse=True):
+        if key in {"S15", "T15"}:
+            continue
         if key.lower() in model.lower():
             guide = JUMPER_GUIDE[key].copy()
             guide["model"] = key

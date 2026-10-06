@@ -23,11 +23,24 @@ from dcent_toolbox.core.flattened_device_tree import (
 
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def _held_ramboot(root: Path) -> Path | None:
+    """Resolve a held ``ramboot.itb`` corpus fixture, or ``None`` when the
+    retained extraction is absent from this checkout. The caller skips with an
+    explicit reason instead of erroring during collection, so the
+    exact-identity assertions stay armed for checkouts that hold the corpus."""
+    if not root.is_dir():
+        return None
+    return next(root.rglob("ramboot.itb"), None)
+
+
 HELD = (
     (
-        ROOT
-        / "research/extractions/antminer-stock/s19j-xp/stock-20231117"
-        / "ramboot.itb",
+        _held_ramboot(
+            ROOT
+            / "research/extractions/antminer-stock/s19j-xp/stock-20231117"
+        ),
         4_666_862,
         "e84d5f8077c5d230363473b212a4475b7e24b0549a0dc878193747094a49d2d5",
         1_700_208_736,
@@ -36,11 +49,9 @@ HELD = (
         "f7dbc5ff10bff49b858120e596862edb990e80cc89cf8ea5656197ef9e5f7116",
     ),
     (
-        next(
-            (
-                ROOT
-                / "research/extractions/antminer-stock/s19jpro-plus/unknown-aml"
-            ).rglob("ramboot.itb")
+        _held_ramboot(
+            ROOT
+            / "research/extractions/antminer-stock/s19jpro-plus/unknown-aml"
         ),
         4_666_458,
         "5f860b9394ac2dd388692b2933b6dc101b342af7d69fada8e2b212e28f3ce69a",
@@ -50,9 +61,10 @@ HELD = (
         "c5eff1543a016d9680e5038167f477f8fce538fad6451255902879b6d9250b7f",
     ),
     (
-        ROOT
-        / "research/extractions/antminer-stock/s19kpro/stock-20231115"
-        / "ramboot.itb",
+        _held_ramboot(
+            ROOT
+            / "research/extractions/antminer-stock/s19kpro/stock-20231115"
+        ),
         4_666_990,
         "931307d04c2c99e8215c502b6b8a19355fc4f7372a34c9e6164a2ccc9f2cfbf7",
         1_700_032_552,
@@ -61,9 +73,10 @@ HELD = (
         "84a68796db4e37d93d81b4b6ed1e664982313860a9894bd6be3d5e45cea758e9",
     ),
     (
-        ROOT
-        / "research/extractions/antminer-stock/s19pro/stock-20230311"
-        / "ramboot.itb",
+        _held_ramboot(
+            ROOT
+            / "research/extractions/antminer-stock/s19pro/stock-20230311"
+        ),
         4_666_454,
         "6a5c37ac2715b2c999bc9cc834f8481134dcf91f5025c09998a0f9732e7a2a2d",
         1_678_515_739,
@@ -72,9 +85,10 @@ HELD = (
         "9642676cedc0248bb05c9c04a87579ab180cd8b24127928b9e945ff61e35c723",
     ),
     (
-        ROOT
-        / "research/extractions/antminer-stock/s19xp/stock-20221031"
-        / "ramboot.itb",
+        _held_ramboot(
+            ROOT
+            / "research/extractions/antminer-stock/s19xp/stock-20221031"
+        ),
         4_666_458,
         "1af2ebdc4cd8823a9406b4dd31df34b72009d0afe2162880d2f62042e7690df4",
         1_667_215_116,
@@ -311,7 +325,7 @@ def _synthetic_fit(
     HELD,
 )
 def test_exact_held_fit_identity_hashes_references_and_signature_boundary(
-    path: Path,
+    path: Path | None,
     size: int,
     sha256: str,
     timestamp: int,
@@ -319,6 +333,12 @@ def test_exact_held_fit_identity_hashes_references_and_signature_boundary(
     kernel_sha256: str,
     ramdisk_sha256: str,
 ) -> None:
+    if path is None:
+        pytest.skip(
+            "held corpus fixture missing: research/extractions/"
+            "antminer-stock/**/ramboot.itb (retained extraction absent "
+            "from this checkout)"
+        )
     raw = path.read_bytes()
 
     assert len(raw) == size
@@ -411,9 +431,14 @@ def test_refuses_size_bound_and_plain_dtb_negative_control(monkeypatch) -> None:
 
     plain_path = (
         ROOT
-        / "research/extractions/antminer-stock/s19/stock-20200601"
+        / "research/extractions/antminer-stock/s19pro/stock-20200601"
         / "devicetree.dtb"
     )
+    if not plain_path.is_file():
+        pytest.skip(
+            "held corpus fixture missing: research/extractions/"
+            "antminer-stock/s19pro/stock-20200601/devicetree.dtb"
+        )
     plain = plain_path.read_bytes()
     assert len(plain) == 8_014
     assert hashlib.sha256(plain).hexdigest() == (

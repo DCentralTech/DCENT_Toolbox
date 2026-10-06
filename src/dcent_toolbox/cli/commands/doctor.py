@@ -167,6 +167,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         default=20.0,
         help="Per-SSH-command timeout in seconds (default 20).",
     )
+    from dcent_toolbox.core.dashboard_tls import normalize_pin
+    p.add_argument("--tls-pin", type=normalize_pin, default=None,
+                   help="Expected dashboard certificate SHA-256 from the miner console (one target only)")
     p.set_defaults(func=run)
 
 
@@ -274,6 +277,10 @@ def run(args: argparse.Namespace) -> None:
     credentials = bool(getattr(args, "credentials", False))
     concurrency = int(getattr(args, "concurrency", 5) or 5)
 
+    tls_pin = getattr(args, "tls_pin", None)
+    if tls_pin is not None and len(targets) != 1:
+        console.print("[red]A per-device TLS pin requires exactly one target[/red]")
+        sys.exit(2)
     try:
         if len(targets) == 1:
             reports = [
@@ -285,6 +292,7 @@ def run(args: argparse.Namespace) -> None:
                         credentials=credentials,
                         password=password,
                         timeout=timeout,
+                        tls_pin=tls_pin,
                     )
                 )
             ]

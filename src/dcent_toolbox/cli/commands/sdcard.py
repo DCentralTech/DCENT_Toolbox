@@ -67,18 +67,17 @@ from dcent_toolbox.core.am2_xilinx_recovery import (
     AM2_XILINX_RECOVERY_PROFILES,
     analyze_am2_xilinx_recovery,
 )
+from dcent_toolbox.core.bm1391_sd_media import prepare_bm1391_media
+from dcent_toolbox.core.c43_native_image import prepare_c43_media
 from dcent_toolbox.core.sdcard_writer import (
-    DEFAULT_CHUNK_SIZE_BYTES, WriteResult, emit_manifest, write_sdcard,
+    WriteResult, emit_manifest, write_sdcard,
 )
 from dcent_toolbox.core.vnish_sd_builder import (
     BuildOutcome,
     FromVnishPlan,
-    VNISH_SOURCE_INVENTORY,
     VnishFamily,
     build_from_vnish,
     list_skus,
-    normalize_sku,
-    resolve_source,
 )
 from dcent_toolbox.unlocks.sd_card_builder import (
     build_sd_image, validate_boot_files, get_jumper_guide,
@@ -320,16 +319,69 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     am1_sibling_p.set_defaults(func=run_am1_sibling_artifact)
 
+    bm1396_p = sub.add_parser(
+        "bm1396", help="Independently verify signed S17e or T17e SD image bytes",
+        description="Inspect exact S17e/T17e boot, ext2 runtime and pristine ext4 data with an explicitly trusted release key.",
+        epilog="SD remains inserted; this command performs no card, NAND or network writes.",
+    )
+    bm1396_p.add_argument("operation", choices=("inspect",))
+    bm1396_p.add_argument("--board-target", required=True, choices=("am2-t17e", "am2-s17e"))
+    bm1396_p.add_argument("--image", required=True, type=Path)
+    bm1396_p.add_argument("--pubkey", required=True, type=Path, help="Explicitly trusted release Ed25519 public key")
+    bm1396_p.add_argument("--version", required=True)
+    bm1396_p.add_argument("--channel", choices=("beta",), default="beta")
+    bm1396_p.set_defaults(func=run_bm1396)
+
+    bm1391_p = sub.add_parser(
+        "bm1391",
+        help="Validate or prepare an exact native S15/T15 SD image",
+        description="Check complete native SD image bytes and optionally prepare a new regular-file copy for installation, update or recovery.",
+        epilog="SD must remain inserted. Power off and remove it to return to original NAND firmware. Support development: https://d-central.tech/fund/",
+    )
+    bm1391_p.add_argument("operation", choices=("prepare", "update", "recovery"))
+    bm1391_p.add_argument("--board-target", required=True, choices=("am1-s15", "am1-t15"))
+    bm1391_p.add_argument("--image", required=True, help="Complete regular image with its producer manifest")
+    bm1391_p.add_argument("--current-image", help="Required exact current image and manifest for SD update")
+    bm1391_p.add_argument("--output", help="New output directory; omit for independent analysis only")
+    bm1391_p.set_defaults(func=run_bm1391)
+
+    c43_p = sub.add_parser(
+        "c43", help="Prepare, update or recover exact qualified S9 SE/S9k C43 SD image files",
+        epilog="SD stays inserted; removal returns to original NAND. Physical qualification remains pending. Support development: https://d-central.tech/fund/",
+    )
+    c43_p.add_argument("operation", choices=("prepare", "update", "recovery"))
+    c43_p.add_argument("--board-target", required=True, choices=("am1-s9se", "am1-s9k"))
+    c43_p.add_argument("--image", required=True, help="Complete current C43 regular image and adjacent manifest")
+    c43_p.add_argument("--current-image", help="Clean offline full-card snapshot with its unchanged original manifest; update only")
+    c43_p.add_argument("--output", help="New regular-file output directory; omit for inspection only")
+    c43_p.set_defaults(func=run_c43)
+
+    native_p = sub.add_parser(
+        "native", help="Prepare, update or recover native S9i/S9j, S17-family and S19 Pro image files",
+        description="Review complete native SD image files and optionally create a new host copy. Updates preserve the complete data partition from a clean offline snapshot.",
+        epilog="No physical card is written. Boot qualification and release authentication remain separate. Support development: https://d-central.tech/fund/",
+    )
+    native_p.add_argument("operation", choices=("prepare", "update", "recovery"))
+    native_p.add_argument("--board-target", required=True,
+                         choices=("am1-s9i", "am1-s9j", "am2-s17p", "am2-s17plus", "am2-t17", "am2-t17plus", "am2-s19pro"))
+    native_p.add_argument("--image", required=True, help="Complete native30 image and adjacent manifest, or their folder")
+    native_p.add_argument("--current-image", help="Clean offline full-card snapshot with its original manifest; update only")
+    native_p.add_argument("--output", help="New host output directory; omit to review without creating files")
+    native_p.set_defaults(func=run_native_zynq)
+
     am2_build_p = sub.add_parser(
         "am2-build",
         help="Build a matrix-authorized AM2 S17 Pro/S19 Pro/S19j Pro SD image",
     )
     am2_build_p.add_argument(
         "--board-target",
-        choices=("am2-s17p", "am2-s19pro", "am2-s19j"),
+        choices=("am2-s17p", "am2-s17plus", "am2-t17", "am2-t17plus", "am2-s19pro", "am2-s19j"),
         default=None,
         help="Exact AM2 board target (default: am2-s19pro for compatibility)",
     )
+    am2_build_p.add_argument("--rootfs", help="S17-family/S19 Pro current squashfs input")
+    am2_build_p.add_argument("--runtime", help="S17-family/S19 Pro current ARMv7 dcentrald")
+    am2_build_p.add_argument("--output", help="S17-family/S19 Pro output image file")
     am2_build_p.add_argument("--artifacts", help="S19j Pro BOOT.bin/uImage/DTB directory")
     am2_build_p.add_argument("--payload-tar", help="S19j Pro DCENT_OS payload tar")
     am2_build_p.add_argument("--payload-dir", help="S19j Pro extracted rootfs directory")
@@ -534,9 +586,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
 
     install_p = sub.add_parser(
         "install",
-        help="Build native S9 media or inspect vendor-derived SD candidates",
+        help="Write exact native beta SD media or inspect vendor-derived candidates",
         description=(
-            "Native am1-s9 may build/write evidence-backed DCENT_OS SD media. "
+            "Native am1-s9 builds/writes DCENT_OS SD media. S9i/S9j and C43 S9 SE/S9k consume the "
+            "complete current variant .img and its matching manifest through --payload. "
             "The legacy --from-vnish xil-class byte-splice remains quarantined; "
             "use `dcent sdcard xilinx-dcent` for the exact decoded/re-encoded "
             "BOOT.BIN RSA-bypass path. Exact am3-bb-s19jpro uses the hash-pinned Phase 2G "
@@ -567,7 +620,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         dest="payload",
         default=None,
         help=(
-            "DCENT_OS payload to splice in place of VNish's update.image.gz "
+            "For am1-s9i/am1-s9j/am1-s9se/am1-s9k and native AM2 targets: current .img or its build directory, with sidecar manifest. "
+            "Otherwise DCENT_OS payload to splice in place of VNish's update.image.gz "
             "(legacy xil-class analysis only), or the signed am3-bb-s19jpro SD payload "
             "tar for the exact Experimental BB builder. XIL payloads must "
             "start with a U-Boot legacy / VNish "
@@ -595,7 +649,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help=(
             "Board target for native S9 media or offline vendor-artifact "
-            "analysis. am1-s9 may use --device; this legacy XIL surface remains "
+            "analysis. Exact native AM1/AM2 targets may use --device once their generated media policy admits it; this legacy XIL surface remains "
             "analysis-only (use `sdcard xilinx-dcent` for Experimental media); "
             "exact am3-bb-s19jpro is lab-gated; aml/cv1835 are structurally refused."
         ),
@@ -635,6 +689,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "closed vendor boot blob and cold boot still unwitnessed."
         ),
     )
+    install_p.add_argument("--release-version", help="Expected signed current native image version (checked against the actual daemon)")
+    install_p.add_argument("--release-channel", choices=("beta", "stable"), default="beta")
     install_p.set_defaults(func=run_install)
 
     p.set_defaults(func=lambda args: p.print_help())
@@ -1170,6 +1226,83 @@ def run_am1_artifact(args: argparse.Namespace) -> int:
             console.print(f"  [red]refused:[/red] {problem}")
         if payload.get("message"):
             console.print(f"  {payload.get('message')}")
+    return 0 if success else 2
+
+
+def run_bm1396(args: argparse.Namespace) -> int:
+    """Run the exact BM1396 reader; signatures never imply a NAND route."""
+    from dcent_toolbox.core.bm1396_sd_media import validate_bm1396_image
+
+    try:
+        payload = validate_bm1396_image(args.image, args.board_target,
+            version=args.version, channel=args.channel, pubkey=args.pubkey)
+        status = 0
+    except (ValueError, OSError) as error:
+        payload = {"state": "refused", "message": str(error), "board_target": args.board_target,
+                   "qualified_full_candidate": False, "device_contact": "none", "network_contact": "none"}
+        status = 2
+    if getattr(args, "output_format", "table") == "json":
+        print(json.dumps({"result": payload}, indent=2))
+    elif getattr(args, "output_format", "table") == "csv":
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=list(payload))
+        writer.writeheader()
+        writer.writerow({key: json.dumps(value) if isinstance(value, (list, dict)) else value for key, value in payload.items()})
+        print(out.getvalue().rstrip())
+    else:
+        Console().print(f"{args.board_target} signed SD image verified" if status == 0
+                        else f"{args.board_target} SD image refused: " + payload["message"])
+    return status
+
+
+def run_bm1391(args: argparse.Namespace) -> int:
+    """Prepare bounded external SD artifacts without device access."""
+    return _run_native_sd_media(args, prepare_bm1391_media)
+
+
+def run_c43(args: argparse.Namespace) -> int:
+    """Prepare exact C43 external media without block-device access."""
+    return _run_native_sd_media(args, prepare_c43_media)
+
+
+def run_native_zynq(args: argparse.Namespace) -> int:
+    """Prepare the seven complete native30 variants as ordinary host files."""
+    from dcent_toolbox.core.zynq_native_sd_prepare import prepare_zynq_native_media
+
+    def prepare(*values, **options):
+        return {"state": "native_sd_image_reviewed", **prepare_zynq_native_media(*values, **options)}
+
+    return _run_native_sd_media(args, prepare)
+
+
+def _run_native_sd_media(args: argparse.Namespace, preparer) -> int:
+    try:
+        payload = preparer(Path(args.image), args.board_target,
+            output=Path(args.output) if args.output else None, operation=args.operation,
+            current_image=Path(args.current_image) if args.current_image else None)
+        success = True
+    except (OSError, ValueError) as exc:
+        payload = {"state": "refused", "board_target": args.board_target, "operation": args.operation,
+                   "message": str(exc), "nand_writes": False, "device_contact": "none", "network_contact": "none"}
+        success = False
+    fmt = getattr(args, "output_format", "table")
+    if fmt == "json":
+        print(json.dumps({"result": payload}, indent=2))
+    elif fmt == "csv":
+        flat = {key: json.dumps(value, sort_keys=True) if isinstance(value, (dict, list, tuple)) else value
+                for key, value in payload.items()}
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=list(flat))
+        writer.writeheader(); writer.writerow(flat)
+        print(out.getvalue().rstrip())
+    else:
+        console = Console()
+        console.print(payload["state"])
+        console.print("  target: "+args.board_target)
+        if payload.get("output_image"): console.print("  image: "+payload["output_image"])
+        if payload.get("lifecycle"): console.print("  "+payload["lifecycle"])
+        if payload.get("message"): console.print("  "+payload["message"], markup=False)
+        console.print("  physical qualification: pending; release authentication: unverified")
     return 0 if success else 2
 
 
@@ -1738,6 +1871,9 @@ def run_am2_build(args: argparse.Namespace) -> None:
                 "s17p": "am2-s17p",
                 "s17pro": "am2-s17p",
                 "s19pro": "am2-s19pro",
+                "s17plus": "am2-s17plus",
+                "t17": "am2-t17",
+                "t17plus": "am2-t17plus",
             }.get(value)
             if legacy_target is None or (board_target and board_target != legacy_target):
                 error = f"Refusing build arg: unsupported/conflicting AM2 variant {value!r}"
@@ -1760,6 +1896,9 @@ def run_am2_build(args: argparse.Namespace) -> None:
     from dcent_toolbox.core.am2_external_media import prepare_am2_external_media
 
     builder_inputs = {
+        "rootfs": getattr(args, "rootfs", None),
+        "runtime": getattr(args, "runtime", None),
+        "output": getattr(args, "output", None),
         "artifacts": getattr(args, "artifacts", None),
         "payload_tar": getattr(args, "payload_tar", None),
         "payload_dir": getattr(args, "payload_dir", None),
@@ -2423,6 +2562,8 @@ def _print_sd_first_envelope(console: Console, *, fmt: str, result: dict) -> Non
 
 
 def run_install(args: argparse.Namespace) -> None:
+    from dcent_toolbox.core.beta_enrollment import apply_enrollment
+    apply_enrollment(args)
     console = Console()
     fmt = getattr(args, "output_format", "table")
 
@@ -2451,6 +2592,8 @@ def run_install(args: argparse.Namespace) -> None:
             accept_lab_only_external_media=bool(
                 getattr(args, "accept_lab_only_external_media", False)
             ),
+            release_version=getattr(args, "release_version", None),
+            release_channel=getattr(args, "release_channel", "beta"),
         )
         _print_sd_first_envelope(console, fmt=fmt, result=result)
         return

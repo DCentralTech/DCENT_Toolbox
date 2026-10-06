@@ -39,6 +39,8 @@ from ..tools import ArgSpec
 
 _TEXT_TYPES = {"str", "ip", "cidr", "path"}
 _NUM_TYPES = {"int", "float"}
+# Textual 8 names the no-selection sentinel NULL; earlier releases used BLANK.
+_SELECT_EMPTY = Select.NULL if hasattr(Select, "NULL") else Select.BLANK
 
 
 def _coerce_value(arg: ArgSpec, raw: Any) -> Any:
@@ -149,7 +151,7 @@ class ArgPromptModal(ModalScreen[Optional[dict[str, Any]]]):
             initial = arg.default if arg.default in arg.choices else None
             w = Select(
                 options=options,
-                value=initial if initial is not None else Select.BLANK,
+                value=initial if initial is not None else _SELECT_EMPTY,
                 id=f"arg-{arg.name}",
                 classes="arg-prompt-field",
             )
@@ -201,7 +203,7 @@ class ArgPromptModal(ModalScreen[Optional[dict[str, Any]]]):
             if isinstance(w, Checkbox):
                 raw = w.value
             elif isinstance(w, Select):
-                raw = w.value if w.value is not Select.BLANK else None
+                raw = w.value if w.value is not _SELECT_EMPTY else None
             else:
                 # Input
                 raw = w.value

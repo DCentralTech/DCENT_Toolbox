@@ -63,12 +63,22 @@ def test_s17pro_policy_is_narrowed_by_missing_network_package():
 
 @pytest.mark.parametrize(
     "target",
-    ["am1-s9d", "am1-t9plus", "am1-s11", "am1-s15", "am1-t15"],
+    ["am1-s9d", "am1-t9plus", "am1-s11"],
 )
 def test_am1_sibling_host_artifacts_are_visible_but_never_boot_recommended(target):
     cell = classify(target, InstallMethod.SD_CARD)
     assert cell.klass is MethodClass.DRY_RUN_ONLY
     assert cell.recommended is False
+
+
+@pytest.mark.parametrize("target", ["am1-s15", "am1-t15"])
+def test_bm1391_qualified_external_media_remains_experimental(target):
+    policy = next(row for row in load_enablement_matrix() if row.board_target == target)
+    assert policy.external_media_write_allowed and policy.external_media_authorization == "lab_only"
+    assert not policy.persistent_update_allowed and not policy.public_beta_install
+    cell = classify(target, InstallMethod.SD_CARD)
+    assert cell.klass is MethodClass.DEVELOPER_PREVIEW and not cell.recommended
+    assert "qualified BM1391" in cell.reason
 
 
 @pytest.mark.parametrize("target", ["am1-s9i", "am1-s9j"])
@@ -81,10 +91,11 @@ def test_exact_s9_siblings_are_experimental_removable_boot_routes(target):
 
 
 def test_am1_s9se_is_detect_only_never_flashable():
+    from dcent_toolbox.core.install_methods import native_am1_sd_available
     network = classify("am1-s9se", InstallMethod.NETWORK_OTA)
     sd_card = classify("am1-s9se", InstallMethod.SD_CARD)
     assert network.klass is MethodClass.DETECT_ONLY
-    assert sd_card.klass is MethodClass.DETECT_ONLY
+    assert sd_card.klass is (MethodClass.DEVELOPER_PREVIEW if native_am1_sd_available("am1-s9se") else MethodClass.DETECT_ONLY)
     assert network.recommended is False
     assert sd_card.recommended is False
 
@@ -244,8 +255,19 @@ def test_every_boarddesc_target_has_exactly_one_cell_per_method():
 
 
 def test_exact_amlogic_tui_aliases_consume_canonical_lab_policy():
+    # Exact classic S19j AML carries the am3-s19jpro-aml sysupgrade recipe.
+    # 2026-08-15 S21 OTA rail promotion: am3-s19jpro-aml joined the admitted
+    # toolbox-update set (guarded host_rootfs_window, experimental), so the
+    # canonical matrix derives persistent_update_allowed=True and the alias
+    # must project that same policy. External-media writes and public beta
+    # install stay denied.
+    s19j_policy = next(row for row in load_enablement_matrix() if row.board_target == "am3-s19jpro-aml")
+    assert s19j_policy.persistent_update_allowed is True
+    assert s19j_policy.external_media_write_allowed is False
+    assert s19j_policy.public_beta_install is False
+    assert classify("am3-aml-s19jpro", InstallMethod.NETWORK_OTA).klass is MethodClass.HIDDEN_BEHIND_FLAG
+    assert classify("am3-aml-s19jpro", InstallMethod.SD_CARD).klass is MethodClass.NOT_APPLICABLE
     for target in (
-        "am3-aml-s19jpro",
         "am3-aml-s19jproplus",
         "am3-aml-s21",
         "am3-aml-s21pro",
@@ -257,7 +279,7 @@ def test_exact_amlogic_tui_aliases_consume_canonical_lab_policy():
         assert not network.recommended
 
     s19k_network = classify("am3-aml-s19kpro", InstallMethod.NETWORK_OTA)
-    assert s19k_network.klass is MethodClass.DETECT_ONLY
+    assert s19k_network.klass is MethodClass.HIDDEN_BEHIND_FLAG
     assert not s19k_network.recommended
     assert (
         classify("am3-aml-s19kpro", InstallMethod.SD_CARD).klass

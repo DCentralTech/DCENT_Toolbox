@@ -197,6 +197,16 @@ async def test_read_op_picks_route_directly_without_confirm():
 
     audit_spec = _spec_by_name("audit")
     assert audit_spec.risk == "read"
+    # 2026-09 honesty reconciliation: `audit` is an SSH-contacting read, so
+    # the fleet menu now plans it first (FleetPlanTable/ProofLadderConfirm)
+    # instead of a silent live invoke. The direct-read dispatch pin moves to
+    # `fleet-status` (read-only, no plan mode).
+    from dcent_toolbox.tui.tools import tui_click_requires_confirm
+
+    assert tui_click_requires_confirm(audit_spec) is True
+    read_spec = _spec_by_name("fleet-status")
+    assert read_spec.risk == "read"
+    assert tui_click_requires_confirm(read_spec) is False
 
     # Simulate the dispatch by calling _after_fleet_args directly with
     # a fake screen. We track which branch the integrator takes.
@@ -219,9 +229,9 @@ async def test_read_op_picks_route_directly_without_confirm():
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         fake = FakeScreen()
-        wm._after_fleet_args(fake, audit_spec, ["1.2.3.4"], {})
+        wm._after_fleet_args(fake, read_spec, ["1.2.3.4"], {})
         # Read path → must call _run_fleet_read → run_worker.
-        assert any(b.startswith("worker:fleet-audit") for b in branches)
+        assert any(b.startswith("worker:fleet-fleet-status") for b in branches)
     # No RuntimeWarning bleed-through.
     assert not [
         w for w in caught

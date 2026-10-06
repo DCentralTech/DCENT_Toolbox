@@ -57,6 +57,8 @@ __all__ = [
     "uart_board_class_token",
     "iter_classifications",
     "FORBIDDEN_GENERIC_CLAIMS",
+    "NATIVE_AM1_SD_TARGETS",
+    "native_am1_sd_available",
 ]
 
 
@@ -163,6 +165,20 @@ def _c(target, method, klass, reason, recommended=False):
 N = InstallMethod.NETWORK_OTA
 S = InstallMethod.SD_CARD
 U = InstallMethod.UART_RESCUE
+NATIVE_AM1_SD_TARGETS = frozenset({"am1-s9i", "am1-s9j", "am1-s9se", "am1-s9k", "am1-s15", "am1-t15"})
+
+
+def native_am1_sd_available(target: str) -> bool:
+    """An exact native consumer plus generated permission to write its card."""
+    if target not in NATIVE_AM1_SD_TARGETS:
+        return False
+    try:
+        policy = _policy_for_target(target)
+    except EnablementMatrixError:
+        return False
+    return bool(policy and policy.external_media_mode == "boot_only"
+                and policy.external_media_write_allowed
+                and policy.external_media_authorization in {"lab_only", "public_beta"})
 
 # ── Exact UX overrides (board_target, method) → classification ───────────────
 # BoardDesc supplies authorization. These rows add executor/artifact readiness
@@ -533,9 +549,9 @@ _ROWS: tuple[MethodClassification, ...] = (
     _c(
         "am1-s15",
         S,
-        MethodClass.DRY_RUN_ONLY,
-        "A complete typed bundle can produce an Experimental regular-file image. "
-        "Raw-card writing and operator boot remain unauthorized.",
+        MethodClass.DEVELOPER_PREVIEW,
+        "The exact qualified BM1391 image uses the guarded removable-card writer. "
+        "Cold boot remains unwitnessed; NAND is untouched.",
     ),
     _c(
         "am1-s15", U, MethodClass.NOT_YET_MAPPED, "Board datums not captured; UART path not mapped."
@@ -543,9 +559,9 @@ _ROWS: tuple[MethodClassification, ...] = (
     _c(
         "am1-t15",
         S,
-        MethodClass.DRY_RUN_ONLY,
-        "A complete typed bundle can produce an Experimental regular-file image. "
-        "Raw-card writing and operator boot remain unauthorized.",
+        MethodClass.DEVELOPER_PREVIEW,
+        "The exact qualified BM1391 image uses the guarded removable-card writer. "
+        "Cold boot remains unwitnessed; NAND is untouched.",
     ),
     # ── Older AM1 sibling regular-file artifacts ────────────────────────────
     _c(
@@ -566,15 +582,15 @@ _ROWS: tuple[MethodClassification, ...] = (
         "am1-s9se",
         N,
         MethodClass.DETECT_ONLY,
-        "Ctrl_C43 / BM1393. Detection only. Not the classic S9 install path; "
-        "no DCENT_OS executor, no flash.",
+        "Ctrl_C43 / BM1393 native execution uses its own SD image. "
+        "Persistent network installation remains unavailable.",
     ),
     _c(
         "am1-s9se",
         S,
-        MethodClass.DETECT_ONLY,
-        "S9 SE is XC7Z007S / 256 MiB / PWM-dead C43. It is not the am1-s9 SD "
-        "image. No S9 SE image is authorized.",
+        MethodClass.DEVELOPER_PREVIEW,
+        "Select the exact C43 S9 SE native image and manifest. The generated "
+        "media policy and local image validation must pass before card writing; NAND is untouched.",
     ),
     _c(
         "am1-s9se", U, MethodClass.NOT_YET_MAPPED, "UART rescue is not mapped for Ctrl_C43 / S9 SE."
@@ -583,13 +599,15 @@ _ROWS: tuple[MethodClassification, ...] = (
         "am1-s9k",
         N,
         MethodClass.DETECT_ONLY,
-        "Exact BM1393/60-chip identity only; no runtime or install mechanism.",
+        "The BM1393/60-chip native executor uses an exact S9k SD image. "
+        "Persistent network installation remains unavailable.",
     ),
     _c(
         "am1-s9k",
         S,
-        MethodClass.NOT_YET_MAPPED,
-        "No model-bound image or proven production carrier contract exists.",
+        MethodClass.DEVELOPER_PREVIEW,
+        "Select the exact C43 S9k native image and manifest. The generated "
+        "media policy and local image validation must pass before card writing; NAND is untouched.",
     ),
     _c("am1-s9k", U, MethodClass.NOT_YET_MAPPED, "UART rescue is not mapped for S9k."),
     _c(
@@ -807,6 +825,12 @@ def classify(board_target: str, method: InstallMethod) -> MethodClassification:
     """
     target = (board_target or "").strip()
     hit = _BY_KEY.get((target, method))
+    if target in NATIVE_AM1_SD_TARGETS and method is InstallMethod.SD_CARD:
+        if native_am1_sd_available(target):
+            return hit
+        return _c(target, method, MethodClass.DETECT_ONLY,
+                  "The exact native SD workflow is implemented; this target's "
+                  "image validation and generated media admission are still pending.")
     if hit is not None:
         return hit
 
@@ -860,7 +884,7 @@ def recommended_method(
         return InstallMethod.NETWORK_OTA
 
     sd = classify(board_target, InstallMethod.SD_CARD)
-    if sd.klass in (MethodClass.PUBLIC_BETA_SUPPORTED, MethodClass.PUBLIC_BETA_EXPERIMENTAL):
+    if sd.klass in (MethodClass.PUBLIC_BETA_SUPPORTED, MethodClass.PUBLIC_BETA_EXPERIMENTAL) or native_am1_sd_available(board_target):
         return InstallMethod.SD_CARD
 
     # Network experimental (needs recovery gear) ranks below a usable SD image
@@ -879,9 +903,13 @@ def recommended_method(
 # representative_models lists, which are ambiguous across a whole generation).
 _FRIENDLY_MODEL: dict[str, str] = {
     "am1-s9": "Antminer S9",
+    "am1-s9i": "Antminer S9i",
+    "am1-s9j": "Antminer S9j",
+    "am1-s9k": "Antminer S9k",
     "am1-s9se": "Antminer S9 SE",
     "am1-s11": "Antminer S11",
     "am1-s15": "Antminer S15",
+    "am1-t15": "Antminer T15",
     "am2-s17": "Antminer S17",
     "am2-s19": "Antminer S19",
     "am2-s19pro": "Antminer S19 Pro",

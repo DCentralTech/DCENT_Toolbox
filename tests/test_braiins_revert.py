@@ -1,8 +1,9 @@
 """Tests for BraiinsOS revert-to-stock orchestration (offline, no hardware).
 
 Covers command construction, the planner's method/transport/blocker logic, the
-proof-ladder vocabulary, and the fail-closed execution envelope. No live miner
-is contacted (the live drive raises NotImplementedError by design).
+proof-ladder vocabulary, and the fail-closed execution envelope — including
+the I05 transaction body driven against the pure-Python flash/env model. No
+live miner is contacted (with no transport adapter the executor refuses).
 """
 
 from __future__ import annotations
@@ -245,18 +246,88 @@ def test_execute_non_executable_plan_refuses_local_artifact_only():
     assert res.proof_ladder_state == PROOF_LOCAL_ARTIFACT_ONLY
 
 
-def test_execute_live_drive_not_implemented_for_real_run():
-    """The live recovery-restore drive is intentionally NOT implemented;
-    it must be validated against real hardware first. Confirms the truth
-    contract: no path silently claims rollback_committed."""
+def test_execute_live_run_without_adapter_refuses_instead_of_raising():
+    """The I05 transaction body replaced the NotImplementedError placeholder:
+    a real run without a transport adapter now returns an honest refusal
+    envelope (no exception, no contact) instead of raising."""
     plan = plan_revert_to_stock(
         ip="1.2.3.4", model="Antminer S9", has_nand_backup=True,
         backup_dir="backup/x/",
     )
-    with pytest.raises(NotImplementedError):
-        asyncio.run(
-            execute_revert_to_stock(plan, dry_run=False, skip_confirm=True)
-        )
+    res = asyncio.run(
+        execute_revert_to_stock(plan, dry_run=False, skip_confirm=True)
+    )
+    assert res.success is False
+    assert res.proof_ladder_state == PROOF_LOCAL_ARTIFACT_ONLY
+    assert "No on-device transport adapter" in res.error
+    assert res.reboot_sent is False
+
+
+def test_execute_with_model_adapter_runs_the_real_transaction(tmp_path):
+    """With a StockRevertAdapter + verified backup + workspace, the executor
+    drives the modeled revert end to end (Classic AML 7-MTD windows) and
+    never claims rollback_committed before the post-reboot fingerprint."""
+    from tests.revert_flash_model import build_installed_unit, FAMILIES
+
+    adapter, source = build_installed_unit(
+        FAMILIES["classic"], board_target="am3-s19jpro-aml",
+        model="Antminer S19j Pro", compatible=["bitmain,amlogic-s19jpro"],
+        mac="02:00:00:00:00:79",
+        stock_env_entries=[("bootcmd", "run stock_boot"), ("upgrade_stage", "0")],
+        third_party_env_entries=[("bootcmd", "run braiins_boot"),
+                                 ("upgrade_stage", "2")],
+        expected_stock_fingerprint="stock_bitmain_cgminer",
+    )
+    plan = plan_revert_to_stock(
+        ip="192.168.1.79", model="Antminer S19j Pro", has_nand_backup=True,
+        backup_dir="backup/2ce9c4aab53c-2026-09-11/",
+    )
+    res = asyncio.run(execute_revert_to_stock(
+        plan, dry_run=False, skip_confirm=True, adapter=adapter, source=source,
+        workspace=tmp_path / "ws",
+    ))
+    assert res.success is True
+    assert res.proof_ladder_state == "stock_restored_boot_pending"
+    assert res.reboot_sent is False
+    assert res.fingerprint_after == "third-party"
+    assert "operator reboot" in res.log
+    # Windows restored to the exact factory bytes; env flipped to stock.
+    assert adapter.nand.capture(6).equals(source.images[6])
+    assert adapter.fw_printenv() == {"bootcmd": "run stock_boot",
+                                     "upgrade_stage": "0"}
+
+    # The reboot is the operator's action; confirmation is a separate
+    # observed-fingerprint step that is the ONLY rollback_committed state.
+    from dcent_toolbox.core import stock_revert_transaction as tx
+    adapter.reboot()
+    confirm = tx.confirm_stock_boot(
+        adapter, tmp_path / "ws", observed_fingerprint="stock_bitmain_cgminer")
+    assert confirm["proof_ladder_state"] == "rollback_committed_observed"
+
+
+def test_execute_with_adapter_but_no_backup_refuses_without_mutation(tmp_path):
+    from tests.revert_flash_model import build_installed_unit, FAMILIES
+
+    adapter, _source = build_installed_unit(
+        FAMILIES["classic"], board_target="am3-s19jpro-aml",
+        model="Antminer S19j Pro", compatible=["bitmain,amlogic-s19jpro"],
+        mac="02:00:00:00:00:79",
+        stock_env_entries=[("bootcmd", "run stock_boot")],
+        third_party_env_entries=[("bootcmd", "run braiins_boot")],
+    )
+    plan = plan_revert_to_stock(
+        ip="192.168.1.79", model="Antminer S19j Pro", has_nand_backup=True,
+        backup_dir="backup/2ce9c4aab53c-2026-09-11/",
+    )
+    # An executable plan, but the verified backup artifact itself is missing.
+    res = asyncio.run(execute_revert_to_stock(
+        plan, dry_run=False, skip_confirm=True, adapter=adapter, source=None,
+        workspace=tmp_path / "ws",
+    ))
+    assert res.success is False
+    assert res.proof_ladder_state == PROOF_LOCAL_ARTIFACT_ONLY
+    assert "full-NAND backup" in res.error
+    assert adapter.mutations == []  # refused before the first mutation
 
 
 def test_default_passwords_and_user_match_braiins():

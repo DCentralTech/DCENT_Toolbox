@@ -983,6 +983,7 @@ def control_board_swap_options(
                 "board_target": variant.board_target,
                 "family": variant.advisor_family,
                 "install_authorization": authorization,
+                **_tier_fields(authorization, row),
                 "dcentos_installable": installable,
                 "matrix_backed": matrix_backed,
                 "notes": variant.notes,
@@ -990,6 +991,44 @@ def control_board_swap_options(
         )
     options.sort(key=lambda item: (not item["dcentos_installable"], item["family"]))
     return options
+
+
+_NON_MATRIX_TIER_LABELS = {
+    "recovery_only": "Not available (recovery only; no DCENT_OS build target)",
+    "family_denied": "Not available (no DCENT_OS build for this board family)",
+}
+
+
+def _tier_fields(
+    authorization: str, row: HardwareEnablementRow | None
+) -> dict[str, Any]:
+    """User-facing tier vocabulary (operator policy 2026-10-06).
+
+    ``install_authorization`` keeps the truthful raw matrix value. The tier
+    label renders it as Public beta / Lab preview / Developer preview, and
+    ``installable_with_risk_ack`` says whether an artifact or media lane
+    exists that the operator may use after acknowledging the warning with
+    ``--accept-risk`` (an acknowledgement cannot create a missing build).
+    """
+    from dcent_toolbox.core.install_risk import tier_label
+
+    if row is None:
+        return {
+            "install_tier_label": _NON_MATRIX_TIER_LABELS.get(
+                authorization, tier_label(authorization)
+            ),
+            "installable_with_risk_ack": False,
+        }
+    return {
+        "install_tier_label": tier_label(authorization),
+        "installable_with_risk_ack": bool(
+            row.artifact_kind in {"sysupgrade", "sdcard_payload"}
+            or (
+                row.external_media_mode != "none"
+                and row.external_media_maturity != "not_implemented"
+            )
+        ),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1086,6 +1125,7 @@ def build_family_playbook(
             {
                 "board_target": row.board_target,
                 "install_authorization": row.install_authorization,
+                **_tier_fields(row.install_authorization, row),
                 "artifact_kind": row.artifact_kind,
                 "update_mechanism": row.update_mechanism,
                 "public_beta_install": row.public_beta_install,
@@ -1336,19 +1376,21 @@ def advisor_families_for_model(model: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for variant in sorted(variants, key=lambda v: (v.advisor_family, v.board_target)):
         row = by_target.get(variant.board_target)
+        authorization = (
+            row.install_authorization
+            if row
+            else "recovery_only"
+            if variant.recovery_only_unregistered
+            else "family_denied"
+        )
         out.append(
             {
                 "model": variant.model,
                 "board_target": variant.board_target,
                 "family": variant.advisor_family,
                 "ambiguous_model": len({v.advisor_family for v in variants}) > 1,
-                "install_authorization": (
-                    row.install_authorization
-                    if row
-                    else "recovery_only"
-                    if variant.recovery_only_unregistered
-                    else "family_denied"
-                ),
+                "install_authorization": authorization,
+                **_tier_fields(authorization, row),
                 "dcentos_installable": bool(
                     row
                     and (

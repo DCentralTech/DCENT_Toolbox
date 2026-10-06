@@ -7,7 +7,9 @@ Hashes are the committed Xilinx public-beta ledger
 (internal development notes).
 ``verify_beta_xil_publication_urls.sh`` still requires the operator to pass
 ``--s9-url`` / ``--s19jpro-url`` because no immutable HTTPS URL is published.
-This catalog therefore stores ``url=None`` and ``url_status=unpublished``.
+Historical pins retain ``url=None`` and ``url_status=unpublished``. An explicitly
+configured signed channel feed supplies current URLs without changing any
+independent installer, backup or device capability requirement.
 """
 
 from __future__ import annotations
@@ -35,6 +37,13 @@ class PinnedPackage:
     source: str = (
         "internal development notes"
     )
+    version: Optional[str] = None
+    minimum_version: Optional[str] = None
+    size: Optional[int] = None
+    release_channel: Optional[str] = None
+    artifact_kind: Optional[str] = None
+    install_route: Optional[str] = None
+    hardware_recipe: Optional[str] = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -44,6 +53,13 @@ class PinnedPackage:
             "url": self.url,
             "url_status": self.url_status,
             "source": self.source,
+            "version": self.version,
+            "minimum_version": self.minimum_version,
+            "size": self.size,
+            "release_channel": self.release_channel,
+            "artifact_kind": self.artifact_kind,
+            "install_route": self.install_route,
+            "hardware_recipe": self.hardware_recipe,
         }
 
 
@@ -135,10 +151,41 @@ def load_local_pins(path: str | os.PathLike[str] | None = None) -> tuple[PinnedP
     return tuple(loaded)
 
 
-def all_pins() -> tuple[PinnedPackage, ...]:
-    """Committed catalog pins plus any operator local-pin file."""
+def load_channel_pins(path: Path, key_path: Path, channel: str) -> tuple[PinnedPackage, ...]:
+    """Read authenticated URL/hash metadata; never canonicalize board aliases."""
+    from urllib.parse import unquote, urlsplit
+    from dcent_toolbox.core.channel_feed import FeedError, load
+    payload, digest = load(path, key_path, channel)
+    pins = []
+    for row in payload["targets"]:
+        filename = unquote(urlsplit(row["url"]).path.rsplit("/", 1)[-1])
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}", filename):
+            raise FeedError("channel primary artifact URL has no safe filename")
+        pins.append(PinnedPackage(filename=filename, sha256=row["sha256"],
+            board_targets=(row["board_target"],), url=row["url"], url_status="signed_channel_feed",
+            source="channel-feed-sha256:" + digest,
+            **{field: row[field] for field in ("version", "minimum_version", "size", "release_channel",
+                                              "artifact_kind", "install_route", "hardware_recipe")}))
+    return tuple(pins)
 
-    return PINNED_PACKAGES + load_local_pins()
+
+def all_pins() -> tuple[PinnedPackage, ...]:
+    """Explicit signed channel selection precedes unchanged historical pins.
+
+    Missing/bad configured feed trust fails closed; it never silently returns
+    an old local pin as a substitute for a failed authenticated channel read.
+    """
+    path = os.environ.get("DCENT_CHANNEL_FEED_FILE")
+    key = os.environ.get("DCENT_CHANNEL_PUBLIC_KEY_FILE")
+    channel = os.environ.get("DCENT_CHANNEL")
+    current = ()
+    if path or key or channel:
+        if not (path and key and channel):
+            from dcent_toolbox.core.channel_feed import FeedError
+            raise FeedError("channel catalog requires feed file, independent public key and channel")
+        current = load_channel_pins(Path(path), Path(key), channel)
+
+    return current + PINNED_PACKAGES + load_local_pins()
 
 
 def pinned_package_for(

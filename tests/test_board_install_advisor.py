@@ -187,11 +187,25 @@ def test_xil_playbook_includes_supported_am1_and_persistent_am2_lanes(playbooks)
     assert "braiinsos-am1-s9-ubi_replace" in route_ids
     assert "dcentos-am2-s19jpro-zynq-persistent-lab" in route_ids
     assert xil["install_authorized_targets"] == [
+        # 2026-09-10 native-media journeys: the S17/T17 family SD recovery
+        # rails and the exact C43 am1 SD rows (S9 SE / S9k / S15 / T15)
+        # joined the external-media-authorized set alongside the
+        # historical five persistent/runtime lanes.
+        "am1-s15",
         "am1-s9",
         "am1-s9i",
         "am1-s9j",
+        "am1-s9k",
+        "am1-s9se",
+        "am1-t15",
+        "am2-s17e",
+        "am2-s17p",
+        "am2-s17plus",
         "am2-s19j",
         "am2-s19pro",
+        "am2-t17",
+        "am2-t17e",
+        "am2-t17plus",
     ]
     packages = {row["board_target"]: row for row in xil["dcentos_package_targets"]}
     for target in ("am1-s9i", "am1-s9j"):

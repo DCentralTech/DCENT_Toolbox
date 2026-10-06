@@ -4,7 +4,9 @@ A one-call local posture check (no miner contact). Verifies:
   1. release pubkey configured (env override OR baked-in pin),
   2. no dangerous lab/destructive DCENT_* env gates engaged,
   3. diag-bundle redaction on by default,
-  4. dev no-auth posture gated behind DCENT_RELEASE_IMAGE.
+  4. dev no-auth posture gated behind the image posture — RELEASE is the
+     DEFAULT since WS-A4 (2026-09-01); an explicit DCENT_DEV_IMAGE=1 /
+     DCENT_RELEASE_IMAGE=0 opts out to DEV/LAB.
 """
 
 from __future__ import annotations
@@ -91,12 +93,27 @@ def test_placeholder_pin_alone_fails_self_001(monkeypatch):
     assert state == SELF_POSTURE_FINDINGS
 
 
-def test_release_image_unset_flags_self_004_medium():
+def test_release_image_default_posture_passes_self_004():
+    # WS-A4 re-anchor (2026-09-01): an empty env used to mean the DEV posture
+    # (SELF-004 MEDIUM). Since the RELEASE-default flip the same empty env
+    # resolves to the RELEASE posture, so the lockdown check passes by
+    # default — an additive strengthening; no assertion was deleted.
     findings = _collect_self_findings(env={})
+    by_id = _by_id(findings)
+    assert by_id["SELF-004"]["ok"] is True
+    assert by_id["SELF-004"]["severity"] == "INFO"
+
+
+def test_explicit_dev_opt_out_flags_self_004_medium():
+    # WS-A4 re-anchor: the MEDIUM finding now fires only on an explicit
+    # DEV/LAB opt-out (DCENT_DEV_IMAGE=1 / DCENT_RELEASE_IMAGE=0), preserving
+    # the original test's intent (a dev host must be told the no-auth posture
+    # is not shippable).
+    findings = _collect_self_findings(env={"DCENT_DEV_IMAGE": "1"})
     by_id = _by_id(findings)
     assert by_id["SELF-004"]["ok"] is False
     assert by_id["SELF-004"]["severity"] == "MEDIUM"
-    assert "DCENT_RELEASE_IMAGE" in by_id["SELF-004"]["detail"]
+    assert "DCENT_DEV_IMAGE" in by_id["SELF-004"]["detail"]
 
 
 def test_release_pubkey_env_override_recognized():

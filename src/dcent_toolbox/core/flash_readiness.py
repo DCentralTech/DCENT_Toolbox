@@ -539,67 +539,31 @@ def _cv1835_variant_evidence_row(
 
 
 def _am1_s9se_detect_only_row() -> FlashReadinessRow:
-    """Ctrl_C43 / BM1393 is not the classic S9 install path."""
-
-    return FlashReadinessRow(
-        model="Antminer S9 SE",
-        control_board="Ctrl_C43 / XC7Z007S 256 MiB",
-        board_family="am1",
-        board_target="am1-s9se",
-        toolbox_state="detect-only-no-install-authority",
-        toolbox_routes=(),
-        sdcard_state="not-the-classic-s9-sd-path",
-        sdcard_commands=(),
-        artifacts=(),
-        blockers=(
-            "Ctrl_C43 / BM1393 is not the classic S9 (XC7Z010 / BM1387 / 63 chips).",
-            "PWM pin 4 is dead: connecting it stops Noctuas. Leave it lifted.",
-            "No DCENT_OS executor. ChipRegistry stays undriveable for 0x1393. FLASH denied.",
-        ),
-        next_steps=(
-            "Keep the unit classified as am1-s9se, never am1-s9.",
-            "Enumeration-only live capture is operator-gated; mining and NAND stay refused.",
-        ),
-        verdict="detect-only-no-install-authority",
-        public_install_state="no-public-install",
-        install_path_class="Detect only; no install authority",
-        sd_boot_class="Not the classic S9 SD path; no image",
-        toolbox_install_class="No persistent install authority",
-        customer_writable=False,
-        flash_allowed=False,
-        route_status="FLASH_NOT_YET",
-    )
+    return _native_c43_sd_row("am1-s9se", "Antminer S9 SE")
 
 
 def _am1_s9k_detect_only_row() -> FlashReadinessRow:
-    """Expose exact S9k silicon/population evidence without inventing a carrier."""
+    return _native_c43_sd_row("am1-s9k", "Antminer S9k")
 
+
+def _native_c43_sd_row(target: str, model: str) -> FlashReadinessRow:
+    from dcent_toolbox.core.install_methods import native_am1_sd_available
+    allowed = native_am1_sd_available(target)
+    state = "experimental-native-sd" if allowed else "native-sd-image-admission-pending"
     return FlashReadinessRow(
-        model="Antminer S9k",
-        control_board="Xilinx Zynq; exact production revision unresolved",
-        board_family="am1",
-        board_target="am1-s9k",
-        toolbox_state="detect-only-no-install-mechanism",
-        toolbox_routes=(),
-        sdcard_state="no-model-bound-dcent-image",
-        sdcard_commands=(),
-        artifacts=(),
-        blockers=(
-            "Held S9k miner bytes prove BM1393 and 60 chips per chain, not the production carrier or PSU contract.",
-            "No model-bound DCENT_OS image, runtime executor, or recoverable install mechanism exists yet.",
-        ),
-        next_steps=(
-            "Keep explicit S9k identities classified as am1-s9k, never classic am1-s9 or S9 SE.",
-            "Recover the controller, voltage, cooling, reset, and storage contracts before implementing a writer.",
-        ),
-        verdict="detect-only-no-install-mechanism",
-        public_install_state="no-install-mechanism",
-        install_path_class="Detect only; no compatible artifact/install mechanism",
-        sd_boot_class="No model-bound image",
-        toolbox_install_class="Unavailable because no mechanism exists, not because live validation is missing",
-        customer_writable=False,
-        flash_allowed=False,
-        route_status="FLASH_NOT_YET",
+        model=model, control_board="Ctrl_C43 / XC7Z007S 256 MiB", board_family="am1", board_target=target,
+        toolbox_state=state, toolbox_routes=("native-sd-" + target,), sdcard_state=state,
+        sdcard_commands=(f"dcent sdcard install --board-target {target} --payload <image-or-directory> --dry-run",),
+        artifacts=("dcentos-sd.img + dcentos-sd.img.manifest.json (exact target required)",),
+        blockers=() if allowed else ("Current card validation and generated removable-media admission are pending.",),
+        next_steps=("Select the exact native C43 image in the SD-card wizard; it verifies the image and manifest before writing.",
+                    "Optional SSH: place your Ed25519 public key in DCENT_SSH_KEY.pub on the FAT partition before first boot.",
+                    "Check the exact PCB boot selector; complete dashboard setup, save a pool and select Start Mining. Physical qualification remains pending."),
+        verdict=state, public_install_state="experimental-sd-only" if allowed else "sd-admission-pending",
+        install_path_class="Native removable-media boot", sd_boot_class="C43 native FAT/ext2/ext4 SD image",
+        toolbox_install_class="Exact SD consumer implemented; persistent NAND installation unavailable",
+        install_route_available=allowed, customer_writable=allowed, flash_allowed=False,
+        route_status="SD_ONLY" if allowed else "SD_ADMISSION_PENDING", mining_claimed=False,
     )
 
 
@@ -1120,36 +1084,16 @@ def build_flash_readiness() -> tuple[FlashReadinessRow, ...]:
             evidence_route_host_file_materialization_available=True,
             install_route_available=True,
         ),
-        FlashReadinessRow(
+        _amlogic_package_readiness_row(
             model="Antminer S19j Pro",
-            control_board="Amlogic A113D / AMLCtrl",
-            board_family="amlogic",
             board_target="amlogic-s19j",
-            toolbox_state="rootfs-window-lab-only",
-            toolbox_routes=_routes(
-                "amlogic-s19jpro-stock-rootfs_window_lab",
-                # Phase v2-2A (2026-05-15): W15.D VNish-on-Amlogic
-                # rootfs-window route (registered in this phase).
-                "amlogic-vnish-rootfs_window_lab",
+            package_target="am3-s19jpro-aml",
+            route_ids=(
                 "vnish-amlogic-s19j-evidence-gap",
                 "vnish-amlogic-stock-evidence-gap",
             ),
-            sdcard_state=SDCARD_STATE_STRUCTURAL_NA,
-            sdcard_commands=(),
-            artifacts=(
-                "dcentos/output/dcentos-sysupgrade-am3-s19jpro-aml.tar",
-                "dcentos/output/dcentos-amlogic-s19jpro-aml.bin",
-            ),
-            blockers=(
-                "STRUCTURAL: Amlogic BootROM SDC-burn is AES-signed by per-SoC OTP — an SD-card install rail is impossible for this control board, not merely unimplemented.",
-                "Stock AMLCtrl secure/encrypted boot is not a normal in-place DCENT_OS flash path.",
-                "Amlogic S19j Pro work requires root SSH, exact restore-verified backup, package-family match, and physical recovery plan.",
-            ),
-            next_steps=(
-                "Run dcent amlogic-route --template, then supply exact observed PCB/SoC/source/epoch/package/geometry evidence before guarded rootfs-window lab work.",
-                "Prefer board replacement as the salvage route when stock AMLCtrl cannot be safely restored.",
-            ),
-            verdict="lab-only",
+            install_authorized=False,
+            native_image="dcentos-amlogic-s19jpro-aml.bin",
         ),
         FlashReadinessRow(
             model="Antminer S19j Pro",

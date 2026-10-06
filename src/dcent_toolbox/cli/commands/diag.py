@@ -215,11 +215,23 @@ _MAC_COLONLESS = re.compile(
 )
 
 # Pool URLs: stratum+tcp://host:port, stratum2+tcp://host:port, http(s)://host[:port][/path].
+# Optional userinfo (`worker:password@`) is captured with the host so pool
+# credentials embedded in the URL never survive redaction (U01 acceptance:
+# "pool URLs with creds" must not leak the worker name or password).
 _POOL = re.compile(
     r"(?P<scheme>stratum2?\+tcp|stratum|https?)://"
+    r"(?:(?P<userinfo>[^\s/@:/]+:[^\s/@]*)@)?"
     r"(?P<host>[A-Za-z0-9.\-]+)"
     r"(?::(?P<port>\d{1,5}))?"
     r"(?P<path>/[^\s]*)?"
+)
+
+# Private key material: PEM blocks (OpenSSH / PKCS#8 / PKCS#1 / EC / encrypted).
+# The base64 body is as sensitive as the wallet; a bare 64-hex pass cannot
+# catch it (base64 alphabet, arbitrary length), so match the delimited block.
+_PRIVATE_KEY_BLOCK = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----.*?-----END [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----",
+    re.S,
 )
 
 # SEC-3 (2026-06-02): generic key=value / key: value secret matcher.
@@ -316,6 +328,10 @@ def _redact_pool(match: re.Match) -> str:
     return "<pool:hostname-redacted>"
 
 
+def _redact_private_key_block(match: re.Match) -> str:
+    return "<key:redacted>"
+
+
 def _redact_wallet_match(match: re.Match) -> str:
     # Replace with the explicit sentinel rather than the masked-prefix
     # form so support engineers can grep for `<wallet:redacted>` and
@@ -328,17 +344,21 @@ def redact_text(text: str) -> str:
     """Run every redaction pass on a chunk of text.
 
     Order matters:
-      1. Argon2 first (otherwise its hex tail looks like a wallet hex)
-      2. Bearer headers (may contain bech32-shaped tokens)
-      3. Named-secret key=value pairs (SEC-3 — pass/token/api_key/secret/
+      1. Private key blocks (PEM BEGIN/END — must run before the hex/base64
+         passes can mangle the base64 body and orphan the sentinel)
+      2. Argon2 next (otherwise its hex tail looks like a wallet hex)
+      3. Bearer headers (may contain bech32-shaped tokens)
+      4. Named-secret key=value pairs (SEC-3 — pass/token/api_key/secret/
          payout/address) so a value of any shape is masked by key name
-      4. Pool URLs (may contain dotted hostnames that look like IPs)
-      5. Wallets (bech32 / base58 / hex 32/40/64)
-      6. IPs (only public-routable masked; LAN preserved)
-      7. MACs last (mostly orthogonal to the above) — both the
+      5. Pool URLs (may contain dotted hostnames that look like IPs and
+         `worker:password@` userinfo that must never survive)
+      6. Wallets (bech32 / base58 / hex 32/40/64)
+      7. IPs (only public-routable masked; LAN preserved)
+      8. MACs last (mostly orthogonal to the above) — both the
          colon/dash-separated shape and the keyword-anchored colonless
          12-hex shape (e.g. `mac=aabbccddeeff`).
     """
+    text = _PRIVATE_KEY_BLOCK.sub(_redact_private_key_block, text)
     text = _ARGON2.sub("<bearer:redacted>", text)
     text = _BEARER_HDR.sub("<bearer:redacted>", text)
     text = _BEARER_INLINE.sub("<bearer:redacted>", text)
@@ -461,12 +481,13 @@ def build_bundle(
         "hostname_hint": _safe_hostname(hostname_hint, target_ip),
         "redacted": bool(redact),
         "redaction_rules": [
+            "key:pem-private-key-blocks",
             "wallet:bech32+base58+hex(32,40,64)",
             "bearer:argon2id+auth-headers",
             "secret-kv:pass|token|api_key|secret|payout|address",
             "ip:public-routable-ipv4-only",
             "mac:last-octets-preserved",
-            "pool:hostname-stripped-port-kept",
+            "pool:hostname-and-embedded-userinfo-stripped-port-kept",
         ],
         "artifacts_present": sorted(
             name for name, body in artifacts.items() if body.strip()

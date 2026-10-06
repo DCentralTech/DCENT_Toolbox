@@ -7,7 +7,9 @@ Every persona (recovery tech / hacker / home miner / fleet op / bench
 dev) currently has to glue together 6-10 commands to figure out what
 shape a miner is in. ``dcent doctor`` is the single ``asyncio.gather``
 orchestrator that runs them all in parallel against one target and
-emits a unified report.
+emits a unified report. The report also carries the DCENT_OS donation
+posture (``donation_status`` row, C6 2026-09-01): 0% fee by default,
+opt-in donation, fund link included — read-only, never a mutation.
 
 Hard guarantees
 ---------------
@@ -459,6 +461,135 @@ async def _check_verify_mining(
             name="verify_mining",
             status=CheckStatus.ERROR,
             summary=f"verify_mining raised {type(exc).__name__}: {exc}",
+            error=f"{type(exc).__name__}: {exc}",
+            elapsed_s=time.monotonic() - start,
+        )
+
+
+# Donation config locations on a DCENT_OS target, in authority order
+# (operator-edited /data wins over the shipped /etc default).
+_DONATION_CONFIG_CANDIDATES = ("/data/dcentrald.toml", "/etc/dcentrald.toml")
+
+# Canonical D-Central fund link — surfaced on every donation-status row so
+# the "0% default + fund development" posture is always one hop away
+# (workspace HARD RULE: fund link on every public surface).
+DCENT_FUND_URL = "https://d-central.tech/fund/"
+
+
+def _parse_donation_section(toml_text: str) -> dict[str, Optional[str]]:
+    """Best-effort parse of the ``[donation]`` section keys we report.
+
+    Deliberately tiny: doctor must never grow a full TOML dependency for
+    one status line. Returns only ``enabled`` / ``percent`` / ``pool_url``
+    (values as raw strings; None when absent).
+    """
+    out: dict[str, Optional[str]] = {"enabled": None, "percent": None, "pool_url": None}
+    in_section = False
+    for line in toml_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_section = stripped == "[donation]"
+            continue
+        if not in_section or "=" not in stripped:
+            continue
+        key, _, value = stripped.partition("=")
+        key = key.strip()
+        if key in out:
+            out[key] = value.strip().strip('"').strip("'") or None
+    return out
+
+
+async def _check_donation_status(
+    target: str, password: Optional[str], timeout: float
+) -> DoctorCheckResult:
+    """C6 (2026-09-01): report the DCENT_OS donation posture.
+
+    DCENT_OS ships 0% (donation disabled) by default; this row makes the
+    posture visible in the unified doctor report: which config file was
+    read, whether donation is on or off, at what percent, and the fund
+    link for operators who want to support development without opting
+    their hashrate in.
+
+    Read-only. Non-DCENT targets (no dcentrald.toml reachable) get a
+    SKIPPED row, not an error — stock/VNish/Braiins/LuxOS legitimately
+    have no such file.
+    """
+    start = time.monotonic()
+    try:
+        from dcent_toolbox.core.credentials import get_credentials
+        from dcent_toolbox.core.miner import Miner
+        from dcent_toolbox.transport.ssh import ssh_command
+
+        miner = Miner(ip=target)
+        section_text: Optional[str] = None
+        config_path = ""
+
+        # Best-effort credential cycling, mirroring _check_verify_mining.
+        for user, pwd in get_credentials(miner.firmware, password=password):
+            for candidate in _DONATION_CONFIG_CANDIDATES:
+                try:
+                    text = await ssh_command(
+                        target,
+                        user,
+                        pwd,
+                        f"sed -n '/^\\[donation\\]/,/^\\[/p' {candidate} 2>/dev/null",
+                        timeout=timeout,
+                    )
+                except Exception:
+                    text = None
+                if text and "[donation]" in text:
+                    section_text = text
+                    config_path = candidate
+                    break
+            if section_text is not None:
+                break
+
+        if section_text is None:
+            return DoctorCheckResult(
+                name="donation_status",
+                status=CheckStatus.SKIPPED,
+                summary="no [donation] section reachable (not a DCENT_OS target?)",
+                evidence={"fund_url": DCENT_FUND_URL},
+                elapsed_s=time.monotonic() - start,
+            )
+
+        parsed = _parse_donation_section(section_text)
+        enabled_raw = parsed["enabled"]
+        percent_raw = parsed["percent"]
+        enabled = enabled_raw is not None and enabled_raw.lower() == "true"
+        try:
+            percent = float(str(percent_raw)) if percent_raw is not None else None
+        except ValueError:
+            percent = None
+
+        if enabled and percent and percent > 0:
+            summary = (
+                f"donation: ON at {percent:g}% (opt-in, time-sliced, always visible)"
+            )
+        elif enabled:
+            summary = "donation: enabled at 0% — no hashrate is taken (0% default posture)"
+        else:
+            summary = "donation: OFF — 0% fee, no mandatory donation (firmware default)"
+
+        return DoctorCheckResult(
+            name="donation_status",
+            status=CheckStatus.INFO,
+            summary=summary,
+            evidence={
+                "config_path": config_path,
+                "enabled": enabled if enabled_raw is not None else None,
+                "percent": percent,
+                "pool_url": parsed["pool_url"],
+                "posture": "0% default, opt-in donation 1-5%",
+                "fund_url": DCENT_FUND_URL,
+            },
+            elapsed_s=time.monotonic() - start,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return DoctorCheckResult(
+            name="donation_status",
+            status=CheckStatus.ERROR,
+            summary=f"donation_status raised {type(exc).__name__}: {exc}",
             error=f"{type(exc).__name__}: {exc}",
             elapsed_s=time.monotonic() - start,
         )
@@ -1066,6 +1197,22 @@ def _derive_suggested_commands(
     return out
 
 
+async def _check_dashboard_tls(target: str, timeout: float, pin: Optional[str]) -> DoctorCheckResult:
+    from dcent_toolbox.core.dashboard_tls import inspect_dashboard_tls
+    try:
+        evidence = await asyncio.to_thread(
+            inspect_dashboard_tls, target, expected_pin=pin, timeout=min(timeout, 5.0))
+        verified = evidence["pin_verified"]
+        return DoctorCheckResult(
+            name="dashboard_tls", status=CheckStatus.PASS if verified else CheckStatus.WARNING,
+            summary=("Dashboard certificate matches the supplied pin" if verified else
+                     "Certificate observed; compare SHA-256 with the miner console before trusting it"),
+            evidence=evidence)
+    except Exception as exc:  # noqa: BLE001 â€” a failed peer must remain reportable
+        return DoctorCheckResult(name="dashboard_tls", status=CheckStatus.FAIL,
+                                 summary=str(exc), error=type(exc).__name__)
+
+
 async def run_doctor(
     target: str,
     mode: str = "full",
@@ -1073,6 +1220,7 @@ async def run_doctor(
     credentials: bool = False,
     password: Optional[str] = None,
     timeout: float = 20.0,
+    tls_pin: Optional[str] = None,
 ) -> DoctorReport:
     """Run the full diagnostic orchestrator against one target.
 
@@ -1105,6 +1253,17 @@ async def run_doctor(
     do_credentials = credentials or (mode == "full")
     do_deep_probe = deep  # opt-in regardless of mode
 
+    # An explicit identity constraint is checked before any classification or
+    # credential probe. A failed pin cannot disappear behind the ESP early return.
+    pinned_check = await _check_dashboard_tls(target, timeout, tls_pin) if tls_pin is not None else None
+    if pinned_check is not None and pinned_check.status != CheckStatus.PASS:
+        return DoctorReport(
+            target_ip=target,
+            timestamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            mode=mode, checks=[pinned_check],
+            severity_counts=_derive_severity_counts([pinned_check]),
+            suggested_next_commands=[])
+
     # Phase 0 — fast HTTP Bitaxe/AxeOS probe. Doctor is documented as the
     # canonical first step for ANY miner, but every other check is
     # SSH/Antminer-only. Run a read-only HTTP probe first so a Bitaxe / ESP
@@ -1127,13 +1286,14 @@ async def run_doctor(
                 "preflight",
                 "fingerprint",
                 "verify_mining",
+                "donation_status",
                 "credentials",
                 "vnish_audit",
                 "vnish_probe",
                 "artifact_state",
             )
         ]
-        all_checks = [esp_check] + ssh_skips
+        all_checks = ([pinned_check] if pinned_check is not None else []) + [esp_check] + ssh_skips
         report = DoctorReport(
             target_ip=target,
             timestamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -1156,6 +1316,7 @@ async def run_doctor(
         _check_preflight(target, password, timeout),
         _check_fingerprint(target, password),
         _check_verify_mining(target, password, timeout),
+        _check_donation_status(target, password, timeout),
         return_exceptions=True,
     )
 
@@ -1189,6 +1350,13 @@ async def run_doctor(
         fingerprint_res.evidence if fingerprint_res is not None else {}
     )
     is_vnish = _is_vnish_firmware(firmware_label, fingerprint_evidence)
+
+    # Inspect DCENT_OS only; an explicit pin also requests this check when
+    # classification failed. An observed fingerprint is not automatic trust.
+    if pinned_check is not None:
+        phase1.append(pinned_check)
+    elif "dcent" in firmware_label.lower():
+        phase1.append(await _check_dashboard_tls(target, timeout, None))
 
     # Phase 2 — conditional checks in parallel.
     phase2_tasks: list[asyncio.Task] = []
@@ -1334,6 +1502,7 @@ async def run_doctor_batch(
     password: Optional[str] = None,
     timeout: float = 20.0,
     concurrency: int = 5,
+    tls_pin: Optional[str] = None,
 ) -> list[DoctorReport]:
     """Run :func:`run_doctor` against many targets in parallel,
     capped at ``concurrency``.
@@ -1355,6 +1524,7 @@ async def run_doctor_batch(
                     credentials=credentials,
                     password=password,
                     timeout=timeout,
+                    tls_pin=tls_pin,
                 )
             except Exception as exc:  # noqa: BLE001
                 # Belt-and-suspenders — run_doctor shouldn't ever raise.

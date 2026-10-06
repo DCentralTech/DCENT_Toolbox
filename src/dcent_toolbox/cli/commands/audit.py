@@ -48,6 +48,7 @@ from dcent_toolbox.cli.common import get_targets
 from dcent_toolbox.core.detector import detect_firmware
 from dcent_toolbox.core.batch import run_batch, BatchResult
 from dcent_toolbox.core.env_registry import get_env_gates
+from dcent_toolbox.core.image_posture import release_image_posture
 from dcent_toolbox.core.install_package import (
     _decode_pubkey_bytes,
     get_pinned_release_pubkey_hex,
@@ -1003,21 +1004,27 @@ def _collect_self_findings(env: dict | None = None) -> list[dict[str, object]]:
             ),
         ))
 
-    # --- Check 4: dev no-auth posture gated behind DCENT_RELEASE_IMAGE -
+    # --- Check 4: dev no-auth posture gated behind the image posture -
     # The DEV firmware's no-auth MCP/SSH/dashboard-bypass posture is
     # INTENTIONAL but MUST be locked down in a release image. We report
-    # whether the release-image gate is set so a shipping operator can
-    # confirm prod lockdown.
-    release_image = (env.get("DCENT_RELEASE_IMAGE") or "").strip()
-    if release_image and release_image.lower() not in ("0", "false", "no", "off"):
+    # whether the effective image posture is RELEASE so a shipping operator
+    # can confirm prod lockdown.
+    #
+    # WS-A4 (2026-09-01): RELEASE is the DEFAULT posture
+    # (core/image_posture.py mirrors scripts/lib/release_posture.sh); the
+    # lockdown is "not engaged" only on an explicit DEV/LAB opt-out
+    # (DCENT_DEV_IMAGE=1 / DCENT_RELEASE_IMAGE=0).
+    if release_image_posture(env):
         findings.append(_self_finding(
             check_id="SELF-004",
             severity="INFO",
             title="Release-image lockdown engaged",
             ok=True,
             detail=(
-                "DCENT_RELEASE_IMAGE is set — the dev no-auth MCP/SSH/"
-                "dashboard-proxy-bypass posture is locked down for prod."
+                "Effective image posture is RELEASE (WS-A4 default; "
+                "DCENT_RELEASE_IMAGE resolves truthy) — the dev no-auth "
+                "MCP/SSH/dashboard-proxy-bypass posture is locked down "
+                "for prod."
             ),
         ))
     else:
@@ -1027,15 +1034,17 @@ def _collect_self_findings(env: dict | None = None) -> list[dict[str, object]]:
             title="Release-image lockdown not engaged",
             ok=False,
             detail=(
-                "DCENT_RELEASE_IMAGE is not set. The dev no-auth MCP(3000)/"
-                "SSH/dashboard-proxy-bypass posture is INTENTIONAL for DEV "
-                "firmware but is only locked down when DCENT_RELEASE_IMAGE "
-                "is set. This is expected on a dev/bench host; set it before "
-                "shipping a release image."
+                "Explicit DEV/LAB image opt-out in effect "
+                "(DCENT_DEV_IMAGE=1 or DCENT_RELEASE_IMAGE=0). The dev "
+                "no-auth MCP(3000)/SSH/dashboard-proxy-bypass posture is "
+                "INTENTIONAL for DEV firmware. This is expected on a "
+                "dev/bench host; do not ship this posture to customers."
             ),
             remediation=(
-                "Set DCENT_RELEASE_IMAGE=1 in the release build so prod "
-                "firmware locks the no-auth surfaces."
+                "Build customer images on the RELEASE posture (the "
+                "default since WS-A4): unset DCENT_DEV_IMAGE and "
+                "DCENT_RELEASE_IMAGE, or set DCENT_RELEASE_IMAGE=1, so "
+                "prod firmware locks the no-auth surfaces."
             ),
         ))
 

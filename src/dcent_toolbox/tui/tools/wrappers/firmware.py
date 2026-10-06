@@ -16,6 +16,7 @@ Firmware-filter rationale (wave 5b):
 from __future__ import annotations
 
 import json
+import asyncio
 
 from dcent_toolbox.cli.commands import (
     build as cli_build,
@@ -393,6 +394,120 @@ async def _run_build(*, targets, args, plan_only, on_log):
     )
 
 
+_HOST_PACKAGE_SPEC = ToolSpec(
+    name="host-package",
+    title="Prepare or recover a local DCENT_OS package",
+    risk="write",
+    requires_target=False,
+    supports_bulk=False,
+    has_plan_mode=True,
+    args=(
+        ArgSpec("model", "choice", required=True,
+                choices=("Classic AML (S19j Pro)", "A126 (S19j Pro A)", "Plus120 (S19j Pro+)"),
+                description="Exact package model"),
+        ArgSpec("action", "choice", required=True, default="inspect",
+                choices=("inspect", "prepare-host", "update", "recovery"),
+                description="Inspect, prepare local files, update a host copy, or recover its original"),
+        ArgSpec("source", "path", required=True,
+                description="Seven-file package folder; for recovery, the completed host update folder"),
+        ArgSpec("output", "path", description="New host folder (leave empty for inspect)"),
+        ArgSpec("original", "path", description="Original seven-file folder, required only for update"),
+    ),
+    description="Classic/A126/Plus120 local files only. Review exact inputs, prepare, update and recover. No miner contact.",
+    category="firmware",
+)
+
+
+async def _run_host_package(*, targets, args, plan_only, on_log):
+    from dcent_toolbox.core import host_package_journey as journey
+
+    def perform():
+        if targets:
+            raise ValueError("Host packages use local folders; clear miner targets for this action")
+        target = journey.MODELS.get(args.get("model"))
+        plan = journey.plan_host_package(
+            board_target=target, action=args.get("action"), source=args.get("source"),
+            output=args.get("output"), original=args.get("original"),
+        )
+        if plan_only:
+            return plan, None
+        if args.get("_host_package_plan") != plan:
+            raise ValueError("Package selection or bytes changed since review; inspect them again")
+        return plan, journey.execute_host_package(plan)
+
+    try:
+        plan, report = await asyncio.to_thread(perform)
+    except (OSError, ValueError, TypeError) as exc:
+        return make_result(ok=False, proof_ladder_state="rejected",
+                           proof_scope="local_artifact_only", summary=f"Host package refused: {exc}",
+                           rows=[], raw_output=str(exc), device_contact="none", targets=[], error=str(exc))
+    text = journey.describe_plan(plan)
+    if report is not None:
+        text += "\n\n" + journey.next_step(plan)
+    return make_result(
+        ok=True, proof_ladder_state="local_artifact_only", proof_scope="local_artifact_only",
+        summary="Host package review ready" if plan_only else f"Host package: {plan['action']} completed",
+        rows=[{"plan": plan, "report": report}], raw_output=text, device_contact="none", targets=[],
+    )
+
+
+from dcent_toolbox.core.native_sd_journey import MODELS as _NATIVE_SD_MODELS
+
+
+_NATIVE_SD_FILES_SPEC = ToolSpec(
+    name="native-sd-files",
+    title="Prepare or update native SD image files",
+    risk="write",
+    requires_target=False,
+    supports_bulk=False,
+    has_plan_mode=True,
+    args=(
+        ArgSpec("model", "choice", required=True,
+                choices=tuple(_NATIVE_SD_MODELS),
+                description="Exact model of the local image"),
+        ArgSpec("action", "choice", required=True, default="inspect",
+                choices=("inspect", "prepare", "update", "recovery-copy"),
+                description="Recovery-copy creates a fresh image with empty data"),
+        ArgSpec("image", "path", required=True,
+                description="Candidate .img with its adjacent manifest, or its folder"),
+        ArgSpec("current_image", "path", description="Current offline .img snapshot and original manifest; update only"),
+        ArgSpec("output", "path", description="New host output folder; leave empty for inspect"),
+    ),
+    description="Native S9i/S9j, S9 SE/S9k, S15/T15, S17-family and S19 Pro image preparation, data-preserving update and fresh recovery copy. No physical card writes.",
+    category="firmware",
+)
+
+
+async def _run_native_sd_files(*, targets, args, plan_only, on_log):
+    from dcent_toolbox.core import native_sd_journey as journey
+
+    def perform():
+        if targets:
+            raise ValueError("Local SD files do not use miner targets")
+        request = dict(board_target=journey.MODELS.get(args.get("model")), action=args.get("action"),
+                       image=args.get("image"), current_image=args.get("current_image"), output=args.get("output"))
+        if plan_only:
+            return journey.plan_native_sd(**request), None
+        plan = args.get("_host_package_plan")
+        if not isinstance(plan, dict) or plan.get("selection") != journey.selection(**request):
+            raise ValueError("SD image selection changed since review; inspect again")
+        return plan, journey.execute_native_sd(plan)
+
+    try:
+        plan, report = await asyncio.to_thread(perform)
+    except (OSError, ValueError, TypeError) as exc:
+        return make_result(ok=False, proof_ladder_state="rejected", proof_scope="local_artifact_only",
+                           summary=f"Local SD image refused: {exc}", rows=[], raw_output=str(exc),
+                           device_contact="none", targets=[], error=str(exc))
+    text = journey.describe_plan(plan)
+    if report and plan["selection"]["output"]:
+        text += "\n\nPrepared image: " + report["output_image"]
+        text += "\nKeep the image, adjacent manifest and toolbox-preparation.json together."
+    return make_result(ok=True, proof_ladder_state="local_artifact_only", proof_scope="local_artifact_only",
+                       summary="Local SD image review ready" if plan_only else "Local SD file operation completed",
+                       rows=[{"plan": plan, "report": report}], raw_output=text, device_contact="none", targets=[])
+
+
 ENTRIES: list[ToolEntry] = [
     ToolEntry(_UNPACK_ANALYZE_SPEC, _run_unpack_analyze),
     ToolEntry(_UNPACK_EXTRACT_SPEC, _run_unpack_extract),
@@ -401,4 +516,6 @@ ENTRIES: list[ToolEntry] = [
     ToolEntry(_SDCARD_GUIDE_SPEC, _run_sdcard_guide),
     ToolEntry(_PACKAGE_INSPECT_SPEC, _run_package_inspect),
     ToolEntry(_BUILD_SPEC, _run_build),
+    ToolEntry(_HOST_PACKAGE_SPEC, _run_host_package),
+    ToolEntry(_NATIVE_SD_FILES_SPEC, _run_native_sd_files),
 ]

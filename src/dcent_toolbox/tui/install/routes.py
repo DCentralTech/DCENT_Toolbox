@@ -39,6 +39,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Iterable, Literal, Optional, Sequence
 
+from dcent_toolbox.core.amlogic_install_cards import MODEL_INSTALL_CARDS
+
 
 RiskLevel = Literal["safe", "lab", "salvage"]
 
@@ -522,8 +524,6 @@ def _routes_am2(ctx: RouteContext, family: str) -> list[RoutePlan]:
 
 def _amlogic_rootfs_window_route_id(family: str) -> str:
     route_ids = {
-        "am3-aml-s19jpro": "amlogic-s19jpro-stock-rootfs_window_lab",
-        "am3-aml-s19jproplus": "amlogic-s19jproplus-stock-rootfs_window_lab",
         "am3-aml-s19kpro": "amlogic-s19k-stock-rootfs_window_lab",
         "am3-aml-s21": "amlogic-s21-stock-rootfs_window_lab",
         "am3-aml-s21pro": "amlogic-s21pro-stock-rootfs_window_lab",
@@ -543,6 +543,22 @@ def _routes_am3_aml(ctx: RouteContext, family: str) -> list[RoutePlan]:
     uImage rootfs ≤40 MiB.
     """
     out: list[RoutePlan] = []
+
+    card = MODEL_INSTALL_CARDS.get(family)
+    if card is not None:
+        # Local artifact tooling is usable; it does not supply a target writer.
+        # Never bind Classic/A126/Plus120 to the six-MTD S19k mtd5 transaction.
+        return [RoutePlan(
+            route_key=f"{card.target}-install-preparation",
+            family=family,
+            label=f"{card.label}: local image and loader preparation",
+            risk="lab",
+            prerequisites=(card.factory_identity, card.storage, card.preparation),
+            contraindications=(card.remaining, 'Local preparation does not install or boot a miner.'),
+            recommended=False,
+            install_args={"evidence_only": True},
+            executor_route_id="",
+        )]
 
     # Salvage-tier canonical (always shown).
     out.append(
@@ -819,6 +835,7 @@ def classify_routes(ctx: RouteContext) -> list[RoutePlan]:
         plans = _routes_am2(ctx, family)
     elif family in {
         "am3-aml-s19jpro",
+        "am3-aml-s19jproa",
         "am3-aml-s19jproplus",
         "am3-aml-s19jxp",
         "am3-aml-s19xp",
@@ -895,6 +912,11 @@ PLANNER_RESOLVED_ROUTE_KEYS: frozenset[str] = frozenset(
         "am2-sysupgrade-ab",
         "am3-control-board-replacement",
         "amlogic-s19k-persistent-evidence-gap",
+        "am3-s19jpro-aml-install-preparation",
+        "am3-s19jproa-install-preparation",
+        "am3-s19jproplus-install-preparation",
+        "am3-s19xp-install-preparation",
+        "am3-s19jxp-install-preparation",
     }
 )
 

@@ -181,12 +181,17 @@ def _patch_ssh_for(monkeypatch, session_factory):
 def test_install_support_facts_register_amlogic_vnish_rootfs_window_lab():
     """The new fact appears in the support matrix with the expected
     discriminator (s19j) + the two extra capability gates over the
-    stock route."""
-    facts = list(installer.iter_install_support_facts())
+    stock route.
+
+    am3-s19jpro-aml is a Developer-preview (matrix ``denied``) target, so
+    the lane is listed only in the risk-acknowledged set (operator policy
+    2026-10-06: warn + explicit acknowledge, never silently filtered)."""
+    facts = list(installer.iter_install_support_facts(accept_risk=True))
     by_route = {fact.route_id: fact for fact in facts}
 
     assert "amlogic-vnish-rootfs_window_lab" in by_route
     fact = by_route["amlogic-vnish-rootfs_window_lab"]
+    assert installer.install_fact_is_risk_gated(fact)
     assert fact.source_firmware == "vnish"
     assert fact.board_family == "amlogic"
     # See `installer.iter_install_support_facts` comment block — VNish
@@ -217,7 +222,7 @@ def test_install_support_facts_rootfs_window_routes_are_distinct():
     """All admitted rootfs-window routes share the writer but have
     distinct route_ids + product_family / source_firmware
     discriminators. Sanity guard against drift."""
-    facts = list(installer.iter_install_support_facts())
+    facts = list(installer.iter_install_support_facts(accept_risk=True))
     rootfs_window_facts = [
         f for f in facts if f.install_method == "amlogic_rootfs_window"
     ]
@@ -257,9 +262,11 @@ def test_create_install_plan_vnish_amlogic_restore_verified_picks_vnish_rootfs_w
             artifact_dir=str(artifact_dir),
             accept_vnish_aml_rootfs_window=True,
             accept_unsigned_package_lab_only=True,
+            accept_risk=True,
         )
     )
 
+    assert plan.risk_warning is not None and plan.risk_warning.acknowledged
     assert plan.source_firmware == "vnish"
     assert plan.board_family == "amlogic"
     # VNish-on-Amlogic preserves Bitmain's canonical 7-partition NAND
@@ -279,6 +286,35 @@ def test_create_install_plan_vnish_amlogic_restore_verified_picks_vnish_rootfs_w
     # The CLI proof-scope surface treats this exactly like the stock
     # rootfs-window routes.
     assert install_command._proof_scope_for_plan(plan) == "exact_target_lab_only"
+
+
+def test_vnish_amlogic_all_gates_without_risk_ack_stops_on_acknowledgement(
+    monkeypatch, tmp_path
+):
+    """Every route gate green but no ``--accept-risk``: the plan names the
+    VNish route and stops on the single tier acknowledgement blocker."""
+    _patch_ssh_for(
+        monkeypatch,
+        lambda: _FakeRootVnishAmlogicSession(_vnish_amlogic_gather_output()),
+    )
+    artifact_dir = _restore_verified_vnish_amlogic_artifacts(tmp_path)
+
+    plan = asyncio.run(
+        installer.create_install_plan(
+            Miner(ip="192.168.1.140"),
+            _am3_s19j_vnish_package(),
+            artifact_dir=str(artifact_dir),
+            accept_vnish_aml_rootfs_window=True,
+            accept_unsigned_package_lab_only=True,
+        )
+    )
+
+    assert plan.route_id == "amlogic-vnish-rootfs_window_lab"
+    assert plan.planner_outcome == "blocked"
+    assert len(plan.blockers) == 1
+    assert plan.blockers[0].startswith("Risk acknowledgement required")
+    assert "--accept-risk" in plan.blockers[0]
+    assert plan.to_dict()["risk_acknowledged"] is False
 
 
 # ---------------------------------------------------------------------------

@@ -11,6 +11,21 @@ SemVer point releases (it ships as one continuously-developed tool).
 
 ## [Unreleased]
 
+### Maturity tiers warn instead of refusing: `--accept-risk` (2026-10-06)
+
+Operator policy: installs are never prevented by a maturity label. Lab
+preview (`lab_only`) and Developer preview (`denied`) targets now show a
+specific risk warning and continue after one explicit acknowledgement —
+typing `yes` at the prompt, or the new generic `--accept-risk` flag on
+`dcent install`, `dcent ota update-fleet` and the guided `--image` flow.
+JSON plans carry `risk_warning` / `risk_acknowledged`; unacknowledged runs
+add a `risk_acknowledgement_required` error. `--accept-risk` implies the
+route-specific maturity acknowledgements but never waives signature
+verification, identity checks, or the physical-damage overrides
+(`--accept-degraded-hardware`, `--accept-retired-target`, evidence-gap
+double gate). The board advisor and OTA coverage report the tier label
+(`install_tier_label`) and whether a board is `installable_with_risk_ack`.
+
 ### Terminology normalization: "unlocks and enablers" (2026-08-25)
 
 Public-framing pass that completes the unlock/enabler vocabulary adoption

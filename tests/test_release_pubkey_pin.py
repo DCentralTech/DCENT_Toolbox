@@ -32,10 +32,11 @@ SQUASHFS_MAGIC = b"hsqs"
 
 @pytest.fixture(autouse=True)
 def _clear_pubkey_env(monkeypatch):
-    """Each test controls the pubkey env explicitly."""
+    """Each test controls the pubkey and image-posture env explicitly."""
     monkeypatch.delenv("DCENT_RELEASE_PUBKEY_HEX", raising=False)
     monkeypatch.delenv("DCENT_RELEASE_PUBKEY_FILE", raising=False)
     monkeypatch.delenv("DCENT_RELEASE_IMAGE", raising=False)
+    monkeypatch.delenv("DCENT_DEV_IMAGE", raising=False)
     yield
 
 
@@ -132,10 +133,24 @@ def test_placeholder_pin_not_trusted_in_release_image(monkeypatch):
     assert _load_release_pubkey_bytes() is None
 
 
-def test_placeholder_pin_still_usable_outside_release_image(monkeypatch):
-    # Dev/bench (no DCENT_RELEASE_IMAGE): the placeholder pin still loads so the
-    # verify path stays exercised end-to-end.
+def test_placeholder_pin_not_trusted_on_default_release_posture(monkeypatch):
+    # WS-A4 (2026-09-01): RELEASE is the DEFAULT image posture, so with no
+    # posture env at all the placeholder default must NOT confer production
+    # trust — _load_release_pubkey_bytes returns None so signed pkgs become
+    # unverifiable and the executor's explicit lab override is required.
+    # (Previously this "unset" case kept the convenience pin; the default
+    # flip makes the refusal the default — additive strengthening.)
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", ip.PLACEHOLDER_RELEASE_PUBKEY_HEX)
+    assert _load_release_pubkey_bytes() is None
+
+
+def test_placeholder_pin_still_usable_outside_release_image(monkeypatch):
+    # WS-A4 re-anchor: the dev/bench convenience pin now requires the
+    # EXPLICIT DEV/LAB opt-out (DCENT_DEV_IMAGE=1) instead of the old
+    # unset-means-dev default. Same assertion, re-anchored to the new
+    # contract; nothing weakened.
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", ip.PLACEHOLDER_RELEASE_PUBKEY_HEX)
+    monkeypatch.setenv("DCENT_DEV_IMAGE", "1")
     assert _load_release_pubkey_bytes() == bytes.fromhex(get_pinned_release_pubkey_hex())
 
 

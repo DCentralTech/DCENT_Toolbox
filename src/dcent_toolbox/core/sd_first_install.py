@@ -51,6 +51,11 @@ from pathlib import Path
 from typing import Optional
 
 from dcent_toolbox.core.am3_bb_external_media import prepare_am3_bb_external_media
+from dcent_toolbox.core.am1_native_image import TARGETS as AM1_NATIVE_VARIANTS, validate_native_am1_image
+from dcent_toolbox.core.am2_native_image import TARGETS as AM2_NATIVE_VARIANTS, validate_native_am2_image
+from dcent_toolbox.core.c43_native_image import TARGETS as C43_NATIVE_VARIANTS, validate_native_c43_image
+from dcent_toolbox.core.bm1391_sd_media import TARGETS as BM1391_VARIANTS, validate_bm1391_image
+from dcent_toolbox.core.current_sd_install import TARGETS as CURRENT_RELEASE_TARGETS, inspect_current_sd_install
 from dcent_toolbox.core.dcentos_install_matrix import EnablementMatrixError, policy_for
 from dcent_toolbox.core.sdcard_writer import WriteResult, write_sdcard
 from dcent_toolbox.core.vnish_sd_builder import (
@@ -259,6 +264,8 @@ def plan_sd_first_install(
     repo_root: Optional[Path] = None,
     skip_payload_magic_check: bool = False,
     accept_lab_only_external_media: bool = False,
+    release_version: Optional[str] = None,
+    release_channel: str = "beta",
 ) -> dict:
     """Plan native S9 SD installation or an analysis-only vendor splice.
 
@@ -295,6 +302,11 @@ def plan_sd_first_install(
         ``"none"``), and an honest ``next_step``.
     """
     board_target = (board_target or "").strip()
+
+    if board_target.lower() in CURRENT_RELEASE_TARGETS | AM1_NATIVE_VARIANTS | AM2_NATIVE_VARIANTS | C43_NATIVE_VARIANTS | set(BM1391_VARIANTS):
+        return _plan_current_native_image(board_target.lower(), payload_path, device,
+                                         dry_run=dry_run, yes=yes, output_path=output_path,
+                                         release_version=release_version, release_channel=release_channel)
 
     # am1-s9 does NOT go through the VNish donor splice (its `s9` donor is
     # LEGACY/refused); it uses the native Xilinx Zynq BOOT.bin SD builder.
@@ -793,6 +805,56 @@ def _plan_s9_sd_first_install(
         dry_run=False,
         write_result=write.to_dict(),
     )
+
+
+def _plan_current_native_image(target, payload_path, device, *, dry_run, yes, output_path,
+                               release_version=None, release_channel="beta"):
+    """Consume the complete current-source disk image and every partition."""
+    am2 = target.startswith("am2-")
+    c43 = target in C43_NATIVE_VARIANTS
+    bm1391 = target in BM1391_VARIANTS
+    values = dict(board_target=target, resolved_sku="native-sd-" + target,
+                  family="am1-bm1391-zynq-native" if bm1391 else ("c43-bm1393-native" if c43 else ("am2-zynq-native" if am2 else "am1-bm1387-zynq-native")), supported=True, dry_run=dry_run,
+                  device=device or "", proof_scope="local_image_manifest_integrity")
+    next_step = ("Boot the card using the control board SD boot position, complete dashboard setup, "
+                 "save a pool and select Start Mining. Keep the card inserted while DCENT_OS runs.")
+    if payload_path is None:
+        return _result(**values, sd_first_state=SdFirstState.PAYLOAD_REQUIRED,
+                       message="Supply the current variant disk image or its build directory with --payload.",
+                       next_step="Select the beta image and sidecar manifest for " + target + ".")
+    try:
+        media = inspect_current_sd_install(Path(payload_path), target,
+                                           version=release_version, channel=release_channel)
+        if media is None:
+            validator = validate_bm1391_image if bm1391 else (validate_native_c43_image if c43 else (validate_native_am2_image if am2 else validate_native_am1_image))
+            media = validator(Path(payload_path), target)
+        else:
+            values["proof_scope"] = "signed_image_and_exact_boot_root_identity"
+        if bm1391 and media.get("qualified_full_candidate") is not True:
+            raise ValueError("BM1391 writing requires qualified_full_candidate=true from the exact reviewed runtime and root image")
+        if c43 and media.get("qualified_full_candidate") is not True:
+            raise ValueError("C43 writing requires qualified_full_candidate=true from the exact reviewed runtime and root image")
+        image = Path(media["image_path"])
+        if output_path is not None and Path(output_path).resolve() != image.resolve():
+            raise ValueError("prebuilt native image is consumed in place; omit --output")
+        policy = policy_for(target)
+        if (policy is None or policy.external_media_mode != "boot_only" or not policy.external_media_write_allowed
+                or ((bm1391 or c43) and policy.external_media_authorization not in {"lab_only", "public_beta"})):
+            raise ValueError("selected target has no removable-media boot policy")
+    except (OSError, ValueError, EnablementMatrixError) as error:
+        return _result(**values, sd_first_state=SdFirstState.PAYLOAD_INVALID,
+                       message=str(error), next_step="Select the complete current variant image and matching manifest.")
+    values.update(output_image_path=str(image), build_plan=media, build_outcome="prebuilt_image_validated")
+    if dry_run or not device:
+        return _result(**values, sd_first_state=SdFirstState.DRY_RUN_READY if dry_run else SdFirstState.IMAGE_BUILT,
+                       write_outcome="not_attempted", message="Current native image and target manifest verified locally.",
+                       next_step=next_step if device else "Add --device to write the card. " + next_step)
+    write = asyncio.run(write_sdcard(image, device, verify=True, yes=yes, dry_run=False,
+                                    expected_sha256=media["image_sha256"]))
+    return _result(**values, sd_first_state=SdFirstState.MEDIA_WRITTEN if write.success else SdFirstState.WRITE_REFUSED,
+                   write_outcome="written" if write.success else "refused_or_failed", write_result=write.to_dict(),
+                   message="Native image written and sampled readback verified." if write.success else "; ".join(write.errors),
+                   next_step=next_step if write.success else "Inspect the retained writer result before retrying the card.")
 
 
 def _plan_am3_bb_sd_first_install(

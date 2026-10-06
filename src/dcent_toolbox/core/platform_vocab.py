@@ -138,6 +138,14 @@ class InstallCapability(_VocabEnum):
     HTTP_OTA_OR_USB_SERIAL = "http-ota-or-usb-serial"
     MANIFEST_BOARD_MATCH = "manifest-board-match"
     STOCK_BMU_ROOT_FLASHER = "stock-bmu-root-flasher"
+    # Typed evidence-gap preconditions (amlogic-t21 / am3-bb NAND first-install
+    # facts in core/installer.py). Each names a contract that must be proven
+    # before the corresponding writer may exist.
+    T21_CONTROLLER_SPECIFIC_STORAGE_MAP = "t21-controller-specific-storage-map"
+    T21_RECOVERY_FLAG_OFFSET = "t21-recovery-flag-offset"
+    T21_WRITE_READBACK_PROOF = "t21-write-readback-proof"
+    T21_ROLLBACK_WITNESS = "t21-rollback-witness"
+    BB_NAND_FIRST_INSTALL_CAPSULE = "bb-nand-first-install-capsule"
 
 
 class PlannerOutcome(_VocabEnum):
@@ -170,6 +178,9 @@ class ProofScope(_VocabEnum):
     EXACT_TARGET_LAB_ONLY = "exact_target_lab_only"
     LOCAL_ARTIFACT_ONLY = "local_artifact_only"
     PASSTHROUGH_ONLY = "passthrough_only"
+    # Weakest scope: the route carries offline/desk evidence only and asserts
+    # nothing about any device (amlogic-t21 evidence-gap fact).
+    DESK_EVIDENCE_ONLY = "desk_evidence_only"
     PHYSICAL_MEDIA_REQUIRED = "physical_media_required"
     UPLOAD_ONLY_BOOT_PENDING = "upload_only_boot_pending"
 

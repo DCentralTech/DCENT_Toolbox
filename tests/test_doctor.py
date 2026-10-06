@@ -211,6 +211,12 @@ def _patch_happy(
     raise_preflight: bool = False,
     no_state_text: bool = False,
     bitaxe: bool = False,
+    donation_section: str | None = (
+        "[donation]\n"
+        "enabled = false\n"
+        "percent = 0.0\n"
+        'pool_url = "stratum+tcp://pool.d-central.tech:3333"\n'
+    ),
 ):
     """Build a contextmanager that swaps every external dependency
     used by ``run_doctor`` with a deterministic fake.
@@ -271,6 +277,9 @@ def _patch_happy(
                     ],
                 }
             )
+        if "dcentrald.toml" in cmd:
+            # donation_status sed probe over the daemon config.
+            return donation_section or ""
         return ""
 
     def fake_get_credentials(firmware, password=None):
@@ -325,6 +334,10 @@ def _patch_happy(
     ), patch(
         "dcent_toolbox.unlocks.firmware_backup.inspect_amlogic_artifact_state",
         side_effect=fake_inspect_amlogic,
+    ), patch(
+        "dcent_toolbox.core.dashboard_tls.inspect_dashboard_tls",
+        return_value={"certificate_sha256": "a" * 64, "pin_verified": False,
+                      "api_matches_certificate": True, "port": 443},
     )
 
 
@@ -414,6 +427,97 @@ def test_happy_path_no_blockers():
     names = {c.name for c in report.checks}
     assert {"preflight", "fingerprint", "verify_mining"}.issubset(names)
     assert report.suggested_next_commands  # footer is load-bearing
+
+
+# ---------------------------------------------------------------------------
+# C6 (2026-09-01): donation_status row — 0% default posture, opt-in donation,
+# fund link always surfaced. Read-only.
+# ---------------------------------------------------------------------------
+
+
+def test_donation_status_reports_zero_fee_default():
+    """Firmware default (enabled=false, percent=0) → INFO row stating the
+    0%-fee posture with the fund link in evidence."""
+    patches = _patch_happy()
+    entered = [p.__enter__() for p in patches]
+    try:
+        report = asyncio.run(run_doctor("10.0.0.1", mode="full"))
+    finally:
+        for p in reversed(patches):
+            p.__exit__(None, None, None)
+
+    row = next(c for c in report.checks if c.name == "donation_status")
+    assert row.status == CheckStatus.INFO
+    assert "OFF" in row.summary
+    assert "0%" in row.summary
+    assert "mandatory" in row.summary
+    assert row.evidence["enabled"] is False
+    assert row.evidence["percent"] == 0.0
+    assert row.evidence["fund_url"] == doctor_mod.DCENT_FUND_URL
+    assert row.evidence["fund_url"] == "https://d-central.tech/fund/"
+
+
+def test_donation_status_reports_opted_in_donation():
+    """Opted-in config (enabled=true, percent=2) → INFO row reporting the
+    active opt-in percent — an honest take is never hidden from doctor."""
+    section = (
+        "[donation]\n"
+        "enabled = true\n"
+        "percent = 2.0\n"
+        'pool_url = "stratum+tcp://pool.d-central.tech:3333"\n'
+    )
+    patches = _patch_happy(donation_section=section)
+    entered = [p.__enter__() for p in patches]
+    try:
+        report = asyncio.run(run_doctor("10.0.0.1", mode="full"))
+    finally:
+        for p in reversed(patches):
+            p.__exit__(None, None, None)
+
+    row = next(c for c in report.checks if c.name == "donation_status")
+    assert row.status == CheckStatus.INFO
+    assert "ON at 2%" in row.summary
+    assert "opt-in" in row.summary
+    assert row.evidence["enabled"] is True
+    assert row.evidence["percent"] == 2.0
+
+
+def test_donation_status_skips_when_no_dcent_config():
+    """No dcentrald.toml reachable (stock/VNish/LuxOS target) → SKIPPED,
+    never an error, and the fund link still rides along."""
+    patches = _patch_happy(donation_section=None)
+    entered = [p.__enter__() for p in patches]
+    try:
+        report = asyncio.run(run_doctor("10.0.0.1", mode="full"))
+    finally:
+        for p in reversed(patches):
+            p.__exit__(None, None, None)
+
+    row = next(c for c in report.checks if c.name == "donation_status")
+    assert row.status == CheckStatus.SKIPPED
+    assert row.evidence["fund_url"] == "https://d-central.tech/fund/"
+
+
+def test_parse_donation_section_tiny_parser():
+    parse = doctor_mod._parse_donation_section
+    text = (
+        "[pool]\nurl = \"x\"\n\n"
+        "[donation]\n"
+        "enabled = true\n"
+        "percent = 1.5\n"
+        'pool_url = "stratum+tcp://pool.d-central.tech:3333"\n'
+        "\n[watchdog]\nenabled = true\n"
+    )
+    parsed = parse(text)
+    assert parsed["enabled"] == "true"
+    assert parsed["percent"] == "1.5"
+    assert parsed["pool_url"] == "stratum+tcp://pool.d-central.tech:3333"
+    # Missing section → all None.
+    assert parse("[watchdog]\nenabled = true\n") == {
+        "enabled": None,
+        "percent": None,
+        "pool_url": None,
+    }
 
 
 def test_ssh_timeout_does_not_crash():

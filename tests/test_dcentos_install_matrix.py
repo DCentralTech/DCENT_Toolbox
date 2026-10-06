@@ -41,7 +41,15 @@ def test_canonical_target_ids_are_exact_not_silently_aliased() -> None:
     assert policy_for("am2-s19j", rows) is not None
     assert policy_for("am2-s19jpro", rows) is None
     assert policy_for("am3-s19k", rows) is not None
-    assert policy_for("am3-s19kpro", rows) is None
+    # R10 board-join 2026-09-12: am3-s19kpro (the deployed S19k Pro NoPic
+    # identity) is its OWN registered row — exact, not silently aliased onto
+    # am3-s19k — and it fails closed on every install facet.
+    s19kpro = policy_for("am3-s19kpro", rows)
+    assert s19kpro is not None
+    assert s19kpro.install_authorization == "denied"
+    assert s19kpro.public_beta_install is False
+    assert s19kpro.persistent_update_allowed is False
+    assert s19kpro != policy_for("am3-s19k", rows)
 
 
 def test_am2_public_update_does_not_claim_vendor_source_first_install() -> None:

@@ -267,7 +267,13 @@ def test_execute_install_amlogic_no_artifact_dir_blocks_no_write(monkeypatch):
     result = asyncio.run(installer.execute_install(plan.miner, plan, package))
     assert isinstance(result, InstallResult)
     assert result.success is False
-    assert "restore_verified" in result.error
+    # 2026-09 identity honesty: the ambiguous marketing-S19 identity
+    # (model "S19j Pro" with no observed control board) now refuses BEFORE
+    # the restore-verified artifact gate can run. Both gates are fail-closed
+    # and the write hook must never be reached; the restore-verified refusal
+    # itself stays pinned by test_amlogic_no_artifact_dir_refuses and the
+    # target_sysupgrade execute test below.
+    assert "marketing S19 name is not a control board" in result.error
 
 
 def test_execute_install_target_sysupgrade_not_verified_blocks_no_write(

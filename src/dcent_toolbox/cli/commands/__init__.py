@@ -12,6 +12,7 @@ from dcent_toolbox.cli.commands import (
     # topic-aware structured help (registered first
     # so `dcent help` is the most-discoverable subcommand).
     help as help_cmd,
+    beta,
     scan,
     detect,
     info,
@@ -43,6 +44,15 @@ from dcent_toolbox.cli.commands import (
     sdcard,
     # v2.3 — SSH NAND install pipeline
     install,
+    # C2 beta first-light: one-command journey consumer of
+    # core/beta_journey (single enrollment/consent; composes the existing
+    # gates — never bypasses one) + its standing stock-restore sibling.
+    firstlight,
+    revert,
+    # L04 runtime first light: bounded census/work on an INSTALLED unit
+    # (renamed from the lane's `firstlight` during the L04×c2 merge —
+    # distinct command, no shared state).
+    firstlight_census,
     # v2.4 — BitAxe OTA flashing
     ota,
     # UART rescue / advanced flashing (Developer Preview, default-OFF):
@@ -68,6 +78,7 @@ from dcent_toolbox.cli.commands import (
     # v2.7 — Version / changelog commands
     diff,
     changelog,
+    self_update,
     # v2.8 — generated support matrix
     support,
     # Experimental CV1835 already-open-runtime /nvdata candidate transaction
@@ -97,6 +108,8 @@ from dcent_toolbox.cli.commands import (
     lifecycle,
     # `dcent migrate-config` local-only vendor-config → DCENT_OS translator
     migrate_config,
+    # `dcent migrate` honest migrate-wizard inventory + plan (C2 planner)
+    migrate,
     # `dcent simulate` local-only fake-miner harness (loopback CGMiner/AxeOS
     # servers the real transport connects to; --self-test = connect→run→PASS/FAIL
     # with no hardware). Contacts no real miner — it IS the fake miner.
@@ -229,6 +242,7 @@ from dcent_toolbox.cli.commands import (
 
 # All command modules — each has register(subparsers) and run(args)
 COMMANDS = [
+    beta,
     # `dcent help <topic>` first for discoverability
     help_cmd,
     # Core commands
@@ -327,6 +341,17 @@ COMMANDS = [
     sdcard,
     # Install — SSH NAND flash pipeline
     install,
+    # `dcent firstlight` — beta one-command journey (enroll → detect → fetch
+    # → backup → install → reconnect → observe) behind ONE consent gate;
+    # offline until consent; every beta_journey gate composed, none removed.
+    firstlight,
+    # `dcent firstlight-census` — L04 bounded ASIC census/work + checked
+    # idle restore on an INSTALLED unit (renamed during the L04×c2 merge).
+    firstlight_census,
+    # `dcent revert` — stock restore from a first-light journey backup
+    # (real AM2 stock8 executor); fail-closed documented executor gap
+    # where no restore executor exists.
+    revert,
     # Build tools
     build,
     # BitAxe / ESP32 serial tools
@@ -344,6 +369,7 @@ COMMANDS = [
     # Version / changelog
     diff,
     changelog,
+    self_update,
     # raw SSH passthrough (exec / put / get) wrapping transport/ssh.py
     ssh,
     # Support matrix
@@ -373,6 +399,8 @@ COMMANDS = [
     lifecycle,
     # `dcent migrate-config` local-only vendor-config → DCENT_OS translator
     migrate_config,
+    # `dcent migrate` honest migrate-wizard inventory + plan (C2 planner)
+    migrate,
     # `dcent simulate` local-only fake-miner harness (no hardware needed)
     simulate,
     # `dcent nfo` scene release-group artifact (local-only)

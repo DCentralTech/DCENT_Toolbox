@@ -15,7 +15,6 @@ Covers:
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -37,7 +36,6 @@ from dcent_toolbox.tui.widgets.sdcard_wizard import (
     STEP_TEMPLATE,
     STEP_WRITE,
     SdCardWizard,
-    TEMPLATE_BY_KEY,
 )
 
 
@@ -106,13 +104,15 @@ def test_wizard_back_returns_to_previous_step(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_wizard_supports_all_four_boards() -> None:
+def test_wizard_supports_legacy_and_exact_native_boards() -> None:
     keys = {b.key for b in BOARDS}
     assert keys == {
         "am1-s9",
         "am2-s19jpro",
         "am3-bb-s19jpro",
         "am3-bb-s19jpro-vnish-bootbin",
+        "am1-s9i", "am1-s9j", "am1-s9se", "am1-s9k",
+        "am1-s15", "am1-t15",
     }
 
 

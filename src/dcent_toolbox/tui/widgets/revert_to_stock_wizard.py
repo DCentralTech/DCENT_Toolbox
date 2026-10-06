@@ -24,15 +24,18 @@ Steps:
 4. Operator picks artifact.
 5. Operator types ``REVERT TO STOCK <ip>`` (exact match).
 6. ProofLadderConfirm gate.
-7. Run the per-family ``revert_to_stock_*.sh`` script via subprocess.
-8. Verify miner is reachable post-revert.
+7. Run a private hash-verified host executor against the saved source.
+8. Retain its exact transaction state and workspace for resume or boot confirmation.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
+import sys
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -68,27 +71,16 @@ _STEPS = (
 )
 
 
-# Map board family → revert script path, RELATIVE to a DCENT_OS source checkout.
-# These per-family ``revert_to_stock_*.sh`` scripts ship with the companion
-# DCENT_OS firmware repo (https://github.com/DCentralTech/DCENT_OS), not with
-# this toolbox package, so they are resolved at runtime via _resolve_revert_script
-# against a discovered DCENT_OS source tree (see _dcentos_source_root). When no
-# source tree is available (e.g. a plain pip install) the wizard reports an
-# honest "requires the DCENT_OS source tree" message instead of failing at exec.
+# Family labels locate one pinned host executor; exact source/layout admission is independent.
 _REVERT_SCRIPTS: dict[str, str] = {
-    # BUG-P1 fix (Universal Deployment mission): the am1-s9 and am3-bb entries
-    # previously named scripts that DO NOT EXIST (revert_to_stock_am1_s9.sh /
-    # revert_to_stock_am3_bb_s19jpro.sh) -> the S9 and BeagleBone revert wizard
-    # failed at exec. Mapped to the real on-disk script names. The
-    # _every_mapped_script_exists regression test prevents this class of drift.
-    "am1-s9": "scripts/revert_to_stock_s9.sh",
-    "am2-s19jpro": "scripts/revert_to_stock_xil.sh",
-    "am2-xil": "scripts/revert_to_stock_xil.sh",
-    "am3-bb-s19jpro": "scripts/revert_to_stock_am335x_bb_s19jpro.sh",
-    "am3-bb": "scripts/revert_to_stock_am335x_bb.sh",
-    "am3-aml-s19jpro": "scripts/revert_to_stock_am3_aml_s19jpro.sh",
-    "am3-aml": "scripts/revert_to_stock_am3_aml_s19jpro.sh",
-    "bcb100": "scripts/revert_to_stock_bcb100.sh",
+    "am1-s9": "scripts/revert_to_stock_host.py",
+    "am2-s19jpro": "scripts/revert_to_stock_host.py",
+    "am2-xil": "scripts/revert_to_stock_host.py",
+    "am3-bb-s19jpro": "scripts/revert_to_stock_host.py",
+    "am3-bb": "scripts/revert_to_stock_host.py",
+    "am3-aml-s19jpro": "scripts/revert_to_stock_host.py",
+    "am3-aml": "scripts/revert_to_stock_host.py",
+    "bcb100": "scripts/revert_to_stock_host.py",
 }
 
 _DCENT_OS_SOURCE_ENV = "DCENT_OS_SOURCE"
@@ -130,12 +122,13 @@ def _dcentos_source_root() -> Optional[Path]:
 
 
 def _resolve_revert_script(rel: str) -> Optional[Path]:
-    """Resolve a DCENT_OS-relative revert-script path to an on-disk file."""
+    """Resolve only reviewed bytes; execution takes another private snapshot."""
+    from dcent_toolbox.core.recovery_script_source import read_pinned_recovery_script
     root = _dcentos_source_root()
     if root is None:
         return None
-    cand = root / rel
-    return cand if cand.is_file() else None
+    read_pinned_recovery_script(root, rel)
+    return root / rel
 
 
 def _discover_artifacts(family: str) -> list[Path]:
@@ -149,8 +142,6 @@ def _discover_artifacts(family: str) -> list[Path]:
             source_root / "output",
             source_root / "buildroot" / "output" / "images",
         ]
-    # Family token used in artifact filenames.
-    family_keys = {family.lower(), family.replace("-", "_").lower()}
     for root in search_roots:
         if not root.exists() or not root.is_dir():
             continue
@@ -159,9 +150,9 @@ def _discover_artifacts(family: str) -> list[Path]:
                 if not entry.is_file():
                     continue
                 name = entry.name.lower()
-                if any(key in name for key in family_keys):
-                    if entry.suffix in (".tar", ".gz", ".tgz", ".img", ".bin"):
-                        candidates.append(entry)
+                if name == "source.json":
+                    candidates.append(entry.parent)
+                    continue
         except Exception:  # noqa: BLE001
             continue
     return sorted(set(candidates))
@@ -182,6 +173,7 @@ class RevertToStockWizard(ModalScreen[Optional[ToolResult]]):
         self,
         *,
         initial_target: Optional[str] = None,
+        ssh_config=None,
     ) -> None:
         super().__init__(classes="revert-to-stock-wizard")
         self._step: str = _STEP_TARGET
@@ -191,6 +183,9 @@ class RevertToStockWizard(ModalScreen[Optional[ToolResult]]):
         self._chosen_artifact: Optional[Path] = None
         self._acknowledgment_typed: bool = False
         self._final_result: Optional[ToolResult] = None
+        self._ssh_config = ssh_config
+        self._confirmed = False
+        self._transaction_workspace: Optional[Path] = None
         # Widget refs.
         self._header: Static | None = None
         self._body: VerticalScroll | None = None
@@ -441,7 +436,7 @@ class RevertToStockWizard(ModalScreen[Optional[ToolResult]]):
                     f"family '{family}'.[/]\n\n"
                     f"Searched: ~/.dcent/backups/ and the DCENT_OS source build "
                     f"output/ (set DCENT_OS_SOURCE to a DCENT_OS checkout).\n"
-                    f"Type a path manually:",
+                    f"Type the saved stock source/v1 directory path manually:",
                     classes="revert-help",
                 )
             )
@@ -512,6 +507,11 @@ class RevertToStockWizard(ModalScreen[Optional[ToolResult]]):
     def _render_acknowledge_step(self) -> None:
         assert self._body is not None
         phrase = _acknowledgment_phrase(self._target_ip or "<ip>")
+        if self._ssh_config is None:
+            self._body.mount(Static("SSH identity: use the owner-verified host key and known_hosts file."))
+            self._body.mount(Input(value=str(Path.home() / ".ssh" / "known_hosts"), id="revert-known-hosts"))
+            self._body.mount(Input(placeholder="Raw SSH server-key SHA-256 (64 hex characters)", id="revert-host-key"))
+            self._body.mount(Input(placeholder="Root SSH password", password=True, id="revert-password"))
         self._body.mount(
             Static(
                 f"[bold red]REQUIRED ACKNOWLEDGMENT[/]\n\n"
@@ -548,6 +548,19 @@ class RevertToStockWizard(ModalScreen[Optional[ToolResult]]):
             self._advance(_STEP_DONE)
             return
         self._acknowledgment_typed = True
+        if self._ssh_config is None:
+            from dcent_toolbox.core.stock_revert_ssh import StockRevertSshConfig
+            try:
+                self._ssh_config = StockRevertSshConfig(
+                    str(self._target_ip),
+                    Path(self.query_one("#revert-known-hosts", Input).value).expanduser(),
+                    self.query_one("#revert-host-key", Input).value.strip(),
+                    password=self.query_one("#revert-password", Input).value,
+                )
+            except ValueError as error:
+                self._acknowledgment_typed = False
+                self._log_line(f"[red]{error}[/]")
+                return
         self._log_line("[green]✓ acknowledgment phrase matches[/]")
         self._advance(_STEP_CONFIRM)
 
@@ -586,8 +599,8 @@ class RevertToStockWizard(ModalScreen[Optional[ToolResult]]):
             supports_bulk=False,
             has_plan_mode=False,
             description=(
-                "Run the per-family revert_to_stock_*.sh script with "
-                "operator-acknowledged data loss."
+                "Restore the saved stock source through the pinned SSH transaction; "
+                "retain its workspace for recovery."
             ),
         )
         targets = [self._target_ip] if self._target_ip else []
@@ -613,6 +626,7 @@ class RevertToStockWizard(ModalScreen[Optional[ToolResult]]):
             self._advance(_STEP_DONE)
             return
         self._advance(_STEP_EXECUTE)
+        self._confirmed = True
         self._run_revert_script()
 
     # ------------------------------------------------------------------
@@ -621,103 +635,57 @@ class RevertToStockWizard(ModalScreen[Optional[ToolResult]]):
 
     @work(exclusive=True)
     async def _run_revert_script(self) -> None:
-        family = self._board_family or "unknown"
-        rel = _REVERT_SCRIPTS.get(family)
-        if rel is None:
-            self._log_line(
-                f"[red]no revert_to_stock script known for family '{family}'[/]"
-            )
-            self._final_result = ToolResult(
-                ok=False,
-                proof_ladder_state="failed_before_upload",
-                proof_scope="not_target_contacted",
-                summary=f"no script for family {family}",
-                targets=[self._target_ip] if self._target_ip else [],
-            )
-            self._advance(_STEP_DONE)
-            return
-        script = _resolve_revert_script(rel)
-        if script is None:
-            self._log_line(
-                "[yellow]The per-family revert_to_stock scripts ship with the "
-                "DCENT_OS firmware source, not this toolbox. Set "
-                "DCENT_OS_SOURCE to a DCENT_OS checkout to enable this step.[/]"
-            )
-            self._final_result = ToolResult(
-                ok=False,
-                proof_ladder_state="failed_before_upload",
-                proof_scope="not_target_contacted",
-                summary=(
-                    "DCENT_OS source tree not available; cannot resolve "
-                    f"revert script {rel}"
-                ),
-                targets=[self._target_ip] if self._target_ip else [],
-            )
-            self._advance(_STEP_DONE)
-            return
-        argv = [
-            "bash", str(script),
-            "--target", str(self._target_ip),
-            "--artifact", str(self._chosen_artifact),
-            "--operator-acknowledged-data-loss",
-        ]
-        self._log_line(f"[cyan]$ {' '.join(argv)}[/]")
-        rc = -1
+        from dcent_toolbox.core.recovery_script_source import materialize_pinned_recovery_script
+        from dcent_toolbox.core.stock_revert_transaction import load_stock_restore_source
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *argv,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-            )
-            assert proc.stdout is not None
-            async for raw in proc.stdout:
-                line = raw.decode("utf-8", errors="replace").rstrip()
-                if line:
-                    self._log_line(line)
-            await proc.wait()
-            rc = proc.returncode if proc.returncode is not None else -1
-        except FileNotFoundError:
-            self._log_line(f"[yellow](script not found at {script})[/]")
-        except Exception as exc:  # noqa: BLE001
-            self._log_line(f"[red](crashed: {exc})[/]")
-        self._log_line(f"[dim](revert script exit={rc})[/]")
-        # Move to verify regardless.
-        self._advance(_STEP_VERIFY)
-        await asyncio.sleep(0.01)
-        await self._run_verify_reachable(rc)
-
-    async def _run_verify_reachable(self, revert_rc: int) -> None:
-        """Best-effort ICMP/TCP ping to confirm post-revert reachability."""
-        self._log_line(
-            f"[cyan]checking {self._target_ip} reachability post-revert…[/]"
-        )
-        reachable = False
-        try:
-            from ...utils.network import check_port
-            reachable = await asyncio.wait_for(
-                check_port(self._target_ip, 22, timeout=5.0),  # type: ignore
-                timeout=10.0,
-            )
-        except Exception as exc:  # noqa: BLE001
-            self._log_line(f"[dim]port check skipped: {exc}[/]")
-        if reachable:
-            self._log_line("[green]✓ miner reachable on port 22[/]")
-        else:
-            self._log_line(
-                "[yellow]not reachable yet — typical right after revert[/]"
-            )
-        self._final_result = ToolResult(
-            ok=(revert_rc == 0),
-            proof_ladder_state=(
-                "completed" if revert_rc == 0 else "failed"
-            ),
-            proof_scope="execution_attempted_only",
-            summary=(
-                f"revert script exit={revert_rc}; post-revert "
-                f"reachable={reachable}"
-            ),
-            targets=[self._target_ip] if self._target_ip else [],
-        )
+            if not self._confirmed or not self._acknowledgment_typed or self._ssh_config is None:
+                raise ValueError("confirmed operation and pinned SSH configuration required")
+            if self._ssh_config.host != self._target_ip:
+                raise ValueError("SSH target differs from confirmed target")
+            if self._chosen_artifact is None:
+                raise ValueError("saved stock source directory is required")
+            # Filename/family discovery is convenience only; admit the actual
+            # saved source before any subprocess or target contact.
+            load_stock_restore_source(self._chosen_artifact)
+            root = _dcentos_source_root()
+            rel = _REVERT_SCRIPTS.get(self._board_family or "unknown")
+            if root is None or rel is None:
+                raise ValueError("reviewed DCENT_OS host restore launcher is unavailable")
+            parent = Path.home() / ".dcent" / "restore-transactions"
+            parent.mkdir(parents=True, exist_ok=True)
+            self._transaction_workspace = parent / uuid.uuid4().hex
+            config = self._ssh_config
+            environment = dict(os.environ)
+            environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[3])
+            if config.password is not None:
+                environment["DCENT_STOCK_REVERT_PASSWORD"] = config.password
+            else:
+                environment.pop("DCENT_STOCK_REVERT_PASSWORD", None)
+            with materialize_pinned_recovery_script(root, rel) as script:
+                argv = [sys.executable, str(script), "execute", "--source", str(self._chosen_artifact),
+                        "--workspace", str(self._transaction_workspace), "--host", config.host,
+                        "--known-hosts", str(config.known_hosts), "--host-key-sha256", config.host_key_sha256,
+                        "--yes"]
+                if config.key_filename:
+                    argv += ["--private-key", config.key_filename]
+                self._log_line(f"[cyan]Restore workspace: {self._transaction_workspace}[/]")
+                proc = await asyncio.create_subprocess_exec(*argv, env=environment,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                stdout, stderr = await proc.communicate()
+                try:
+                    result = json.loads(stdout if proc.returncode == 0 else stderr or stdout)
+                except (ValueError, UnicodeDecodeError):
+                    raise ValueError("restore launcher returned no valid transaction result") from None
+                state = result.get("state", "recovery_required")
+                self._final_result = ToolResult(ok=proc.returncode == 0,
+                    proof_ladder_state=result.get("proof_ladder_state", state),
+                    proof_scope="stock_restore_transaction", summary=result.get("note", state),
+                    error=result.get("error"), targets=[config.host])
+                self._log_line(f"[cyan]{state}. Retain {self._transaction_workspace} for resume/rollback/confirm-boot.[/]")
+        except (OSError, ValueError) as error:
+            self._final_result = ToolResult(ok=False, proof_ladder_state="refused",
+                proof_scope="stock_restore_transaction", summary=str(error),
+                targets=[self._target_ip] if self._target_ip else [])
         self._advance(_STEP_DONE)
 
     # ------------------------------------------------------------------
@@ -731,7 +699,7 @@ class RevertToStockWizard(ModalScreen[Optional[ToolResult]]):
             verdict = "[yellow]Revert finished with no result.[/]"
         elif r.ok:
             verdict = (
-                "[bold green]✓ Revert completed[/]\n"
+                "[bold green]✓ Restore transaction finished[/]\n"
                 f"  state:     {r.proof_ladder_state}\n"
                 f"  summary:   {r.summary or '(no summary)'}"
             )

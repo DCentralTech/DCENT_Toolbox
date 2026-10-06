@@ -71,6 +71,7 @@ dependencies = [
     "rich>=13.0",
     "httpx>=0.25",
     "cryptography>=42.0",
+    "tomli>=2.0; python_version < '3.11'",
     # paramiko is CORE (not optional) so the published core package has a
     # working SSH transport on every platform — notably Windows, where
     # the node.js fallback isn't packaged in the wheel and `sshpass` does not
@@ -184,6 +185,7 @@ where = ["src"]
 "dcent_toolbox" = [
     "py.typed",
     "data/*.json",
+    "_am2_first_install/*.sh",
     "_s19k_backup/*.sh",
     "_s19k_backup/*.py",
     "_s19k_backup/lib/*.sh",

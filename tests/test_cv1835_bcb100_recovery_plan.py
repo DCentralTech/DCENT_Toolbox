@@ -24,7 +24,9 @@ from dcent_toolbox.core.cv1835_bcb100_recovery_plan import (
 )
 
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+# Linked worktrees keep the held corpus in the main tree. Outputs still use
+# tmp_path in this worktree; this root is passed only as a read-only input.
+REPO_ROOT = Path(os.environ.get("DCENT_TEST_HELD_ROOT", Path(__file__).resolve().parents[3]))
 S19K_EVIDENCE_ID = "cv-s19kpro-stock-sd2nand-components"
 
 

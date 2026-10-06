@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dcent_toolbox.core.miner import Miner
+from dcent_toolbox.core.amlogic_window_geometry import six_mtd_write_guard
 from dcent_toolbox.core.credentials import get_credentials
 from dcent_toolbox.transport.http import http_get_json
 from dcent_toolbox.transport.ssh import (
@@ -2286,6 +2287,7 @@ async def restore_amlogic_rootfs_window(
         return None
 
     flash_cmd = (
+        f"{six_mtd_write_guard()} && "
         f"flash_erase {AMLOGIC_ROOTFS_MTD} {AMLOGIC_ROOTFS_OFFSET_HEX} {AMLOGIC_ROOTFS_ERASE_BLOCKS} && "
         f"nandwrite -p -s {AMLOGIC_ROOTFS_OFFSET_HEX} {AMLOGIC_ROOTFS_MTD} {remote_restore} && "
         f"echo {_AMLOGIC_FLASH_OK_SENTINEL}"
@@ -2359,6 +2361,7 @@ async def write_amlogic_rootfs_window(
         return None
 
     flash_cmd = (
+        f"{six_mtd_write_guard()} && "
         f"flash_erase {AMLOGIC_ROOTFS_MTD} {AMLOGIC_ROOTFS_OFFSET_HEX} {AMLOGIC_ROOTFS_ERASE_BLOCKS} && "
         f"nandwrite -p -s {AMLOGIC_ROOTFS_OFFSET_HEX} {AMLOGIC_ROOTFS_MTD} {remote_image} && "
         f"echo {_AMLOGIC_FLASH_OK_SENTINEL}"

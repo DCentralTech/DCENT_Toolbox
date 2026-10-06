@@ -202,7 +202,12 @@ class _DcentosMutationContract:
 
     schema: str = "dcentos.s19k-am3-mutation-contract/v1"
     relative_source: str = "dcentos/dcentrald/dcentrald-common/src/s19k_am3_install.rs"
-    source_sha256: str = "d16770f040a1b145df7f2a5aabe557e0d8486ae985640a1e557ca5f41f7c455e"
+    # Re-pinned 2026-09-15 after 143555234 ("complete S19k diagnostics and
+    # signed XP packages"): the only Rust change is a +12/-6 test-module hunk
+    # at :8453 (S37 stage-1/HAL assertions moved to the parameterized
+    # board_target-scoped gpio437 polarity-table form). CLEAR_FOR_FLASH=false
+    # and every typed execute-intent refusal are unchanged.
+    source_sha256: str = "ec67dc982d2dbf343ef9944c71ab07f2de0f40494aba115b496ee5ac49f8f662"
     clear_for_flash: bool = False
 
 

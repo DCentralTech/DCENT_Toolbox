@@ -214,6 +214,17 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="Lab-only: accept an unsigned sysupgrade package (signed is the default gate)",
     )
     uf.add_argument(
+        "--accept-risk",
+        action="store_true",
+        dest="accept_risk",
+        help=(
+            "Acknowledge the maturity-tier warning for Lab preview / Developer "
+            "preview targets (also implies --accept-am2-persistent-lab and "
+            "--accept-vnish-aml-rootfs-window). Never waives signature, "
+            "identity, recovery-staging or hardware-safety gates."
+        ),
+    )
+    uf.add_argument(
         "--dry-run",
         "--plan",
         action="store_true",
@@ -1121,6 +1132,7 @@ def run_update_fleet(args: argparse.Namespace) -> None:
     create_plan_fn = getattr(args, "_create_plan_fn", None)
     execute_install_fn = getattr(args, "_execute_install_fn", None)
     observe_fn = getattr(args, "_observe_fn", None)
+    accept_risk = bool(getattr(args, "accept_risk", False))
 
     results = asyncio.run(
         _run_fleet_ota(
@@ -1128,9 +1140,14 @@ def run_update_fleet(args: argparse.Namespace) -> None:
             package=package,
             password=password,
             artifact_dir=artifact_dir,
-            accept_am2_persistent_beta=getattr(args, "accept_am2_persistent_beta", False),
+            accept_am2_persistent_beta=(
+                accept_risk or getattr(args, "accept_am2_persistent_beta", False)
+            ),
             am2_recovery_staged=getattr(args, "am2_recovery_staged", False),
-            accept_vnish_aml_rootfs_window=getattr(args, "accept_vnish_aml_rootfs_window", False),
+            accept_vnish_aml_rootfs_window=(
+                accept_risk or getattr(args, "accept_vnish_aml_rootfs_window", False)
+            ),
+            accept_risk=accept_risk,
             accept_unsigned_package_lab_only=accept_unsigned,
             expected_metadata=expected_metadata,
             signature_status=signature_status,
@@ -1154,6 +1171,7 @@ async def _run_fleet_ota(
     accept_am2_persistent_beta: bool,
     am2_recovery_staged: bool,
     accept_vnish_aml_rootfs_window: bool = False,
+    accept_risk: bool = False,
     accept_unsigned_package_lab_only: bool,
     expected_metadata: dict[str, str],
     signature_status: str,
@@ -1200,6 +1218,9 @@ async def _run_fleet_ota(
                 am2_recovery_staged=am2_recovery_staged,
                 accept_vnish_aml_rootfs_window=accept_vnish_aml_rootfs_window,
                 accept_unsigned_package_lab_only=accept_unsigned_package_lab_only,
+                # Only forwarded when set so injected test planners that
+                # predate the warn+acknowledge policy keep their signature.
+                **({"accept_risk": True} if accept_risk else {}),
             )
         except Exception as exc:  # noqa: BLE001
             return _fleet_result(

@@ -88,8 +88,15 @@ def test_install_amlogic_persistent_checks_variant_identity_before_flash():
         assert held_sibling in sibling_guard
 
     guard = text.index('require_exact_amlogic_variant "$VARIANT" "$PLATFORM"')
-    flash = text.index('ssh_run "flash_erase $ROOTFS_MTD')
-    nandwrite = text.index('ssh_run "nandwrite -p -s $ROOTFS_OFFSET_HEX')
+    # 2026-09 reconciliation: erase/write moved into the atomic target-side
+    # root-fd block (inline geometry, bad-block, and GPIO437 SafeOff gates
+    # immediately before flash_erase); guard-before-flash still holds.
+    flash = text.index(
+        "flash_erase $ROOTFS_MTD $ROOTFS_OFFSET_HEX $ROOTFS_ERASE_COUNT"
+    )
+    nandwrite = text.index(
+        "nandwrite -p -s $ROOTFS_OFFSET_HEX $ROOTFS_MTD /proc/self/fd/3"
+    )
     assert guard < flash < nandwrite
 
 
@@ -101,8 +108,14 @@ def test_revert_to_stock_s17_checks_board_target_before_flash():
     text = _script("revert_to_stock_s17.sh")
 
     assert "require_exact_s17_target()" in text
-    assert "am2s17|am2s17p|am2s17pro|am2s17plus" in text
-    assert "*s19*|*t19*|*t17*" in text
+    # 2026-09 reconciliation: the guard now keys an exact per-model matrix
+    # (model-signal:normalized-board_target pairs) instead of one bare
+    # board_target alternation — same refusal strength, tighter identity.
+    assert "s17:am2s17|s17:am2s17p|s17:am2s17pro|s17:am2s17plus)" in text
+    assert "s17plus:am2s17plus)" in text
+    # s19/t19 tokens are always refused; a t17 board on an s17-model revert
+    # is refused by the per-model matrix mismatch.
+    assert "*s19*|*t19*" in text
 
     guard = text.index("require_exact_s17_target")
     flash = text.index('flash_erase "$INACTIVE_MTD"')

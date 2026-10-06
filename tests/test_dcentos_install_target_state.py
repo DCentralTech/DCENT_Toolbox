@@ -31,7 +31,10 @@ def test_dcent_os_disabled_family_install_targets_are_visible():
         assert route.install_method == ""
         assert expected_family in route.board_family or expected_family in route.board_target
 
-    table = render_route_table(list(rows.values()), fmt="table")
+    # 2026-09 reconciliation (22d9a553a): the compact terminal table view
+    # replaced install_state with availability/maturity; install_state stays
+    # in the wide view, which is what this visibility pin asserts.
+    table = render_route_table(list(rows.values()), fmt="table", wide=True)
     assert "install_state" in table.splitlines()[0]
     assert "disabled_coming_later" in table
 
@@ -73,6 +76,16 @@ def test_board_catalog_and_support_matrix_share_install_target_state():
     )
 
     for profile in held_xilinx_media_profiles():
+        # am2-s17plus / am2-t17plus also carry guarded DCENT_OS
+        # persistent-lab install facts (antminer family), so their catalog
+        # install posture is honestly "enabled"; every other held-media-only
+        # target must stay disabled_coming_later.
+        if profile.board_target in {"am2-s17plus", "am2-t17plus"}:
+            assert (
+                board_catalog.install_target_state_for_board_target(profile.board_target)
+                == "enabled"
+            )
+            continue
         assert (
             board_catalog.install_target_state_for_board_target(profile.board_target)
             == "disabled_coming_later"
@@ -158,7 +171,9 @@ def test_dcent_os_k210_avalon_install_targets_are_visible():
         assert route.install_method == ""
         assert expected_family in route.board_family or expected_family in route.board_target
 
-    table = render_route_table(list(rows.values()), fmt="table")
+    # 2026-09 reconciliation (22d9a553a): install_state lives in the wide
+    # table view; the compact view swapped it for availability/maturity.
+    table = render_route_table(list(rows.values()), fmt="table", wide=True)
     assert "install_state" in table.splitlines()[0]
     assert "disabled_coming_later" in table
 

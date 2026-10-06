@@ -18,6 +18,11 @@ from pathlib import Path
 
 import pytest
 
+# Suite-wide fixture registration: L04's stock8-executor `setup` consumes
+# am2_signed_rootfs; modules that chain that fixture (e.g. firstlight CLI
+# tests) resolve it only when the fixture is importable from conftest.
+from tests.am2_runtime_fixture import am2_signed_rootfs  # noqa: F401
+
 
 # Pin our src/ to the head of sys.path so the test session resolves
 # dcent_toolbox.* from this worktree rather than whichever sibling

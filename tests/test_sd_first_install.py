@@ -370,7 +370,7 @@ def test_board_target_map_only_covers_known_vnish_families():
 
 @pytest.mark.parametrize(
     "board_target",
-    ["am2-s19jpro-zynq", "am2-s19pro", "am2-s21-hydro", "am2-t21"],
+    ["am2-s19jpro-zynq", "am2-s19", "am2-s21-hydro", "am2-t21"],
 )
 def test_all_xil_splice_targets_without_payload_are_analysis_only(board_target):
     result = plan_sd_first_install(board_target, payload_path=None, dry_run=True)

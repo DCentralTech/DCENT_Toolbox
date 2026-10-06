@@ -283,9 +283,14 @@ def test_require_supported_returns_plan_on_supported_board():
 
 
 @pytest.mark.parametrize(
-    "stub", [enforce_backup_first, prepare_vendor_sd_recovery, install_dcentos_am3aml]
+    "stub", [enforce_backup_first, install_dcentos_am3aml]
 )
 def test_later_milestone_stubs_refuse_to_run(stub):
     # C1 performs NO install/flash/write — later milestones are clearly stubbed.
     with pytest.raises(NotImplementedError):
         stub("192.168.1.78")
+
+
+def test_vendor_sd_preparation_is_a_local_analyzer_not_a_live_stub():
+    with pytest.raises((ValueError, OSError)):
+        prepare_vendor_sd_recovery("192.168.1.78")

@@ -1,9 +1,12 @@
 # DCENT_OS Toolbox — Native Installer Packaging
 
-PyInstaller-based native installers for Windows, macOS, and Linux.
-**This directory is a scaffold for maintainers.** The PyInstaller spec is dependency-complete
-and syntactically loadable; actual cross-platform binary packaging is
-run by a maintainer on each target platform.
+The canonical Windows/macOS installer pipeline is [native/README.md](native/README.md),
+driven by `native/build.py` and the monorepo `dcent-toolbox-native.yml` workflow.
+It wraps one-folder builds in Inno Setup `.exe` and macOS `.pkg` installers,
+labels unsigned results explicitly, and checks signed Toolbox update feeds.
+
+The older developer scripts documented below remain available for historical
+one-file/Linux builds. They are not the native installer release pipeline.
 
 ## Files
 

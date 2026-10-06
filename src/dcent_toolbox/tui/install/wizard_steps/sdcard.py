@@ -25,14 +25,20 @@ from dcent_toolbox.core.install_methods import (
     MethodClass,
     classify,
     human_board_label,
+    native_am1_sd_available,
 )
 from dcent_toolbox.core.install_ux import sd_card_instructions
 
 # Model token for the per-board jumper guide command (mirrors install_ux).
 _SD_GUIDE_MODEL: dict[str, str] = {
     "am1-s9": "s9",
+    "am1-s9i": "s9i",
+    "am1-s9j": "s9j",
+    "am1-s9se": "s9se",
+    "am1-s9k": "s9k",
     "am1-s11": "s11",
     "am1-s15": "s15",
+    "am1-t15": "t15",
     "am2-s17": "s17",
     "am2-s19": "s19",
     "am2-s19pro": "s19pro",
@@ -43,11 +49,8 @@ _SD_GUIDE_MODEL: dict[str, str] = {
 
 
 def _board_target(state: dict[str, Any]) -> str:
-    targets: list[str] = state.get("targets") or []
-    if not targets:
-        return ""
-    ctx = (state.get("contexts") or {}).get(targets[0]) or {}
-    return str(ctx.get("family") or "")
+    from .method import _board_target as selected_board_target
+    return selected_board_target(state)
 
 
 class SdCardStep:
@@ -66,10 +69,10 @@ class SdCardStep:
             "",
         ]
 
-        supported = sd_cls is not None and sd_cls.klass in (
+        supported = native_am1_sd_available(bt) or (sd_cls is not None and sd_cls.klass in (
             MethodClass.PUBLIC_BETA_SUPPORTED,
             MethodClass.PUBLIC_BETA_EXPERIMENTAL,
-        )
+        ))
         if not supported:
             reason = sd_cls.reason if sd_cls is not None else ""
             conf = sd_cls.confidence_label if sd_cls is not None else "Not supported yet"
@@ -83,6 +86,15 @@ class SdCardStep:
                 "Esc to close.[/dim]"
             )
             return "\n".join(lines)
+
+        if bt in {"am1-s9se", "am1-s9k", "am1-s15", "am1-t15", "am1-s9i", "am1-s9j",
+                  "am2-s17p", "am2-s17plus", "am2-t17", "am2-t17plus", "am2-s19pro"}:
+            lines.extend([
+                "[bold]Prepare an image or preserve an existing SD snapshot's data:[/bold]",
+                "Close this guide and search the command palette for 'native-sd-files'.",
+                "Choose the exact model, local image and new output folder. This prepares files without writing a physical card.",
+                "",
+            ])
 
         lines.append(
             "[bold]Nothing is written to your miner.[/bold] The card boots "
@@ -102,22 +114,26 @@ class SdCardStep:
         lines.append("")
         lines.append("[bold]Handy commands:[/bold]")
         lines.append(
-            f"  • [bold]{guide_cmd}[/bold] — the exact jumper + position for "
-            "this control board."
+            f"  • [bold]{guide_cmd}[/bold] — the boot procedure and known selector details for this control board."
         )
         lines.append(
+            f"  • [bold]dcent sdcard install --board-target {bt} --payload <prepared/dcentos-sd.img> "
+            "--device <sd-device> --dry-run[/bold] — verify the qualified candidate before choosing to write."
+            if bt in {"am1-s15", "am1-t15"} else
             "  • [bold]dcent sdcard write <your-sd-device> --image "
             "<file.img> --verify[/bold] — write the card safely (it refuses "
             "your system disk and reads the card back to check the write)."
         )
         lines.append(
+            "  • The SD-card wizard repeats BM1391 qualification immediately before its digest-bound writer."
+            if bt in {"am1-s15", "am1-t15"} else
             "  • Prefer a GUI? balenaEtcher or Rufus write the image just as "
             "well."
         )
         lines.append("")
         lines.append(
             "[bold green]To undo at any time:[/bold green] power off, remove "
-            "the card, move the jumper back — you are exactly where you "
+            "the card, restore the original boot selection — you are exactly where you "
             "started."
         )
         return "\n".join(lines)

@@ -878,12 +878,19 @@ def enforce_backup_first(*_args: Any, **_kwargs: Any) -> None:
     )
 
 
-def prepare_vendor_sd_recovery(*_args: Any, **_kwargs: Any) -> None:
-    """STUB — PLAN-C Milestone C3 (vendor SD-recovery orchestration). Not in C1."""
-    raise NotImplementedError(
-        "PLAN-C Milestone C3 (vendor SD-recovery orchestration) is not implemented "
-        "in C1 (detection + board-ID gate only)."
+def prepare_vendor_sd_recovery(source, output=None, *, confirmed: bool = False) -> dict:
+    """Verify/materialize exact Bitmain vendor burn inputs on the host.
+
+    Archive completeness is separate from physical model qualification. This
+    function never selects a card, flashes NAND, executes vendor code or reboots.
+    """
+    from pathlib import Path
+    from dcent_toolbox.core.amlogic_stock_sd import (
+        analyze_amlogic_stock_sd, materialize_amlogic_stock_sd,
     )
+    if output is None:
+        return analyze_amlogic_stock_sd(Path(source))
+    return materialize_amlogic_stock_sd(Path(source), Path(output), confirmed=confirmed)
 
 
 def install_dcentos_am3aml(*_args: Any, **_kwargs: Any) -> None:
