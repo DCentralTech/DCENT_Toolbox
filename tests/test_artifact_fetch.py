@@ -241,5 +241,5 @@ def __obs_s9():
     from dcent_toolbox.core.device_capabilities import observations_from_mapping
 
     return observations_from_mapping(
-        {"ip": "10.0.0.36", "model": "Antminer S9", "board_target": "am1-s9"}
+        {"ip": "203.0.113.36", "model": "Antminer S9", "board_target": "am1-s9"}
     )

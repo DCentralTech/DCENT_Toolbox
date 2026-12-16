@@ -1598,9 +1598,16 @@ def prepare_am2_x17_host_artifact(
         _verify_materialized_files(stage, files, manifest_bytes)
         _verify_written_receipts(created_files)
         current_stage_receipts = _component_receipts(stage)
-        if current_stage_receipts[:-1] != stage_receipts[:-1] or _receipt_locator(
+        # Directory identity, not file identity: on POSIX the stage directory's
+        # st_nlink legitimately increments for every subdirectory created inside
+        # it (media/ below), so the stage compare must use _directory_locator --
+        # exactly like the equivalent parent-directory check above -- or every
+        # execute=True materialization fails with "output directory identity
+        # changed" on Linux. _receipt_locator (which pins st_nlink) stays the
+        # right predicate for regular files, where nlink!=1 means a hard link.
+        if current_stage_receipts[:-1] != stage_receipts[:-1] or _directory_locator(
             current_stage_receipts[-1]
-        ) != _receipt_locator(stage_receipts[-1]):
+        ) != _directory_locator(stage_receipts[-1]):
             raise Am2X17InnerMediaError("output directory identity changed")
         if _component_receipts(parent) != parent_receipts:
             raise Am2X17InnerMediaError("output parent changed during materialization")

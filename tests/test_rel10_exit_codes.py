@@ -448,6 +448,12 @@ def test_main_scan_completed_zero_miners_exits_process_0(monkeypatch):
     async def empty(*args, **kwargs):
         return []
 
+    from dcent_toolbox.core.lan_discovery import LanDiscoveryResult
+
+    monkeypatch.setattr(scan, "discover_without_cidr", lambda **kw: LanDiscoveryResult((), (), False, "fixture"))
+    monkeypatch.setattr(scan, "resolve_scan_range", lambda _: "192.0.2.0/30")
+    monkeypatch.setattr(scan, "probe_presence", empty)
+    monkeypatch.setattr(scan, "scan_hosts", empty)
     monkeypatch.setattr(scan, "scan_network", empty)
     # No SystemExit raised → success (exit 0).
     main(["scan", "--json"])

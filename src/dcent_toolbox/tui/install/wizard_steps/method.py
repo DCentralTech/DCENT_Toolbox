@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from dcent_toolbox.core.flash_readiness import stock_boot_input_preview
 from dcent_toolbox.core.install_methods import (
     InstallMethod,
     classifications_for,
@@ -132,6 +133,7 @@ class MethodStep:
         label = human_board_label(bt) if bt else "your miner"
         options = classifications_for(bt) if bt else {}
         rec = recommended_method(bt, network_reachable=True) if bt else None
+        stock_inputs = stock_boot_input_preview(bt)
 
         chosen = state.get("chosen_method")
         if chosen is None:
@@ -163,6 +165,9 @@ class MethodStep:
             colour = _confidence_colour(conf)
             marker = "▶" if method.value == chosen else " "
             star = " ★" if (rec is not None and method is rec) else ""
+            if method is InstallMethod.SD_CARD and stock_inputs:
+                lines.append(f"{marker} [bold]SD card — verify stock boot inputs[/bold]  [dim]· Local files[/dim]")
+                continue
             lines.append(
                 f"{marker} [bold]{_METHOD_ONELINE[method]}[/bold]{star}  "
                 f"[{colour}]· {conf}[/{colour}]"
@@ -176,6 +181,9 @@ class MethodStep:
         )
         sel_cls = options.get(sel)
         lines.append(f"[bold]{sel.display}[/bold]")
+        if sel is InstallMethod.SD_CARD and stock_inputs:
+            lines.append("Verify and export the exact stock boot files on this computer. Physical SD boot is pending.")
+            return "\n".join(lines)
         lines.append(_METHOD_BLURB[sel])
         if sel_cls is not None:
             conf = sel_cls.confidence_label

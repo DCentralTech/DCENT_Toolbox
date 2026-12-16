@@ -26,34 +26,34 @@ from dcent_toolbox.tui.install.wizard_steps.target import TargetStep
 
 
 WIN_ARP = """
-Interface: 10.0.0.12 --- 0x5
-  10.0.0.1              00-11-22-33-44-55     dynamic
-  10.0.0.25             aa-bb-cc-dd-ee-ff     dynamic
+Interface: 203.0.113.12 --- 0x5
+  203.0.113.1              00-11-22-33-44-55     dynamic
+  203.0.113.25             aa-bb-cc-dd-ee-ff     dynamic
   127.0.0.1             ff-ff-ff-ff-ff-ff     static
   224.0.0.22                                  static
 """
 
 LINUX_NEIGH = """
-10.0.0.50 dev eth0 lladdr aa:bb:cc:dd:ee:ff REACHABLE
-10.0.0.51 dev eth0 FAILED
+203.0.113.50 dev eth0 lladdr aa:bb:cc:dd:ee:ff REACHABLE
+203.0.113.51 dev eth0 FAILED
 """
 
 
 def test_parse_arp_table_skips_loopback_and_multicast():
     rows = parse_arp_table(WIN_ARP)
     ips = [row.ip for row in rows]
-    assert "10.0.0.1" in ips
-    assert "10.0.0.25" in ips
-    assert "10.0.0.12" not in ips
+    assert "203.0.113.1" in ips
+    assert "203.0.113.25" in ips
+    assert "203.0.113.12" not in ips
     assert "127.0.0.1" not in ips
     assert "224.0.0.22" not in ips
     by_ip = {row.ip: row for row in rows}
-    assert by_ip["10.0.0.25"].mac == "aa:bb:cc:dd:ee:ff"
-    assert by_ip["10.0.0.25"].vendor_hint == "bitmain"
-    assert by_ip["10.0.0.25"].board_target == ""
-    assert by_ip["10.0.0.25"].identity_status == "incomplete"
-    assert by_ip["10.0.0.25"].source == DISCOVERY_SOURCE_ARP
-    assert by_ip["10.0.0.1"].vendor_hint == ""
+    assert by_ip["203.0.113.25"].mac == "aa:bb:cc:dd:ee:ff"
+    assert by_ip["203.0.113.25"].vendor_hint == "bitmain"
+    assert by_ip["203.0.113.25"].board_target == ""
+    assert by_ip["203.0.113.25"].identity_status == "incomplete"
+    assert by_ip["203.0.113.25"].source == DISCOVERY_SOURCE_ARP
+    assert by_ip["203.0.113.1"].vendor_hint == ""
 
 
 def test_vendor_hint_from_mac_is_not_identity():
@@ -62,7 +62,7 @@ def test_vendor_hint_from_mac_is_not_identity():
     assert vendor_hint_from_mac("aa:bb:cc:dd:ee:ff") == ""
     assert vendor_hint_from_mac("") == ""
     cand = parse_arp_table(
-        "  192.168.1.78        aa-bb-cc-dd-ee-ff     dynamic\n"
+        "  203.0.113.78        aa-bb-cc-dd-ee-ff     dynamic\n"
     )[0]
     assert cand.vendor_hint == "bitmain"
     assert cand.board_target == ""
@@ -72,14 +72,14 @@ def test_vendor_hint_from_mac_is_not_identity():
 
 def test_parse_ip_neigh():
     rows = parse_arp_table(LINUX_NEIGH)
-    assert [row.ip for row in rows] == ["10.0.0.50", "10.0.0.51"]
+    assert [row.ip for row in rows] == ["203.0.113.50", "203.0.113.51"]
     assert rows[0].mac == "aa:bb:cc:dd:ee:ff"
 
 
 def test_discover_without_cidr_does_not_need_a_subnet():
     result = discover_without_cidr(arp_text=WIN_ARP, read_arp=True)
     assert result.cidr_required is False
-    assert "10.0.0.25" in result.ips()
+    assert "203.0.113.25" in result.ips()
     assert DISCOVERY_SOURCE_ARP in result.sources
     payload = result.to_dict()
     assert payload["cidr_required"] is False
@@ -89,10 +89,10 @@ def test_discover_without_cidr_does_not_need_a_subnet():
 
 
 def test_udp_s19k_model_is_not_a_board_or_s21():
-    payload = b"S19k Pro,10.0.0.78,aa:bb:cc:dd:ee:ff"
-    cand = candidate_from_udp_datagram("10.0.0.78", payload, port=14235)
+    payload = b"S19k Pro,203.0.113.78,aa:bb:cc:dd:ee:ff"
+    cand = candidate_from_udp_datagram("203.0.113.78", payload, port=14235)
     assert cand is not None
-    assert cand.ip == "10.0.0.78"
+    assert cand.ip == "203.0.113.78"
     assert cand.source == DISCOVERY_SOURCE_UDP
     assert cand.board_target == ""
     assert cand.identity_status == "incomplete"
@@ -100,10 +100,10 @@ def test_udp_s19k_model_is_not_a_board_or_s21():
     assert "s21" not in (cand.model or "").lower() or cand.board_target == ""
     merged = discover_without_cidr(
         arp_text="",
-        datagrams=[("10.0.0.78", payload, 14235)],
+        datagrams=[("203.0.113.78", payload, 14235)],
         read_arp=False,
     )
-    assert merged.ips() == ("10.0.0.78",)
+    assert merged.ips() == ("203.0.113.78",)
     assert merged.candidates[0].board_target == ""
 
 
@@ -116,9 +116,9 @@ def test_empty_arp_does_not_require_cidr_identify():
 
 def test_stale_arp_failed_is_not_a_neighbour():
     result = discover_without_cidr(arp_text=LINUX_NEIGH, read_arp=True)
-    assert "10.0.0.50" in result.ips()
-    assert "10.0.0.51" not in result.ips()
-    stale = [c for c in result.candidates if c.ip == "10.0.0.51"]
+    assert "203.0.113.50" in result.ips()
+    assert "203.0.113.51" not in result.ips()
+    stale = [c for c in result.candidates if c.ip == "203.0.113.51"]
     assert stale and stale[0].stale is True
 
 
@@ -126,9 +126,9 @@ def test_empty_arp_uses_presence_hits_not_cidr_identify():
     result = discover_without_cidr(
         arp_text="",
         read_arp=True,
-        presence_hits=("10.0.0.77", "127.0.0.1"),
+        presence_hits=("203.0.113.77", "127.0.0.1"),
     )
-    assert result.ips() == ("10.0.0.77",)
+    assert result.ips() == ("203.0.113.77",)
     assert result.candidates[0].source == "presence-probe"
     assert result.candidates[0].board_target == ""
     assert result.cidr_required is False
@@ -136,7 +136,7 @@ def test_empty_arp_uses_presence_hits_not_cidr_identify():
 
 def test_wizard_s9_uses_shared_artifact_names():
     bundle = profile_bundle_for_target(
-        "10.0.0.36",
+        "203.0.113.36",
         {"firmware_type": "stock", "family": "am1-s9", "asic": "bm1387"},
     )
     assert bundle["status"] == "beta"
@@ -162,9 +162,9 @@ def test_wizard_s19j_model_only_stays_ambiguous():
 
 def test_target_step_renders_shared_profile_and_expected_package():
     state = {
-        "targets": ["10.0.0.36"],
+        "targets": ["203.0.113.36"],
         "contexts": {
-            "10.0.0.36": {"firmware_type": "stock", "family": "am1-s9", "asic": "bm1387"}
+            "203.0.113.36": {"firmware_type": "stock", "family": "am1-s9", "asic": "bm1387"}
         },
     }
     body = TargetStep.render(state)
@@ -172,7 +172,7 @@ def test_target_step_renders_shared_profile_and_expected_package():
     assert "DCENTOS_XIL1_S9_beta20260617.tar" in body
     assert "--yes" not in body
     assert "shared_profiles" in state
-    assert state["shared_profiles"]["10.0.0.36"]["board_target"] == "am1-s9"
+    assert state["shared_profiles"]["203.0.113.36"]["board_target"] == "am1-s9"
 
 
 def test_target_step_model_only_does_not_pick_amlogic():
@@ -191,8 +191,8 @@ def test_target_step_model_only_does_not_pick_amlogic():
 
 def test_artifact_step_shows_fetch_none_and_expected_names():
     state = {
-        "targets": ["10.0.0.36"],
-        "contexts": {"10.0.0.36": {"family": "am1-s9"}},
+        "targets": ["203.0.113.36"],
+        "contexts": {"203.0.113.36": {"family": "am1-s9"}},
         "filtered_artifacts": [],
     }
     attach_shared_profiles(state)
@@ -213,16 +213,16 @@ def test_neighbour_first_identify_uses_presence_hits_not_cidr(monkeypatch):
         raise AssertionError("live presence probe must not run when hits are injected")
 
     async def _scan_hosts(ips, **kwargs):
-        assert ips == ["10.0.0.77"]
-        return [Miner(ip="10.0.0.77")]
+        assert ips == ["203.0.113.77"]
+        return [Miner(ip="203.0.113.77")]
 
     monkeypatch.setattr(lan_discovery, "probe_presence", _no_probe)
     monkeypatch.setattr("dcent_toolbox.core.scanner.scan_hosts", _scan_hosts)
 
     async def _run():
         miners, found = await lan_discovery.neighbour_first_identify(
-            fallback_cidr="10.0.0.0/24",
-            presence_hits=("10.0.0.77",),
+            fallback_cidr="203.0.113.0/24",
+            presence_hits=("203.0.113.77",),
             read_arp=False,
             arp_text="",
             probe=True,
@@ -230,13 +230,13 @@ def test_neighbour_first_identify_uses_presence_hits_not_cidr(monkeypatch):
         return miners, found
 
     miners, found = asyncio.run(_run())
-    assert [m.ip for m in miners] == ["10.0.0.77"]
-    assert found.ips() == ("10.0.0.77",)
+    assert [m.ip for m in miners] == ["203.0.113.77"]
+    assert found.ips() == ("203.0.113.77",)
 
 
 def test_presence_probe_targets_are_hosts_not_identify():
-    hosts = presence_probe_targets("10.0.0.0/30")
-    assert "10.0.0.1" in hosts
+    hosts = presence_probe_targets("203.0.113.0/30")
+    assert "203.0.113.1" in hosts
     assert all(not h.endswith("/30") for h in hosts)
 
 
@@ -254,7 +254,7 @@ def test_scan_dry_run_empty_arp_plans_presence_probe(capsys, monkeypatch):
             reason="empty",
         ),
     )
-    monkeypatch.setattr(scan, "local_default_cidr", lambda: "10.0.0.0/24")
+    monkeypatch.setattr(scan, "local_default_cidr", lambda: "203.0.113.0/24")
     monkeypatch.setattr(
         scan,
         "scan_network",
@@ -300,7 +300,7 @@ def test_scan_dry_run_without_range_uses_arp_discovery(capsys, monkeypatch):
 
         return LanDiscoveryResult(
             candidates=(
-                DiscoveryCandidate(ip="10.0.0.25", mac="aa:bb:cc:dd:ee:ff"),
+                DiscoveryCandidate(ip="203.0.113.25", mac="aa:bb:cc:dd:ee:ff"),
             ),
             sources=("arp",),
             cidr_required=False,
@@ -330,6 +330,6 @@ def test_scan_dry_run_without_range_uses_arp_discovery(capsys, monkeypatch):
     payload = json.loads(capsys.readouterr().out)
     assert payload["scan_state"] == "dry_run_ready"
     assert payload["discovery"]["cidr_required"] is False
-    assert "10.0.0.25" in payload["discovery"]["ips"]
+    assert "203.0.113.25" in payload["discovery"]["ips"]
     assert payload["discovery"]["candidates"][0]["board_target"] == ""
-    assert payload["range"] == "10.0.0.25"
+    assert payload["range"] == "203.0.113.25"

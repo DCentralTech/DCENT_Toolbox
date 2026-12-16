@@ -49,6 +49,12 @@ STANDARD_UBOOT_MAGIC = 0x27051956
 CUSTOM_UBOOT_MAGIC = 0x27053956
 MAX_INITRAMFS_BYTES = 256 * 1024 * 1024
 MAX_CPIO_ENTRIES = 65_536
+# Independent literal pin for the real Buildroot devtmpfs pre-init script,
+# observed in the held source roots and external ramdisk. Do not import the
+# producer's predicate or derive trust from a caller-provided digest.
+BUILDROOT_INIT_SHIM_PIN = (
+    462, "b2b964a5b67f90fece2c83dad0986ae44189fc1b7128c5ed9a38c0ca38e89c90"
+)
 EXTERNAL_MEDIA_RUNLEVEL_SHA256 = {
     "etc/init.d/rcS": "91895a0c0faa460de1ce9ee27cf9773ce88203670886f4b7473b54551ccfbefb",
     "etc/init.d/rcK": "56520de8349b02e2c36d71ba62ac9d62f92286126c54c470fce80e4d9a1dd5cc",
@@ -56,16 +62,22 @@ EXTERNAL_MEDIA_RUNLEVEL_SHA256 = {
 EXTERNAL_MEDIA_ALLOWED_INIT_SHA256 = {
     "etc/init.d/S01syslogd": "04e70e4d94d046c59f4863e33b3f78ec43faceb3e31e1115c78b682b78a052de",
     "etc/init.d/S02klogd": "e2f967bf785912d605e5dd8055e1c2c668e8523a88df1c39109df00eb9564285",
-    # 2026-09-10 (commit 05124af24): S40network gained the hardened persisted
-    # static-network fallback (/data/network/static, strict awk validation,
-    # never shell code). The pin tracks the exact current buildroot
-    # zynq rootfs-overlay bytes; any further S40network edit must re-pin here.
-    "etc/init.d/S40network": "6dc692692f4fa8fc6b8e69a88f2bc5a55665e021279b7591fe806e4154770807",
+    # Current reviewed service retains the verified link-up check and removes
+    # the cosmetic two-second address-report delay (2026-11-04) and uses an
+    # RFC-7042 documentation MAC example in its comment.
+    "etc/init.d/S40network": "f07df14b949cf23b3a4334becbf21b127771e30599b1a9ca4e44dd4625d0326a",
     "etc/init.d/S41ntp": "17ceed6f66997f9d22e628f134855ff25fc77f8b02d968fd1431320044c594f2",
     "etc/init.d/S43logrotate": "6f7f8c44b22ced4c43a00465136e314b7b10da67b673144bb64bf677f0fa4a6a",
     "etc/init.d/S45persistent": "efc67721a90f8f48a9673822bfcdae9c98bc3223ab35651be9ff813ce96c90ff",
     "etc/init.d/S50dropbear": "a216df4737ca71405ad87ff61de9082a9f89b1b8a7d9d43126ca0f8462fb5d49",
 }
+# Historical artifact inspection retains only these exact earlier reviewed
+# S40network generations. No archive- or manifest-claimed hash grants admission.
+LEGACY_NETWORK_SERVICE_SHA256 = frozenset({
+    "6dc692692f4fa8fc6b8e69a88f2bc5a55665e021279b7591fe806e4154770807",  # 05124af24
+    "d5f9d6656d6a7e80185058eb2283c5cb00c014fd7907a01ebc0ab420fc74b950",  # 45c432fd5
+    "1fd5d8d628cb73eb5a3a117c35a515c600d434f2523f78fb2b02898c082df172",  # pre-comment-scrub
+})
 EXTERNAL_MEDIA_DROPBEAR_DEFAULT_SHA256 = (
     "83e6818af133ab36d6269a2290a454b0b5b3f3d771d5d17657c67c81f716540d"
 )
@@ -640,12 +652,24 @@ def validate_dcent_legacy_ramdisk(
             "dcentos-init self-hash does not bind the exact /sbin/init bytes"
         )
     init_mode, init_payload = members["init"]
-    if init_mode & 0o170000 != 0o120000 or init_payload not in {
-        b"sbin/init",
-        b"/sbin/init",
-    }:
+    if init_mode & 0o170000 == 0o120000:
+        if init_payload not in {b"sbin/init", b"/sbin/init"}:
+            raise Am2XilinxPayloadCodecError(
+                "initramfs /init symlink must resolve exactly to /sbin/init"
+            )
+    elif not (
+        init_mode & 0o170000 == 0o100000
+        and init_mode & 0o111
+        and _is_canonical_buildroot_init_shim(init_payload)
+    ):
+        # Buildroot (fs/cpio/cpio.mk) only ships the /init symlink under
+        # static /dev creation; under the eudev/dynamic dev model every real
+        # rootfs.cpio.gz instead carries the canonical devtmpfs pre-init
+        # shim whose single terminal exec targets exactly /sbin/init, so
+        # PID 1 still resolves to the hash-bound dcentos-init binary.
         raise Am2XilinxPayloadCodecError(
-            "initramfs /init must resolve exactly to /sbin/init"
+            "initramfs /init is neither the /sbin/init symlink nor the "
+            "canonical Buildroot devtmpfs pre-init shim"
         )
 
     target_conf_mode, target_conf = members["etc/dcentrald-target.conf"]
@@ -724,11 +748,22 @@ def validate_dcent_legacy_ramdisk(
         **EXTERNAL_MEDIA_RUNLEVEL_SHA256,
         **EXTERNAL_MEDIA_ALLOWED_INIT_SHA256,
     }.items():
-        if _sha256(members[name][1]) != expected_hash:
+        observed_hash = _sha256(members[name][1])
+        historical_network = name == "etc/init.d/S40network" and observed_hash in LEGACY_NETWORK_SERVICE_SHA256
+        if observed_hash != expected_hash and not historical_network:
             raise Am2XilinxPayloadCodecError(
                 f"DCENT external-media startup member hash mismatch: {name}"
             )
     return info
+
+
+def _is_canonical_buildroot_init_shim(payload: bytes) -> bool:
+    """Exact reviewed bytes, including comments, whitespace and line endings."""
+    return (
+        type(payload) is bytes
+        and len(payload) == BUILDROOT_INIT_SHIM_PIN[0]
+        and _sha256(payload) == BUILDROOT_INIT_SHIM_PIN[1]
+    )
 
 
 def _require_arm_executable(name: str, member: tuple[int, bytes]) -> None:
@@ -782,9 +817,15 @@ def _require_arm_executable(name: str, member: tuple[int, bytes]) -> None:
 
 def _require_target_config(payload: bytes, expected_board_target: str) -> None:
     try:
-        lines = payload.decode("ascii").splitlines()
+        # UTF-8, not ASCII: the real overlay-provided dcentrald-target.conf
+        # carries UTF-8 em-dashes inside its comment header while every
+        # KEY=VALUE line stays pure ASCII; values are still compared for
+        # exact equality below, so non-ASCII can never pass as a value.
+        lines = payload.decode("utf-8").splitlines()
     except UnicodeDecodeError as exc:
-        raise Am2XilinxPayloadCodecError("dcentrald-target.conf is not ASCII") from exc
+        raise Am2XilinxPayloadCodecError(
+            "dcentrald-target.conf is not UTF-8 text"
+        ) from exc
     values: dict[str, str] = {}
     for raw_line in lines:
         line = raw_line.strip()

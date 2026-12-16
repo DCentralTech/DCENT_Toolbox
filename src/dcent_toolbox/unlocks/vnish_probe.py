@@ -3,7 +3,7 @@
 
 """VNish probe — extract data from VNish-running miners.
 
-Captures VNish API data, configuration, logs, and EEPROM dumps
+Captures VNish API data, configuration, logs, and qualified EEPROM headers
 from miners running VNish firmware. Useful for reverse engineering
 and migration to DCENTos.
 """
@@ -29,7 +29,8 @@ class VNishProbeResult:
     api_summary: dict = field(default_factory=dict)
     api_pools: dict = field(default_factory=dict)
     api_settings: dict = field(default_factory=dict)
-    eeprom_data: dict[str, str] = field(default_factory=dict)  # bus:addr -> hex
+    eeprom_data: dict[str, str] = field(default_factory=dict)  # bus:addr -> 32-byte header
+    eeprom_observations: list[str] = field(default_factory=list)
     config_files: dict[str, str] = field(default_factory=dict)
     process_list: str = ""
     network_info: str = ""
@@ -45,6 +46,7 @@ class VNishProbeResult:
                 "settings": self.api_settings,
             },
             "eeprom": self.eeprom_data,
+            "eeprom_observations": self.eeprom_observations,
             "config_files": self.config_files,
         }
 
@@ -57,7 +59,7 @@ async def probe_vnish(
 
     Captures:
     - VNish REST API data (info, summary, pools, settings)
-    - EEPROM hex dumps from all hash board I2C addresses
+    - Bounded EEPROM headers on identity-qualified carriers
     - Configuration files
     - Process list and network info
     """
@@ -148,20 +150,13 @@ async def probe_vnish(
                 break
 
     if user:
-        # EEPROM dumps from hash board I2C addresses
-        for bus in range(0, 10):
-            for addr in [0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57]:
-                cmd = (
-                    f"i2cdump -y {bus} {addr:#x} b 2>/dev/null | "
-                    f"grep -E '^[0-9a-f]' | cut -d: -f2 | tr -d ' '"
-                )
-                output = await ssh_command(miner.ip, user, pwd, cmd, timeout=5.0)
-                if output and len(output.strip()) > 10:
-                    result.eeprom_data[f"i2c-{bus}:{addr:#x}"] = output.strip()
+        from dcent_toolbox.core.hardware_probe import eeprom_header_command
+        from dcent_toolbox.core.preflight import observed_eeprom_headers
 
-            # If no devices found on this bus, skip remaining addresses
-            if not any(k.startswith(f"i2c-{bus}:") for k in result.eeprom_data):
-                break
+        receipt = await ssh_command(miner.ip, user, pwd, eeprom_header_command(), timeout=15.0)
+        headers, result.eeprom_observations = observed_eeprom_headers(receipt)
+        result.eeprom_data = {f"i2c-{bus}:{addr}": header.replace(" ", "")
+                              for (bus, addr), header in headers.items()}
 
         # Config files
         config_paths = [
@@ -191,5 +186,7 @@ async def probe_vnish(
         output = await ssh_command(miner.ip, user, pwd, "dmesg | tail -50 2>/dev/null")
         if output:
             result.dmesg = output
+    else:
+        result.eeprom_observations.append("EEPROM-header checks at 0x50–0x52 unavailable (no SSH session).")
 
     return result

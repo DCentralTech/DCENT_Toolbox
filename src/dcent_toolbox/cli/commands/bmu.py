@@ -22,10 +22,12 @@ Out of scope:
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, List
 
 from rich.console import Console
 from rich.table import Table
@@ -33,8 +35,21 @@ from rich.table import Table
 from dcent_toolbox.bmu import (
     DEFAULT_THRESHOLD_K,
     extract_bmu,
+    is_single_bmu,
     parse_bmu,
+    parse_single_bmu,
     verify_bmu,
+)
+from dcent_toolbox.bmu.identity import (
+    describe_header_hash,
+    identities_for_merge,
+)
+from dcent_toolbox.bmu.oracle import (
+    FILEPARSER_MINER_TYPE_MISMATCH_RC,
+    FileParserOracle,
+    OracleUnavailableError,
+    derive_fileparser_env,
+    probe_qemu_arm,
 )
 from dcent_toolbox.bmu.decrypt_s21 import (
     AMLSECU_MAGIC,
@@ -42,6 +57,12 @@ from dcent_toolbox.bmu.decrypt_s21 import (
     extract_payload_section,
     extract_rsa_wrap_section,
     parse_amlsecu,
+)
+from dcent_toolbox.bmu.amlsecu_boot import (
+    AmlsecuBootParseError,
+    extract_amlsecu_boot_regions,
+    inspect_amlsecu_boot_layout,
+    parse_digest_prefixed_enc,
 )
 
 
@@ -55,10 +76,12 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     # === extract-bmu ===============================================
     ep = subparsers.add_parser(
         "extract-bmu",
-        help="Extract Bitmain BMU container partitions to a directory (read-only)",
+        help="Extract Bitmain BMU partitions or components to a directory (read-only)",
         description=(
             "Parse a Bitmain BMU firmware container and write each "
-            "partition payload to <output-dir>/<variant_name>.bin. This "
+            "merge partition to <output-dir>/<variant_name>.bin, or each "
+            "single-BMU component under its fixed component name "
+            "(datafile.bin for type 9). This "
             "is read-only inspection — payloads are written verbatim, "
             "encrypted payloads stay encrypted, and no network or device "
             "contact happens."
@@ -84,19 +107,15 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     # === verify-bmu ================================================
     vp = subparsers.add_parser(
         "verify-bmu",
-        help="Verify Bitmain BMU OR VNish .SIG signature chain (read-only)",
+        help="Verify Bitmain BMU signatures or identify the VNish .SIG format (ECDSA verification unavailable)",
         description=(
-            "Verify a firmware signature chain. Auto-detects between two "
-            "schemes:\n"
-            "  - rsa2048: Bitmain BMU container (0xABABABAB magic). Layer 1 "
-            "(bitmain.pub -> miner.pem) checked when --miner-pem and "
-            "--miner-pem-sig are supplied; embedded 0x2601 RSA-2048 PEMs "
-            "always parse-checked. AES-encrypted payloads NOT decrypted.\n"
-            "  - ecdsa_p256_4x: VNish 256-byte .SIG file = 4 raw r||s "
-            "P-256 signatures, k-of-4 threshold. Per RE2 "
-            "MINER_BINARY_ANALYSIS.md §4. Pubkey extraction is RE Round 3 "
-            "blocked — until that lands, this path raises NotImplementedError.\n"
-            "No network."
+            "Verify a firmware signature chain locally. A Bitmain single BMU "
+            "checks the signing certificate against the known roots, each "
+            "component signature and the container master signature. A merge "
+            "BMU checks its embedded RSA keys and accepts optional detached "
+            "miner.pem inputs. This command recognizes the VNish .SIG format. "
+            "ECDSA verification is unavailable because production P-256 keys are absent "
+            "(BLOCKED_R3_PUBKEYS)."
         ),
     )
     vp.add_argument("bmu_path", help="Path to the .bmu container or .SIG file")
@@ -105,31 +124,28 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         choices=("rsa2048", "ecdsa_p256_4x", "auto"),
         default="auto",
         help=(
-            "Force a signature scheme rather than auto-detecting. "
-            "Default: auto (BMU magic 0xABABABAB -> rsa2048; 256-byte file "
-            "with 4 valid P-256 (r,s) pairs -> ecdsa_p256_4x)."
+            "Signature format. Auto recognizes single and merge BMUs as "
+            "rsa2048 and a 256-byte file of four P-256 pairs as ecdsa_p256_4x."
         ),
     )
     vp.add_argument(
         "--miner-pem",
         default=None,
         help=(
-            "[rsa2048 only] Optional miner.pem (extracted from the BMU "
-            "by FileParser or an equivalent offline extractor) for layer 1."
+            "[merge BMU] Optional miner.pem for the detached root signature check."
         ),
     )
     vp.add_argument(
         "--miner-pem-sig",
         default=None,
-        help="[rsa2048 only] Optional miner.pem.sig for layer 1 verification.",
+        help="[merge BMU] Detached signature for --miner-pem.",
     )
     vp.add_argument(
         "--payload",
         default=None,
         help=(
-            "[ecdsa_p256_4x only] Path to the signed payload (UIMAGE, "
-            "update.image.gz, MINER.BTM, devicetree.dtb). Its SHA-256 is "
-            "verified against the 4 ECDSA signatures."
+            "[ecdsa_p256_4x only] Path to the signed payload. Verification "
+            "requires P-256 keys, which are unavailable in the CLI."
         ),
     )
     vp.add_argument(
@@ -147,10 +163,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--miner-type",
         default=None,
         help=(
-            "[single_bmu only] Expected miner-type string (e.g. "
-            "'Antminer S19 Pro'). Its CityHash64 is checked against the "
-            "inner-BMU header; a mismatch FAILS CLOSED (cross-model "
-            "firmware). Also cross-checked against DCENT's SKU->chip catalog."
+            "[single BMU] Exact stock subtype, such as "
+            "zynq7007_U2HB83XXX. Its CityHash64 must match the BMU header. "
+            "BBCtrl_BHB42XXX also enables the stock BeagleBone recovery key."
         ),
     )
     vp.add_argument(
@@ -213,6 +228,159 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     dp.set_defaults(func=run_decrypt_s21)
 
+    # === describe-amlsecu-boot ======================================
+    # 2026-10-12 amlsecu-decode lane — verified AMLSECU! boot-header
+    # metadata parser (records/digests/signature slot; no decryption).
+    ap = subparsers.add_parser(
+        "describe-amlsecu-boot",
+        help=(
+            "Surface AMLSECU! secure-boot header fields as metadata "
+            "(verified format; no decryption)"
+        ),
+        description=(
+            "Parse the AMLSECU! record table embedded at image offset "
+            "0x400 of an aml-generation boot image (Bitmain datafile / "
+            "VNish SD-kit PARTITION_boot): version, build timestamp, "
+            "per-region src/dataLen/regionSize, the 32-byte key digest "
+            "per record (fleet-global platform-key selector), and the "
+            "0x200-byte RSA header-signature slot at 0x600. Metadata "
+            "only — encrypted regions are never transformed. Also "
+            "describes digest-prefixed standalone ENC kit files "
+            "(--enc-prefix)."
+        ),
+    )
+    ap.add_argument(
+        "image_path",
+        help=(
+            "Path to the boot image (extracted .bmu datafile component "
+            "or SD-kit PARTITION_boot), or to a digest-prefixed ENC "
+            "file with --enc-prefix"
+        ),
+    )
+    ap.add_argument(
+        "--enc-prefix",
+        action="store_true",
+        help="Treat the input as a digest-prefixed standalone ENC file",
+    )
+    ap.add_argument(
+        "--stock-s21-pro-plus",
+        action="store_true",
+        help="Preview exact official S21 Pro+ boot role metadata directly from the original BMU",
+    )
+    ap.add_argument(
+        "--extract-regions",
+        default=None,
+        metavar="NEW_DIR",
+        help=(
+            "Write exact header/wrapped-region/trailer research spans and a "
+            "source-hash manifest to a new directory; requires matching "
+            "Android/AMLSECU ranges, no decryption or boot authentication"
+        ),
+    )
+    ap.add_argument(
+        "--json",
+        dest="output_format",
+        action="store_const",
+        const="json",
+        default="table",
+        help="Output as JSON",
+    )
+    ap.set_defaults(func=run_describe_amlsecu_boot)
+
+    zp = subparsers.add_parser(
+        "describe-zynq-boot",
+        help="Inspect plaintext Zynq BMU boot/storage components and the observed SD loader plan",
+        description="Check Bootgen, kernel/ramdisk CRCs, device-tree RAM/NAND declarations and stock SD staging. Reads one ordinary BMU file; never runs target code or opens a device.",
+    )
+    zp.add_argument("bmu_path", help="Plaintext single-BMU containing BOOT.bin, DTB, kernel and update ramdisk")
+    zp.add_argument("--verify-bootgen-signatures", action="store_true",
+                    help="Check the Zynq-7000 BOOT.bin RSA signatures against its embedded keys")
+    zp.add_argument("--output-format", choices=("table", "json", "csv"), default=argparse.SUPPRESS)
+    zp.set_defaults(func=run_describe_zynq_boot)
+
+    # === oracle-bmu =================================================
+    # 2026-10-12 toolbox-oracle lane — productized E15 qemu-arm
+    # FileParser acceptance oracle (security doc §6.2).
+    op = subparsers.add_parser(
+        "oracle-bmu",
+        help=(
+            "Verify BMU miner-type identity preimages with the device's "
+            "own FileParser under qemu-arm (read-only, offline)"
+        ),
+        description=(
+            "Execute a stock Bitmain FileParser ARM binary under qemu-arm "
+            "user-mode emulation and use its accept (rc=0) vs "
+            "miner-type-mismatch (rc=30) discrimination as an oracle for "
+            "miner-type identity strings: a candidate identity is a "
+            "CONFIRMED preimage of the image's header miner_type_hash "
+            "(u64 LE @2) exactly when the device binary accepts it and "
+            "prints CityHash64(identity) itself.\n"
+            "The FileParser binary + sysroot + bitmain.pub are either "
+            "supplied directly (--fileparser/--sysroot/--pubkey) or "
+            "derived from a held single-BMU image into a scratch workdir "
+            "(needs debugfs/cpio on PATH). The MINERFS parser enforces "
+            "the gate; the update-env parser does not (it is flagged in "
+            "the output when derived).\n"
+            "Requires the host package qemu-user (qemu-arm). Never "
+            "installs it, never touches the network or devices."
+        ),
+    )
+    op.add_argument("bmu_path", help="Path to the .bmu image to test identities against")
+    op.add_argument(
+        "--identity",
+        dest="identities",
+        action="append",
+        default=None,
+        help=(
+            "Candidate identity string (repeatable). Default: the "
+            "device-derived subtype (when deriving the oracle env) plus "
+            "the resolved-table identity for the header hash."
+        ),
+    )
+    op.add_argument(
+        "--fileparser",
+        default=None,
+        help="Pre-extracted stock FileParser ARM binary (else derived from the BMU)",
+    )
+    op.add_argument(
+        "--sysroot",
+        default=None,
+        help="Device library tree for qemu -L (required with --fileparser)",
+    )
+    op.add_argument(
+        "--pubkey",
+        default=None,
+        help="bitmain.pub path (required with --fileparser)",
+    )
+    op.add_argument(
+        "--workdir",
+        default=None,
+        help=(
+            "Scratch dir for the derived oracle environment "
+            "(default: a fresh mkdtemp under /tmp)"
+        ),
+    )
+    op.add_argument(
+        "--qemu",
+        default=None,
+        help="qemu-arm binary override (default: qemu-arm on PATH)",
+    )
+    op.add_argument(
+        "--timeout",
+        type=float,
+        default=120.0,
+        help="Per-identity execution timeout in seconds (default: 120)",
+    )
+    op.add_argument(
+        "--json",
+        dest="output_format",
+        action="store_const",
+        const="json",
+        default="table",
+        help="Output as JSON",
+    )
+    op.set_defaults(func=run_oracle)
+
 
 def run_extract(args: argparse.Namespace) -> None:
     console = Console()
@@ -226,8 +394,13 @@ def run_extract(args: argparse.Namespace) -> None:
     else:
         out_dir = bmu_path.with_suffix(bmu_path.suffix + ".extracted")
 
+    if is_single_bmu(bmu_path):
+        _run_extract_single(args, bmu_path, out_dir, console)
+        return
+
     container = parse_bmu(bmu_path)
     written = extract_bmu(bmu_path, out_dir)
+    identity_rows = {row["index"]: row for row in identities_for_merge(container)}
 
     if getattr(args, "output_format", "table") == "json":
         out = {
@@ -252,6 +425,8 @@ def run_extract(args: argparse.Namespace) -> None:
                     "part_size": p.part_size,
                     "filename": p.filename,
                     "is_signed": p.is_signed,
+                    "derived_identity": identity_rows.get(p.index, {}).get("identity"),
+                    "identity_hash_match": identity_rows.get(p.index, {}).get("match"),
                 }
                 for p in container.partitions
             ],
@@ -267,8 +442,14 @@ def run_extract(args: argparse.Namespace) -> None:
     table.add_column("Offset", justify="right")
     table.add_column("Size", justify="right")
     table.add_column("Signed")
+    table.add_column("Identity", overflow="fold")
+    table.add_column("Law")
     table.add_column("Output", overflow="fold")
     for p, f in zip(container.partitions, written + [None] * len(container.partitions)):
+        row = identity_rows.get(p.index)
+        law = "-"
+        if row is not None:
+            law = "[green]MATCH[/green]" if row["match"] else "[yellow]copy/short-name[/yellow]"
         table.add_row(
             str(p.index),
             p.variant_name or "-",
@@ -276,10 +457,72 @@ def run_extract(args: argparse.Namespace) -> None:
             f"0x{p.bmu_offset:08X}",
             f"{p.part_size:>11,}",
             "Y" if p.is_signed else "n",
+            (str(row["identity"]) if row is not None else "-"),
+            law,
             (str(f) if f is not None else "-"),
         )
     console.print(table)
     console.print(f"[green]Wrote {len(written)} partitions to[/green] {out_dir}")
+
+
+def _run_extract_single(
+    args: argparse.Namespace, bmu_path: Path, out_dir: Path, console: Console
+) -> None:
+    container = parse_single_bmu(bmu_path)
+    written = extract_bmu(bmu_path, out_dir)
+    header = container.header
+    identity = describe_header_hash(header.miner_type_hash)
+    if getattr(args, "output_format", "table") == "json":
+        out = {
+            "bmu_path": str(bmu_path),
+            "output_dir": str(out_dir),
+            "device_contact": "none",
+            "container_format": "single_bmu",
+            "header": {
+                "magic": f"0x{header.magic:02X}",
+                "miner_type_hash": f"0x{header.miner_type_hash:016X}",
+                "firmware_version": header.firmware_version,
+                "content_bitmap": f"0x{header.content_bitmap:04X}",
+                "file_count": header.file_count,
+                "file_size": container.file_size,
+                "size_matches": container.size_matches(),
+                "file_count_matches": container.file_count_matches(),
+            },
+            "identity": identity,
+            "components": [
+                {
+                    "index": component.index,
+                    "type_id": component.type_id,
+                    "name": component.name,
+                    "size": component.size,
+                    "data_offset": component.data_offset,
+                    "sig_offset": component.sig_offset,
+                    "extracted_file": str(destination),
+                }
+                for component, destination in zip(header.files, written)
+            ],
+            "extracted_files": [str(path) for path in written],
+            "payload_transform": "none; encrypted bytes remain encrypted",
+            "signature_verification": "not attempted; use verify-bmu on the original image",
+        }
+        sys.stdout.write(json.dumps(out, indent=2) + "\n")
+        return
+
+    table = Table(title=f"Single-BMU components in {bmu_path.name}")
+    for label in ("#", "Component", "Offset", "Size", "Output"):
+        table.add_column(label)
+    for component, destination in zip(header.files, written):
+        table.add_row(
+            str(component.index), component.name, f"0x{component.data_offset:X}",
+            str(component.size), str(destination),
+        )
+    console.print(table)
+    console.print(
+        f"Miner-type hash: 0x{header.miner_type_hash:016X}; "
+        f"identity: {identity['status']}"
+    )
+    console.print(f"Wrote {len(written)} components to {out_dir}; payload bytes unchanged.")
+    console.print("Encrypted bytes remain encrypted; use verify-bmu to check signatures.")
 
 
 def run_verify(args: argparse.Namespace) -> None:
@@ -399,6 +642,7 @@ def run_verify(args: argparse.Namespace) -> None:
                 "root_key_id": sb.root_key_id,
                 "master_signature_verified": sb.master_signature_verified,
                 "miner_type_expected": sb.miner_type_expected,
+                "miner_type_identity": describe_header_hash(sb.miner_type_header_hash),
                 "miner_type_header_hash": f"0x{sb.miner_type_header_hash:016x}",
                 "miner_type_expected_hash": (
                     f"0x{sb.miner_type_expected_hash:016x}"
@@ -450,6 +694,14 @@ def run_verify(args: argparse.Namespace) -> None:
             + (f" (root={sb.root_key_id})" if sb.root_key_id else "")
         )
         console.print(f"  Master signature verified: {_tri(sb.master_signature_verified)}")
+        identity_desc = describe_header_hash(sb.miner_type_header_hash)
+        if identity_desc["status"] == "resolved":
+            console.print(
+                f"  Derived identity: [green]{identity_desc['identity']}[/green] "
+                f"({identity_desc['model']})"
+            )
+        elif identity_desc["status"] == "unresolved":
+            console.print(f"  Derived identity: [yellow]UNRESOLVED[/yellow] ({identity_desc['detail']})")
         if sb.miner_type_expected is not None:
             console.print(
                 f"  Miner-type gate: expected='{sb.miner_type_expected}' "
@@ -670,3 +922,425 @@ def run_decrypt_s21(args: argparse.Namespace) -> None:
         "key;\n"
         "      this tool only parses container structure."
     )
+
+
+def _run_s21_pro_plus_stock_preview(args, image_path, output_format, console) -> int:
+    from dcent_toolbox.core.s21_pro_plus_stock_preview import inspect_s21_pro_plus_stock
+
+    try:
+        if getattr(args, "enc_prefix", False) or getattr(args, "extract_regions", None) is not None:
+            raise ValueError("S21 Pro+ stock preview accepts only an original BMU and creates no output")
+        report = inspect_s21_pro_plus_stock(image_path)
+        code = 0
+    except (OSError, ValueError) as error:
+        report = {"state": "s21_pro_plus_stock_preview_refused", "reason": str(error), "output_created": False,
+                  "boot_role_exported": False, "install_authorized": False,
+                  "device_contact": "none", "network_contact": "none"}
+        code = 2
+
+    if output_format == "json":
+        print(json.dumps(report, indent=2, sort_keys=True))
+    elif code:
+        console.print(report["reason"], markup=False)
+    else:
+        issuer = report["stock_issuer_root_id"] or "unverified"
+        console.print(f"S21 Pro+ stock preview  {report['stock_release']}")
+        console.print(f"Controller subtype  {report['stock_subtype']}")
+        console.print(f"Catalog hashboard  {report['catalog_hashboard']}")
+        console.print(f"Stock issuer  {issuer}")
+        for role in report["datafile"]["sealed_roles"]:
+            console.print(f"Protected {role['name']}  {role['declared_bytes']:,} bytes")
+    return code
+
+
+def run_describe_amlsecu_boot(args: argparse.Namespace) -> int | None:
+    """``dcent describe-amlsecu-boot`` — verified AMLSECU header metadata."""
+    console = Console()
+    image_path = Path(args.image_path).expanduser()
+    output_format = getattr(args, "output_format", "table")
+    if getattr(args, "stock_s21_pro_plus", False):
+        return _run_s21_pro_plus_stock_preview(args, image_path, output_format, console)
+
+    if not image_path.is_file():
+        if output_format == "json":
+            sys.stdout.write(
+                json.dumps(
+                    {
+                        "image_path": str(image_path),
+                        "device_contact": "none",
+                        "overall": "FAIL_NOT_FOUND",
+                        "detail": f"file not found: {image_path}",
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+        else:
+            console.print(f"[red]ERROR:[/red] file not found: {image_path}")
+        sys.exit(2)
+
+    blob = image_path.read_bytes()
+    try:
+        if getattr(args, "enc_prefix", False):
+            if getattr(args, "extract_regions", None):
+                raise AmlsecuBootParseError("--extract-regions cannot be combined with --enc-prefix")
+            desc = parse_digest_prefixed_enc(blob)
+        else:
+            desc = inspect_amlsecu_boot_layout(blob)
+            if getattr(args, "extract_regions", None):
+                destination = Path(args.extract_regions).expanduser()
+                manifest = extract_amlsecu_boot_regions(blob, destination)
+                desc["research_split"] = {"directory": str(destination), "manifest": manifest}
+    except AmlsecuBootParseError as exc:
+        if output_format == "json":
+            sys.stdout.write(
+                json.dumps(
+                    {
+                        "image_path": str(image_path),
+                        "device_contact": "none",
+                        "overall": "FAIL_PARSE",
+                        "detail": str(exc),
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+        else:
+            console.print(f"[red]AMLSECU boot parse failed:[/red] {exc}")
+        sys.exit(3)
+
+    if output_format == "json":
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "image_path": str(image_path),
+                    "device_contact": "none",
+                    "overall": "DESCRIBED_METADATA_ONLY",
+                    "describe": desc,
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        return
+
+    console.print(f"[bold]AMLSECU boot image described:[/bold] {image_path}")
+    if "research_split" in desc:
+        console.print(f"  Research spans written: {desc['research_split']['directory']}")
+    if "record_count" in desc:
+        console.print(f"  Boot magic: {desc['boot_magic']}")
+        console.print(f"  AMLSECU version: {desc['amlsecu_version']}")
+        console.print(f"  Build timestamp: {desc['build_timestamp']}")
+        console.print(f"  Records: {desc['record_count']} (chain={desc['records_chain']})")
+        console.print(f"  Android/record span join: {desc['android_mapping']['complete']}")
+        for issue in desc["android_mapping"]["issues"]:
+            console.print(f"    {issue}")
+        for r in desc["records"]:
+            console.print(
+                f"   rec{r['index']}: src={r['src_offset']} dataLen={r['data_length']} "
+                f"region={r['region_size']} granularity={r['granularity']}"
+            )
+            console.print(
+                f"         key_digest={r['key_digest']} "
+                f"(fleet={r['uses_fleet_digest']})"
+            )
+        console.print(
+            f"  Header signature: {desc['header_signature_offset']}+"
+            f"{desc['header_signature_size']}B sha256={desc['header_signature_sha256']}"
+        )
+        console.print(
+            f"  Fleet key digest: {desc['fleet_key_digest']} "
+            f"(all records: {desc['all_records_fleet_digest']})"
+        )
+    else:
+        console.print(f"  Key digest prefix: {desc['key_digest']}")
+        console.print(f"  Matches fleet digest: {desc['matches_fleet_digest']}")
+        console.print(
+            f"  Ciphertext: offset={desc['ciphertext_offset']} "
+            f"length={desc['ciphertext_length']}"
+        )
+    console.print(
+        "[yellow]NOTE:[/yellow] Metadata only — encrypted regions are never "
+        "decrypted by this tool."
+    )
+
+
+def run_describe_zynq_boot(args: argparse.Namespace) -> int:
+    """Describe immutable boot artifacts; no target executable is launched."""
+    from dcent_toolbox.bmu.zynq_boot_inspect import MAX_IMAGE_BYTES, inspect_zynq_bmu_boot
+    from dcent_toolbox.core.zynq_boot_signatures import ZynqBootSignatureError
+    from dcent_toolbox.core.zynq_native_sd_card import _snapshot
+
+    image = Path(args.bmu_path).expanduser()
+    try:
+        inspected = inspect_zynq_bmu_boot(
+            _snapshot(image, MAX_IMAGE_BYTES),
+            check_bootgen_signatures=getattr(args, "verify_bootgen_signatures", False),
+        )
+        payload = {"image_path": str(image), "device_contact": "none",
+                   "overall": "DESCRIBED_BOOT_COMPONENTS", "describe": inspected}
+        status = 0
+    except ZynqBootSignatureError as error:
+        payload = {"image_path": str(image), "device_contact": "none",
+                   "overall": "FAIL_BOOTGEN_SIGNATURE", "detail": str(error)}
+        status = 3
+    except (OSError, ValueError) as error:
+        payload = {"image_path": str(image), "device_contact": "none", "overall": "FAIL_PARSE", "detail": str(error)}
+        status = 3
+    fmt = getattr(args, "output_format", "table")
+    if fmt == "json":
+        print(json.dumps(payload, indent=2))
+    elif fmt == "csv":
+        flat = {key: json.dumps(value, sort_keys=True) if isinstance(value, (dict, list)) else value
+                for key, value in payload.items()}
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=list(flat))
+        writer.writeheader()
+        writer.writerow(flat)
+        print(out.getvalue().rstrip())
+    else:
+        console = Console()
+        console.print(payload["overall"], markup=False)
+        if status:
+            console.print(payload["detail"], markup=False)
+        else:
+            console.print("  kernel: " + inspected["kernel"]["name"], markup=False)
+            console.print("  declared RAM: " + str(sum(row["bytes"] for row in inspected["device_tree"]["memory_declarations"])) + " bytes", markup=False)
+            for controller in inspected["device_tree"]["nand_controllers"]:
+                for partition in controller["partitions"]:
+                    console.print(f"  NAND {partition['label']}: {partition['offset']:#x} + {partition['bytes']:#x}", markup=False)
+            console.print("  SD loader contract observed: " + str(inspected["loader_plan"]["supported_standard_contract"]), markup=False)
+            if signature_check := inspected.get("bootgen_signature_check"):
+                console.print(f"  Bootgen sections verified with embedded keys: {len(signature_check['certificates'])}")
+            console.print("  Device trust, boot mode and physical operation require hardware qualification.")
+    return status
+
+
+def run_oracle(args: argparse.Namespace) -> None:
+    """``dcent oracle-bmu`` — device-binary preimage oracle via qemu-arm."""
+    console = Console()
+    bmu_path = Path(args.bmu_path).expanduser()
+    output_format = getattr(args, "output_format", "table")
+
+    probe = probe_qemu_arm(args.qemu or "qemu-arm")
+    if not probe.available:
+        if output_format == "json":
+            sys.stdout.write(
+                json.dumps(
+                    {
+                        "bmu_path": str(bmu_path),
+                        "device_contact": "none",
+                        "overall": "ORACLE_UNAVAILABLE",
+                        "detail": probe.detail,
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+        else:
+            console.print(f"[red]ORACLE UNAVAILABLE:[/red] {probe.detail}")
+        sys.exit(3)
+
+    if not bmu_path.is_file():
+        if output_format == "json":
+            sys.stdout.write(
+                json.dumps(
+                    {
+                        "bmu_path": str(bmu_path),
+                        "device_contact": "none",
+                        "overall": "FAIL_NOT_FOUND",
+                        "detail": f"file not found: {bmu_path}",
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+        else:
+            console.print(f"[red]ERROR:[/red] file not found: {bmu_path}")
+        sys.exit(2)
+
+    identities: List[str] = list(getattr(args, "identities", None) or [])
+    environment = None
+    derived_subtype = None
+    derived_note = ""
+    try:
+        if args.fileparser:
+            if not (args.sysroot and args.pubkey):
+                console.print(
+                    "[red]ERROR:[/red] --fileparser requires --sysroot and --pubkey"
+                )
+                sys.exit(2)
+            fileparser = Path(args.fileparser).expanduser()
+            sysroot = Path(args.sysroot).expanduser()
+            pubkey = Path(args.pubkey).expanduser()
+            workdir = None
+        else:
+            import tempfile
+
+            workdir = (
+                Path(args.workdir).expanduser()
+                if args.workdir
+                else Path(tempfile.mkdtemp(prefix="dcent-oracle-"))
+            )
+            env = derive_fileparser_env(bmu_path, workdir)
+            fileparser = env.fileparser
+            sysroot = env.sysroot
+            pubkey = env.bitmain_pub
+            environment = env.environment
+            derived_subtype = env.subtype
+            if not identities and env.subtype:
+                identities.append(env.subtype)
+            derived_note = (
+                f"derived {env.environment} parser + sysroot into {workdir}"
+            )
+    except OracleUnavailableError as exc:
+        if output_format == "json":
+            sys.stdout.write(
+                json.dumps(
+                    {
+                        "bmu_path": str(bmu_path),
+                        "device_contact": "none",
+                        "overall": "ORACLE_ENV_UNAVAILABLE",
+                        "detail": str(exc),
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+        else:
+            console.print(f"[red]ORACLE ENV UNAVAILABLE:[/red] {exc}")
+        sys.exit(3)
+    except (ValueError, FileNotFoundError) as exc:
+        if output_format == "json":
+            sys.stdout.write(
+                json.dumps(
+                    {
+                        "bmu_path": str(bmu_path),
+                        "device_contact": "none",
+                        "overall": "FAIL_DERIVE",
+                        "detail": str(exc),
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+        else:
+            console.print(f"[red]ERROR:[/red] {exc}")
+        sys.exit(2)
+
+    # Supplement the resolved-table identity for this image's header hash.
+    from dcent_toolbox.bmu.parser import is_single_bmu, parse_single_bmu
+    from dcent_toolbox.bmu.identity import identity_for_single_bmu
+
+    table_identity = None
+    if is_single_bmu(bmu_path):
+        row = identity_for_single_bmu(parse_single_bmu(bmu_path))
+        if row is not None and row.identity not in identities:
+            table_identity = row.identity
+            identities.append(row.identity)
+
+    if not identities:
+        if output_format == "json":
+            sys.stdout.write(
+                json.dumps(
+                    {
+                        "bmu_path": str(bmu_path),
+                        "device_contact": "none",
+                        "overall": "NO_CANDIDATES",
+                        "detail": "no --identity given and none derivable",
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+        else:
+            console.print(
+                "[red]ERROR:[/red] no candidate identities (pass --identity)"
+            )
+        sys.exit(2)
+
+    oracle = FileParserOracle(qemu=args.qemu or "qemu-arm", timeout_s=args.timeout)
+    results = [
+        oracle.run(fileparser, bmu_path, identity, pubkey, sysroot=sysroot)
+        for identity in identities
+    ]
+
+    any_accepted = any(r.accepted for r in results)
+    all_decisive = all(
+        r.returncode in (0, FILEPARSER_MINER_TYPE_MISMATCH_RC) for r in results
+    )
+
+    if output_format == "json":
+        out = {
+            "bmu_path": str(bmu_path),
+            "device_contact": "none",
+            "qemu": probe.qemu_path,
+            "fileparser": str(fileparser),
+            "sysroot": str(sysroot),
+            "environment": environment,
+            "derived_subtype": derived_subtype,
+            "derived_note": derived_note or None,
+            "overall": "ACCEPTED" if any_accepted else "REJECTED",
+            "results": [
+                {
+                    "identity": r.identity,
+                    "returncode": r.returncode,
+                    "verdict": r.verdict,
+                    "parser_reported_hash": (
+                        f"0x{r.parser_reported_hash:016x}"
+                        if r.parser_reported_hash is not None
+                        else None
+                    ),
+                    "bmu_hash": (
+                        f"0x{r.bmu_hash:016x}" if r.bmu_hash is not None else None
+                    ),
+                    "preimage_confirmed": r.preimage_confirmed,
+                    "error": r.error,
+                }
+                for r in results
+            ],
+        }
+        sys.stdout.write(json.dumps(out, indent=2) + "\n")
+        if not (any_accepted and all_decisive):
+            sys.exit(4)
+        return
+
+    console.print(f"[bold]FileParser identity oracle:[/bold] {bmu_path}")
+    if derived_note:
+        console.print(f"  Environment: [cyan]{derived_note}[/cyan]")
+        if environment == "update":
+            console.print(
+                "  [yellow]NOTE:[/yellow] the update-env parser does NOT enforce "
+                "the miner-type gate (any -f accepts); use the minerfs parser "
+                "for identity discrimination."
+            )
+    table = Table(title="Identity oracle results")
+    table.add_column("Identity", overflow="fold")
+    table.add_column("rc", justify="right")
+    table.add_column("Verdict")
+    table.add_column("h(identity) by device")
+    for r in results:
+        verdict_color = (
+            "green" if r.accepted else ("red" if r.returncode == 30 else "yellow")
+        )
+        table.add_row(
+            r.identity,
+            str(r.returncode),
+            f"[{verdict_color}]{r.verdict}[/{verdict_color}]",
+            f"0x{r.parser_reported_hash:016x}"
+            if r.parser_reported_hash is not None
+            else "-",
+        )
+    console.print(table)
+    for r in results:
+        if r.accepted:
+            console.print(
+                f"[green]CONFIRMED preimage:[/green] {r.identity!r} "
+                + (
+                    f"(device-printed hash matches house CityHash64: {r.preimage_confirmed})"
+                    if r.parser_reported_hash is not None
+                    else ""
+                )
+            )
+    if not (any_accepted and all_decisive):
+        sys.exit(4)

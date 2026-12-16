@@ -14,7 +14,7 @@ from __future__ import annotations
 
 # QA-6: single-source the version from the installed package metadata so
 # the literal lives in exactly one place (``pyproject.toml``). The old
-# hardcoded ``__version__ = "2.5.0"`` here drifted from pyproject across
+# hardcoded ``__version__ = "2.6.0"`` here drifted from pyproject across
 # releases; reading ``importlib.metadata`` keeps ``dcent --version``, the
 # banner, and the exit card honest to whatever wheel/editable-install is
 # actually on PATH.
@@ -29,7 +29,7 @@ from importlib import metadata as _metadata
 
 #: Best-effort default used only when package metadata is unavailable.
 #: The installed-distribution version (read below) always wins when present.
-_FALLBACK_VERSION = "2.5.0"
+_FALLBACK_VERSION = "2.6.0"
 
 #: Distribution name as declared in ``pyproject.toml`` (``[project].name``).
 _DIST_NAME = "dcent-toolbox"

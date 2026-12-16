@@ -1,0 +1,83 @@
+{
+  "source_roster_sha256": "685ccf59c89006c2ffb586f246c5b462b1ed41af661e0c3554dafa8d008a0132",
+  "rows": [
+    {
+      "target": "cv1835-s21plus-hydro",
+      "selector": "H6HB70701",
+      "subtype": "CVCtrl_H6HB70701",
+      "controller": "Cv1835",
+      "parent_sha256": "9a8e5c90639c48ffbfc723f9423d81ba4c24031ee9366de130214977b3fd0e1e",
+      "inner_sha256": "de227bebfb81974d26dc6e111674b143b0e1eb0f114389a3282d458b4d47769e",
+      "asic_id": "0x1370",
+      "chain_count": 3,
+      "chips_per_chain": 95,
+      "interval": 1,
+      "medium": "Water"
+    },
+    {
+      "target": "cv1835-t21",
+      "selector": "BHB68701",
+      "subtype": "CVCtrl_BHB6870X",
+      "controller": "Cv1835",
+      "parent_sha256": "d08a617223c8916c717f1aa1474e116782726d5c4f9667bfd2c28a170dca9edd",
+      "inner_sha256": "0798c01c102f594c1d58060f80adf285f37c726a8bf1522bfcb1a4bf0a92bbc5",
+      "asic_id": "0x1368",
+      "chain_count": 3,
+      "chips_per_chain": 108,
+      "interval": 2,
+      "medium": "Air"
+    },
+    {
+      "target": "cv1835-t21",
+      "selector": "BHB68703",
+      "subtype": "CVCtrl_BHB6870X",
+      "controller": "Cv1835",
+      "parent_sha256": "d08a617223c8916c717f1aa1474e116782726d5c4f9667bfd2c28a170dca9edd",
+      "inner_sha256": "0798c01c102f594c1d58060f80adf285f37c726a8bf1522bfcb1a4bf0a92bbc5",
+      "asic_id": "0x1368",
+      "chain_count": 3,
+      "chips_per_chain": 108,
+      "interval": 2,
+      "medium": "Air"
+    },
+    {
+      "target": "cv1835-t21",
+      "selector": "BHB68705",
+      "subtype": "CVCtrl_BHB6870X",
+      "controller": "Cv1835",
+      "parent_sha256": "d08a617223c8916c717f1aa1474e116782726d5c4f9667bfd2c28a170dca9edd",
+      "inner_sha256": "0798c01c102f594c1d58060f80adf285f37c726a8bf1522bfcb1a4bf0a92bbc5",
+      "asic_id": "0x1368",
+      "chain_count": 3,
+      "chips_per_chain": 108,
+      "interval": 2,
+      "medium": "Air"
+    },
+    {
+      "target": "cv1835-t21",
+      "selector": "BHB68707",
+      "subtype": "CVCtrl_BHB6870X",
+      "controller": "Cv1835",
+      "parent_sha256": "d08a617223c8916c717f1aa1474e116782726d5c4f9667bfd2c28a170dca9edd",
+      "inner_sha256": "0798c01c102f594c1d58060f80adf285f37c726a8bf1522bfcb1a4bf0a92bbc5",
+      "asic_id": "0x1368",
+      "chain_count": 3,
+      "chips_per_chain": 108,
+      "interval": 2,
+      "medium": "Air"
+    },
+    {
+      "target": "cv1835-t21",
+      "selector": "BHB68709",
+      "subtype": "CVCtrl_BHB6870X",
+      "controller": "Cv1835",
+      "parent_sha256": "d08a617223c8916c717f1aa1474e116782726d5c4f9667bfd2c28a170dca9edd",
+      "inner_sha256": "0798c01c102f594c1d58060f80adf285f37c726a8bf1522bfcb1a4bf0a92bbc5",
+      "asic_id": "0x1368",
+      "chain_count": 3,
+      "chips_per_chain": 108,
+      "interval": 2,
+      "medium": "Air"
+    }
+  ]
+}

@@ -122,6 +122,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="Append log to this file (in addition to stdout)",
     )
     proxy_p.add_argument(
+        "--bench-capture",
+        help="Create a private benchmark share-outcome JSONL file",
+    )
+    proxy_p.add_argument(
         "--quiet",
         action="store_true",
         help="Suppress stdout; log file only",
@@ -577,8 +581,10 @@ def run_proxy(args: argparse.Namespace) -> None:
         log_file=args.log,
         quiet=args.quiet,
         debug=args.debug,
+        bench_capture=args.bench_capture,
     )
-    proxy.start()
+    if proxy.start() is False:
+        sys.exit(1)
 
 
 # ---------------------------------------------------------------------------

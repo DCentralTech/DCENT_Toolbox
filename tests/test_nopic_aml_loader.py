@@ -2,6 +2,9 @@
 import json
 import os
 from pathlib import Path
+import shutil
+import struct
+import subprocess
 import tempfile
 
 import pytest
@@ -16,7 +19,7 @@ TARGETS = tuple(loader.PROFILES)
 def held():
     packages = {}
     for target in TARGETS:
-        directory = ROOT / "dcentos/output/i02-nopic-loader-package-validation-v1" / target
+        directory = ROOT / "projects/dcentos/output/i02-nopic-loader-package-validation-v1" / target
         if not directory.exists():
             pytest.skip("retained exact NoPIC loader package absent from standalone export")
         packages[target] = (directory, {name:(directory/name).read_bytes() for name in loader.FILES})
@@ -97,7 +100,7 @@ def test_cross_target_and_classic_entry_refused(held, target):
     foreign = TARGETS[1-TARGETS.index(target)]
     with pytest.raises(ValueError): loader.inspect_bytes(held[target][1], expected_target=foreign)
     files = dict(held[target][1])
-    files["nopic-entry.bin"] = (ROOT/"dcentos/output/i02-classic-entry-runtime-v2/classic-entry.bin").read_bytes
+    files["nopic-entry.bin"] = (ROOT/"projects/dcentos/output/i02-classic-entry-runtime-v2/classic-entry.bin").read_bytes()
     with pytest.raises(ValueError): loader.inspect_bytes(files, expected_target=target)
 
 
@@ -240,3 +243,88 @@ def test_symlink_input_refused(tmp_path):
     try: (directory/"Image").symlink_to(original)
     except OSError: pytest.skip("host does not permit creating symlinks")
     with pytest.raises(ValueError,match="symlink"): loader.inspect_package(directory,expected_target=TARGETS[0])
+
+
+@pytest.fixture(scope="module", params=TARGETS)
+def review_volume(request, held, tmp_path_factory):
+    if not all(shutil.which(tool) for tool in ("mkfs.fat", "mcopy")):
+        pytest.skip("standard host FAT32 fixture tools unavailable")
+    target = request.param
+    directory, files = held[target]
+    media = tmp_path_factory.mktemp(target) / "review.fat"
+    with media.open("xb") as disk:
+        disk.truncate(loader.REVIEW_FAT_BYTES)
+    subprocess.run(["mkfs.fat", "-F", "32", "-s", "1", "-n", "NOPICREVIEW", media],
+                   check=True, capture_output=True)
+    subprocess.run(["mcopy", "-i", media, *(directory / name for name in loader.FILES), "::/"],
+                   check=True, capture_output=True)
+    return target, media, loader.package_identity(files, target)["sha256"]
+
+
+def _mbr_review_copy(volume, output, *, extra_partition=False, truncated=False):
+    offset = 1024**2
+    mbr = bytearray(512)
+    struct.pack_into("<B3xB3xII", mbr, 446, 0, 0x0C, offset // 512, loader.REVIEW_FAT_BYTES // 512)
+    if extra_partition:
+        struct.pack_into("<B3xB3xII", mbr, 462, 0, 0x0C, 1, 1)
+    mbr[510:512] = b"\x55\xaa"
+    with output.open("xb") as disk:
+        disk.write(mbr)
+        disk.seek(offset)
+        if not truncated:
+            with volume.open("rb") as source:
+                shutil.copyfileobj(source, disk)
+        else:
+            disk.write(b"short image")
+    return offset
+
+
+def test_readback_exact_loader_media_matches_directory_custody(review_volume, tmp_path_factory):
+    target, volume, pin = review_volume
+    wrapped = tmp_path_factory.mktemp(target) / "review.img"
+    offset = _mbr_review_copy(volume, wrapped)
+    for path, layout, start in ((volume, "flat_fat32", 0), (wrapped, "mbr_partition_1", offset)):
+        report = loader.inspect_media(path, expected_target=target, expected_package_sha256=pin)
+        assert report["status"] == "local_nopic_loader_media_readback_verified"
+        assert report["layout"] == layout and report["fat_offset_bytes"] == start
+        assert report["package"]["sha256"] == pin and report["package_pin_verified"] is True
+        assert report["board_target"] == target and report["device_contact"] == "none"
+        assert report["physical_entry_authorized"] is False and report["persistent_install_authorized"] is False
+
+
+def test_readback_requires_exact_board_and_saved_package_pin(review_volume):
+    target, volume, pin = review_volume
+    sibling = next(profile for profile in TARGETS if profile != target)
+    with pytest.raises(ValueError, match="loader identity differs"):
+        loader.inspect_media(volume, expected_target=sibling, expected_package_sha256=pin)
+    with pytest.raises(ValueError, match="differs from the supplied pin"):
+        loader.inspect_media(volume, expected_target=target, expected_package_sha256="0" * 64)
+
+
+def test_readback_rejects_extra_or_truncated_mbr_geometry(review_volume, tmp_path_factory):
+    target, volume, pin = review_volume
+    directory = tmp_path_factory.mktemp(target)
+    clipped, multiple = directory / "clipped.img", directory / "multiple.img"
+    _mbr_review_copy(volume, clipped, truncated=True)
+    _mbr_review_copy(volume, multiple, extra_partition=True, truncated=True)
+    with pytest.raises(ValueError, match="overruns the image"):
+        loader.inspect_media(clipped, expected_target=target, expected_package_sha256=pin)
+    with pytest.raises(ValueError, match="one bounded FAT32 review partition"):
+        loader.inspect_media(multiple, expected_target=target, expected_package_sha256=pin)
+
+
+def test_readback_rejects_conflicting_fat_allocations(review_volume, tmp_path_factory):
+    target, volume, pin = review_volume
+    damaged = tmp_path_factory.mktemp(target) / "damaged.fat"
+    shutil.copyfile(volume, damaged)
+    with damaged.open("r+b") as disk:
+        boot = disk.read(512)
+        reserved = struct.unpack_from("<H", boot, 14)[0]
+        fat_sectors = struct.unpack_from("<I", boot, 36)[0]
+        offset = 512 * (reserved + fat_sectors)
+        disk.seek(offset)
+        byte = disk.read(1)
+        disk.seek(offset)
+        disk.write(bytes([byte[0] ^ 1]))
+    with pytest.raises(ValueError, match="FAT32 copies disagree"):
+        loader.inspect_media(damaged, expected_target=target, expected_package_sha256=pin)

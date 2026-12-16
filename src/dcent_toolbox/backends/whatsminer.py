@@ -313,10 +313,13 @@ class WhatsMinerBackend:
         if not text:
             return None
         try:
-            return json.loads(text)
+            parsed = json.loads(text)
         except json.JSONDecodeError:
             # BTMiner sometimes answers bare strings ("can't access write cmd").
             return {"STATUS": "E", "Msg": text}
+        if not isinstance(parsed, dict):
+            return {"STATUS": "E", "Msg": text}
+        return parsed
 
     async def _api_command(self, ip: str, cmd: dict, timeout: float = 5.0) -> dict | None:
         """Send a plaintext read command (``{"cmd": ...}``)."""
@@ -464,6 +467,10 @@ class WhatsMinerBackend:
         token_reply = await self._api_command(miner.ip, {"cmd": "get_token"}, timeout=timeout)
         token_info = self._extract_token_info(token_reply)
         if token_info is None:
+            if isinstance(token_reply, dict):
+                classified = self._classify_reply(token_reply, cmd_name)
+                if classified.status in (OUTCOME_API_NOT_ALLOWED, OUTCOME_AUTH_DENIED):
+                    return classified
             return OpOutcome(
                 status=OUTCOME_UNREACHABLE,
                 message="Could not obtain get_token {time,salt,newsalt} from daemon",
@@ -696,11 +703,29 @@ class WhatsMinerBackend:
                 command="update_pools",
             )
         # BTMiner update_pools takes up to 3 pool triplets as positional
-        # pool1/pool1user/pool1pw ... pool3/pool3user/pool3pw fields.
+        # pool1/worker1/passwd1 ... pool3/worker3/passwd3 fields.
         command: dict[str, Any] = {"cmd": "update_pools"}
         for idx, pool in enumerate(pools[:3], start=1):
-            command[f"pool{idx}"] = pool.url
-            command[f"worker{idx}"] = pool.worker
+            raw_url = pool.url or ""
+            raw_worker = pool.worker or ""
+            url = raw_url.strip()
+            worker = raw_worker.strip()
+            if not url or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_url):
+                return OpOutcome(
+                    status=OUTCOME_UNSUPPORTED,
+                    message=f"Pool {idx} URL is empty or contains control characters",
+                    command="update_pools",
+                    device_contact=False,
+                )
+            if not worker or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_worker):
+                return OpOutcome(
+                    status=OUTCOME_UNSUPPORTED,
+                    message=f"Pool {idx} worker is empty or contains control characters",
+                    command="update_pools",
+                    device_contact=False,
+                )
+            command[f"pool{idx}"] = url
+            command[f"worker{idx}"] = worker
             command[f"passwd{idx}"] = pool.password or "x"
         return await self._exec_privileged(miner, command)
 
@@ -741,6 +766,12 @@ class WhatsMinerBackend:
 
     async def set_power_pct_op(self, miner: Miner, percent: int) -> OpOutcome:
         """Set the power-limit percentage (``set_power_pct``), 0..100."""
+        if isinstance(percent, bool):
+            return OpOutcome(
+                status=OUTCOME_UNSUPPORTED,
+                message=f"power_pct must be an integer 0..100, got {percent!r}",
+                command="set_power_pct",
+            )
         try:
             pct = int(percent)
         except (TypeError, ValueError):
@@ -765,6 +796,12 @@ class WhatsMinerBackend:
         BTMiner's ``set_target_freq`` takes a percentage offset in
         ``[-100, 100]`` (relative frequency trim), not an absolute MHz.
         """
+        if isinstance(percent, bool):
+            return OpOutcome(
+                status=OUTCOME_UNSUPPORTED,
+                message=f"target_freq must be an integer -100..100, got {percent!r}",
+                command="set_target_freq",
+            )
         try:
             pct = int(percent)
         except (TypeError, ValueError):
@@ -882,11 +919,11 @@ class WhatsMinerBackend:
         """Structured variant of :meth:`set_config`."""
         k = key.strip().lower()
         if k in ("power_pct", "power_limit", "power"):
-            return await self.set_power_pct_op(miner, int(value))
+            return await self.set_power_pct_op(miner, value)  # type: ignore[arg-type]
         if k in ("power_mode", "mode"):
             return await self.set_power_mode_op(miner, value)
         if k in ("target_freq", "freq", "frequency"):
-            return await self.set_target_freq_op(miner, int(value))
+            return await self.set_target_freq_op(miner, value)  # type: ignore[arg-type]
         if k == "led":
             return await self.set_led_op(miner, auto=value.strip().lower() in ("auto", "on", "1", "true"))
         return OpOutcome(

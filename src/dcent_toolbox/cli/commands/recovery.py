@@ -6,9 +6,9 @@
 The known-good SD *recovery media* producer — the safe sibling of the
 full-NAND restore executor. It only ever emits a regular ``.img`` file on
 the host plus a hash-manifest; it NEVER opens a physical block device and
-never contacts a miner. Refuses NOT-MAPPED families (Amlogic, CVitek),
-Zynq targets with no held bootable SD image, and output paths that look
-like a raw device.
+never contacts a miner. It requires a pinned, model-specific recovery
+image and an ordinary output path. Exact S21 Amlogic requests point to
+local verification of signed DCENT_OS management media.
 
 Subcommands:
 - ``media <board-target> [--output IMG]`` — emit the verbatim held recovery
@@ -16,6 +16,9 @@ Subcommands:
   the held donor against its pin, emits nothing).
 - ``verify <img> [--manifest M]`` — re-check an emitted image against its
   manifest AND the canonical pin, entirely offline.
+- ``amlogic-stock-card-readback`` — verify a transferred stock-only burn card.
+- ``cvitek-emmc`` — prepare and verify stock eMMC partition inputs locally.
+- ``nopic-loader-readback`` — verify a local A126 or Plus120 FAT review image.
 - ``list`` — show producible targets + the honest maturity table.
 - ``bb-runtime`` — contact a prepared BBCtrl RAM recovery card through its
   pinned, fixed SSH entry; native writes require a separate exact transaction.
@@ -59,9 +62,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         description=(
             "Known-good SD recovery-media producer — the safe sibling of the "
             "full-NAND restore executor. Emits a regular .img file + sha256 "
-            "manifest from held bytes; never opens a block device, never "
-            "contacts a miner. Refuses NOT-MAPPED families (Amlogic/CVitek) "
-            "and targets with no held bootable SD image. The separate bb-runtime "
+            "manifest from pinned, model-specific bytes without opening a block device "
+            "or contacting a miner. Exact S21 Amlogic targets show how to verify signed "
+            "DCENT_OS management media locally. The separate bb-runtime "
             "command contacts an explicitly addressed prepared BBCtrl recovery card."
         ),
     )
@@ -72,14 +75,62 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     stock_revert.add_arguments(stock_p)
     stock_p.set_defaults(func=stock_revert.invoke)
 
-    aml_p = sub.add_parser("amlogic-vendor", help="Verify/materialize exact Bitmain AXG vendor burn-tool inputs")
-    aml_p.add_argument("--source", type=Path, required=True)
-    aml_p.add_argument("--output", type=Path)
-    aml_p.add_argument("--execute", action="store_true")
+    aml_p = sub.add_parser("amlogic-vendor", help="Prepare or verify exact Amlogic recovery input files")
+    aml_p.add_argument("--source", type=Path, required=True, help="Exact complete stock recovery ZIP")
+    aml_p.add_argument("--vendor-source", type=Path, help="Exact supported AML v1.2.6 source ZIP to resolve (archive identity only)")
+    aml_p.add_argument("--output", type=Path, help="Ordinary host directory; no card or device is selected")
+    aml_mode = aml_p.add_mutually_exclusive_group()
+    aml_mode.add_argument("--execute", action="store_true", help="Create a fresh host input directory")
+    aml_mode.add_argument("--readback", action="store_true", help="Independently verify existing two-source output; write nothing")
     aml_p.set_defaults(func=run_amlogic_vendor)
 
+    from dcent_toolbox.core.cv1835_emmc_recovery_inputs import SUPPORTED_TARGETS as cvitek_targets
+
+    cvitek = sub.add_parser("cvitek-emmc", help="Verify or prepare stock Cvitek eMMC partition inputs")
+    actions = cvitek.add_subparsers(dest="cvitek_action", required=True)
+    for action in ("inspect", "prepare", "resume", "verify"):
+        step = actions.add_parser(action, allow_abbrev=False)
+        step.add_argument("--board-target", choices=cvitek_targets, required=True)
+        step.add_argument("--source", type=Path, required=True, help="Original stock sd2nand archive")
+        if action != "inspect":
+            step.add_argument("--output", type=Path, required=True, help="Ordinary local input directory")
+        step.set_defaults(func=run_cvitek_emmc)
+
+    aml_card_p = sub.add_parser(
+        "amlogic-stock-card-readback",
+        help="Read back an ordinary stock-only image produced by sdcard aml-burn",
+    )
+    aml_card_p.add_argument("image", type=Path, help="Transferred or archived stock burn .img file")
+    aml_card_p.add_argument("--board-target", required=True, help="Exact board target used by sdcard aml-burn")
+    aml_card_p.add_argument("--stock-archive", type=Path, required=True, help="Original exact stock recovery ZIP")
+    aml_card_p.add_argument(
+        "--expected-image-sha256", required=True,
+        help="image_sha256 from the original composer receipt kept independently of the transferred image",
+    )
+    aml_card_p.set_defaults(func=run_amlogic_stock_card_readback)
+
+    nopic_p = sub.add_parser("nopic-loader-readback", help="Verify a local A126/Plus120 FAT loader review image")
+    nopic_p.add_argument("image", type=Path, help="Read-only regular 96 MiB FAT32 volume or bounded MBR image")
+    nopic_p.add_argument("--target", choices=("am3-s19jproa", "am3-s19jproplus"), required=True)
+    nopic_p.add_argument("--expected-package-sha256", required=True,
+                         help="Seven-file package SHA-256 saved by package nopic-loader inspect")
+    nopic_p.set_defaults(func=run_nopic_loader_readback)
+
+    t21_p = sub.add_parser(
+        "t21-amlogic-inspect", help="Inspect the exact original Bitmain T21 Amlogic recovery ZIP",
+        description="Report the pinned OEM ZIP's recovery item metadata without creating files or contacting a miner.",
+    )
+    t21_p.add_argument("--source", type=Path, required=True, help="Original Bitmain t21-flash-card-aml.zip")
+    t21_p.set_defaults(func=run_t21_amlogic_inspect)
+
     media_p = sub.add_parser("media", help="Emit verbatim known-good SD recovery image + manifest")
-    media_p.add_argument("board_target", help="Board target (e.g. am2-s19j, am2-s19pro)")
+    media_p.add_argument(
+        "board_target",
+        help=("Exact recovery profile, e.g. am1-s9, am2-s19j or am2-s19pro. "
+              "Classic Zynq am1-s9i/am1-s9j select the am1-s9 vendor image; "
+              "S9 SE/S9k C43 profiles are separate. Exact am3-s21 and amlogic-s21 "
+              "show the local signed management-media verification route."),
+    )
     media_p.add_argument(
         "--output",
         "-o",
@@ -163,7 +214,52 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     bb_recovery.add_arguments(bb_p)
     bb_p.set_defaults(func=bb_recovery.invoke)
 
+    catalog_p = sub.add_parser(
+        "catalog",
+        help="Print the per-rail recovery-media catalog (the E4 parity view)",
+    )
+    catalog_p.add_argument(
+        "--json", action="store_true",
+        help="Emit the catalog document JSON instead of the table",
+    )
+    catalog_p.set_defaults(func=run_catalog)
+
     p.set_defaults(func=lambda args: p.print_help())
+
+
+def run_catalog(args):
+    """The per-rail recovery-media catalog — every rail's recovery story."""
+    from dcent_toolbox.core.recovery_media_publication import recovery_media_index
+
+    document = recovery_media_index()
+    if getattr(args, "json", False):
+        print(json.dumps(document, indent=2))
+        return 0
+    console = Console()
+    table = Table(
+        title="Per-rail recovery media (the E4 parity catalog)",
+        show_lines=False,
+    )
+    for column in ("family", "rail(s)", "media", "posture", "procedure / artifact"):
+        table.add_column(column)
+    for entry in document["rails"]:
+        targets = entry["board_targets"]
+        shown = ", ".join(targets[:3]) + (f" +{len(targets) - 3}" if len(targets) > 3 else "")
+        action = entry.get("procedure") or entry.get("artifact_filename") or entry.get("reason", "")
+        table.add_row(
+            entry["family"], shown, entry["media_kind"], entry["posture"], action,
+        )
+    console.print(table)
+    summary = document["summary"]
+    console.print(
+        f"{summary['entries']} lanes; {summary['staged_rails']} staged rails; "
+        + ", ".join(
+            f"{posture}={count}"
+            for posture, count in summary["by_posture"].items()
+            if count
+        )
+    )
+    return 0
 
 
 def _fmt(args: argparse.Namespace) -> str:
@@ -171,13 +267,102 @@ def _fmt(args: argparse.Namespace) -> str:
 
 
 def run_amlogic_vendor(args):
-    from dcent_toolbox.core.am3aml_install import prepare_vendor_sd_recovery
     try:
-        result = prepare_vendor_sd_recovery(args.source, args.output, confirmed=args.execute)
+        vendor_source = getattr(args, "vendor_source", None)
+        if getattr(args, "readback", False):
+            if args.execute:
+                raise ValueError("--execute and --readback are mutually exclusive")
+            if vendor_source is None or args.output is None:
+                raise ValueError("--readback requires --vendor-source and --output")
+            from dcent_toolbox.core.amlogic_resolved_sd_readback import read_prepared_inputs
+            result = read_prepared_inputs(args.output, vendor_source, args.source)
+        else:
+            if args.execute and args.output is None:
+                raise ValueError("--execute requires --output")
+            from dcent_toolbox.core.am3aml_install import prepare_vendor_sd_recovery
+            result = prepare_vendor_sd_recovery(args.source, args.output, confirmed=args.execute,
+                                                vendor_source=vendor_source)
     except (ValueError, OSError) as error:
         print(json.dumps({"state": "refused", "error": str(error)}))
         return 2
     print(json.dumps(result, indent=2))
+    return 0
+
+
+def run_cvitek_emmc(args: argparse.Namespace) -> int:
+    from dcent_toolbox.core.cv1835_emmc_recovery_inputs import BOUNDARIES, process_stock_emmc_inputs
+
+    try:
+        report = process_stock_emmc_inputs(args.board_target, args.source, args.cvitek_action,
+                                           getattr(args, "output", None))
+    except (OSError, ValueError) as error:
+        report = {**BOUNDARIES, "state": "stock_emmc_inputs_refused", "error": str(error)}
+        code = 2
+    else:
+        code = 0
+    if _fmt(args) == "json":
+        print(json.dumps(report, indent=2))
+    elif code:
+        Console(stderr=True).print(report["error"], markup=False)
+    else:
+        receipt = report["receipt"]
+        Console().print(f"Verified {receipt['model']} Cvitek stock inputs ({args.cvitek_action})")
+        if report["directory"]:
+            Console().print(report["directory"], markup=False)
+    return code
+
+
+def run_amlogic_stock_card_readback(args: argparse.Namespace) -> int:
+    from dcent_toolbox.core.amlogic_stock_card_readback import BOUNDARIES, verify_stock_card
+
+    try:
+        report = verify_stock_card(
+            args.image, board_target=args.board_target, stock_archive=args.stock_archive,
+            expected_image_sha256=args.expected_image_sha256,
+        )
+    except (OSError, ValueError) as error:
+        report = {**BOUNDARIES, "state": "stock_burn_card_readback_refused", "error": str(error)}
+        code = 2
+    else:
+        code = 0
+    if _fmt(args) == "json":
+        print(json.dumps(report, indent=2))
+    elif code:
+        Console(stderr=True).print(report["error"], markup=False)
+    else:
+        Console().print(f"Verified {report['board_target']} stock recovery image SHA-256 {report['image_sha256']}")
+    return code
+
+
+def run_nopic_loader_readback(args: argparse.Namespace) -> int:
+    from dcent_toolbox.core.nopic_aml_loader import BOUNDARIES, inspect_media
+
+    try:
+        report = inspect_media(args.image, expected_target=args.target,
+                               expected_package_sha256=args.expected_package_sha256)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        report = {**BOUNDARIES, "status": "local_nopic_loader_media_readback_refused", "reason": str(error)}
+        code = 2
+    else:
+        code = 0
+    if _fmt(args) == "json":
+        print(json.dumps(report, indent=2))
+    elif code:
+        Console(stderr=True).print(report["reason"], markup=False)
+    else:
+        Console().print(f"Verified {report['board_target']} FAT review package SHA-256 {report['package']['sha256']}")
+    return code
+
+
+def run_t21_amlogic_inspect(args: argparse.Namespace) -> int:
+    from dcent_toolbox.core.t21_amlogic_oem_recovery import inspect_t21_amlogic_oem_recovery
+
+    try:
+        report = inspect_t21_amlogic_oem_recovery(args.source)
+    except (OSError, ValueError) as error:
+        print(json.dumps({"state": "refused", "error": str(error), "output_created": False}))
+        return 2
+    print(json.dumps(report, indent=2))
     return 0
 
 
@@ -628,7 +813,10 @@ def run_list(args: argparse.Namespace) -> None:
         )
     console.print(evidence_table)
     console.print(
-        "[dim]Amlogic / CVitek / BCB100 are NOT MAPPED (rank 38) and refuse. "
-        "am1-s9 / am2-s17p have no held single bootable SD image and refuse. "
+        "[dim]This producer has no pinned verbatim images for Amlogic, CVitek or BCB100. "
+        "Use `dcent recovery media am3-s21` for the signed S21 management-media verification route. "
+        "am1-s9 and am2-s17p select held vendor SD images. Classic Zynq "
+        "am1-s9i/am1-s9j select the am1-s9 artifact; S9 SE/S9k C43 "
+        "profiles are separate. Held/written media is not witnessed boot or DCENT_OS installation. "
         "am3-bb is already EvidenceOnly via the SD-payload path.[/dim]"
     )

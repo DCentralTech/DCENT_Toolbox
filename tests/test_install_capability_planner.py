@@ -21,7 +21,7 @@ def _closed_ssh(monkeypatch):
 def test_create_install_plan_s19j_pro_model_only_does_not_guess_amlogic(monkeypatch):
     _closed_ssh(monkeypatch)
     miner = Miner(
-        ip="10.0.0.50",
+        ip="203.0.113.50",
         make=MinerMake.BITMAIN,
         model="Antminer S19j Pro",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -51,7 +51,7 @@ def test_create_install_plan_s19j_pro_model_only_does_not_guess_amlogic(monkeypa
 def test_create_install_plan_s9_model_resolves_without_ssh(monkeypatch):
     _closed_ssh(monkeypatch)
     miner = Miner(
-        ip="10.0.0.36",
+        ip="203.0.113.36",
         make=MinerMake.BITMAIN,
         model="Antminer S9",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -71,7 +71,7 @@ def test_create_install_plan_s9_model_resolves_without_ssh(monkeypatch):
 def test_create_install_plan_explicit_am2_target_is_not_rewritten_to_amlogic(monkeypatch):
     _closed_ssh(monkeypatch)
     miner = Miner(
-        ip="10.0.0.25",
+        ip="203.0.113.25",
         make=MinerMake.BITMAIN,
         model="Antminer S19j Pro",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -101,7 +101,7 @@ def test_create_install_plan_s19k_braiins_track1_not_stock_evidence_gap(monkeypa
     monkeypatch.setattr(installer, "_check_ssh_port", _ssh_open)
     monkeypatch.setattr(installer, "_try_ssh_connect", _ssh_connect)
     miner = Miner(
-        ip="192.168.1.88",
+        ip="203.0.113.88",
         make=MinerMake.BITMAIN,
         model="Antminer S19k Pro",
         firmware=FirmwareType.BRAIINSOS,
@@ -114,7 +114,7 @@ def test_create_install_plan_s19k_braiins_track1_not_stock_evidence_gap(monkeypa
             asic="BM1366",
             firmware_family="braiinsos",
             capabilities=["detect", "auth-ssh"],
-            evidence=["ssh:root@192.168.1.88", "ssh:soc=amlogic"],
+            evidence=["ssh:root@203.0.113.88", "ssh:soc=amlogic"],
         ),
     )
     plan = asyncio.run(
@@ -144,7 +144,7 @@ def test_create_install_plan_s19k_braiins_track1_not_stock_evidence_gap(monkeypa
 
 def test_s19k_track1_honesty_drops_empty_slot_eeprom_blocker():
     miner = Miner(
-        ip="192.168.1.88",
+        ip="203.0.113.88",
         make=MinerMake.BITMAIN,
         firmware=FirmwareType.BRAIINSOS,
         credentials=("root", ""),

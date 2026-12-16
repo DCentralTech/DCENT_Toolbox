@@ -1,0 +1,26 @@
+{
+  "schema": "dcent.s9-nand-window.carrier-env-extension.v1",
+  "source_sha256": "4aee0c938052cf9835937b08748a92b5bb56343bc09e49f5ec31a4a2727e1663",
+  "binary_sha256": "191b1d7b1c933980fcb7b29fa3f1f11f4cb10d00614d90bc18ebcb809bbd7da0",
+  "compiler": "arm-linux-gnueabihf-gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+  "recipe": "existing core.s9_nand_tool.build_bundle static ARMv7 hardfloat recipe; independent controlled rebuild matched",
+  "new_readonly_verb": "carrier-env-read EXCLUSIVE_OUT",
+  "old_stock3_stock95_function_bodies_and_capabilities_unchanged": true,
+  "qualification": {
+    "path": "evidence/stock95-journey-20261109/carrier-env-helper-191b-qualification/CARRIER-ENV-HELPER-QUALIFICATION.json",
+    "sha256": "bec1988af607d9cca9f719fcfa21b7a387af9de988cc8ba2288bd2ae820a787a"
+  },
+  "held4_startup": {
+    "path": "evidence/boot-confidence-20261108/fresh-first-install-20261109/held-carrier-g1-admission-v4/PROOF.json",
+    "sha256": "05b2b8718bdb6292d9e5eb07005515ced92b1c409935dfc4763e645866ee8a0e"
+  },
+  "old_batch_abi": {
+    "path": "evidence/boot-confidence-20261108/fresh-first-install-20261109/old-fw-batch-boundary/PROOF.json",
+    "sha256": "bcf56deb5fea16513fcbc4d812db323465c6c924768fff6a013085391b4337fa"
+  },
+  "limits": [
+    "Exact read-only carrier verb qualifies fixed physical CRC/flags/raw LFCR controls on virtual NAND only.",
+    "Shared artifact changes phase1 and capsule consumers; old write paths require regression qualification before promotion.",
+    "No physical NAND/ECC/powercut or fullG1 continuity claim."
+  ]
+}

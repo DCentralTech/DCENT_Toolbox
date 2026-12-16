@@ -300,6 +300,11 @@ def build_am1_sibling_external_media(
         stage = Path(temporary)
         for name, payload in staged_payloads.items():
             (stage / name).write_bytes(payload)
+        # SD-ADV-H3 pin law: sibling targets (am1-s11/s15/t15) sit outside the
+        # builder's SHA-pinned S9 set, so the generic build refuses their
+        # boot chain at the door. This flow pins the exact bundle bytes
+        # itself above (per-role SHA256 inventory + manifest binding), so it
+        # names the staged boot container for the deliberate admission.
         image: SDCardImage = build_sd_image(
             stage,
             stage / "dcent-am1-sibling.img",
@@ -307,6 +312,7 @@ def build_am1_sibling_external_media(
             image_size_mb=image_size_mb,
             backend=BACKEND_HANDROLLED,
             verify=True,
+            allow_unpinned_boot=AM1_SIBLING_ARTIFACT_FILENAMES["boot_container"],
         )
         if image.verified is not True:
             raise Am1SiblingExternalMediaError(

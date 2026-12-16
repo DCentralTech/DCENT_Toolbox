@@ -25,9 +25,10 @@ MODEL_INSTALL_CARDS = {
         'am3-s19jpro-aml', 'S19j Pro Classic 126',
         'BHB42601/42621/42641, 126 BM1362 chips, retained fw89 PIC application',
         SEVEN_MTD_STORAGE,
-        'Prepare a current signed Classic SD-FIT with scripts/classic_aml_entry/prepare_sd_fit.py',
-        'SD console boot requires U-Boot FAT, SHA256 and FIT commands. '
-        'Automatic cold entry and a NAND install/restore transaction are unfinished.',
+        'dcent sdcard classic-native prepare --image <signed-prebuilt-card> --output <new-folder>',
+        'Exact resident Classic recovery/update entry loads the native booti card; '
+        'trusted verified media and verify absent/enabled are required. Stock boot selection is preserved. '
+        'Insertion-only boot, physical qualification and a NAND install/restore transaction remain unfinished.',
     ),
     'am3-aml-s19jproa': AmlogicInstallCard(
         'am3-s19jproa', 'S19j Pro A 126',

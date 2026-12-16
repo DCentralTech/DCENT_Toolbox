@@ -22,11 +22,14 @@ import re
 import struct
 from typing import Optional
 
+from dcent_toolbox.bmu.identity import identity_for_header_hash
 from dcent_toolbox.bmu.parser import (
     BMU_MAGIC,
+    SINGLE_BMU_HEADER_LEN,
     SINGLE_BMU_MAGIC,
+    BmuSingleContainer,
+    BmuSingleHeader,
     parse_bmu,
-    parse_single_bmu,
 )
 from dcent_toolbox.core.amlogic_package_evidence import (
     assess_amlogic_lock_state,
@@ -45,6 +48,14 @@ MAX_TEXT_BYTES = 1024 * 1024
 MAX_DIRECTORY_FILES = 50_000
 MAX_BMU_PARTITIONS = 64
 HASH_CHUNK_BYTES = 1024 * 1024
+
+# The shared BMU identity registry holds the reviewed digests. This join adds
+# the exact Toolbox board keys, which must never be inferred from a filename.
+_PINNED_STOCK_BOARDS = {
+    "AMLCtrl_H6HB83XXX": ("amlogic-s23", "s23hydro", "Antminer S23 Hydro"),
+    "AMLCtrl_H1HB83XXX": ("amlogic-u3s23h", "u3s23h", "Antminer U3S23H"),
+}
+PINNED_STOCK_BOARD_TARGETS = tuple(row[0] for row in _PINNED_STOCK_BOARDS.values())
 
 
 class FirstInstallEvidenceStatus(str, Enum):
@@ -109,9 +120,10 @@ class AmlogicFirstInstallAssessment:
     pcb_inferred: bool = False
     device_contact: str = "none"
     destructive_execution: bool = False
+    stock_board_target: Optional[str] = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        report = {
             "status": self.status.value,
             "source_kind": self.source_kind,
             "model_id": self.model_id,
@@ -147,6 +159,11 @@ class AmlogicFirstInstallAssessment:
             "device_contact": self.device_contact,
             "destructive_execution": self.destructive_execution,
         }
+        if self.stock_board_target:
+            report["stock_board_target"] = self.stock_board_target
+            report["stock_artifact_sha256_verified"] = True
+            report["stock_signature_chain_verified"] = False
+        return report
 
 
 _ARTIFACT_ROLES = {
@@ -288,17 +305,35 @@ def _refusal(
     )
 
 
-def _inspect_bmu(path: Path) -> AmlogicFirstInstallAssessment:
-    size = path.stat().st_size
-    if size > MAX_SOURCE_BYTES:
-        raise ValueError(f"BMU exceeds {MAX_SOURCE_BYTES} bytes")
-    artifact = AmlogicSourceArtifact(path.name, "source_container", size, _sha256(path))
+def _read_bmu_header_and_digest(path: Path) -> tuple[bytes, AmlogicSourceArtifact]:
+    # Hash the header and body from the same open file. A digest from an
+    # earlier path read cannot authenticate a header read after replacement.
     with path.open("rb") as handle:
-        prefix = handle.read(16)
+        size = os.fstat(handle.fileno()).st_size
+        if size > MAX_SOURCE_BYTES:
+            raise ValueError(f"BMU exceeds {MAX_SOURCE_BYTES} bytes")
+        header = handle.read(SINGLE_BMU_HEADER_LEN)
+        digest = hashlib.sha256(header)
+        remaining = size - len(header)
+        while remaining > 0:
+            chunk = handle.read(min(HASH_CHUNK_BYTES, remaining))
+            if not chunk:
+                raise ValueError("BMU changed size during inspection")
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if remaining < 0 or handle.read(1):
+            raise ValueError("BMU changed size during inspection")
+    return header, AmlogicSourceArtifact(path.name, "source_container", size, digest.hexdigest())
+
+
+def _inspect_bmu(path: Path) -> AmlogicFirstInstallAssessment:
+    prefix, artifact = _read_bmu_header_and_digest(path)
     if len(prefix) < 1:
         raise ValueError("source file is empty")
 
     if len(prefix) >= 4 and struct.unpack("<I", prefix[:4])[0] == BMU_MAGIC:
+        if len(prefix) < 16:
+            raise ValueError("merge BMU partition count is truncated")
         part_count = struct.unpack("<I", prefix[12:16])[0]
         if part_count > MAX_BMU_PARTITIONS:
             raise ValueError(
@@ -408,14 +443,59 @@ def _inspect_bmu(path: Path) -> AmlogicFirstInstallAssessment:
         )
 
     if prefix[0] == SINGLE_BMU_MAGIC:
-        container = parse_single_bmu(path)
+        header = BmuSingleHeader.from_bytes(prefix)
+        container = BmuSingleContainer(path=path, file_size=artifact.size, header=header)
         observed_date = _firmware_date(container.header.firmware_version)
         lock = assess_amlogic_lock_state(observed_date) if observed_date else None
+        identity = identity_for_header_hash(header.miner_type_hash)
+        board = _PINNED_STOCK_BOARDS.get(identity.identity) if identity else None
+        if board and identity and identity.artifact_sha256 == artifact.sha256:
+            if not (container.size_matches() and container.file_count_matches() and observed_date):
+                raise ValueError("pinned stock BMU has inconsistent header metadata")
+            stock_board_target, model_id, marketing_name = board
+            probe = _base_probe(
+                model_id=model_id, source_firmware="stock",
+                vendor_targets=(identity.identity,), firmware_date=observed_date,
+            )
+            probe["evidence_refs"] = [f"{artifact.relative_path}#sha256={artifact.sha256}"]
+            return AmlogicFirstInstallAssessment(
+                status=FirstInstallEvidenceStatus.EXACT_STOCK_CONTROLLER_EVIDENCE,
+                source_kind="single_bmu",
+                model_id=model_id,
+                marketing_name=marketing_name,
+                platform="aml",
+                install_type="single_bmu_update",
+                package_target=None,
+                stock_firmware_date=observed_date.isoformat(),
+                lock_status=lock.status.value if lock else None,
+                exact_model_identity=True,
+                amlctrl_members=(identity.identity,),
+                signed_encrypted_amlctrl_payload=True,
+                full_flash_erase_requested=False,
+                backup_command_observed=False,
+                write_command_observed=False,
+                readback_verification_observed=False,
+                rollback_command_observed=False,
+                package_integrity_check_observed=False,
+                artifacts=(artifact,),
+                probe_observations=probe,
+                blockers=(
+                    "the pinned stock artifact has an encrypted payload and its device signing chain remains unverified",
+                    "the archive identifies a carrier family while storage geometry and DCENT_OS runtime are unqualified",
+                ),
+                required_evidence=(
+                    "an exact PCB observation and storage map from the target unit",
+                    "a first-party runtime and a model-matched recovery and restore witness",
+                ),
+                stock_board_target=stock_board_target,
+            )
         blockers = [
             "single-BMU miner_type_hash is not a reversible marketing-model identity",
             "structural single-BMU parsing does not verify the package signing chain",
             "the source contains no independently decoded PCB identity or accepted recovery handler observation",
         ]
+        if board:
+            blockers.insert(0, "known stock header identity lacks the matching full-file SHA-256")
         if lock is not None:
             blockers.extend(lock.blockers)
         probe = _base_probe(

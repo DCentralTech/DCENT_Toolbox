@@ -7,7 +7,7 @@ Folds 4 standalone tools under `tools/` into a single discoverable
 subcommand surface:
 
   - `dcent asic init-gen <chip>`     emit cold-boot init sequence
-  - `dcent asic i2c-scan <ip>`       SSH-orchestrated `i2cdetect`
+  - `dcent asic i2c-scan <ip>`       kernel I²C client inventory
   - `dcent asic fpga-regs <ip>`      SSH-orchestrated `devmem` register dump
   - `dcent asic pic-analyze <ip>`    SSH log scrape + PIC i2c cross-walk
 
@@ -170,12 +170,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     # --- i2c-scan ---
     p_i2c = asic_sub.add_parser(
         "i2c-scan",
-        help="Run i2cdetect over SSH and decode the matrix",
+        help="List kernel-registered I2C clients over SSH",
         description=(
-            "SSH into the target and run `i2cdetect -y <bus>` for each "
-            "bus 0..--max-bus, then decode every responding address "
-            "against the canonical Antminer/Bitmain device map. "
-            "READ-only — i2cdetect probes the bus without writing."
+            "Read the kernel I2C client inventory for the selected buses. "
+            "Unregistered devices are unobserved. No bus transactions are issued."
         ),
     )
     p_i2c.add_argument("ip", help="Target miner IP")
@@ -282,7 +280,7 @@ def _run_help(args: argparse.Namespace) -> None:
         "\n"
         "Subcommands:\n"
         "  init-gen     <chip>       generate cold-boot ASIC init sequence\n"
-        "  i2c-scan     <ip>         run i2cdetect over SSH + decode\n"
+        "  i2c-scan     <ip>         list kernel-registered I2C clients\n"
         "  fpga-regs    <ip>         read FPGA regs via devmem over SSH\n"
         "  pic-analyze  <ip>         scrape PIC/I²C activity from target logs\n"
         "\n"
@@ -391,8 +389,8 @@ def _print_i2c_table(result: i2c_scan.I2CScanResult) -> None:
             print(f"  - {n}")
     if result.raw_detect_path_check:
         print(f"i2cdetect: {result.raw_detect_path_check}")
-    print(f"\nI²C scan {result.target} (user={result.user}):")
-    print(f"  buses scanned : {result.buses_scanned}")
+    print(f"\nI²C kernel inventory for {result.target} (user={result.user}):")
+    print(f"  buses requested : {result.buses_scanned}")
     print(f"  buses present : {result.buses_present}")
     for bus_num in result.buses_scanned:
         bus_res = result.buses[bus_num]
@@ -400,9 +398,9 @@ def _print_i2c_table(result: i2c_scan.I2CScanResult) -> None:
             print(f"\n  bus {bus_num}: ERROR — {bus_res.error}")
             continue
         if not bus_res.addresses:
-            print(f"\n  bus {bus_num}: (no devices)")
+            print(f"\n  bus {bus_num}: (no registered clients)")
             continue
-        print(f"\n  bus {bus_num}: {len(bus_res.addresses)} device(s)")
+        print(f"\n  bus {bus_num}: {len(bus_res.addresses)} registered client(s)")
         for hit in bus_res.devices:
             print(f"    {hit.addr_hex}  {hit.device_type:<20} {hit.description}")
 

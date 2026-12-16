@@ -116,10 +116,90 @@ function shq(p) {
   return "'" + String(p).replace(/'/g, "'\\''") + "'";
 }
 
+// Cancellation is distinct from a successful transfer. A reserved exit code
+// and caller nonce acknowledge only closed authenticated exec channels with
+// explicit exit statuses. An attempted SFTP write cannot use this proof.
+let abortRequested = false;
+let abortFinalization = null;
+let chunkedStarted = false;
+let sftpWriteAttempted = false;
+let activeChunked = null;
+const execReceipts = [];
+
+function trackedExec(conn, command, callback) {
+  if (abortRequested) {
+    callback(new Error('upload cancellation already requested'));
+    return;
+  }
+  let settle;
+  const receipt = { closed: false, status: null, signal: null, failed: false, settled: false };
+  receipt.done = new Promise((resolve) => { settle = resolve; });
+  receipt.finish = (failed) => {
+    if (receipt.settled) return;
+    receipt.failed = receipt.failed || failed;
+    receipt.settled = true;
+    settle();
+  };
+  execReceipts.push(receipt);
+  conn.exec(command, (error, stream) => {
+    if (error) {
+      receipt.finish(true);
+      callback(error);
+      return;
+    }
+    stream.on('exit', (code, signal) => {
+      receipt.status = Number.isInteger(code) ? code : null;
+      receipt.signal = signal || null;
+    });
+    stream.on('close', () => {
+      receipt.closed = true;
+      receipt.finish(false);
+    });
+    stream.on('error', () => { receipt.finish(true); });
+    callback(null, stream);
+  });
+}
+
+function finishUnconfirmedChannels() {
+  for (const receipt of execReceipts) receipt.finish(true);
+}
+
+function beginAbort() {
+  abortRequested = true;
+  if (abortFinalization) return abortFinalization;
+  abortFinalization = (async () => {
+    if (activeChunked) activeChunked.endInput();
+    let deadline;
+    const timeout = new Promise((resolve) => {
+      deadline = setTimeout(() => resolve(false), 3000);
+    });
+    // No new exec channel can be created after abortRequested. Records for
+    // already-started opens exist before their asynchronous callback arrives.
+    const settled = Promise.all(execReceipts.map((row) => row.done)).then(() => true);
+    const finished = await Promise.race([settled, timeout]);
+    clearTimeout(deadline);
+    const nonce = process.env.DCENT_NODE_ABORT_NONCE || '';
+    const confirmed = finished && chunkedStarted && !sftpWriteAttempted &&
+      execReceipts.length > 0 && /^[a-f0-9]{32}$/.test(nonce) &&
+      execReceipts.every((row) => row.closed && !row.failed &&
+        Number.isInteger(row.status) && row.signal === null);
+    if (confirmed) {
+      // Every upload exec is already closed. Ending the connection here
+      // cannot turn an unresolved channel into an acknowledged cancellation.
+      conn.end();
+      process.stdout.write(`\nDCENT_NODE_UPLOAD_ABORT_ACK_V1 ${nonce}\n`, () => process.exit(75));
+    } else {
+      try { conn.destroy(); } catch (_error) { /* local retirement still follows */ }
+      process.exit(143);
+    }
+  })();
+  return abortFinalization;
+}
+
 // Run a remote command over an exec channel; resolve {code, out, err}.
 function remoteExec(conn, cmd) {
   return new Promise((resolve, reject) => {
-    conn.exec(cmd, (err, stream) => {
+    trackedExec(conn, cmd, (err, stream) => {
       if (err) return reject(err);
       let out = '';
       let errOut = '';
@@ -155,10 +235,15 @@ function trySftpFastPut(conn) {
     let settled = false;
     const done = (v) => { if (!settled) { settled = true; resolve(v); } };
     conn.sftp((err, sftp) => {
+      if (abortRequested) {
+        if (sftp) { try { sftp.end(); } catch (_error) { /* no new writes */ } }
+        return done(false);
+      }
       if (err) {
         console.error('SFTP subsystem unavailable, will try chunked exec:', err.message);
         return done(false);
       }
+      sftpWriteAttempted = true;
       sftp.fastPut(localPath, remotePath, { chunkSize: 32 * 1024 }, (perr) => {
         try { sftp.end(); } catch (_e) { /* ignore */ }
         if (perr) {
@@ -180,7 +265,8 @@ function tryChunkedExec(conn) {
     // `cat > file` (no chmod/ls here — chmod is a separate step so its
     // stdout can't be mistaken for transferred data, and so the
     // exit code reflects ONLY the write).
-    conn.exec(`cat > ${shq(remotePath)}`, (err, stream) => {
+    chunkedStarted = true;
+    trackedExec(conn, `cat > ${shq(remotePath)}`, (err, stream) => {
       if (err) return reject(err);
 
       let cmdErr = '';
@@ -200,11 +286,23 @@ function tryChunkedExec(conn) {
       const buf = Buffer.allocUnsafe(CHUNK);
       let offset = 0;
       let closed = false;
+      let inputEnded = false;
+      const endInput = () => {
+        if (inputEnded || closed) return;
+        inputEnded = true;
+        // Cancellation intentionally leaves a partial file. Stop producing
+        // chunks and request EOF; acknowledgement still requires real remote
+        // exit-status AND channel close, never the local finish callback.
+        stdin.end();
+      };
+      activeChunked = { endInput };
 
       stream.on('close', async (code) => {
         if (closed) return;
         closed = true;
         try { fs.closeSync(fd); } catch (_e) { /* ignore */ }
+        activeChunked = null;
+        if (abortRequested) return resolve(false);
         const rc = (exitCode != null ? exitCode : (typeof code === 'number' ? code : 0));
         if (rc !== 0) {
           if (cmdErr) process.stderr.write(cmdErr);
@@ -243,6 +341,7 @@ function tryChunkedExec(conn) {
       (async () => {
         try {
           while (true) {
+            if (abortRequested || closed) break;
             const bytesRead = fs.readSync(fd, buf, 0, CHUNK, offset);
             if (bytesRead <= 0) break;
             offset += bytesRead;
@@ -259,12 +358,15 @@ function tryChunkedExec(conn) {
           // End stdin and wait for the local write side to fully flush
           // its EOF before the remote 'close' handler runs the size
           // check. 'finish' fires after end()'s data is flushed locally.
-          await new Promise((res) => {
-            stdin.end(res);
-          });
+          if (!inputEnded && !closed) {
+            inputEnded = true;
+            await new Promise((res) => { stdin.end(res); });
+          }
         } catch (e) {
           try { fs.closeSync(fd); } catch (_e) { /* ignore */ }
-          try { stream.close(); } catch (_e) { /* ignore */ }
+          if (!abortRequested) {
+            try { stream.close(); } catch (_e) { /* ignore */ }
+          }
           reject(e);
         }
       })();
@@ -273,21 +375,26 @@ function tryChunkedExec(conn) {
 }
 
 const conn = new Client();
+process.on('SIGTERM', () => { beginAbort().catch(() => process.exit(143)); });
+conn.on('close', finishUnconfirmedChannels);
 conn.on('ready', async () => {
   try {
     // (a) SFTP subsystem first (robust, acked, ordered).
     let ok = await trySftpFastPut(conn);
+    if (abortRequested) return await beginAbort();
 
     // (b) Fall back to a CORRECT chunked-exec transfer for dropbear
     //     builds without an SFTP subsystem.
     if (!ok) {
       await tryChunkedExec(conn);
+      if (abortRequested) return await beginAbort();
       ok = true;
     } else {
       // Defence in depth: confirm the SFTP-written size too. A short
       // SFTP write (rare, but never trust it on a flash path) must
       // also fail closed.
       const rsize = await remoteSize(conn, remotePath);
+      if (abortRequested) return await beginAbort();
       if (rsize !== localSize) {
         throw new Error(
           `remote size mismatch after SFTP: remote=${rsize} expected=${localSize}`
@@ -295,9 +402,10 @@ conn.on('ready', async () => {
       }
     }
 
-    // Mark executable (best-effort but verified) — preserves the old
-    // `chmod +x` behaviour for callers that upload scripts/binaries.
-    const ch = await remoteExec(conn, `chmod +x ${shq(remotePath)}; echo __DCENT_PUT_OK__`);
+    // Require executable-mode confirmation for uploaded scripts/binaries.
+    // Emit confirmation only after chmod succeeds, retaining its failure status.
+    const ch = await remoteExec(conn, `chmod +x ${shq(remotePath)} && echo __DCENT_PUT_OK__`);
+    if (abortRequested) return await beginAbort();
     conn.end();
     if (ch.code !== 0 || String(ch.out).indexOf('__DCENT_PUT_OK__') === -1) {
       console.error('Upload transferred but post-chmod confirmation failed');
@@ -306,6 +414,7 @@ conn.on('ready', async () => {
     console.log(`Upload complete: ${localSize} bytes verified on ${host}:${remotePath}`);
     process.exit(0);
   } catch (e) {
+    if (abortRequested) return await beginAbort();
     try { conn.end(); } catch (_e) { /* ignore */ }
     console.error('Upload failed:', e && e.message ? e.message : e);
     // Non-zero exit → Python `_node_sftp_put` returns False → install
@@ -313,6 +422,11 @@ conn.on('ready', async () => {
     process.exit(1);
   }
 }).on('error', (err) => {
+  if (abortRequested) {
+    finishUnconfirmedChannels();
+    beginAbort().catch(() => process.exit(143));
+    return;
+  }
   console.error('SSH error:', err.message);
   process.exit(1);
 }).connect({

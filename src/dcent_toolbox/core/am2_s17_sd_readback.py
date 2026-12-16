@@ -16,7 +16,7 @@ builder the four targets admit): a two-partition DOS-label image with
   ``system_bm.bit.gz``, ``miner.btm``, ``miner.btm.sig``, ``uImage``,
   ``devicetree.dtb``, ``uEnv.txt``, ``am2-fabric.itb``); and
 * p2 — type 0x83 immediately after p1, starting with a raw squashfs
-  (``hsqs``), mounted read-only by the kernel (the proven lab unit/.109 NAND
+  (``hsqs``), mounted read-only by the kernel (the proven lab units NAND
   runtime model).
 
 ``uEnv.txt`` is verified against the builder's SD-TRIAL CONTRACT: the

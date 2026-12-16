@@ -3,7 +3,7 @@
 
 Background: the AM2 control board's U-Boot env partition (/dev/mtd4) is a
 weak-ECC pl35x-nand that was bricked TWICE by a raw dd/flash_erase/nandwrite
-env-flip (the lab unit/.74 corruption class). The proven-safe AM2 flip is
+env-flip (the lab units corruption class). The proven-safe AM2 flip is
 fw_setenv (libubootenv) via the on-device TARGET_SYSUPGRADE writer. The
 toolbox stage1 generator owns two raw-/dev/mtd4 env-flip templates
 (_UBOOT_ENV_FLASH appended by the env-flash tail for UBI_REPLACE/UBI_CREATE/
@@ -78,7 +78,7 @@ def test_am2_guard_is_case_and_whitespace_insensitive(family):
         )
 
 
-@pytest.mark.parametrize("method", _RAW_MTD4_METHODS)
+@pytest.mark.parametrize("method", tuple(m for m in _RAW_MTD4_METHODS if m != InstallMethod.STOCK_PHASE2))
 def test_am1_raw_mtd4_method_is_allowed(method):
     """am1-s9 (healthy NAND) keeps its in-scope-safe raw mtd4 write. The
     generated script must still contain the raw flash_erase/nandwrite on
@@ -94,6 +94,30 @@ def test_am1_raw_mtd4_method_is_allowed(method):
     )
     assert "flash_erase /dev/mtd4" in script
     assert "nandwrite -p /dev/mtd4" in script
+
+
+def test_am1_phase2_uses_admitted_carrier_and_full_redundant_env_proof_before_release():
+    from dcent_toolbox.core.s9_carrier_staging import CarrierWorkspace
+    from dcent_toolbox.core.uboot_env import S9_PARTITION_RECOVERY
+    script = build_stage1(
+        method=InstallMethod.STOCK_PHASE2, rootfs_sha256=_SHA,
+        kernel_sha256=_SHA, env_sha256=_SHA, has_kernel=True,
+        has_uboot_env=True, board_family="am1",
+        has_install_intent=True, install_intent_sha256=_SHA,
+        env_source={"test": "source"}, env_updates={
+            "dcent_s9_first_install_recovery": S9_PARTITION_RECOVERY,
+            "dcent_s9_recovery_fit_expected_sha256": "ecd346bc2944666b77d689358c338c781e46625fb5546b2919cff1d071ed0767"},
+        nand_tool_sha256="d" * 64,
+        carrier_workspace=CarrierWorkspace("a" * 32, 13, 100, 101, 102, 103,
+                                           "01234567-89ab-cdef-0123-456789abcdef"),
+    )
+    assert "flash_erase /dev/mtd4" not in script
+    assert "nandwrite -p /dev/mtd4" not in script
+    assert 'fw_setenv -c "$ENV_TXN/fw_env.config" -s "$ENV_TXN/apply.script"' in script
+    release = script.rindex("carrier_release_success\n")
+    assert script.index('cmp -s "$ENV_TXN/after.txt" "$ENV_TXN/expected.txt"') < release
+    assert script.index("inventory=complete writer=redundant-fw_setenv") < release
+    assert release < script.index('rm -rf "$STAGING"')
 
 
 def test_unknown_family_does_not_refuse_preserves_legacy_callers():

@@ -36,16 +36,21 @@ Safety invariants enforced in ALL generated scripts:
 """
 
 from __future__ import annotations
+from dcent_toolbox.core.s9_env_commit import COMMIT as _S9_ENV_COMMIT, build_preflight as _s9_env_preflight
 
 from enum import Enum
+import re
+from dcent_toolbox.core.s9_carrier_staging import CarrierWorkspace, render_child_admission as _carrier_workspace_guard
+from dcent_toolbox.core import s9_carrier_recovery as _carrier_recovery
+from dcent_toolbox.core.uboot_env import S9_PARTITION_RECOVERY, S9_FIRST_INSTALL_RECOVERY_FIT_SHA256
 
 # Board families whose U-Boot env partition (/dev/mtd4) is a weak-ECC
 # pl35x-nand and MUST NEVER be flipped with raw dd/flash_erase/nandwrite.
 # The AM2 control board (Zynq 7007S, Micron MT29F2G08, pl35x-nand) was
-# bricked TWICE by the raw erase-both-then-rewrite env-flip (the lab unit/.74
+# bricked TWICE by the raw erase-both-then-rewrite env-flip (the lab units
 # corruption class). The proven-safe AM2 env flip is fw_setenv (libubootenv,
 # redundant-copy-atomic) via the on-device target sysupgrade — see
-# and the project docs.
+#  and the project docs.
 #
 # This is a DEFENSE-IN-DEPTH gate in the script GENERATOR itself: the
 # planner (installer.py::create_install_plan) already routes every AM2 path
@@ -56,7 +61,7 @@ from enum import Enum
 # and routed an AM2 board to UBI_REPLACE/UBI_CREATE/SYSUPGRADE/STOCK_PHASE2, the
 # raw env-flip template can never be emitted for a weak-ECC family — build_stage1
 # raises instead. am1-s9 (healthy NAND, NOT weak-ECC) is intentionally NOT in
-# this set: its historical raw mtd4 write is in-scope-safe.
+# this set: its stock phase2 commit now uses the held redundant fw_setenv writer.
 WEAK_ECC_ENV_BOARD_FAMILIES = frozenset({"am2"})
 
 
@@ -84,6 +89,19 @@ class InstallMethod(str, Enum):
     # unlocks/firmware_backup.py); stage1.sh is NOT generated for this
     # method (the on-miner sysupgrade is itself the atomic flow).
     TARGET_SYSUPGRADE = "target_sysupgrade"
+    # Authenticated staged S9 updater owns health/SafeOff/provisioning. Never
+    # render this route through the legacy stage1/raw-environment templates.
+    S9_STOCK95_SYSUPGRADE = "s9_stock95_sysupgrade"
+    # Authenticated AM2 dual-UBI (BraiinsOS/LuxOS) and 8-part stock first-install
+    # capsules executed directly via am2_first_install_executor / am2_stock8_executor.
+    AM2_FIRST_INSTALL = "am2_first_install"
+    AM2_STOCK8_FIRST_INSTALL = "am2_stock8_first_install"
+    # Host-driven 7-MTD Amlogic UBIFS nvdata A/B install (strictly disjoint from
+    # 6-MTD rootfs-window; never writes mtd0..mtd5).
+    AMLOGIC_7MTD_NVDATA_UBIFS = "amlogic_7mtd_nvdata_ubifs"
+    # Reversible Sophgo CV1835 /nvdata service or p3 minerfs overlay (never
+    # touches fip.bin, gpt.img, mmcblk0boot0/1, or RSA-locked mmcblk0p1).
+    CV1835_NVDATA_OVERLAY = "cv1835_nvdata_overlay"
 
 
 # ── Common script header ────────────────────────────────────────────────────
@@ -103,7 +121,7 @@ error()    { echo "DCENT_ERROR:$1"; exit 1; }
 
 # /data, not /tmp — S9 /tmp is a 64 MB tmpfs; rootfs.squashfs (~21 MB)
 # plus extracted artifacts crowds it. /data is per-slot UBI (S9) or
-# persistent eMMC/NAND (Amlogic).
+# persistent eMMC/NAND (Amlogic). See feedback_sysupgrade_tmp_too_small.md.
 STAGING="/data/dcent_install"
 '''
 
@@ -469,6 +487,88 @@ if [ -f "$STAGING/install_intent.json" ]; then
 fi
 '''
 
+# G1 creates this exact volume itself. Keep its persistence fence separate
+# from the historical optional metadata behavior of the other install routes.
+_PERSIST_INSTALL_INTENT_CARRIER = r'''
+stage "persist_install_intent"
+progress 78 "Persisting and verifying install metadata"
+CARRIER_PERSIST="$STAGING/intent-mount"
+carrier_persist_refuse() {
+    error "$1; inspect owned persistence path $CARRIER_PERSIST and retained custody before recovery"
+}
+carrier_persist_target() {
+    [ "$(cat /sys/class/ubi/ubi0/mtd_num)" = 7 ] &&
+        [ "$(cat /sys/class/ubi/ubi0_2/name)" = rootfs_data ] &&
+        [ "$(cat /sys/class/ubi/ubi0_2/type)" = dynamic ] &&
+        [ "$(cat /sys/class/ubi/ubi0_2/corrupted)" = 0 ] || return 1
+    carrier_persist_dev=$(cat /sys/class/ubi/ubi0_2/dev)
+    case "$carrier_persist_dev" in *[!0-9:]*|:*|*:|*:*:*) return 1;; esac
+    case "$carrier_persist_dev" in *:*) :;; *) return 1;; esac
+    [ -c /dev/ubi0_2 ] && [ ! -L /dev/ubi0_2 ] || return 1
+    case "$(stat -c '%u:%g:%a' /dev/ubi0_2)" in 0:0:600|0:0:640|0:0:660) :;; *) return 1;; esac
+    [ "$(stat -c '%t:%T' /dev/ubi0_2)" = "$(printf '%x:%x' "${carrier_persist_dev%:*}" "${carrier_persist_dev#*:}")" ] || return 1
+    printf '%s:%s\n' "$carrier_persist_dev" "$(stat -c '%d:%i' /dev/ubi0_2)"
+}
+carrier_persist_unmounted() {
+    [ -d "$CARRIER_PERSIST" ] && [ ! -L "$CARRIER_PERSIST" ] &&
+        [ "$(stat -c '%d:%i:%u:%g:%a' "$CARRIER_PERSIST")" = "$CARRIER_PERSIST_POINT" ] || return 1
+    awk -v point="$CARRIER_PERSIST" '
+        $2==point || index($2,point"/")==1 || $1=="ubi0:rootfs_data" || $1=="/dev/ubi0_2" { bad=1 }
+        END { exit bad }' /proc/self/mounts
+}
+carrier_persist_mounted() {
+    [ "$(carrier_persist_target)" = "$CARRIER_PERSIST_TARGET" ] &&
+        [ -d "$CARRIER_PERSIST" ] && [ ! -L "$CARRIER_PERSIST" ] &&
+        [ "$(stat -c '%u:%g' "$CARRIER_PERSIST")" = 0:0 ] &&
+        [ "$(stat -c '%d:%i' "$CARRIER_PERSIST")" = "$CARRIER_PERSIST_MOUNT" ] || return 1
+    awk -v point="$CARRIER_PERSIST" -v mode="$1" '
+        function has(options,value,n,a,i) { n=split(options,a,","); for(i=1;i<=n;i++) if(a[i]==value) return 1; return 0 }
+        $2==point { own++; if($1!="ubi0:rootfs_data" || $3!="ubifs" || !has($4,mode)) bad=1 }
+        index($2,point"/")==1 { bad=1 }
+        ($1=="ubi0:rootfs_data" || $1=="/dev/ubi0_2") && $2!=point { bad=1 }
+        END { exit (bad || own!=1) }' /proc/self/mounts
+}
+carrier_persist_readback() {
+    [ -d "$CARRIER_PERSIST/dcent" ] && [ ! -L "$CARRIER_PERSIST/dcent" ] &&
+        [ "$(stat -c '%u:%g:%a' "$CARRIER_PERSIST/dcent")" = 0:0:700 ] &&
+        [ -f "$CARRIER_PERSIST/dcent/install_intent.json" ] && [ ! -L "$CARRIER_PERSIST/dcent/install_intent.json" ] &&
+        [ "$(stat -c '%u:%g:%a:%h' "$CARRIER_PERSIST/dcent/install_intent.json")" = 0:0:600:1 ] &&
+        [ "$(stat -c %d "$CARRIER_PERSIST/dcent")" = "$(stat -c %d "$CARRIER_PERSIST")" ] &&
+        [ "$(stat -c %d "$CARRIER_PERSIST/dcent/install_intent.json")" = "$(stat -c %d "$CARRIER_PERSIST")" ] &&
+        [ "$(wc -c < "$CARRIER_PERSIST/dcent/install_intent.json")" = "$INTENT_SIZE" ] &&
+        [ "$(sha256sum "$CARRIER_PERSIST/dcent/install_intent.json" | cut -d' ' -f1)" = '{install_intent_sha256}' ]
+}
+CARRIER_PERSIST_TARGET=$(carrier_persist_target) || carrier_persist_refuse "G1 rootfs_data identity differs"
+mkdir "$CARRIER_PERSIST" || carrier_persist_refuse "G1 persistence mountpoint already exists"
+chmod 700 "$CARRIER_PERSIST" || carrier_persist_refuse "G1 persistence mountpoint permissions"
+[ "$(stat -c '%u:%g:%a' "$CARRIER_PERSIST")" = 0:0:700 ] &&
+    [ "$(stat -c %d "$CARRIER_PERSIST")" = "$(stat -c %d "$STAGING")" ] || carrier_persist_refuse "G1 persistence point left the private workspace"
+CARRIER_PERSIST_POINT=$(stat -c '%d:%i:%u:%g:%a' "$CARRIER_PERSIST")
+carrier_persist_unmounted || carrier_persist_refuse "G1 rootfs_data or persistence point is already mounted"
+INTENT_SIZE=$(wc -c < "$STAGING/install_intent.json")
+mount -t ubifs ubi0:rootfs_data "$CARRIER_PERSIST" || carrier_persist_refuse "G1 rootfs_data rw mount failed"
+CARRIER_PERSIST_MOUNT=$(stat -c '%d:%i' "$CARRIER_PERSIST")
+carrier_persist_mounted rw || carrier_persist_refuse "G1 rootfs_data rw mount identity differs"
+mkdir "$CARRIER_PERSIST/dcent" || carrier_persist_refuse "G1 metadata directory already exists"
+cp "$STAGING/install_intent.json" "$CARRIER_PERSIST/dcent/install_intent.json" || carrier_persist_refuse "G1 install intent copy failed"
+chmod 600 "$CARRIER_PERSIST/dcent/install_intent.json" || carrier_persist_refuse "G1 install intent permissions"
+carrier_persist_readback || carrier_persist_refuse "G1 install intent rw readback differs"
+sync || carrier_persist_refuse "G1 install intent sync failed"
+carrier_persist_mounted rw || carrier_persist_refuse "G1 owned rw mount changed before unmount"
+umount "$CARRIER_PERSIST" || carrier_persist_refuse "G1 owned rw unmount failed"
+carrier_persist_unmounted || carrier_persist_refuse "G1 rw unmount did not restore the owned point"
+# Remount after the clean close: a page-cache-only read cannot complete G1.
+mount -t ubifs -o ro ubi0:rootfs_data "$CARRIER_PERSIST" || carrier_persist_refuse "G1 rootfs_data ro remount failed"
+CARRIER_PERSIST_MOUNT=$(stat -c '%d:%i' "$CARRIER_PERSIST")
+carrier_persist_mounted ro && carrier_persist_readback || carrier_persist_refuse "G1 persistent install intent readback differs"
+carrier_persist_mounted ro || carrier_persist_refuse "G1 owned ro mount changed before unmount"
+umount "$CARRIER_PERSIST" || carrier_persist_refuse "G1 owned ro unmount failed"
+carrier_persist_unmounted || carrier_persist_refuse "G1 ro unmount did not restore the owned point"
+rmdir "$CARRIER_PERSIST" || carrier_persist_refuse "G1 owned persistence point is not empty"
+echo "DCENT_STOCK_PHASE2_READBACK_OK label=install-intent bytes=$INTENT_SIZE sha256={install_intent_sha256} device=/dev/ubi0_2"
+progress 79 "Install metadata persisted, read back and unmounted"
+'''
+
 _PERSIST_INSTALL_INTENT_SYSUPGRADE = r'''
 if [ -f "$STAGING/install_intent.json" ]; then
     stage "persist_install_intent"
@@ -550,28 +650,49 @@ done
 
 {boot_sha256_checks}
 
+# Both FPGA gzip copies must stay within their future 2 MiB partitions.
+# fpga1: [0x300000, 0x500000), fpga2: [0x500000, 0x700000).
+# The primary environment begins at 0x700000. Check the actual staged file
+# before the erase, even when an offline caller supplied only env hashes.
+STOCK_FPGA_GZ_BYTES=$(wc -c < "$STAGING/system.bit.gz" | tr -d '[:space:]')
+case "$STOCK_FPGA_GZ_BYTES" in
+    ''|*[!0-9]*) error "Cannot measure FPGA gzip extent before boot erase" ;;
+esac
+[ "$STOCK_FPGA_GZ_BYTES" -gt 0 ] && [ "$STOCK_FPGA_GZ_BYTES" -le 2097152 ] || \
+    error "FPGA gzip exceeds the 2 MiB slot or overlaps the U-Boot environment"
+S9_NAND_TOOL="$STAGING/s9-nand-window"
+[ -x "$S9_NAND_TOOL" ] || error "Source-bound S9 NAND window helper missing"
+"$S9_NAND_TOOL" stock3-boot-check fsbl "$STAGING/boot.bin" || error "FSBL physical window check failed before erase"
+"$S9_NAND_TOOL" stock3-boot-check uboot "$STAGING/u-boot.img" || error "U-Boot physical window check failed before erase"
+"$S9_NAND_TOOL" check fpga1 "$STAGING/system.bit.gz" || error "FPGA1 physical capacity failed before erase"
+"$S9_NAND_TOOL" check fpga2 "$STAGING/system.bit.gz" || error "FPGA2 physical capacity failed before erase"
+"$S9_NAND_TOOL" stock3-boot-check fit "$STAGING/fit.itb" || error "Fallback FIT physical window check failed before erase"
+"$S9_NAND_TOOL" stock3-boot-check env1 "$STAGING/uboot_env.bin" || error "Primary env physical window check failed before erase"
+"$S9_NAND_TOOL" stock3-boot-check env2 "$STAGING/uboot_env.bin" || error "Redundant env physical window check failed before erase"
+
 stage "flash_boot_chain"
 progress 30 "Erasing boot partition (mtd0)"
 flash_erase /dev/mtd0 0 0 || error "flash_erase mtd0 failed"
 progress 35 "Writing FSBL (boot.bin)"
-nandwrite -p /dev/mtd0 "$STAGING/boot.bin" || error "nandwrite boot.bin failed"
+"$S9_NAND_TOOL" stock3-boot-program fsbl "$STAGING/boot.bin" || error "bounded FSBL write/readback failed"
 progress 40 "Writing U-Boot"
-nandwrite -p -s 0x80000 /dev/mtd0 "$STAGING/u-boot.img" || error "nandwrite u-boot.img failed"
-progress 45 "Writing FPGA bitstream"
-nandwrite -p -s 0x300000 /dev/mtd0 "$STAGING/system.bit.gz" || error "nandwrite system.bit.gz failed"
+"$S9_NAND_TOOL" stock3-boot-program uboot "$STAGING/u-boot.img" || error "bounded U-Boot write/readback failed"
+progress 45 "Writing FPGA bitstream to both slots"
+"$S9_NAND_TOOL" write fpga1 "$STAGING/system.bit.gz" || error "bounded FPGA slot 1 write/readback failed"
+"$S9_NAND_TOOL" write fpga2 "$STAGING/system.bit.gz" || error "bounded FPGA slot 2 write/readback failed"
 
 stage "flash_kernel"
 progress 50 "Erasing kernel partition (mtd2)"
 flash_erase /dev/mtd2 0 0 || error "flash_erase mtd2 failed"
 progress 55 "Writing kernel (fit.itb)"
-nandwrite -p /dev/mtd2 "$STAGING/fit.itb" || error "nandwrite fit.itb failed"
+"$S9_NAND_TOOL" stock3-boot-program fit "$STAGING/fit.itb" || error "bounded FIT write/readback failed"
 
 stage "flash_uboot_env"
 progress 60 "Writing U-Boot environment (2 copies)"
 # Write env at offset 0x700000 within mtd0 (primary copy)
-nandwrite -p -s 0x700000 /dev/mtd0 "$STAGING/uboot_env.bin" || error "nandwrite env primary failed"
+"$S9_NAND_TOOL" stock3-boot-program env1 "$STAGING/uboot_env.bin" || error "bounded env primary write/readback failed"
 # Write env at offset 0x720000 within mtd0 (redundant copy)
-nandwrite -p -s 0x720000 /dev/mtd0 "$STAGING/uboot_env.bin" || error "nandwrite env redundant failed"
+"$S9_NAND_TOOL" stock3-boot-program env2 "$STAGING/uboot_env.bin" || error "bounded env redundant write/readback failed"
 
 stage "verify_boot_chain_readback"
 progress 62 "Readback-verifying stock boot chain"
@@ -583,8 +704,10 @@ verify_mtd_readback() {
     mtd="$2"
     offset="$3"
     source="$4"
+    role="$5"
     size=$(wc -c < "$source" | tr -d '[:space:]')
     src_sha=$(sha256sum "$source" | cut -d' ' -f1)
+    "$S9_NAND_TOOL" stock3-boot-verify "$role" "$source" || error "$label readback mismatch or ECC fault on mtd$mtd offset=$offset"
     tmp="/tmp/dcent_stock_phase1_readback_${label}.bin"
     rm -f "$tmp"
     nanddump -f "$tmp" --omitoob -s "$offset" -l "$size" "/dev/mtd$mtd" >/dev/null 2>&1 || error "$label readback nanddump failed"
@@ -595,12 +718,13 @@ verify_mtd_readback() {
     fi
     echo "DCENT_STOCK_PHASE1_READBACK_OK label=$label bytes=$size sha256=$rb_sha device=/dev/mtd$mtd offset=$offset"
 }
-verify_mtd_readback boot-bin 0 0x0 "$STAGING/boot.bin"
-verify_mtd_readback u-boot-img 0 0x80000 "$STAGING/u-boot.img"
-verify_mtd_readback system-bit-gz 0 0x300000 "$STAGING/system.bit.gz"
-verify_mtd_readback env-primary 0 0x700000 "$STAGING/uboot_env.bin"
-verify_mtd_readback env-redundant 0 0x720000 "$STAGING/uboot_env.bin"
-verify_mtd_readback fit-itb 2 0x0 "$STAGING/fit.itb"
+verify_mtd_readback boot-bin 0 0x0 "$STAGING/boot.bin" fsbl
+verify_mtd_readback u-boot-img 0 0x80000 "$STAGING/u-boot.img" uboot
+verify_mtd_readback system-bit-gz 0 0x300000 "$STAGING/system.bit.gz" fpga1
+verify_mtd_readback system-bit-gz-slot2 0 0x500000 "$STAGING/system.bit.gz" fpga2
+verify_mtd_readback env-primary 0 0x700000 "$STAGING/uboot_env.bin" env1
+verify_mtd_readback env-redundant 0 0x720000 "$STAGING/uboot_env.bin" env2
+verify_mtd_readback fit-itb 2 0x0 "$STAGING/fit.itb" fit
 
 progress 70 "Boot chain flashed — miner needs reboot for 10-partition layout"
 '''
@@ -615,16 +739,30 @@ _STOCK_PHASE2_BODY = r'''
 export PATH="$PATH:/usr/sbin:/sbin"
 
 stage "verify_layout"
-progress 25 "Verifying 10-partition layout"
-MTD_COUNT=$(grep -c '^mtd' /proc/mtd 2>/dev/null || echo 0)
-if [ "$MTD_COUNT" -lt 8 ]; then
-    error "Expected 10 MTD partitions after Phase 1 reboot, got $MTD_COUNT. Phase 1 may have failed."
+progress 25 "Verifying exact 10-partition BraiinsOS layout"
+# Exact-map gate (mirrors validate_s9_braiins_partition_map /
+# nand_layout.S9_BRAIINS_EXPECTED_PARTITIONS): rows must be byte-identical
+# to the S9 BraiinsOS map below BEFORE any ubiformat. A count-only gate
+# used to admit 8..N rows; on the Braiins 26.10 twelve-partition map
+# mtd7='stock1' and mtd8='antminer_configs' are the recover-to-stock
+# regions that the ubiformat below would destroy — so anything but this
+# exact table is refused fail-closed (no bypass).
+EXPECTED_MTD_MAP='mtd0: 00080000 00020000 "boot"
+mtd1: 00280000 00020000 "uboot"
+mtd2: 00200000 00020000 "fpga1"
+mtd3: 00200000 00020000 "fpga2"
+mtd4: 00080000 00020000 "uboot_env"
+mtd5: 00080000 00020000 "miner_cfg"
+mtd6: 01600000 00020000 "recovery"
+mtd7: 05f00000 00020000 "firmware1"
+mtd8: 05f00000 00020000 "firmware2"
+mtd9: 02400000 00020000 "factory"'
+ACTUAL_MTD_MAP=$(grep '^mtd' /proc/mtd 2>/dev/null)
+if [ "$ACTUAL_MTD_MAP" != "$EXPECTED_MTD_MAP" ]; then
+    MTD_COUNT=$(printf '%s\n' "$ACTUAL_MTD_MAP" | grep -c '^mtd' || true)
+    error "Partition map is NOT the expected S9 BraiinsOS 10-partition layout ($MTD_COUNT rows) — refusing BEFORE any NAND write. On the Braiins 26.10 twelve-partition layout mtd7='stock1' and mtd8='antminer_configs' are the recover-to-stock regions and ubiformat mtd7 would destroy them. If the rows above show exactly that twelve-row map it is RECOGNIZED but refused (install_route_status=DESIGN_ONLY — recognition is not authorization); see internal development notes Use Braiins recovery to revert to stock, then use the stock first-install route."
 fi
-progress 28 "10-partition layout confirmed ($MTD_COUNT partitions)"
-
-stage "detach_ubi"
-progress 30 "Detaching any existing UBI on mtd7"
-ubidetach -m 7 2>/dev/null || true
+progress 28 "10-partition BraiinsOS layout confirmed (exact map validated)"
 
 stage "format_ubi"
 progress 35 "Formatting mtd7 for UBI (firmware1)"
@@ -675,29 +813,7 @@ fi
 
 # ── STOCK_PHASE2 U-Boot env (written to mtd4 which now exists) ──────────
 
-_STOCK_PHASE2_ENV_FLASH = r'''
-# Final U-Boot environment — written to mtd4 (uboot_env partition)
-# This is the atomic commit point for Phase 2
-stage "flash_final_env"
-progress 87 "Writing final U-Boot environment to mtd4"
-flash_erase /dev/mtd4 0 0 || error "flash_erase mtd4 failed"
-nandwrite -p /dev/mtd4 "$STAGING/uboot_env.bin" || error "nandwrite mtd4 failed"
-if ! command -v nanddump >/dev/null 2>&1; then
-    error "nanddump not found - cannot readback-verify final U-Boot environment"
-fi
-ENV_SIZE=$(wc -c < "$STAGING/uboot_env.bin" | tr -d '[:space:]')
-ENV_SRC=$(sha256sum "$STAGING/uboot_env.bin" | cut -d' ' -f1)
-ENV_TMP=/tmp/dcent_stock_phase2_env_readback.bin
-rm -f "$ENV_TMP"
-nanddump -f "$ENV_TMP" --omitoob -l "$ENV_SIZE" /dev/mtd4 >/dev/null 2>&1 || error "final U-Boot environment readback nanddump failed"
-ENV_RB=$(sha256sum "$ENV_TMP" | cut -d' ' -f1)
-rm -f "$ENV_TMP"
-if [ "$ENV_RB" != "$ENV_SRC" ]; then
-    error "stock phase2 U-Boot env readback mismatch on mtd4 (got $ENV_RB, expected $ENV_SRC)"
-fi
-echo "DCENT_STOCK_PHASE2_READBACK_OK label=uboot-env bytes=$ENV_SIZE sha256=$ENV_RB device=/dev/mtd4 offset=0x0"
-progress 90 "U-Boot environment finalized + readback-verified"
-'''
+_STOCK_PHASE2_ENV_FLASH = _S9_ENV_COMMIT
 
 
 def build_stage1(
@@ -715,6 +831,10 @@ def build_stage1(
     board_family: str | None = None,
     ubi_dev: int = 0,
     rootfs_vol_size: str = "20MiB",
+    env_source: dict[str, str] | None = None,
+    env_updates: dict[str, str] | None = None,
+    carrier_workspace: CarrierWorkspace | None = None,
+    nand_tool_sha256: str | None = None,
 ) -> str:
     """Generate a stage1.sh script for the given install method.
 
@@ -751,6 +871,9 @@ def build_stage1(
             must flip the U-Boot env via fw_setenv (the on-device
             TARGET_SYSUPGRADE path), never a raw erase/write.
     """
+    if method == InstallMethod.S9_STOCK95_SYSUPGRADE:
+        raise ValueError("S9 stock95 is capsule-only; no stage1 or raw environment writer is permitted")
+
     # Defense-in-depth: a weak-ECC env family (am2 pl35x-nand) must NEVER get
     # a raw /dev/mtd4 erase/write. The raw env-flip templates
     # (_UBOOT_ENV_FLASH / _STOCK_PHASE2_ENV_FLASH) are appended for
@@ -781,7 +904,33 @@ def build_stage1(
             f"never raw flash_erase/nandwrite."
         )
 
-    parts = [_HEADER]
+    if method == InstallMethod.STOCK_PHASE2:
+        if not has_uboot_env or not env_source or not env_updates:
+            raise ValueError("S9 stock phase2 requires complete source/final environment custody")
+        if not isinstance(carrier_workspace, CarrierWorkspace):
+            raise ValueError("S9 stock phase2 requires admitted private RAM carrier workspace identity")
+        if (not has_install_intent or not isinstance(install_intent_sha256, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", install_intent_sha256)):
+            raise ValueError("S9 stock phase2 requires authenticated persistent install metadata")
+        if (not has_kernel or not kernel_sha256 or not env_sha256
+                or not isinstance(nand_tool_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", nand_tool_sha256)):
+            raise ValueError("S9 stock phase2 requires complete kernel/env/source-bound helper payloads")
+        if (env_updates.get("dcent_s9_first_install_recovery") != S9_PARTITION_RECOVERY
+                or env_updates.get("dcent_s9_recovery_fit_expected_sha256") != S9_FIRST_INSTALL_RECOVERY_FIT_SHA256
+                or "dcent_s9_recovery_location" in env_updates):
+            raise ValueError("S9 carrier final environment must bind named recovery without a location marker")
+        header = _HEADER.split("# /data, not /tmp", 1)[0] + _carrier_workspace_guard(carrier_workspace, _carrier_recovery.SCRATCH_BYTES)
+    else:
+        if carrier_workspace is not None:
+            raise ValueError("RAM carrier workspace belongs only to S9 stock phase2")
+        header = _HEADER
+    parts = [header]
+
+    if method == InstallMethod.STOCK_PHASE2:
+        parts.append(f'''S9_NAND_TOOL="$STAGING/s9-nand-window"
+[ -f "$S9_NAND_TOOL" ] && [ ! -L "$S9_NAND_TOOL" ] &&
+    [ "$(sha256sum "$S9_NAND_TOOL" | cut -d' ' -f1)" = '{nand_tool_sha256}' ] || error "Source-bound carrier NAND helper differs"
+''')
 
     # Verification — skip rootfs check for STOCK_PHASE1 (no rootfs in phase 1)
     if method != InstallMethod.STOCK_PHASE1:
@@ -924,12 +1073,19 @@ def build_stage1(
 
     elif method == InstallMethod.STOCK_PHASE2:
         # UBI creation + rootfs on 10-partition layout
-        parts.append(_STOCK_PHASE2_BODY)
-        if has_install_intent:
-            parts.append(_PERSIST_INSTALL_INTENT_UBI)
+        if has_uboot_env:
+            parts.append(_s9_env_preflight(env_source or {}, env_updates or {}))
+        layout, mutation = _STOCK_PHASE2_BODY.split('stage "format_ubi"', 1)
+        parts.append(layout)
+        parts.append(_carrier_recovery.PREFLIGHT)
+        parts.append('env_pair_snapshot preformat && cmp -s "$ENV_TXN/preformat.raw" "$ENV_TXN/source.raw" || error "Physical environment changed before the first erase"\n')
+        parts.append(_carrier_recovery.PROVISION)
+        parts.append('stage "format_ubi"' + mutation)
+        parts.append(_PERSIST_INSTALL_INTENT_CARRIER.replace("{install_intent_sha256}", install_intent_sha256 or ""))
         # Phase 2 writes env to mtd4 (which now exists in 10-partition layout)
         if has_uboot_env:
             parts.append(_STOCK_PHASE2_ENV_FLASH)
+        parts.append("carrier_release_success\n")
 
     # U-Boot env flash (ALWAYS LAST — atomic commit point)
     # Skip for STOCK_PHASE1 (env written inline to mtd0), STOCK_PHASE2 (has its
@@ -995,11 +1151,38 @@ def validate_stage1_safety(
         # it holds a bitstream) and never WRITES any fpga partition, so both
         # mtd2/mtd3 stay write-forbidden. (target_mtd is accepted for API
         # symmetry / future use but no longer relaxes the forbidden set.)
-    WRITE_CMDS = ("flash_erase", "nandwrite", "ubiformat", "ubiattach", "ubiupdatevol")
+    WRITE_CMDS = ("flash_erase", "nandwrite", "ubiformat", "ubiattach", "ubiupdatevol", "mtd erase")
+    carrier_recovery_lines = {
+        'mtd erase /dev/mtd6 > "$RECOVERY_TXN/erase.stdout" 2> "$RECOVERY_TXN/erase.stderr" || error "Named recovery erase failed"',
+        'nandwrite -p /dev/mtd6 "$RECOVERY_TXN/readback" \\',
+    }
+    exact_carrier_recovery = (method == InstallMethod.STOCK_PHASE2
+                              and _carrier_recovery.PREFLIGHT in script
+                              and _carrier_recovery.PROVISION in script)
 
     # Find line numbers for key operations
     env_flash_line = None
     nand_write_lines = []
+    stock3_program_re = re.compile(r"\bstock3-boot-program(?:\s+([^\s;|&\"']+))?")
+    stock3_check_re = re.compile(r"\bstock3-boot-check(?:\s+([^\s;|&\"']+))?")
+    stock3_fpga_write_re = re.compile(
+        r"(?:S9_NAND_TOOL|s9-nand-window)[\"']?\s+write\b(?:\s+([^\s;|&\"']+))?"
+    )
+    stock3_fpga_check_re = re.compile(
+        r"(?:S9_NAND_TOOL|s9-nand-window)[\"']?\s+check\b(?:\s+([^\s;|&\"']+))?"
+    )
+    stock3_boot_roles = frozenset({"fsbl", "uboot", "fit", "env1", "env2"})
+    stock3_fpga_roles = frozenset({"fpga1", "fpga2"})
+    stock3_mtd0_erase_line = None
+    stock3_mtd2_erase_line = None
+    stock3_first_erase_line = None
+    stock3_verify_stage_line = None
+    stock3_cleanup_stage_line = None
+    stock3_complete_stage_line = None
+    stock3_check_lines: list[tuple[int, str]] = []
+    stock3_non_env_writes: list[tuple[int, str]] = []
+    stock3_env_writes: list[tuple[int, str]] = []
+    stock3_all_writes: list[tuple[int, str]] = []
 
     for i, line in enumerate(lines, 1):
         stripped = line.strip()
@@ -1009,7 +1192,77 @@ def validate_stage1_safety(
         # Check: never touch forbidden partitions
         for mtd, desc in FORBIDDEN_MTDS.items():
             if mtd in stripped and any(cmd in stripped for cmd in WRITE_CMDS):
+                if mtd == "mtd6" and exact_carrier_recovery and stripped in carrier_recovery_lines:
+                    continue
                 violations.append(f"Line {i}: touches {mtd} ({desc}) — FORBIDDEN")
+
+        # Named stock3 bounded helper writes (carry no literal /dev/mtdN path).
+        prog_match = stock3_program_re.search(stripped)
+        if prog_match:
+            role = (prog_match.group(1) or "").strip()
+            if method != InstallMethod.STOCK_PHASE1:
+                violations.append(
+                    f"Line {i}: stock3-boot-program ({role or 'unknown'}) is only permitted "
+                    f"in STOCK_PHASE1 — FORBIDDEN"
+                )
+            elif role not in stock3_boot_roles:
+                violations.append(
+                    f"Line {i}: unrecognized stock3-boot-program role '{role}' — FORBIDDEN"
+                )
+            else:
+                stock3_all_writes.append((i, role))
+                if role in ("env1", "env2"):
+                    stock3_env_writes.append((i, role))
+                else:
+                    stock3_non_env_writes.append((i, role))
+
+        fpga_write_match = stock3_fpga_write_re.search(stripped)
+        if fpga_write_match:
+            role = (fpga_write_match.group(1) or "").strip()
+            if method != InstallMethod.STOCK_PHASE1:
+                violations.append(
+                    f"Line {i}: bounded stock3 FPGA write ({role or 'unknown'}) is only permitted "
+                    f"in STOCK_PHASE1 — FORBIDDEN"
+                )
+            elif role not in stock3_fpga_roles:
+                violations.append(
+                    f"Line {i}: unrecognized stock3 FPGA write role '{role}' — FORBIDDEN"
+                )
+            else:
+                stock3_all_writes.append((i, role))
+                stock3_non_env_writes.append((i, role))
+
+        check_match = stock3_check_re.search(stripped)
+        if check_match:
+            role = (check_match.group(1) or "").strip()
+            if method == InstallMethod.STOCK_PHASE1:
+                if role not in stock3_boot_roles:
+                    violations.append(
+                        f"Line {i}: unrecognized stock3-boot-check role '{role}' — FORBIDDEN"
+                    )
+                else:
+                    stock3_check_lines.append((i, role))
+
+        fpga_check_match = stock3_fpga_check_re.search(stripped)
+        if fpga_check_match and method == InstallMethod.STOCK_PHASE1:
+            role = (fpga_check_match.group(1) or "").strip()
+            if role in stock3_fpga_roles:
+                stock3_check_lines.append((i, role))
+
+        if method == InstallMethod.STOCK_PHASE1:
+            if "flash_erase" in stripped:
+                if stock3_first_erase_line is None:
+                    stock3_first_erase_line = i
+                if "/dev/mtd0" in stripped and stock3_mtd0_erase_line is None:
+                    stock3_mtd0_erase_line = i
+                if "/dev/mtd2" in stripped and stock3_mtd2_erase_line is None:
+                    stock3_mtd2_erase_line = i
+            if 'stage "verify_boot_chain_readback"' in stripped and stock3_verify_stage_line is None:
+                stock3_verify_stage_line = i
+            if 'stage "cleanup"' in stripped and stock3_cleanup_stage_line is None:
+                stock3_cleanup_stage_line = i
+            if 'stage "complete"' in stripped and stock3_complete_stage_line is None:
+                stock3_complete_stage_line = i
 
         # Track U-Boot env flash (mtd4)
         if "mtd4" in stripped and any(
@@ -1029,6 +1282,54 @@ def validate_stage1_safety(
             violations.append(
                 f"U-Boot env flash (line {env_flash_line}) happens BEFORE "
                 f"firmware write (line {last_fw_write}) — must be LAST"
+            )
+
+    # Check: STOCK_PHASE1 bounded boot-write ordering invariants
+    if method == InstallMethod.STOCK_PHASE1:
+        if stock3_first_erase_line is not None:
+            for check_line, role in stock3_check_lines:
+                if check_line > stock3_first_erase_line:
+                    violations.append(
+                        f"Line {check_line}: stock3 preflight check ({role}) happens AFTER "
+                        f"first erase (line {stock3_first_erase_line}) — must precede erase"
+                    )
+        for write_line, role in stock3_all_writes:
+            if role in ("fsbl", "uboot", "fpga1", "fpga2", "env1", "env2"):
+                if stock3_mtd0_erase_line is None or write_line < stock3_mtd0_erase_line:
+                    violations.append(
+                        f"Line {write_line}: stock3 mtd0 write ({role}) happens BEFORE "
+                        f"mtd0 erase — invalid order"
+                    )
+            elif role == "fit":
+                if stock3_mtd2_erase_line is None or write_line < stock3_mtd2_erase_line:
+                    violations.append(
+                        f"Line {write_line}: stock3 mtd2 write ({role}) happens BEFORE "
+                        f"mtd2 erase — invalid order"
+                    )
+            for boundary_name, boundary_line in (
+                ("verify_boot_chain_readback", stock3_verify_stage_line),
+                ("cleanup", stock3_cleanup_stage_line),
+                ("complete", stock3_complete_stage_line),
+            ):
+                if boundary_line is not None and write_line > boundary_line:
+                    violations.append(
+                        f"Line {write_line}: stock3 write ({role}) happens AFTER "
+                        f"stage {boundary_name} (line {boundary_line}) — must precede final readback"
+                    )
+        if stock3_env_writes and stock3_non_env_writes:
+            first_env_line, first_env_role = min(stock3_env_writes)
+            for boot_line, boot_role in stock3_non_env_writes:
+                if boot_line > first_env_line:
+                    violations.append(
+                        f"Line {boot_line}: stock3 boot write ({boot_role}) happens AFTER "
+                        f"env write ({first_env_role} at line {first_env_line}) — env writes must be LAST"
+                    )
+        env1_lines = [ln for ln, r in stock3_env_writes if r == "env1"]
+        env2_lines = [ln for ln, r in stock3_env_writes if r == "env2"]
+        if env1_lines and env2_lines and min(env2_lines) < min(env1_lines):
+            violations.append(
+                f"Line {min(env2_lines)}: stock3 redundant env2 write happens BEFORE "
+                f"primary env1 write (line {min(env1_lines)}) — invalid order"
             )
 
     return violations

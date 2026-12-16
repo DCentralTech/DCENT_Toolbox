@@ -27,6 +27,7 @@
 rich>=13.0
 httpx>=0.25
 cryptography>=42.0
+tomli>=2.0; python_version < '3.11'
 # paramiko is CORE (A2c-1): a bare install must have a working SSH transport for
 # `dcent install` on every platform (Windows has no node helpers in the wheel and
 # no sshpass). The [ssh] extra is kept as a back-compat alias.

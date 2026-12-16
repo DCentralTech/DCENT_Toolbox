@@ -100,7 +100,7 @@ from dcent_toolbox.bmu.parser import (
     BmuPartition,
     BmuSingleContainer,
     BmuSingleHeader,
-    city_hash64,
+    city_hash64_bitmain,
     parse_bmu,
     parse_single_bmu,
 )
@@ -191,6 +191,20 @@ BITMAIN_ROOT_PUBKEYS: dict[str, bytes] = {
 # trust). The ``-adv`` key signs advanced packages, not miner.pem, so it
 # is excluded from the default single-BMU trust set.
 _SINGLE_BMU_ROOT_KEY_IDS = ("s21-hyd", "s19j-pro")
+
+# Stock BBCtrl public key from the pinned June 2021 S19j recovery archive.
+BITMAIN_BBCTRL_ROOT_ID = "bitmain-bbctrl-20210622"
+BITMAIN_BBCTRL_ROOT_PUBKEY_PEM = b"""-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsEfWXyujbEaMTvT/YCvs
+o484ADFndcYWLcfhwJ0EcHhXnS5CbHrPJNytZLiLNGKegynYDeSR67ypWd0EFq8b
+f+VKPJN4wMJbbe8WW8ppo6o0B13AdsodqRYQJKLJzn4W2wtrrUlUpo6m5Ncm8wLW
+GX2fgvopd+Ln9fSXhqLVuvGPJ3wQOvmu7ty1sqNSoA1jmTMz1OblUKr9GGM9fpxb
+fl8IjIF0/u0no2w8qOz3NBhIpZu9hwlZWLMGltqrGcKWTJ15FuS+YIORN8zS4JMJ
+OZYqlT/nXvmWmFX1uYAJdJP6BIrcVaUI/ka/Oa0STsqaNsWywM8BgwlkMA5SMkc0
+eQIDAQAB
+-----END PUBLIC KEY-----
+"""
+_BBCTRL_BHB42_SUBTYPE = "BBCtrl_BHB42XXX"
 
 
 def _verdict(name: str, ok: bool, detail: str = "") -> dict:
@@ -798,13 +812,16 @@ def verify_miner_type(
 ) -> Tuple[bool, int, int]:
     """Return ``(match, expected_hash, header_hash)`` for a miner-type gate.
 
-    Computes :func:`~dcent_toolbox.bmu.parser.city_hash64` of
-    ``expected_type_string`` and compares it to the ``miner_type_hash``
-    stored in the single-BMU header. A mismatch means the BMU is built
-    for a DIFFERENT model — callers MUST fail closed on ``match=False``.
+    Computes :func:`~dcent_toolbox.bmu.parser.city_hash64_bitmain` of
+    ``expected_type_string`` — the FileParser device hash family, which
+    equals stock CityHash64 up to 32 bytes and the reversed Bitmain
+    long-form branches beyond (2026-10-12 ghidra-quad lane) — and
+    compares it to the ``miner_type_hash`` stored in the single-BMU
+    header. A mismatch means the BMU is built for a DIFFERENT model —
+    callers MUST fail closed on ``match=False``.
 
-    ``bmu`` may be a :class:`BmuSingleContainer`, a
-    :class:`BmuSingleHeader`, or the raw 64-bit header hash.
+    ``bmu`` may be a :class:`BmuSingleContainer`, a :class:`BmuSingleHeader`,
+    or the raw 64-bit header hash.
     """
     if isinstance(bmu, BmuSingleContainer):
         header_hash = bmu.header.miner_type_hash
@@ -814,7 +831,7 @@ def verify_miner_type(
         header_hash = bmu
     else:  # pragma: no cover — defensive
         raise TypeError(f"verify_miner_type: unsupported bmu type {type(bmu).__name__}")
-    expected_hash = city_hash64(expected_type_string.encode("utf-8"))
+    expected_hash = city_hash64_bitmain(expected_type_string.encode("utf-8"))
     return (expected_hash == header_hash, expected_hash, header_hash)
 
 
@@ -911,7 +928,10 @@ def _verify_single_bmu(
     root_key_id: Optional[str] = None
     miner_pem_verified: Optional[bool] = None
     any_root_loaded = False
-    for kid, pem in _resolve_root_key_pems(root_keys, root_key_ids):
+    candidates = _resolve_root_key_pems(root_keys, root_key_ids)
+    if root_keys is None and root_key_ids is None and miner_type == _BBCTRL_BHB42_SUBTYPE:
+        candidates.append((BITMAIN_BBCTRL_ROOT_ID, BITMAIN_BBCTRL_ROOT_PUBKEY_PEM))
+    for kid, pem in candidates:
         try:
             rk = serialization.load_pem_public_key(pem)
         except Exception:  # pragma: no cover
@@ -1089,8 +1109,10 @@ def verify_bmu(
             testing.
         miner_type: single_bmu path only — expected miner-type string
             (e.g. ``"Antminer S19 Pro"``). When supplied, a CityHash64
-            mismatch against the header fails CLOSED
-            (``overall="FAIL_MINER_TYPE"``).
+            mismatch against the header fails closed
+            (``overall="FAIL_MINER_TYPE"``). ``BBCtrl_BHB42XXX`` also
+            enables the stock BBCtrl recovery root when no root override
+            was supplied.
         root_keys: single_bmu path only — override the generation
             root-key store (``{key_id: pem_bytes}``).
         root_key_ids: single_bmu path only — restrict which store keys

@@ -19,7 +19,7 @@ PUBLIC_KEY = b"ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x2
 @pytest.fixture(scope="module")
 def samples():
     workspace = Path(__file__).resolve().parents[3]
-    candidates = (workspace / "dcentos/output/c43-checkpoint15-reviewed-v1",
+    candidates = (workspace / "projects/dcentos/output/c43-checkpoint15-reviewed-v1",
                   Path("/root/dcent-beta-c43-checkpoint15-cards-v1"))
     base = next((path for path in candidates if all((path/target/"dcentos-sd.img").is_file() for target in media.TARGETS)), None)
     if base is None: pytest.skip("held exact reviewed C43 checkpoint15 cards unavailable in standalone checkout")
@@ -64,6 +64,42 @@ def command(*args):
     subprocess.run([str(arg) for arg in args], check=True, capture_output=True)
 
 
+def test_stock_ramdisk_fallback_is_pinned_absent_not_silent():
+    """SD-ADV-M5: no ramdisk rides the C43 card; the divergence is recorded.
+
+    The stock nandboot_sd fallback fatloads a ramdisk our media never
+    carries (root is partition 2 by design); the law lives on BOOT_NAMES and
+    the validation result states it instead of hiding it.
+    """
+    assert "uramdisk.image.gz" not in media.BOOT_NAMES
+    assert not any("ramdisk" in name for name in media.BOOT_NAMES)
+    assert media.STOCK_RAMDISK_FALLBACK == "intentionally_absent_root_is_mmcblk0p2"
+
+
+def test_boot_fat_serial_helper_reads_offset67_and_degenerate_volume_refused(tmp_path):
+    """SD-ADV-L2: the VBR serial is surfaced/claim-checked, never pinned."""
+    assert media.boot_fat_serial(b"\0"*67 + b"\x39\x4a\xee\xb0" + b"\0"*441) == "0xb0ee4a39"
+    with pytest.raises(ValueError, match="boot sector required"):
+        media.boot_fat_serial(b"\0"*64)
+    mkfs = shutil.which("mkfs.fat") or shutil.which("mkfs.vfat")
+    if mkfs is None or not shutil.which("mcopy"):
+        pytest.skip("real FAT formatter unavailable")
+    fat = tmp_path/"boot.vfat"
+    subprocess.run([mkfs, "--invariant", "-F", "32", "-n", "DCENT_C43", "-C", str(fat), "65536"],
+                   check=True, capture_output=True)
+    raw = fat.read_bytes()
+    assert media.boot_fat_serial(raw) == "0x1234abcd"
+    # The serial gate precedes the boot-file closure: a valid labeled volume
+    # with a serial passes the gate (and fails on missing boot files), while
+    # a zeroed serial volume is refused by the gate itself.
+    with pytest.raises(ValueError, match="complete exact C43 boot files"):
+        media.fat32_files(raw)
+    zeroed = bytearray(raw)
+    zeroed[67:71] = b"\0\0\0\0"
+    with pytest.raises(ValueError, match="no VBR serial"):
+        media.fat32_files(bytes(zeroed))
+
+
 @pytest.mark.parametrize("target", sorted(media.TARGETS))
 def test_actual_full_candidate_has_independent_boot_root_runtime_qualification(samples, target):
     value = media.validate_native_c43_image(samples[target], target)
@@ -71,9 +107,26 @@ def test_actual_full_candidate_has_independent_boot_root_runtime_qualification(s
     assert value["runtime"] == media.REVIEWED_RUNTIME_PINS and value["data_uuid"] == media.DATA_UUIDS[target]
     assert value["release_authentication_verified"] is False and value["physical_qualification"] == "pending"
     assert value["nand_writes"] is False and value["device_contact"] == "none"
+    assert value["stock_ramdisk_fallback"] == media.STOCK_RAMDISK_FALLBACK
+    assert value["boot_fat_serial"] == media.boot_fat_serial(partition(samples[target], 0))
     wrong = next(name for name in media.TARGETS if name != target)
     with pytest.raises(ValueError, match="selected route"):
         media.validate_native_c43_image(samples[target], wrong)
+
+
+def test_manifest_uuid_and_serial_claims_are_bound_to_inspection(samples, tmp_path):
+    """SD-ADV-L1/L2: a manifest may omit the identity fields (historical
+    checkpoint manifests do), but any UUID or FAT serial it CLAIMS must
+    equal independent inspection."""
+    for field, claimed in (("root_uuid", "00000000-0000-0000-0000-000000000000"),
+                           ("data_uuid", media.DATA_UUIDS["am1-s9k"]),
+                           ("boot_fat_serial", "0xdeadbeef")):
+        path = clone(samples["am1-s9se"], tmp_path)
+        data = manifest(path)
+        data[field] = claimed
+        Path(str(path)+".manifest.json").write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(ValueError, match="differs from independent inspection"):
+            media.validate_native_c43_image(path, "am1-s9se")
 
 
 @pytest.mark.parametrize("target", sorted(media.TARGETS))
@@ -101,10 +154,13 @@ def test_candidate_metadata_cannot_replace_reviewed_root_authority(samples, tmp_
 
 @pytest.mark.parametrize("qualified", [None, False, "true", 1])
 def test_first_install_requires_exact_boolean_qualification_before_writer(monkeypatch, tmp_path, qualified):
+    image = tmp_path / "candidate.img"
+    image.touch()
+    image.with_suffix(".img.manifest.json").write_text(json.dumps({"schema": media.SCHEMA}))
     monkeypatch.setattr(sd_first_install, "validate_native_c43_image", lambda *args: {"qualified_full_candidate": qualified})
     def forbidden(*args, **kwargs): raise AssertionError("no device writer may run")
     monkeypatch.setattr(sd_first_install, "write_sdcard", forbidden)
-    result = sd_first_install.plan_sd_first_install("am1-s9k", payload_path=tmp_path/"candidate.img", device="fixture", dry_run=False, yes=True)
+    result = sd_first_install.plan_sd_first_install("am1-s9k", payload_path=image, device="fixture", dry_run=False, yes=True)
     assert result["sd_first_state"] == "payload_invalid" and "qualified_full_candidate=true" in result["message"]
 
 
@@ -180,7 +236,7 @@ def test_actual_update_preserves_populated_data_and_omits_first_use_boot_key(sam
 
 def test_foreign_bm1391_image_cannot_be_relabelled_as_c43(tmp_path):
     workspace = Path(__file__).resolve().parents[3]
-    source = workspace/"dcentos/output/bm1391-checkpoint15-reviewed-v1/am1-s15/dcentos-sd.img"
+    source = workspace/"projects/dcentos/output/bm1391-checkpoint15-reviewed-v1/am1-s15/dcentos-sd.img"
     if not source.is_file(): pytest.skip("held BM1391 candidate unavailable")
     path = clone(source, tmp_path)
     data = manifest(path); data.update(schema=media.SCHEMA, target="am1-s9se-sd-standalone", board_target="am1-s9se")

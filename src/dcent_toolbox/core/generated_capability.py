@@ -19,9 +19,9 @@ class _VocabEnum(str, Enum):
 CAPABILITY_SCHEMA_VERSION = 3
 
 RUNTIME_CAPABILITY_VALUES = ('detect', 'inventory', 'monitoring', 'pools-read', 'pools-rw', 'config-read', 'config-rw', 'reboot', 'logs-read', 'backup', 'restore', 'flash-ota', 'flash-otawww', 'nvs-gen', 'settings-patch', 'asic-options', 'statistics', 'identify', 'wifi-scan', 'power-control')
-INSTALL_CAPABILITY_VALUES = ('auth-ssh', 'root-ssh', 'persistent-install', 'runtime-install', 'restore-verified', 'recovery-staged', 'backup', 'physical-sd-card', 'luxos-uninstall', 'vnish-cgminer-detected', 'target-sysupgrade-first-install-capsule', 'bcb100-accept-unverified', 'http-ota-or-usb-serial', 'manifest-board-match', 'stock-bmu-root-flasher', 't21-controller-specific-storage-map', 't21-recovery-flag-offset', 't21-write-readback-proof', 't21-rollback-witness', 'bb-nand-first-install-capsule')
+INSTALL_CAPABILITY_VALUES = ('auth-ssh', 'root-ssh', 'persistent-install', 'runtime-install', 'restore-verified', 'recovery-staged', 'backup', 'physical-sd-card', 'luxos-uninstall', 'vnish-cgminer-detected', 'target-sysupgrade-first-install-capsule', 'bcb100-accept-unverified', 'http-ota-or-usb-serial', 'manifest-board-match', 'stock-bmu-root-flasher', 't21-controller-specific-storage-map', 't21-recovery-flag-offset', 't21-write-readback-proof', 't21-rollback-witness', 'bb-nand-first-install-capsule', 'stock95-signed-capsule')
 PLANNER_OUTCOME_VALUES = ('supported', 'ota-supported', 'runtime-only', 'evidence-gap')
-PROOF_SCOPE_VALUES = ('exact_target', 'exact_target_lab_only', 'local_artifact_only', 'passthrough_only', 'desk_evidence_only', 'physical_media_required', 'upload_only_boot_pending')
+PROOF_SCOPE_VALUES = ('exact_target', 'exact_target_lab_only', 'local_artifact_only', 'passthrough_only', 'desk_evidence_only', 'physical_media_required', 'upload_only_boot_pending', 'signed_stock95_capsule_device_attestation_required')
 
 class RuntimeCapability(_VocabEnum):
     DETECT = 'detect'
@@ -66,6 +66,7 @@ class InstallCapability(_VocabEnum):
     T21_WRITE_READBACK_PROOF = 't21-write-readback-proof'
     T21_ROLLBACK_WITNESS = 't21-rollback-witness'
     BB_NAND_FIRST_INSTALL_CAPSULE = 'bb-nand-first-install-capsule'
+    STOCK95_SIGNED_CAPSULE = 'stock95-signed-capsule'
 
 class PlannerOutcome(_VocabEnum):
     SUPPORTED = 'supported'
@@ -81,6 +82,7 @@ class ProofScope(_VocabEnum):
     DESK_EVIDENCE_ONLY = 'desk_evidence_only'
     PHYSICAL_MEDIA_REQUIRED = 'physical_media_required'
     UPLOAD_ONLY_BOOT_PENDING = 'upload_only_boot_pending'
+    SIGNED_STOCK95_CAPSULE_DEVICE_ATTESTATION_REQUIRED = 'signed_stock95_capsule_device_attestation_required'
 
 class DeviceFamily(_VocabEnum):
     ANTMINER = 'antminer'

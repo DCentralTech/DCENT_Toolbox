@@ -5,6 +5,8 @@
 
 Scans well-known on-disk locations for usable install artifacts:
 
+  * ``DCENT_ARTIFACT_DIR`` or ``DCENT_FIRMWARE_DIR`` — published release
+    folders with the whole-archive signature beside each eligible tar.
   * dcentos/output/ (or env override) — DCENT_OS sysupgrade
     tarballs in the ``dcentos-sysupgrade-<family>.tar`` shape, with an
     internal ``sysupgrade-<family>/MANIFEST.json`` describing kernel +
@@ -13,7 +15,7 @@ Scans well-known on-disk locations for usable install artifacts:
     (``braiins-os_am1-s9_ssh_*.tar.gz``). The bundled package is the
     canonical bridge artifact for stock-S9 two-reboot installs.
   * ``~/.dcent/firmware/`` if it exists — operator-dropped artifacts
-    in either of the two shapes above.
+    in the supported artifact formats.
   * Repo-relative ``firmware-archive/`` if it exists (VNish .tar.gz
     library; flagged as ``kind="stock-bitmain"`` for completeness even
     though the wizard does not flash from there).
@@ -29,7 +31,6 @@ import hashlib
 import io
 import json
 import logging
-import os
 import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +41,9 @@ from dcent_toolbox.core.artifact_contract import (
     inspect_archive_contract,
     install_rejection,
 )
+from dcent_toolbox.core.artifact_locator import default_search_roots
+from dcent_toolbox.core.install_package import InstallPackage
+from dcent_toolbox.core.published_sysupgrade import published_sysupgrade_target
 
 
 _LOG = logging.getLogger(__name__)
@@ -58,6 +62,7 @@ KNOWN_FAMILIES: frozenset[str] = frozenset({
     "am2-s19jpro",
     "am3-aml-s19jpro",
     "am3-aml-s21",
+    "am3-aml-s21pro",
     "am3-aml-s19kpro",
     "am3-bb-s19jpro",
     "cv1835-s19jpro",
@@ -84,6 +89,7 @@ class FirmwareArtifact:
     signed: bool         # MANIFEST.sig verified, or BraiinsOS bundled (trusted)
     supported_routes: tuple[str, ...] = field(default_factory=tuple)
     notes: str = ""
+    release_board_target: str = ""
 
     @property
     def display_name(self) -> str:
@@ -108,12 +114,8 @@ def _default_catalog_paths() -> tuple[Path, ...]:
     standalone install never depends on a particular layout. Order matters:
     earlier entries are searched first.
     """
-    paths: list[Path] = []
-
-    # 1. Operator override via env (single absolute path, highest priority).
-    env_extra = os.environ.get("DCENT_FIRMWARE_DIR", "").strip()
-    if env_extra:
-        paths.append(Path(env_extra))
+    # Operator-selected search roots shared with the CLI locator.
+    paths = [path.expanduser() for path in default_search_roots()]
 
     pkg_root = Path(__file__).resolve()
 
@@ -370,10 +372,9 @@ def _inspect_stock_bitmain(path: Path) -> Optional[FirmwareArtifact]:
 def inspect_artifact(path: Path) -> Optional[FirmwareArtifact]:
     """Classify and inspect a single file path.
 
-    Returns ``None`` if the file is not a recognised firmware artifact
-    or fails the (light) integrity check. Heavy validation (Ed25519
-    sig verify, board_target match) is left to ``dcent package
-    inspect`` — we just want enough metadata to populate the wizard.
+    Published packages enter the wizard after archive, manifest and payload
+    verification. Other recognized formats retain their catalog metadata
+    and are checked by their route's install preflight.
     """
     try:
         if not path.is_file():
@@ -381,6 +382,8 @@ def inspect_artifact(path: Path) -> Optional[FirmwareArtifact]:
     except OSError:
         return None
     name = path.name
+    if target := published_sysupgrade_target(name):
+        return _inspect_published_sysupgrade(path, target)
     if name.startswith("dcentos-sysupgrade-") and name.endswith(".tar"):
         return _inspect_dcentos_sysupgrade(path)
     if name.startswith("braiins-os_") and "ssh" in name:
@@ -406,11 +409,13 @@ _BOARD_TARGET_ALIAS: dict[str, str] = {
     "am2-s17p": "am2-s17",
     "am2-s19": "am2-s19",
     "am2-s19pro": "am2-s19pro",
+    "am2-s19j": "am2-s19jpro",
     "am2-s19jpro": "am2-s19jpro",
     # am3 Amlogic variants (Antminer S19j Pro / S21 / S19k Pro on
     # Amlogic A113D control board).
     "am3-s19jpro": "am3-aml-s19jpro",
     "am3-s21": "am3-aml-s21",
+    "am3-s21pro": "am3-aml-s21pro",
     "am3-s19k": "am3-aml-s19kpro",
     "am3-s19kpro": "am3-aml-s19kpro",
     # am3-bb (AM335x BeagleBone-class carrier).
@@ -450,6 +455,7 @@ _FAMILY_ROUTES: dict[str, tuple[str, ...]] = {
                          "amlogic-s19jpro-stock-rootfs_window_lab"),
     "am3-aml-s21":      ("am3-control-board-replacement",
                          "amlogic-s21-stock-rootfs_window_lab"),
+    "am3-aml-s21pro":   ("amlogic-s21pro-stock-rootfs_window_lab",),
     "am3-aml-s19kpro":  ("am3-control-board-replacement",
                          "amlogic-s19k-persistent-evidence-gap"),
     "am3-bb-s19jpro":   (
@@ -461,6 +467,30 @@ _FAMILY_ROUTES: dict[str, tuple[str, ...]] = {
 
 def _routes_for_dcentos_family(family: str) -> tuple[str, ...]:
     return _FAMILY_ROUTES.get(family, ())
+
+
+def _inspect_published_sysupgrade(path: Path, target: str) -> FirmwareArtifact | None:
+    try:
+        package = InstallPackage.load(path, release_board_target=target)
+        archive = package.source_archive_bytes
+        if not archive or package.validate() or package.signature_status != "signed":
+            return None
+    except (OSError, RuntimeError, ValueError, tarfile.TarError):
+        _LOG.debug("Published archive refused in firmware catalog: %s", path, exc_info=True)
+        return None
+    family = _normalize_family(target, "")
+    return FirmwareArtifact(
+        path=path,
+        family=family,
+        kind="dcentos-sysupgrade",
+        version=package.manifest.version,
+        sha256=package.source_archive_sha256,
+        size_bytes=len(archive),
+        signed=True,
+        supported_routes=_routes_for_dcentos_family(family),
+        notes="Published archive and signed manifest verified.",
+        release_board_target=target,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -485,7 +515,7 @@ def scan_catalog(
     """
     seen: set[Path] = set()
     out: list[FirmwareArtifact] = []
-    scan_paths = list(paths) if paths is not None else list(DEFAULT_CATALOG_PATHS)
+    scan_paths = list(paths) if paths is not None else _default_catalog_paths()
     for root in scan_paths:
         try:
             if not root.exists() or not root.is_dir():

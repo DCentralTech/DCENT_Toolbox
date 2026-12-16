@@ -28,7 +28,7 @@ from pathlib import Path
 import pytest
 
 # Repo root inferred from this file's location:
-# <repo>/tests/test_migrate_baked_profiles.py
+#   <repo>/tests/test_migrate_baked_profiles.py
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "migrate-baked-profiles.py"
 

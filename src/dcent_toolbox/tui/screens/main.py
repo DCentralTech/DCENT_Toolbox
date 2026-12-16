@@ -320,9 +320,9 @@ class MainScreen(
             # --- Release-group sigil (V2-X3 / V2-M2) ---------------------
             # GroupTag is the scene-canon "we cracked & released this"
             # mark. W1-C5-NFO built + unit-tested it but mounted it in
-            # ZERO screens (~8-agent convergence: the cheapest "feel
+            # ZERO screens (design convergence: the cheapest "feel
             # 1337" win). Mount it once in the title-bar chrome. It is
-            # exported from tui.widgets by a sibling agent (V2-GUIDE)
+            # exported from tui.widgets for the guided flow
             # that merges BEFORE this branch — but we import it
             # DEFENSIVELY so this branch is independently mergeable
             # (mirrors the AcceptFlash/RasterBars defensive-import
@@ -1078,8 +1078,7 @@ class MainScreen(
     def _ring_accept_sting(self) -> None:
         """Ring the chiptune accepted-share sting (defensive, never raises).
 
-        Cross-agent contract: ``dcent_toolbox.audio.player.trigger_sting``
-        (Agent C4-AUD) exists, is a safe no-op when audio is unavailable
+        Cross-module contract: ``dcent_toolbox.audio.player.trigger_sting`` exists, is a safe no-op when audio is unavailable
         / ``--no-audio`` / ``DCENT_NO_AUDIO``, and never raises. Imported
         defensively so this branch merges independently of C4-AUD.
         """
@@ -1556,7 +1555,7 @@ class MainScreen(
             name="ip",
             type="str",
             required=True,
-            description="Miner IP address (e.g. 192.168.1.79)",
+            description="Miner IP address (e.g. 203.0.113.79)",
         )
 
         def _on_submit(result) -> None:

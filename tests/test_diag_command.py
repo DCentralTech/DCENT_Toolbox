@@ -69,7 +69,7 @@ def test_short_hex_not_masked() -> None:
 
 @pytest.mark.parametrize(
     "private_ip",
-    ["192.168.1.100", "10.0.0.36", "172.16.5.4", "127.0.0.1", "169.254.1.1"],
+    ["192.168.1.100", "203.0.113.36", "172.16.5.4", "127.0.0.1", "169.254.1.1"],
 )
 def test_lan_ipv4_preserved(private_ip: str) -> None:
     out = diag_cmd.redact_text(f"connecting to {private_ip}:8080")
@@ -280,7 +280,7 @@ def test_build_bundle_redacts_every_artifact(tmp_path: Path) -> None:
         "dcentrald.log": (
             f"INFO pool authorized worker={_BECH32} target={_HEX64}\n"
             "INFO connected to 8.8.8.8:443\n"
-            "INFO LAN peer 192.168.1.139\n"
+            "INFO LAN peer 203.0.113.139\n"
         ),
         "journalctl.txt": f"submit txid={_HEX40} ok",
         "dmesg.txt":      "eth0 link/ether aa:bb:cc:dd:ee:ff",
@@ -294,9 +294,8 @@ def test_build_bundle_redacts_every_artifact(tmp_path: Path) -> None:
         "cpuinfo.txt":    "model name : ARMv7",
         "df.txt":         "rootfs 200M used",
         "free.txt":       "Mem: 512",
-        "i2cdetect-0.txt": "00 -- -- --",
-        "i2cdetect-1.txt": "55 56 57",
-        "ip-addr.txt":    "inet 192.168.1.139/24",
+        "i2c-clients.txt": "i2c-0\n0-0050\ni2c-1\n1-0055",
+        "ip-addr.txt":    "inet 203.0.113.139/24",
         "ip-link.txt":    "link/ether aa:bb:cc:dd:ee:ff",
         "uptime.txt":     "12:34:56 up 10 min",
         "hostname.txt":   "miner139\n",
@@ -307,7 +306,7 @@ def test_build_bundle_redacts_every_artifact(tmp_path: Path) -> None:
         artifacts=artifacts,
         output_path=output,
         redact=True,
-        target_ip="192.168.1.139",
+        target_ip="203.0.113.139",
         hostname_hint="miner139",
     )
     assert written.exists()
@@ -318,6 +317,10 @@ def test_build_bundle_redacts_every_artifact(tmp_path: Path) -> None:
         # Every populated artifact should be present.
         for name in artifacts:
             assert name in names, f"missing {name} from bundle"
+
+        assert _read_member(tar, "i2c-clients.txt").strip().splitlines() == [
+            "i2c-0", "0-0050", "i2c-1", "1-0055"]
+        assert names.isdisjoint({"i2cdetect-0.txt", "i2cdetect-1.txt"})
 
         # Wallet must not appear anywhere in the archive.
         for name in artifacts:
@@ -344,7 +347,7 @@ def test_build_bundle_no_redact_keeps_raw(tmp_path: Path) -> None:
         artifacts=artifacts,
         output_path=out,
         redact=False,
-        target_ip="192.168.1.139",
+        target_ip="203.0.113.139",
         hostname_hint="lab",
     )
     with tarfile.open(out, "r:gz") as tar:

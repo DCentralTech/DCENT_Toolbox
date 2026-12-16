@@ -1,0 +1,638 @@
+{
+  "boards": [
+    {
+      "board_id": "xilinx-zynq-7010-am1",
+      "board_numbers": [
+        "BHB09001"
+      ],
+      "boot_order": [
+        {
+          "medium": "sd-card",
+          "selection": "jumper"
+        },
+        {
+          "medium": "nand",
+          "selection": "board-strap"
+        }
+      ],
+      "evidence": "T4-witnessed S9 fleet (SD boot images + A/B sysupgrade round-trip v0.2.4\u2192v0.2.5 + first_install_supported am1-s9). Boot order: build_sd_image.sh:197-199 (JP4 jumper LEFT; strapped-NAND + card fallback does NOT work \u2014 stock 2014.01 nandboot never reads SD) + quickstart-native-am1-sd.md (boot-selection position per controller). Partitions: T1-corpus boot-chains/zynq_7010_s9.md (~10 MTD, triple-redundant BOOT.bin mtd0/1/2) + T2-held stock 2019-07-31 upgrade runme.sh (ctrl_bd XILINX dispatch, ubiattach -m 2, BOOT.bin\u2192mtd0@0, dtb\u2192mtd0@0x1020000, marker\u2192mtd0@0x1040000). Recovery: .39 brick memory (SD/serial), held S9 C5 SD recovery image + am1_nand_sd_recovery_probe, U-Boot auto_recovery (zynq_7010_s9.md). Rails: sd_trial routes s9/s9i/s9j/s9se/s9k, first_install_and_self_update route (s9), build_s9_release_capsule, toolbox flash, web_packages unlock/SSH/API enablers. C5 SECOND-BOARD CLASS (ATLAS-UNKNOWNS settle 2026-10-15, still no atlas row \u2014 no sku): the S9/T9-era stock packages are dual-board, dispatching on /usr/bin/ctrl_bd 'XILINX'; the else-branch C5 board is an Altera/Intel Cyclone V SoC-FPGA (socfpga_cyclone5 machine string in its own stock angstrom rootfs; soc_system.rbf bitstream; held bos-2017-05-03 c5/ payload + T9 2017 package per acquisition FINDINGS F10, sha-pinned in MANIFEST.tsv), its vendor flash law copies angstrom_rootfs.jffs2+soc_system.rbf to jffs2 /dev/mtdblock4 and writes a marker to mtd2@0 (held 2017-05-03 runme.sh), and the held S9-20160607-recovery-sd.img (3.9 GB, sha256 f2472535d46f6f9e28a2e68dff57300779b3fa9b3f766903c4429220b7b29496) is ITS recovery media (FAT16 + Linux + 0xa2 partitions). C5 payload dirs are EMPTY in every held 2019 S9-family package ('this is not for c5') \u2014 the class left the S9 update set by 2019",
+      "evidence_tier": "T4-witnessed",
+      "install_rails": [
+        "sd-media",
+        "sysupgrade",
+        "capsule",
+        "flasher",
+        "vendor-web-ui"
+      ],
+      "partitions": "nand-mtd-10-slot-ab-s9",
+      "recovery": [
+        {
+          "kind": "uart-console",
+          "note": "serial recovery (the bricked .39 unit's named recovery path)"
+        },
+        {
+          "kind": "sd-recovery-media",
+          "note": "held stock S9 C5-board SD recovery image + am1_nand_sd_recovery_probe"
+        },
+        {
+          "kind": "boot-env-recovery",
+          "note": "U-Boot auto_recovery is real (fw env); stock S99upgrade defeats it"
+        }
+      ],
+      "serves": [
+        "am1-s9",
+        "am1-s9i",
+        "am1-s9j",
+        "am1-s9d",
+        "am1-s9-hydro",
+        "am1-t9",
+        "am1-t9plus",
+        "am1-r4",
+        "am1-s11"
+      ]
+    },
+    {
+      "board_id": "xilinx-zynq-c43",
+      "board_numbers": [],
+      "boot_order": [
+        {
+          "medium": "nand",
+          "selection": "board-strap"
+        },
+        {
+          "medium": "sd-card",
+          "selection": "uboot-gpio"
+        }
+      ],
+      "evidence": "T2-held r03 C43 fabric evidence (SD media writable) + the held S9 SE (om-20190918) and S9k (om-20191213) stock packages (asicminingsupplies corpus, clean-room): PARTITIONS SETTLED 2026-10-15 \u2014 stock runme.sh nandwrites BOOT.bin\u2192mtd0@0, devicetree.dtb\u2192mtd0@0x1A00000, uImage\u2192mtd0@0x2000000, and uramdisk.image.gz\u2192mtd1@0 with an mtd4 redundant copy (md5_info gate; RSA cert chain cert.pem/fw.tar.gz.sig). BOOT SELECTION SETTLED to U-Boot boot-mode GPIO: the held S9 SE BOOT.bin U-Boot prints '--- boot gpio value = 0x%08x' and dispatches modeboot nandboot/nandboot_sd/sdboot (nandboot reads kernel@0x2000000, dtb@0x1a00000, ramdisk@0x2800000; nandboot_sd fatloads kernel+dtb+ramdisk from mmc 0 with uEnv.txt preboot) \u2014 the physical selector/pin POSITION stays UNKNOWN (closing evidence: serial capture of the boot-gpio line on a live C43 unit, or a schematic). Board numbers: none observed in the held packages \u2014 UNKNOWN. Rails: sd_trial_boot_only routes s9se/s9k (published catalog)",
+      "evidence_tier": "T2-held",
+      "install_rails": [
+        "sd-media"
+      ],
+      "partitions": "nand-mtd-ramdisk-c43",
+      "recovery": [
+        {
+          "kind": "unevidenced",
+          "note": "no C43-specific recovery entry separately evidenced (am1-class SD/serial recovery is plausible but the C43 selector position is not established)"
+        }
+      ],
+      "serves": [
+        "am1-s9se",
+        "am1-s9k"
+      ]
+    },
+    {
+      "board_id": "bitmain-bm1880-s9k",
+      "board_numbers": [],
+      "boot_order": [
+        {
+          "medium": "nand",
+          "selection": "board-strap"
+        }
+      ],
+      "evidence": "T2-held S9k stock package om-20191213 (asicminingsupplies corpus, clean-room): the public updater is DUAL-ARCH \u2014 /proc/cpuinfo rv64 dispatches flash_riscv which burns fw-1880-201912131001.tar.gz: bl1.bin@/dev/mtd0 0x40000 (+ backup 0x60000), bl2.bin@0x80000 with upgrade_vector-built vector.bin boot vectors at 0x0 and 0x20000 around skipped bad blocks (ARMv7 falls through to the C43 law). bl2 is RISC-V riscv-pk machine firmware (init_first_hart, riscv,clint0, PLIC) with bitmain,pinctrl-bm1880/bm1880-sd/uart1..11-mux DT nodes \u2014 the SoC is Bitmain Sophon BM1880. Board numbers: none observed \u2014 UNKNOWN. Rails: NONE \u2014 the published s9k sd_trial_boot_only route targets the C43 Zynq class only; no DCENT rail is evidenced on the RISC-V board",
+      "evidence_tier": "T2-held",
+      "install_rails": [],
+      "partitions": "nand-mtd-bl1-bl2-vector-bm1880",
+      "recovery": [
+        {
+          "kind": "unevidenced",
+          "note": "no BM1880-board recovery entry evidenced (the vector.bin dual-copy boot vectors @0x0/@0x20000 are the only observed redundancy)"
+        }
+      ],
+      "serves": [
+        "am1-s9k"
+      ]
+    },
+    {
+      "board_id": "xilinx-zynq-bm1391",
+      "board_numbers": [],
+      "boot_order": [
+        {
+          "medium": "nand",
+          "selection": "board-strap"
+        },
+        {
+          "medium": "sd-card",
+          "selection": "uboot-gpio"
+        }
+      ],
+      "evidence": "T2-held r04 S15/T15 flat-FPGA mappings. BOOT MEDIA SETTLED 2026-10-15: the held S15/T15 December-2019 stock packages (asicminingsupplies corpus, clean-room) flash a Zynq chain to raw NAND \u2014 runme.sh nandwrites BOOT.bin\u2192mtd0@0, dtb\u2192mtd0@ 0x1A00000, uImage\u2192mtd0@0x2000000, uramdisk\u2192mtd1@0 (+mtd4 backup), byte-identical to the C43 law \u2014 and the shared BOOT.bin (sha256 e6b85d66\u2026, the pinned BM1391_SHARED_BOOT_BIN) U-Boot prints '--- boot gpio value' and dispatches nandboot/nandboot_sd (same stock SD-kernel mode as C43). The held S15 guide names the controller 'Ctrl_C43' V1.2011 (XC7Z007S, PIC16(L)F1704) \u2014 guide-only, geometry-conflicted, NOT projected (bm1391_carrier_profile.rs law). Board numbers: none observed \u2014 UNKNOWN. The SD-media rail is the generated quickstart-bm1391-sd.md trial media (sd_trial_boot_only routes s15/t15, published catalog)",
+      "evidence_tier": "T2-held",
+      "install_rails": [
+        "sd-media"
+      ],
+      "partitions": "nand-mtd-ramdisk-c43",
+      "recovery": [
+        {
+          "kind": "unevidenced",
+          "note": "no S15/T15 recovery entry evidenced"
+        }
+      ],
+      "serves": [
+        "am1-s15",
+        "am1-t15"
+      ]
+    },
+    {
+      "board_id": "xilinx-zynq-7007s-am2",
+      "board_numbers": [
+        "NBS1902",
+        "BHB42XXX",
+        "BHB42601",
+        "BHB42601_A",
+        "BHB42611",
+        "BHB42612",
+        "BHB42701",
+        "BHB42801",
+        "BHB42821",
+        "BHB42831",
+        "BHB42841",
+        "HHB68501",
+        "HHB70801",
+        "H6HB70802"
+      ],
+      "boot_order": [
+        {
+          "medium": "sd-card",
+          "selection": "jumper"
+        },
+        {
+          "medium": "nand",
+          "selection": "board-strap"
+        }
+      ],
+      "evidence": "T4-witnessed live XIL S19j Pro lab units (persistent flash 2026-05-17 on the NAND dual-UBI layout) + S17-class fleet. Boot order: jumper-class boot selection per controller (quickstart-s17-family-sd-trial.md:13 'select SD boot using the exact controller's boot procedure'; exact S17-era selector pinout not independently established) + NAND default strap. Partitions: T1-corpus boot-chains/zynq_7007s.md (10-partition dual-UBI table). Board numbers: T2-held merge partitions zynq7007_NBS1902/BHB42601/BHB42XXX/BHB42801 (S19+S19j Pro merges) + BHB42601_A/BHB42701/HHB70801 + BHB42611/42612 (2023-06 Pro+ 16-machine topol, acquisition-20261014 FINDINGS F9 \u2014 corpus bytes removed, sha-pinned in MANIFEST.tsv) + BHB42821/42831/42841 (wave-8 s19-refresh-rows) + HHB68501 (VNish 1.2.7 matrix s21-hydro). 708-GENERATION HYDRO PAIR SETTLED 2026-10-15 (acquisition FINDINGS F3/F9, sha-pinned MANIFEST.tsv): the S21e Hyd. merge carries zynq7007_HHB70801 whose topol enumerates machine configs H6HB70801 + H6HB70802 \u2014 the 708-gen rides BOTH the am2 carrier (this row) and the BHB68-class AML board (bhb68 row, AMLCtrl_H6HB70801); no separate board class, no sku demands a split. Rails: sd_trial routes (s17/s19 families), am2-s19jpro self_update_only route, build_am2_first_install_capsule.py, toolbox-flash channel on the atlas row",
+      "evidence_tier": "T4-witnessed",
+      "install_rails": [
+        "sd-media",
+        "sysupgrade",
+        "capsule",
+        "flasher"
+      ],
+      "partitions": "nand-mtd-dual-ubi-am2",
+      "recovery": [
+        {
+          "kind": "sd-recovery-media",
+          "note": "am2_nand_sd_recovery_probe / am2_sd_recovery_probe.sh"
+        },
+        {
+          "kind": "boot-env-recovery",
+          "note": "fw_setenv replay (redundant-copy-atomic env recovery law)"
+        },
+        {
+          "kind": "uart-console",
+          "note": "Zynq serial console (chain/console UART ttyPS0 class)"
+        }
+      ],
+      "serves": [
+        "am2-s17p",
+        "am2-s17plus",
+        "am2-t17",
+        "am2-t17plus",
+        "am2-s17e",
+        "am2-t17e",
+        "am2-s19",
+        "am2-s19i",
+        "am2-s19a",
+        "am2-s19apro",
+        "am2-s19plus",
+        "am2-s19pro",
+        "am2-s19proa",
+        "am2-s19j",
+        "am2-s19j-classic",
+        "am2-s19-hydro",
+        "am2-s19pro-hydro",
+        "am2-s19pro-plus-hydro",
+        "am2-s19pro-hydro-120",
+        "am2-s19xp-hydro",
+        "am2-s19xp-plus-hydro",
+        "am2-s19exp-hydro",
+        "am2-s21-hydro",
+        "am2-s21xp-hydro",
+        "am2-s21xp-hydro-hv",
+        "am2-s21plus-hydro",
+        "am2-s21plus-hydro-hv",
+        "am2-s21e-hydro",
+        "am2-s21e-xp-hydro",
+        "am2-t19",
+        "am2-t19-hydro",
+        "am2-t19pro-hydro",
+        "am2-u3s21exph",
+        "am3-s19-88",
+        "am3-s19k",
+        "am3-s19kpro",
+        "am3-s19xp",
+        "am3-t21"
+      ]
+    },
+    {
+      "board_id": "amlogic-axg-bhb42",
+      "board_numbers": [
+        "BHB42XXX",
+        "BHB42601",
+        "BHB42601_A",
+        "BHB42801"
+      ],
+      "boot_order": [
+        {
+          "medium": "spi-nor",
+          "selection": "board-strap"
+        },
+        {
+          "medium": "nand",
+          "selection": "board-strap"
+        },
+        {
+          "medium": "sd-card",
+          "selection": "vendor-sdc-burn"
+        }
+      ],
+      "evidence": "STORAGE-VARIANCE SETTLED 2026-10-15, T2-held (eMMC-vs-NAND resolved: RAW NAND wins, three independent held sources): (1) the held VNish s19jpro-aml restore autoscripts run 'nand erase.part boot' / 'nand write' / 'setenv nandboot' (vnish-firmware-2026- 05-14-batch/s19jpro-aml-v1.2.6 + s19j-plus-aml-sd + s19-88-aml-sd, identical bytes); (2) the held VNish s19jpro-aml-1.2.7 kernel DTB (axg_s400_v03sbr) drives mtd_nand@ffe07800 (amlogic,aml_mtd_nand) with nand_partition children tpl/misc/recovery/boot/config/nvdata and ZERO mmc/sdio nodes; (3) the S19j-family AML package naming law '-aml-nand-'. The earlier T1 boot-chains eMMC reading (amlogic_amlctrl.md) was an android-boot.img-LAYOUT inference (R3-3-era) \u2014 the android-style PARTITION NAMES ride raw NAND, not eMMC. SPI-NOR first stage stands, now T0-public: the Amlogic A113D/AXG ROM order is SPI NOR \u2192 eMMC \u2192 NAND \u2192 USB Device with NO SD step (docs.u-boot.org Amlogic boot-flow) \u2014 the SDC-burn entry is therefore U-Boot-level on these boards (stock U-Boot consumes aml_autoscript/aml_sdc_burn.ini; the held s19k sdc-burn U-Boot carries its own 'USB mode!' BL2 fallback), ROM micro-sequence + Bitmain cold-brick entry wiring stay UNKNOWN. OTP-AES payload wall unchanged (2026-05-16-aml-autoscript-sdc-burn-decode.md). Rails: am3-s19jpro-aml/am3-s19jproplus self_update_only + am3-s19jproa/am3-s19jxp operator_staged (published catalog). NO SD_MEDIA and never VENDOR-flashed by us: per-SoC OTP AES wall. FLEET-GLOBAL DIGEST LAW (2026-10-12-amlsecu-format-and-key-ladder.md; BC-06 round-5): every held 2021-2026 AMLSECU image, Bitmain AND VNish, carries the same record key digest 5dc75d64bec75d4f\u2026 (a fleet-constant platform RSA key wraps per-image AES keys; per-device eFuse keys ruled out for the body layer) \u2014 VNish AML media decrypting fleet-wide is NEVER evidence a third party can build ROM-level Amlogic images; the OTP-wall law stands",
+      "evidence_tier": "T2-held",
+      "install_rails": [
+        "sysupgrade",
+        "capsule"
+      ],
+      "partitions": "nand-mtd-aml-android-aml42",
+      "recovery": [
+        {
+          "kind": "uart-console",
+          "note": "AML serial console"
+        },
+        {
+          "kind": "recovery-button",
+          "note": "gpio_recovery input (GPIO 446) \u2014 recovery button"
+        },
+        {
+          "kind": "vendor-sdc-burn",
+          "note": "aml_sdc_burn.ini + aml_sdc_burn.UBOOT.ENC (vendor SD burn kit class)"
+        },
+        {
+          "kind": "usb-autoscript-restore",
+          "note": "aml_autoscript 'Restore autoscript' (fatload usb 0; held s19jpro/s19j-plus/s19-88 AML kits)"
+        }
+      ],
+      "serves": [
+        "am3-s19jpro-aml",
+        "am3-s19jproa",
+        "am3-s19jproplus",
+        "am3-s19jplus",
+        "am3-s19jxp",
+        "am3-s19xp",
+        "am3-s19-88",
+        "am3-s19-126"
+      ]
+    },
+    {
+      "board_id": "amlogic-axg-bhb56",
+      "board_numbers": [
+        "BHB56xxx",
+        "BHB56902"
+      ],
+      "boot_order": [
+        {
+          "medium": "nand",
+          "selection": "board-strap"
+        },
+        {
+          "medium": "sd-card",
+          "selection": "vendor-sdc-burn"
+        }
+      ],
+      "evidence": "T4-witnessed live stock lab unit (RAW NAND boot; fw_env.config \u2192 /dev/nand_env; T2-held vnish-firmware/s19kpro-aml-sd/). Partitions: T2-held lab unit dump mtd2_stock_system.bin (50 MiB) + mtd3_stock_config.bin (5 MiB) + T1-corpus S21 probe mtd table ('S19k has identical partition names': bootloader/tpl/ stock_system/stock_config) + the kit image-packer items (boot/bootloader/recovery/_aml_dtb/keys/dtb, S19K_PRO_STOCK_BMU_AND_AML_BOOT_RE_20260823.md \u00a76). RECOVERY BUTTON SETTLED 2026-10-15 (U6 second half, resume pass): the closing evidence the first pass asked for was already in-tree \u2014 the SAME live-probe-78-2026-04-29 00-system capture that pins this row's fw_env/mtd evidence carries the system pinmux init S37board_setup, whose stock core exports gpio446 GPIO_RECOVERY (rising) + gpio445 GPIO_IP_GET (+ CH0-2_PLUG 439-441, CH0-2_RST 454-456, LED red/green 438/453, fan tach 447-450). The first pass searched kit/loader binaries only and missed it; the lab unit mtd2_stock_system.bin image indeed stays unreadable (that negative holds) but the live-captured init script IS the readable gpio table from a live lab unit-class unit it asked for. Corroboration: byte-shared 446/445 core with the s21 extraction copy (whose only deltas are BOS-3528 additions) and with the BHB68 .76 stock-monitor witness. Rails: am3-s19k self_update_only route ONLY \u2014 lab unit is a non-root evidence-gap install target; native S19k cold-init and NAND refused. Capsule builders exist (build_s19kpro_beta_capsule.sh, build_s19k_aml_transition_ capsule.py) but staging is not sealed \u2014 no CAPSULE bit. No DCENT-authored SD flash is possible (OTP wall). USB_AUTOSCRIPT added 2026-11-03 (G-017 b->c, GAP-TABLE Part 2.11): the DCENT aml_autoscript_install wrapper (dcent aml-autoscript-install) authors vendor-U-Boot window-writer USB media for the mtd5 rootfs window \u2014 authored + unit-tested + offline-sim-rehearsed incl. the real drop-1 S19kPro capsule chain (am3-s19kpro class only; operator-pinned live mtdparts map required). Vendor-U-Boot hush execution + live A113D witness remain PENDING \u2014 the rail is registered at the authored tier, not the shipped-product tier. FLEET-GLOBAL DIGEST LAW (2026-10-12-amlsecu-format-and-key-ladder.md; BC-06 round-5): every held 2021-2026 AMLSECU image, Bitmain AND VNish, carries the same record key digest 5dc75d64bec75d4f\u2026 (a fleet-constant platform RSA key wraps per-image AES keys; per-device eFuse keys ruled out for the body layer) \u2014 VNish AML media decrypting fleet-wide is NEVER evidence a third party can build ROM-level Amlogic images; the OTP-wall law stands",
+      "evidence_tier": "T4-witnessed",
+      "install_rails": [
+        "sysupgrade",
+        "usb-autoscript"
+      ],
+      "partitions": "nand-mtd-aml-standard",
+      "recovery": [
+        {
+          "kind": "uart-console",
+          "note": "serial capture on the live stock lab unit unit (cap_serial probe)"
+        },
+        {
+          "kind": "recovery-button",
+          "note": "gpio446 GPIO_RECOVERY (rising edge) \u2014 the live-probed lab unit S19k Pro (BHB56902) system's own pinmux init S37board_setup exports gpio446 GPIO_RECOVERY + gpio445 GPIO_IP_GET (extractions/s19k/live-probe-78-2026-04-29/00-system/etc/ init.d/S37board_setup:14-21); same law as BHB68/.76"
+        },
+        {
+          "kind": "vendor-sdc-burn",
+          "note": "Amlogic image-packer v2 SD burn kit (s19kpro-aml-sd extraction)"
+        },
+        {
+          "kind": "usb-autoscript-restore",
+          "note": "aml_autoscript restore (fatload usb 0; NVish corpus)"
+        }
+      ],
+      "serves": [
+        "am3-s19k",
+        "am3-s19kpro"
+      ]
+    },
+    {
+      "board_id": "amlogic-bhb68-s21",
+      "board_numbers": [
+        "BHB68xxx",
+        "BHB68707",
+        "BHB68709",
+        "H6HB70801"
+      ],
+      "boot_order": [
+        {
+          "medium": "nand",
+          "selection": "board-strap"
+        },
+        {
+          "medium": "sd-card",
+          "selection": "vendor-sdc-burn"
+        }
+      ],
+      "evidence": "T4-witnessed live S21 .135 (BraiinsOS /tmp overlay, not an install) + live .76 probe. Partitions: T2/T4 S21_BRAIINSOS_DEEP_PROBE mtd table (bootloader 2 MB / tpl 8 MB / stock_system 50 MB / stock_config 5 MB [+ BraiinsOS overlay/system]; 'NAND layout is standardized across the Amlogic Antminer platform'). Boot order + recovery: T1-corpus 2026-05-16-aml-autoscript-sdc-burn-decode.md (RAW NAND nandboot; vendor SDC-burn kit; aml_autoscript fatload-usb restore; OTP wall). RECOVERY BUTTON SETTLED 2026-10-15: GPIO446 = GPIO_RECOVERY, live-witnessed rising-edge recovery button on the S21 unit (the BHB42 GPIO446 law transfers within the AML family \u2014 witnessed here, NOT on BHB56). Mask-ROM entry stays UNKNOWN per the decode doc + the T0-public A113D ROM order (no SD step; USB Device is the ROM recovery). 708-GEN NUMBER BANKED 2026-10-15: the S21e Hyd. merge partition AMLCtrl_H6HB70801 rides this BHB68-class row (acquisition FINDINGS F3/F9, sha-pinned MANIFEST.tsv; the zynq-side twin zynq7007_HHB70801 + H6HB70801/H6HB70802 machine configs ride the am2 row). S21++/S21 Pro+ revision re-banked: their singles are AXG-class AMLSECU v0x905 android-boot carriers (2026-10-12-amlsecu-format-and-key-ladder.md) \u2014 same secure-boot generation as every 2021-2026 aml image, but no partition/board-number datum; closing evidence = a merge release naming the board partition, a live unit subtype, or the platform RSA key. Rails: am3-s21/am3-s21pro self_update_only + am3-s21xp operator_staged (published catalog). No DCENT SD flash (OTP wall). FLEET-GLOBAL DIGEST LAW (2026-10-12-amlsecu-format-and-key-ladder.md; BC-06 round-5): every held 2021-2026 AMLSECU image, Bitmain AND VNish, carries the same record key digest 5dc75d64bec75d4f\u2026 (a fleet-constant platform RSA key wraps per-image AES keys; per-device eFuse keys ruled out for the body layer) \u2014 VNish AML media decrypting fleet-wide is NEVER evidence a third party can build ROM-level Amlogic images; the OTP-wall law stands",
+      "evidence_tier": "T4-witnessed",
+      "install_rails": [
+        "sysupgrade",
+        "capsule"
+      ],
+      "partitions": "nand-mtd-aml-standard",
+      "recovery": [
+        {
+          "kind": "uart-console",
+          "note": "S21 serial console"
+        },
+        {
+          "kind": "recovery-button",
+          "note": "gpio446 GPIO_RECOVERY 'Recovery button (rising edge)' \u2014 live-witnessed on .76 (S21_BRAIINSOS_DEEP_PROBE.md:107,373: the stock monitor polls gpio445 IP_GET + gpio446 RECOVERY)"
+        },
+        {
+          "kind": "vendor-sdc-burn",
+          "note": "vendor aml SD burn kit (S21 corpus)"
+        },
+        {
+          "kind": "usb-autoscript-restore",
+          "note": "aml_autoscript restore decode (nand erase.part boot flow)"
+        }
+      ],
+      "serves": [
+        "am3-s21",
+        "am3-s21pro",
+        "am3-s21xp",
+        "amlogic-s21plus",
+        "amlogic-s21proplus",
+        "amlogic-s21plusplus",
+        "amlogic-s21imm",
+        "amlogic-s21xpimm",
+        "amlogic-s21ehydro",
+        "am3-t21",
+        "am3-s19xp-plus"
+      ]
+    },
+    {
+      "board_id": "amlogic-h6hb83-s23",
+      "board_numbers": [
+        "H6HB83XXX",
+        "H1HB83XXX"
+      ],
+      "boot_order": [
+        {
+          "medium": "nand",
+          "selection": "board-strap"
+        }
+      ],
+      "evidence": "T2-held contract-verified stock BMUs (round-4/5 s23-admission decode): android-boot v0 AXG-class NAND bodies with AMLSECU 0x905 nested records; the target storage partition map is BLOCKED in the decode (boot-image region spans are file offsets only) \u2014 no partition law may be guessed from the body class. FLEET-GLOBAL DIGEST LAW (2026-10-12-amlsecu-format-and-key-ladder.md; BC-06 round-5): every held 2021-2026 AMLSECU image, Bitmain AND VNish, carries the same record key digest 5dc75d64bec75d4f\u2026 (a fleet-constant platform RSA key wraps per-image AES keys; per-device eFuse keys ruled out for the body layer) \u2014 VNish AML media decrypting fleet-wide is NEVER evidence a third party can build ROM-level Amlogic images; the OTP-wall law stands. Rails: NONE \u2014 identity row only; no DCENT rail, no unit contacted",
+      "evidence_tier": "T2-held",
+      "install_rails": [],
+      "partitions": "unevidenced",
+      "recovery": [
+        {
+          "kind": "vendor-sdc-burn",
+          "note": "class law (every amlogic row lists the vendor-only SDC-burn recovery): the AML-family OTP-AES burn kit is the honest SD knowledge \u2014 NO S23-specific kit is held; no DCENT SD rail"
+        },
+        {
+          "kind": "unevidenced",
+          "note": "no S23-specific recovery path evidenced \u2014 no live unit, no console pinout held; the held stock BMUs are the only reflash evidence (vendor tooling class)"
+        }
+      ],
+      "serves": [
+        "amlogic-s23",
+        "amlogic-u3s23h"
+      ]
+    },
+    {
+      "board_id": "amlogic-u2l9h-carrier",
+      "board_numbers": [],
+      "boot_order": [
+        {
+          "medium": "nand",
+          "selection": "board-strap"
+        }
+      ],
+      "evidence": "T2-held retained vendor artifacts only (VNish 1.3.5 aml-nand, sha256 2b0e5c13..23fa3e, re-hashed 2026-11-06): the DTB proves the AXG-class SoC family but no NAND partition map was ever decoded for this carrier; NAND boot strap follows the vendor install_type=nand fact, not a DCENT receipt \u2014 FLEET-GLOBAL DIGEST LAW (2026-10-12-amlsecu-format-and-key-ladder.md; BC-06 round-5): every held 2021-2026 AMLSECU image, Bitmain AND VNish, carries the same record key digest 5dc75d64bec75d4f\u2026 (a fleet-constant platform RSA key wraps per-image AES keys; per-device eFuse keys ruled out for the body layer) \u2014 VNish AML media decrypting fleet-wide is NEVER evidence a third party can build ROM-level Amlogic images; the OTP-wall law stands \u2014 Rails: NONE (identity row only)",
+      "evidence_tier": "T2-held",
+      "install_rails": [],
+      "partitions": "unevidenced",
+      "recovery": [
+        {
+          "kind": "vendor-sdc-burn",
+          "note": "class law (every amlogic row lists the vendor-only SDC-burn recovery): the AML-family OTP-AES burn kit is the honest SD knowledge \u2014 NO U2L9H-specific kit is held; no DCENT SD rail"
+        },
+        {
+          "kind": "unevidenced",
+          "note": "no U2L9H-specific recovery path evidenced \u2014 no unit, no console pinout, no stock package held; the vendor OTA corpus (VNish aml-nand) is the only reflash evidence class"
+        }
+      ],
+      "serves": [
+        "amlogic-u2l9h"
+      ]
+    },
+    {
+      "board_id": "microbt-cb6",
+      "board_numbers": [
+        "M60",
+        "M60S",
+        "VK10"
+      ],
+      "boot_order": [
+        {
+          "medium": "sd-card",
+          "selection": "insert-and-reset"
+        }
+      ],
+      "evidence": "T2-held identity records only (CSV roster + INI binning + the never-contacted lab unit); the boot order is the scope verdict's desk inference (tractable-now SD lane) with ZERO boot receipts \u2014 Rails: NONE",
+      "evidence_tier": "T2-held",
+      "install_rails": [],
+      "partitions": "unevidenced",
+      "recovery": [
+        {
+          "kind": "unevidenced",
+          "note": "no recovery path evidenced for any CB6 \u2014 the held unit has SSH removed; the scope verdict's SD-first order is the only lawful lane and is bench-gated (Phase-0 UART witness first)"
+        }
+      ],
+      "serves": [
+        "whatsminer-m60s"
+      ]
+    },
+    {
+      "board_id": "ti-am335x-bbctrl",
+      "board_numbers": [
+        "BHB42XXX",
+        "BHB42601",
+        "BHB42601_A",
+        "BHB42701",
+        "BHB42801",
+        "S19J_IO_BOARD_V2_0"
+      ],
+      "boot_order": [
+        {
+          "medium": "nand",
+          "selection": "board-strap"
+        },
+        {
+          "medium": "sd-card",
+          "selection": "unevidenced"
+        }
+      ],
+      "evidence": "T4-witnessed live lab unit LuxOS BB S19j Pro on S19J_IO_BOARD_V2_0. Boot order: T1-corpus boot-chains/am335x_bbctrl.md (BootROM walks NAND SPL p0\u2192p1\u2192p2\u2192p3; 'FAT loader on SD card alt path' \u2014 MMC0 enabled; SD-first cold boot DEFERRED live, rule feedback_am3_bb_79_sd_first_deferred; SD selection mechanism UNEVIDENCED). Partitions: 12-partition offset table (same doc). Board numbers: BBCtrl merge partitions BHB42XXX/42601/42601_A/ 42701/42801 + live board S19J_IO_BOARD_V2_0. Rails: am3-bb- s19jpro operator_staged route + BB NAND capsule/recovery builders (build_am3_bb_nand_capsule.py, recovery media/bundle/ kernel/runtime). No SD_MEDIA bit: SD-first is code-side and live-deferred, not a published route",
+      "evidence_tier": "T4-witnessed",
+      "install_rails": [
+        "capsule"
+      ],
+      "partitions": "nand-mtd-12-bb",
+      "recovery": [
+        {
+          "kind": "uart-console",
+          "note": "UART0 console ttyO0 115200 (DTS-enabled)"
+        },
+        {
+          "kind": "recovery-button",
+          "note": "S66monitor-recobtn recovery-button watcher (stock rootfs)"
+        },
+        {
+          "kind": "sd-recovery-media",
+          "note": "MLO FAT loader alt path + build_am3_bb_nand_recovery_media.py"
+        }
+      ],
+      "serves": [
+        "am3-bb",
+        "am3-bb-s19jpro",
+        "am3-s19-88"
+      ]
+    },
+    {
+      "board_id": "cvitek-cv1835-cvctrl",
+      "board_numbers": [
+        "BHB42XXX"
+      ],
+      "boot_order": [
+        {
+          "medium": "emmc",
+          "selection": "board-strap"
+        }
+      ],
+      "evidence": "T1-corpus boot-chains/cv1835.md (eMMC 7-partition GPT, no A/B; SD install structurally impossible \u2014 memory rule reference_cv1835_sd_install_structurally_impossible; recovery button GPIO 447 5 s; factory_kernel.bin bootcount fallback). T2-held CVCtrl merge partition + dev-kit CVCtrl_rootfs (/etc/subtype). Rails: NONE \u2014 runtime-only install routing until 3 bench round-trips (DCENT_CV1835_EMMC_PROVEN gate); no published route serves a cv sku",
+      "evidence_tier": "T2-held",
+      "install_rails": [],
+      "partitions": "emmc-gpt-7-cv",
+      "recovery": [
+        {
+          "kind": "uart-console",
+          "note": "CV1835 console UART"
+        },
+        {
+          "kind": "recovery-button",
+          "note": "RECOVERY_BTN GPIO 447, active-low, 5 s hold (S66monitor-recobtn)"
+        },
+        {
+          "kind": "factory-kernel-fallback",
+          "note": "U-Boot bootcount > 3 falls back to /config/factory_kernel.bin"
+        },
+        {
+          "kind": "emmc-direct-write",
+          "note": "eMMC-direct write (no SD path exists)"
+        }
+      ],
+      "serves": [
+        "cv1835-s19jpro",
+        "cv1835-s19kpro",
+        "cv1835-s19xp",
+        "cv1835-s19jxp",
+        "cv1835-t21",
+        "cv1835-s21plus-hydro",
+        "cv1835-u3s19xph",
+        "cv1835-u3s19xpplush",
+        "am3-s19-88",
+        "am3-s19k",
+        "am3-s19kpro",
+        "am3-s19xp",
+        "am3-t21"
+      ]
+    },
+    {
+      "board_id": "stm32mp15-bcb100",
+      "board_numbers": [
+        "ii1"
+      ],
+      "boot_order": [
+        {
+          "medium": "emmc",
+          "selection": "board-strap"
+        },
+        {
+          "medium": "sd-card",
+          "selection": "insert-and-reset"
+        }
+      ],
+      "evidence": "T0-public SETTLED 2026-10-15 (github.com/braiins/BCB100 README, final production release): STM32MP157CAB3 (dual A7 650 MHz + Cortex-M3), 4 GB eMMC (Alliance Memory) default boot device, 128 MB RAM; 'when an SD card is inserted after an eMMC boot, the MPU must be reset by reset button and after reset the MPU will boot OS from the SD card' \u2014 the INSERT-AND-RESET law. PARTITIONS at the OpenWrt STM32MP image class: bos-build (github.com/braiins/bos-build) pins target stm32mp15/ii1 with DEVICE_emmc + DEVICE_sd images (TF-A + u-boot-stm + linux-stm); the OpenWrt STM32MP GPT rule is fsbla(2M)/fip(3M)/u-boot-env/ boot/rootfs (target/linux/stm32/image/gen_stm32_sdcard_img.sh) \u2014 exact ii1 per-partition sizes unpinned. T1-corpus companion: research/bcb100/2026-05-15-bcb100-dcentos-compatibility.md. Rails: NONE \u2014 third-party lab board, no DCENT rail, no held unit",
+      "evidence_tier": "T0-public",
+      "install_rails": [],
+      "partitions": "emmc-gpt-stm32mp15-bcb",
+      "recovery": [
+        {
+          "kind": "sd-recovery-media",
+          "note": "bos-build OpenWrt microSD image output (re-image class)"
+        }
+      ],
+      "serves": [
+        "bcb100-s19jpro"
+      ]
+    },
+    {
+      "board_id": "canaan-k230-nano3s",
+      "board_numbers": [
+        "Avalon_Nano3s",
+        "h1_f1_v1_nano3s_3197S"
+      ],
+      "boot_order": [
+        {
+          "medium": "nand",
+          "selection": "board-strap"
+        }
+      ],
+      "evidence": "T2-held stock sources pin the map (NANO3-NANO3S-GAPMAP section 1.1: NANO3S_IMAGE_MAP from the 3S USB_UP.AUP 9c6d602d.. + whole-device Avalon_Nano3s_release_Udisk b3101f2d.. \u2014 SPL 0x0 / uboot 0x100000 / env 0x500000 / rtt 0x600000 / linux 0xA00000 / rootfs 0x1200000 / app 0x4200000 / data 0xC800000, W25N02KW 256 MiB SPI-NAND) but no DCENT-authored writer is admitted for the 3S: UpdateMechanism None (the round-5 G3 registration), no 3S-geometry DCENT image has ever booted (gapmap G2), and no SD-card route exists on either K230 device. Rails: NONE \u2014 evidence-only registration (bench rungs = gapmap G1)",
+      "evidence_tier": "T2-held",
+      "install_rails": [],
+      "partitions": "unevidenced",
+      "recovery": [
+        {
+          "kind": "unevidenced",
+          "note": "maskrom USB (VID:PID 29F1:0230) -> KBURN loader whole-device reflash is the only recovery rail \u2014 LIVE-mechanism-proven on the sibling Nano 3 non-S unit (BROM contact + full 12-slot factory restore + READ_LBA readback), desk-pinned for the 3S, but ZERO receipts exist on any 3S (no unit held); the typed RecoveryKind vocabulary has no USB-maskrom variant, so the entry honestly records the 3S-side gap"
+        }
+      ],
+      "serves": [
+        "avalon-nano3s"
+      ]
+    }
+  ],
+  "generated_from_git_head": "47462a49a67f6ada32ecf2859bb470ae4f93ae18",
+  "generated_utc": "2026-12-15T19:12:03+00:00",
+  "rail_taxonomy": {
+    "capsule": "signed operator-staged capsule (operator_staged route or reviewed capsule builder)",
+    "flasher": "DCENT_Toolbox staged flash (anchored to the board TOOLBOX_FLASH install channel; per-sku authority stays in board_desc first_install_supported)",
+    "sd-media": "generated SD boot/trial media for a served sku (published sd_trial route or proven SD fleet image)",
+    "sysupgrade": "A/B slot sysupgrade rail (self_update or first_install_and_self_update route, or proven live persistent flash)",
+    "usb-autoscript": "DCENT-authored aml_autoscript USB install media riding the on-board vendor U-Boot (window-writer law, authored tier; NOT the usb-autoscript-restore recovery rail and NOT the ROM sdc-burn OTP wall \u2014 dcent aml-autoscript-install, GAP-TABLE Part 2.11)",
+    "vendor-web-ui": "web-uploadable unlock/enabler packages on the stock vendor upgrade channel (projects/dcentos/web_packages)"
+  },
+  "schema_version": 1,
+  "source": "projects/dcentos/dcentrald/dcentrald-common/src/control_board_desc.rs"
+}

@@ -30,8 +30,8 @@ HELD_BACKUP = (
     "imagewty_unpacked/34_data.fex"
 )
 HELD_BACKUP_SHA256 = "19d427f6d8867350c40550d6267d12665ea323cb79d91440147b2ce8cc2b64bf"
-MODEL_SPECS = WORKSPACE_ROOT / "dcentos-whatsminer/docs/model_specs.csv"
-MODEL_SPECS_SHA256 = "30261c4c588469e2532aa098a0017d829c0e79840b43771f1a15b73b39c93ac0"
+MODEL_SPECS = WORKSPACE_ROOT / "projects/dcentos-whatsminer/docs/model_specs.csv"
+MODEL_SPECS_SHA256 = "14e9bd04d00f87185c16257c1bdcd64fcdd227d1392d966807a52c6a79eeb22f"
 
 TreeMember = Union[bytes, subject.SymlinkMember]
 

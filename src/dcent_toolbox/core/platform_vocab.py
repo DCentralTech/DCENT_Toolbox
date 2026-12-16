@@ -146,6 +146,7 @@ class InstallCapability(_VocabEnum):
     T21_WRITE_READBACK_PROOF = "t21-write-readback-proof"
     T21_ROLLBACK_WITNESS = "t21-rollback-witness"
     BB_NAND_FIRST_INSTALL_CAPSULE = "bb-nand-first-install-capsule"
+    STOCK95_SIGNED_CAPSULE = "stock95-signed-capsule"
 
 
 class PlannerOutcome(_VocabEnum):
@@ -183,6 +184,7 @@ class ProofScope(_VocabEnum):
     DESK_EVIDENCE_ONLY = "desk_evidence_only"
     PHYSICAL_MEDIA_REQUIRED = "physical_media_required"
     UPLOAD_ONLY_BOOT_PENDING = "upload_only_boot_pending"
+    SIGNED_STOCK95_CAPSULE_DEVICE_ATTESTATION_REQUIRED = "signed_stock95_capsule_device_attestation_required"
 
 
 # ``install_method`` is only partially enum-backed. ``stage1_builder.InstallMethod``

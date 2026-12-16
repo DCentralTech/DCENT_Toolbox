@@ -28,7 +28,7 @@ ANTMINER_RE_VARIANTS_S9_TO_S21: tuple[tuple[str, str, str], ...] = (
     ("s17e", "Antminer S17e", "Structural"), ("t17e", "Antminer T17e", "Structural"),
     ("s19", "Antminer S19", "Structural"), ("s19pro", "Antminer S19 Pro", "Exact"),
     ("s19a", "Antminer S19a", "Exact"), ("s19apro", "Antminer S19a Pro", "Exact"),
-    ("s19i", "Antminer S19i", "Exact"), ("s19j", "Antminer S19j", "Structural"),
+    ("s19i", "Antminer S19i", "Structural"), ("s19j", "Antminer S19j", "Exact"),
     ("s19jpro", "Antminer S19j Pro", "Exact"),
     ("s19jplus", "Antminer S19j+", "Exact"),
     ("s19xp", "Antminer S19 XP", "Exact"), ("s19jxp", "Antminer S19j XP", "Exact"),
@@ -381,18 +381,22 @@ def build_antminer_roadmap() -> tuple[AntminerRoadmapRow, ...]:
             board_targets=("future-s23",),
             asic_families=("BM1373 placeholder",),
             image_targets=(),
-            toolbox_state="named-only",
-            firmware_image_state="pre-hardware-placeholder",
+            toolbox_state="offline-stock-analysis",
+            firmware_image_state="held-stock-artifacts-analysis-only",
             flash_policy="future-do-not-flash",
             blockers=(
-                "S23 is only a placeholder in the local catalog; no live hardware, vendor firmware, board target, or recovery proof exists.",
-                "Any S23 support must start from inventory/fingerprint labels, not flash paths.",
+                "Official S23 Hyd. and U3S23H stock artifacts are held for offline analysis; no DCENT_OS image, admitted board identity, or proven recovery transaction is available for this S23 route.",
+                "Model recognition and stock-firmware management do not establish replacement-OS installation support.",
             ),
             next_steps=(
-                "Track public product releases and acquire stock firmware before adding concrete board families.",
-                "Require live probe, boot-chain map, package artifact, and rollback proof before any support promotion.",
+                "Inspect held stock firmware with dcent extract-bmu <stock.bmu> --output-dir <new-dir> --json, then dcent describe-amlsecu-boot <new-dir>/datafile.bin --json; --extract-regions <another-new-dir> exports unchanged research spans.",
+                "Bind exact controller identity, boot/storage behavior, a DCENT_OS artifact and recovery/rollback proof before promoting an S23 install route.",
             ),
-            evidence=("docs/PLATFORMS.md",),
+            evidence=(
+                "docs/PLATFORMS.md",
+                "internal development notes",
+                "internal development notes",
+            ),
         ),
     )
 

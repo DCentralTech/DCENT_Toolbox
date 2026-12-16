@@ -231,6 +231,8 @@ def _case(tmp_path, monkeypatch: pytest.MonkeyPatch):
     private_key = tls_root / "server.key"
     for path in (ca, certificate, private_key):
         path.touch()
+    # The service refuses a group/other-accessible key on POSIX; the default umask is not private.
+    private_key.chmod(0o600)
     https_profile = service.Nano3FixtureK230MonotonicAuthorityHttpsProfile(
         deployment=item.deployment,
         endpoint_profile=item.base.agent.endpoint_profile,

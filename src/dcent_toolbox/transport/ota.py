@@ -6,29 +6,272 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
+import logging
+from hashlib import sha256
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, AsyncIterator, Callable
 
-import httpx
+try:
+    import httpx
+except ImportError:  # pragma: no cover - optional in stdlib-only environments
+    httpx = None  # type: ignore[assignment]
 
-from dcent_toolbox.core.firmware_validator import (
-    discover_dcentaxe_manifest_for_image,
-    validate_dcentaxe_esp_flash,
-    validate_dcentaxe_package_proof,
-    validate_esp32_binary,
-)
-from dcent_toolbox.transport.http import (
-    auth_status_password_set,
-    http_get_json,
-    issue_bearer_session,
-)
+try:
+    from dcent_toolbox.core.firmware_validator import (
+        discover_dcentaxe_manifest_for_image,
+        validate_dcentaxe_esp_flash,
+        validate_dcentaxe_package_proof,
+        validate_esp32_binary,
+    )
+except ImportError:  # pragma: no cover - optional in stdlib-only environments
+    discover_dcentaxe_manifest_for_image = None  # type: ignore[assignment]
+    validate_dcentaxe_esp_flash = None  # type: ignore[assignment]
+    validate_dcentaxe_package_proof = None  # type: ignore[assignment]
+    validate_esp32_binary = None  # type: ignore[assignment]
+
+try:
+    from dcent_toolbox.transport.http import (
+        auth_status_password_set,
+        http_get_json,
+        issue_bearer_session,
+    )
+except ImportError:  # pragma: no cover - optional in stdlib-only environments
+    auth_status_password_set = None  # type: ignore[assignment]
+    http_get_json = None  # type: ignore[assignment]
+    issue_bearer_session = None  # type: ignore[assignment]
 
 
 OTA_UPLOAD_ACCEPTED = "accepted"
 OTA_UPLOAD_REJECTED = "rejected"
+OTA_UPLOAD_CONFLICT_LOCKED = "conflict_upload_in_progress"
 OTA_UPLOAD_FAILED_BEFORE_UPLOAD = "failed_before_upload"
 OTA_UPLOAD_UNKNOWN_AFTER_UPLOAD = "unknown_after_upload"
+
+OTA_STREAM_CHUNK_BYTES = 65536
+VALID_POST_INSTALL_POSTURES = ("mining", "idle")
+
+
+def isolated_http11_ota_limits():
+    """Return non-pooled HTTP/1.1 connection limits (pool_max_idle_per_host=0 equivalent).
+
+    Prevents stale keep-alive sockets across rebooting miners (ESP32, K230,
+    Antminer dcentrald) where the peer drops TCP state during/after OTA.
+    """
+    return httpx.Limits(max_keepalive_connections=0, max_connections=1)
+
+
+def isolated_http11_ota_client(timeout: float):
+    """Build an isolated HTTP/1.1 non-pooled async client (clean close per upload)."""
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(timeout),
+        http2=False,
+        limits=isolated_http11_ota_limits(),
+        follow_redirects=False,
+        trust_env=False,
+    )
+
+
+async def _stream_firmware_chunks(
+    data: bytes,
+    *,
+    chunk_size: int = OTA_STREAM_CHUNK_BYTES,
+    on_progress: Callable[[int, str], None] | None = None,
+    start_pct: int = 12,
+    end_pct: int = 88,
+    label: str = "Streaming OTA payload",
+) -> AsyncIterator[bytes]:
+    """Yield fixed-size payload chunks while reporting live streaming progress."""
+    total = len(data)
+    sent = 0
+    for offset in range(0, total, chunk_size):
+        chunk = data[offset : offset + chunk_size]
+        sent += len(chunk)
+        if on_progress and total > 0:
+            pct = start_pct + int((sent / total) * (end_pct - start_pct))
+            on_progress(min(end_pct, pct), f"{label}: {sent}/{total} bytes")
+        yield chunk
+
+
+def http11_streaming_ota_upload(
+    host: str,
+    path: str,
+    payload: bytes,
+    *,
+    port: int = 80,
+    headers: dict[str, str] | None = None,
+    timeout: float = 120.0,
+    chunk_size: int = OTA_STREAM_CHUNK_BYTES,
+    on_progress: Callable[[int, str], None] | None = None,
+    connection_factory: Callable[[str, int, float], Any] | None = None,
+) -> OtaUploadResult:
+    """Isolated HTTP/1.1 non-pooled streaming OTA uploader (pure stdlib).
+
+    Opens a fresh HTTP/1.1 connection with ``Connection: close`` and explicit
+    ``Content-Length``, streams ``payload`` in fixed chunks, handles ``409
+    Conflict`` upload locks cleanly, and unconditionally closes the socket in
+    ``finally`` so no idle connection is ever pooled across uploads.
+    """
+    if not payload:
+        return OtaUploadResult(OTA_UPLOAD_FAILED_BEFORE_UPLOAD, "OTA payload is empty")
+
+    req_headers: dict[str, str] = {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": str(len(payload)),
+        "Connection": "close",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    if headers:
+        req_headers.update(headers)
+        req_headers["Content-Length"] = str(len(payload))
+        req_headers["Connection"] = "close"
+
+    factory = connection_factory or (
+        lambda h, p, t: http.client.HTTPConnection(h, p, timeout=t)
+    )
+    conn = factory(host, port, timeout)
+    sent = 0
+    try:
+        conn.putrequest("POST", path, skip_accept_encoding=True)
+        for key, value in req_headers.items():
+            conn.putheader(key, value)
+        conn.endheaders()
+
+        total = len(payload)
+        for offset in range(0, total, chunk_size):
+            chunk = payload[offset : offset + chunk_size]
+            conn.send(chunk)
+            sent += len(chunk)
+            if on_progress:
+                pct = 10 + int((sent / total) * 80)
+                on_progress(min(90, pct), f"Streaming HTTP/1.1 OTA: {sent}/{total} bytes")
+
+        resp = conn.getresponse()
+        body = resp.read(512).decode("utf-8", errors="replace").strip()
+        status = int(resp.status)
+        if status == 200:
+            if on_progress:
+                on_progress(95, "HTTP/1.1 streaming OTA accepted; verification pending...")
+            return OtaUploadResult(
+                OTA_UPLOAD_ACCEPTED,
+                "OTA upload accepted - reboot/update not yet verified",
+                status,
+            )
+        if status == 409:
+            return OtaUploadResult(
+                OTA_UPLOAD_CONFLICT_LOCKED,
+                f"OTA upload locked (HTTP 409 Conflict): {body[:200]}",
+                status,
+            )
+        return OtaUploadResult(
+            OTA_UPLOAD_REJECTED,
+            f"OTA upload failed: HTTP {status} - {body[:200]}",
+            status,
+        )
+    except (TimeoutError, ConnectionResetError, http.client.RemoteDisconnected) as exc:
+        if sent >= len(payload):
+            return OtaUploadResult(
+                OTA_UPLOAD_UNKNOWN_AFTER_UPLOAD,
+                f"OTA upload state unknown after connection close/timeout: {exc}",
+            )
+        return OtaUploadResult(
+            OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
+            f"OTA upload failed during transfer ({sent}/{len(payload)} bytes): {exc}",
+        )
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        return OtaUploadResult(
+            OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
+            f"OTA upload failed before accepted response: {exc}",
+        )
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+@dataclass(frozen=True)
+class OtaPrintPlan:
+    """Deterministic pre-flight ``--print-plan`` dry-run record (zero device writes)."""
+
+    ip: str
+    endpoint: str
+    firmware_path: str
+    payload_size: int
+    payload_sha256: str
+    transport: str = "http/1.1-isolated-non-pooled-streaming"
+    board_target: str | None = None
+    device_model: str | None = None
+    manifest_verified: bool = False
+    post_install_posture: str = "mining"
+    risk_fields: dict[str, Any] | None = None
+    write_attempted: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ip": self.ip,
+            "endpoint": self.endpoint,
+            "firmware_path": self.firmware_path,
+            "payload_size": self.payload_size,
+            "payload_sha256": self.payload_sha256,
+            "transport": self.transport,
+            "board_target": self.board_target,
+            "device_model": self.device_model,
+            "manifest_verified": self.manifest_verified,
+            "post_install_posture": self.post_install_posture,
+            "risk_fields": self.risk_fields,
+            "write_attempted": self.write_attempted,
+        }
+
+    def format_text(self) -> str:
+        lines = [
+            f"DCENT_OS OTA Plan (--print-plan, zero device writes):",
+            f"  Target:      http://{self.ip}{self.endpoint}",
+            f"  Transport:   {self.transport} (Connection: close, max_keepalive=0)",
+            f"  Firmware:    {self.firmware_path}",
+            f"  Size:        {self.payload_size} bytes",
+            f"  SHA-256:     {self.payload_sha256}",
+            f"  Board/Model: {self.board_target or 'auto-detect'} / {self.device_model or 'auto-detect'}",
+            f"  Signature:   {'Ed25519 manifest verified' if self.manifest_verified else 'unverified / lab-only'}",
+            f"  Posture:     {self.post_install_posture}",
+        ]
+        if self.risk_fields:
+            lines.append(f"  Risk Notice: {self.risk_fields}")
+        return "\n".join(lines)
+
+
+def build_ota_print_plan(
+    ip: str,
+    firmware_path: str | Path,
+    *,
+    endpoint: str = "/api/system/OTA",
+    board_target: str | None = None,
+    device_model: str | None = None,
+    manifest_verified: bool = False,
+    post_install_posture: str = "mining",
+    risk_fields: dict[str, Any] | None = None,
+) -> OtaPrintPlan:
+    """Build a pre-flight ``--print-plan`` summary without touching the network."""
+    if post_install_posture not in VALID_POST_INSTALL_POSTURES:
+        raise ValueError(
+            f"Invalid post-install posture {post_install_posture!r}; expected one of {VALID_POST_INSTALL_POSTURES}"
+        )
+    fp = Path(firmware_path)
+    data = fp.read_bytes()
+    return OtaPrintPlan(
+        ip=ip,
+        endpoint=endpoint,
+        firmware_path=str(fp),
+        payload_size=len(data),
+        payload_sha256=sha256(data).hexdigest(),
+        board_target=board_target,
+        device_model=device_model,
+        manifest_verified=manifest_verified,
+        post_install_posture=post_install_posture,
+        risk_fields=risk_fields,
+        write_attempted=False,
+    )
 
 REBOOT_WAIT_DEVICE_ONLINE_AFTER_UPLOAD = "device_online_after_upload"
 REBOOT_WAIT_TIMEOUT = "timeout"
@@ -41,6 +284,7 @@ class OtaUploadResult:
     state: str
     message: str
     http_status: int | None = None
+    risk_fields: dict | None = None
 
     @property
     def accepted(self) -> bool:
@@ -140,6 +384,7 @@ async def ota_update(
     expected_board_target: str | None = None,
     expected_device_model: str | None = None,
     accept_unsigned_esp_lab_only: bool = False,
+    accept_ds4432u_risk: tuple[str, ...] = (),
 ) -> tuple[bool, str]:
     """Upload firmware to an ESP32 device via WiFi OTA.
 
@@ -153,6 +398,7 @@ async def ota_update(
         password=password,
         timeout=timeout,
         on_progress=on_progress,
+        accept_ds4432u_risk=accept_ds4432u_risk,
         expected_board_target=expected_board_target,
         expected_device_model=expected_device_model,
         accept_unsigned_esp_lab_only=accept_unsigned_esp_lab_only,
@@ -169,6 +415,7 @@ async def ota_update_detailed(
     expected_board_target: str | None = None,
     expected_device_model: str | None = None,
     accept_unsigned_esp_lab_only: bool = False,
+    accept_ds4432u_risk: tuple[str, ...] = (),
 ) -> OtaUploadResult:
     """Upload firmware to an ESP32 device and return upload evidence.
 
@@ -217,6 +464,11 @@ async def ota_update_detailed(
             OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
             f"Cannot read firmware: {e}",
         )
+
+    from dcent_toolbox.core.esp_rail_risk import electrical_warning
+    digest = sha256(firmware_data).hexdigest()
+    if gate.manifest_verified and digest != gate.manifest.update_payload["sha256"]:
+        return OtaUploadResult(OTA_UPLOAD_FAILED_BEFORE_UPLOAD, "Update payload changed after validation")
 
     if on_progress:
         on_progress(10, f"Uploading {len(firmware_data)} bytes...")
@@ -267,6 +519,18 @@ async def ota_update_detailed(
     except ValueError as exc:
         return OtaUploadResult(OTA_UPLOAD_FAILED_BEFORE_UPLOAD, str(exc))
 
+    warning = electrical_warning(gate, "update", ip, accepted=accept_ds4432u_risk,
+                                 payload_digest=digest, runtime_target=board_target,
+                                 board_version=(info or {}).get("boardVersion"),
+                              verified_tps_revision=(info or {}).get("tpsVerifiedRevision"))
+    def result(state, message, http_status=None):
+        return OtaUploadResult(state, message, http_status, warning.fields() if warning else None)
+
+    if warning:
+        logging.getLogger(__name__).warning("%s", warning.detail())
+        if warning.pending:
+            return result(OTA_UPLOAD_FAILED_BEFORE_UPLOAD, warning.detail())
+
     auth_status = await http_get_json(
         f"http://{ip}/api/auth/status",
         timeout=5.0,
@@ -274,37 +538,49 @@ async def ota_update_detailed(
     )
     if auth_status_password_set(auth_status):
         if not password:
-            return OtaUploadResult(
+            return result(
                 OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
                 "Owner password required for OTA. Pass --password.",
             )
         token = await issue_bearer_session(ip, password, label="toolbox-ota")
         if not token:
-            return OtaUploadResult(
+            return result(
                 OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
                 "Failed to create bearer session for OTA",
             )
         headers["Authorization"] = f"Bearer {token}"
 
     url = f"http://{ip}{upload_endpoint}"
+    headers["Connection"] = "close"
+    headers["Content-Length"] = str(len(firmware_data))
 
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
+        async with isolated_http11_ota_client(timeout) as client:
             resp = await client.post(
                 url,
-                content=firmware_data,
+                content=_stream_firmware_chunks(
+                    firmware_data,
+                    on_progress=on_progress,
+                    label="Streaming OTA firmware",
+                ),
                 headers=headers,
             )
 
         if resp.status_code == 200:
             if on_progress:
                 on_progress(90, "Upload accepted; verification pending...")
-            return OtaUploadResult(
+            return result(
                 OTA_UPLOAD_ACCEPTED,
                 "OTA upload accepted - reboot/update not yet verified",
                 resp.status_code,
             )
-        return OtaUploadResult(
+        if resp.status_code == 409:
+            return result(
+                OTA_UPLOAD_CONFLICT_LOCKED,
+                f"OTA upload locked (HTTP 409 Conflict): {resp.text[:200]}",
+                resp.status_code,
+            )
+        return result(
             OTA_UPLOAD_REJECTED,
             f"OTA upload failed: HTTP {resp.status_code} - {resp.text[:200]}",
             resp.status_code,
@@ -313,7 +589,7 @@ async def ota_update_detailed(
     except httpx.ReadError:
         if on_progress:
             on_progress(90, "Connection lost after upload attempt; state unknown")
-        return OtaUploadResult(
+        return result(
             OTA_UPLOAD_UNKNOWN_AFTER_UPLOAD,
             "OTA upload state unknown after connection loss; reboot/update not verified",
         )
@@ -321,19 +597,19 @@ async def ota_update_detailed(
     except httpx.ReadTimeout:
         if on_progress:
             on_progress(90, "Timeout after upload attempt; state unknown")
-        return OtaUploadResult(
+        return result(
             OTA_UPLOAD_UNKNOWN_AFTER_UPLOAD,
             "OTA upload state unknown after timeout; reboot/update not verified",
         )
 
     except (httpx.WriteError, httpx.WriteTimeout, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as e:
-        return OtaUploadResult(
+        return result(
             OTA_UPLOAD_FAILED_BEFORE_UPLOAD,
             f"OTA upload failed before accepted response: {e}",
         )
 
     except (httpx.HTTPError, OSError, ValueError) as e:
-        return OtaUploadResult(OTA_UPLOAD_FAILED_BEFORE_UPLOAD, f"OTA upload failed: {e}")
+        return result(OTA_UPLOAD_FAILED_BEFORE_UPLOAD, f"OTA upload failed: {e}")
 
 
 async def otawww_update_detailed(
@@ -394,9 +670,19 @@ async def otawww_update_detailed(
         headers["Authorization"] = f"Bearer {token}"
 
     url = f"http://{ip}/api/system/OTAWWW"
+    headers["Connection"] = "close"
+    headers["Content-Length"] = str(len(www_data))
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
-            resp = await client.post(url, content=www_data, headers=headers)
+        async with isolated_http11_ota_client(timeout) as client:
+            resp = await client.post(
+                url,
+                content=_stream_firmware_chunks(
+                    www_data,
+                    on_progress=on_progress,
+                    label="Streaming OTAWWW bundle",
+                ),
+                headers=headers,
+            )
         if resp.status_code == 200:
             if on_progress:
                 on_progress(90, "OTAWWW upload accepted; verification pending...")

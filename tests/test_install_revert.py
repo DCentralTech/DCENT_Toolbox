@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 
 from dcent_toolbox.cli.commands import install as install_command
@@ -23,7 +24,7 @@ def test_revert_to_stock_dry_run_for_dcentos(monkeypatch):
 
     payload = asyncio.run(
         install_command._revert_to_stock_one(
-            Miner(ip="192.168.1.78"),
+            Miner(ip="203.0.113.78"),
             password="",
             dry_run=True,
             poll_interval_s=0,
@@ -46,7 +47,7 @@ def test_revert_to_stock_dry_run_for_luxos(monkeypatch):
 
     payload = asyncio.run(
         install_command._revert_to_stock_one(
-            Miner(ip="192.168.1.78"),
+            Miner(ip="203.0.113.78"),
             password="",
             dry_run=True,
             poll_interval_s=0,
@@ -88,7 +89,7 @@ def test_revert_to_stock_exec_confirms_stock_after_dcentos_uninstall(monkeypatch
 
     payload = asyncio.run(
         install_command._revert_to_stock_one(
-            Miner(ip="192.168.1.78"),
+            Miner(ip="203.0.113.78"),
             password="",
             poll_interval_s=0,
         )
@@ -124,7 +125,7 @@ def test_revert_to_stock_already_stock_is_local_artifact_only(monkeypatch):
 
     payload = asyncio.run(
         install_command._revert_to_stock_one(
-            Miner(ip="192.168.1.78"),
+            Miner(ip="203.0.113.78"),
             password="",
             poll_interval_s=0,
         )
@@ -150,7 +151,7 @@ def test_revert_to_stock_vnish_dry_run_is_supported_via_api_route(monkeypatch):
 
     payload = asyncio.run(
         install_command._revert_to_stock_one(
-            Miner(ip="192.168.1.78"),
+            Miner(ip="203.0.113.78"),
             password="",
             dry_run=True,
             poll_interval_s=0,
@@ -181,7 +182,7 @@ def test_t21_revert_to_stock_refuses_before_route_or_executor(monkeypatch):
 
     payload = asyncio.run(
         install_command._revert_to_stock_one(
-            Miner(ip="192.168.1.78"), password="", dry_run=False
+            Miner(ip="203.0.113.78"), password="", dry_run=False
         )
     )
 
@@ -200,7 +201,7 @@ def test_am3_package_metadata_matches_generic_amlogic_stock_detection():
 
 
 def test_install_aggregate_state_keeps_evidence_gap_as_not_ready():
-    miner = Miner(ip="192.168.1.78")
+    miner = Miner(ip="203.0.113.78")
     plan = installer.InstallPlan(
         miner=miner,
         method=None,
@@ -222,7 +223,7 @@ def test_install_aggregate_state_keeps_evidence_gap_as_not_ready():
 
 
 def test_install_aggregate_state_prefers_blocked_over_not_ready():
-    blocked_miner = Miner(ip="192.168.1.79")
+    blocked_miner = Miner(ip="203.0.113.79")
     blocked_plan = installer.InstallPlan(
         miner=blocked_miner,
         method=None,
@@ -233,7 +234,7 @@ def test_install_aggregate_state_prefers_blocked_over_not_ready():
         route_id="stock-amlogic-stock-evidence-gap",
     )
     blocked_plan.blockers.append("rootfs payload is invalid")
-    not_ready_miner = Miner(ip="192.168.1.80")
+    not_ready_miner = Miner(ip="203.0.113.80")
     not_ready_plan = installer.InstallPlan(
         miner=not_ready_miner,
         method=None,
@@ -350,18 +351,20 @@ def _restore_verified_amlogic_artifacts(
     tmp_path,
     model: str = "Antminer S19j Pro",
     board_target: str = "amlogic-s19j",
-    miner_ip: str = "192.168.1.78",
+    miner_ip: str = "203.0.113.78",
 ):
     """Restore-verified artifact set whose identity is coherent with the fixture miner.
 
     ``inspect_amlogic_artifact_state`` fail-closes on miner_ip / MAC /
     board_target drift between the backup manifest and the plan's miner, so the
-    S21-carrier tests pass matching identity (ip 192.168.1.135, the fleet's
-    am3-aml S21 bench unit).
+    S21-carrier tests use the same synthetic identity for the miner, plan and backup.
     """
     artifact_dir = tmp_path / "amlogic-artifacts"
     artifact_dir.mkdir()
-    (artifact_dir / "backup.uimage").write_bytes(b"\x27\x05\x19\x56backup")
+    backup = b"\x27\x05\x19\x56backup"
+    digest = hashlib.sha256(backup).hexdigest()
+    (artifact_dir / "backup.uimage").write_bytes(backup)
+    (artifact_dir / "restore_readback.uimage").write_bytes(backup)
     (artifact_dir / "manifest.json").write_text(
         f"""{{
   "miner_ip": "{miner_ip}",
@@ -370,15 +373,14 @@ def _restore_verified_amlogic_artifacts(
   "firmware": "stock",
   "firmware_version": "Tue Jan 15 12:00:00 CST 2023",
   "board_target": "{board_target}",
-  "backup_sha256": "backup"
+  "backup_sha256": "{digest}"
 }}""",
         encoding="utf-8",
     )
     (artifact_dir / "restore_manifest.json").write_text(
-        """{
-  "match": true,
-  "actual_sha256": "backup"
-}""",
+        json.dumps({"match": True, "miner_ip": miner_ip, "mac": "aa:bb:cc:dd:ee:ff",
+                    "board_target": board_target, "size": len(backup),
+                    "expected_sha256": digest, "actual_sha256": digest}),
         encoding="utf-8",
     )
     return artifact_dir
@@ -421,17 +423,11 @@ GATHER_DONE
 
 
 def _stock_amlogic_gather_output_for_s21() -> str:
-    """Same stock gather shape with model=S21.
-
-    The S21 is a stable admitted carrier for the supported rootfs-window lab
-    route (``am3-s21`` BoardDesc row = lab_only + persistent_update_allowed in
-    every matrix generation), keeping these tests independent of the S19j Pro
-    Amlogic carrier's Drift-13 policy history.
-    """
-    return _stock_amlogic_gather_output().replace(
-        "MODEL=Antminer S19j Pro",
-        "MODEL=Antminer S21",
+    from tests.test_install_route_amlogic_s19jpro_planner import (
+        _stock_amlogic_gather_output_for_s21 as registered_s21_gather,
     )
+
+    return registered_s21_gather()
 
 
 def _stock_amlogic_rootfs_window_plan(artifact_dir) -> installer.InstallPlan:
@@ -442,10 +438,9 @@ def _stock_amlogic_rootfs_window_plan(artifact_dir) -> installer.InstallPlan:
     generation so the writer-contract tests stay independent of the S19j Pro
     Amlogic carrier's Drift-13 policy history. The executor policy gate in
     ``execute_install`` refuses any plan whose route does not resolve to a
-    supported install fact. IP 192.168.1.135 is the fleet's real am3-aml
-    S21 bench unit.
+    supported install fact. The synthetic miner matches the identity in the backup.
     """
-    miner = Miner(ip="192.168.1.135")
+    miner = Miner(ip="203.0.113.135")
     miner.model = "Antminer S21"
     miner.mac = "aa:bb:cc:dd:ee:ff"
     miner.firmware = FirmwareType.STOCK_BITMAIN
@@ -482,7 +477,7 @@ def test_create_install_plan_stock_amlogic_reports_exact_evidence_gap(monkeypatc
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.78"),
+            Miner(ip="203.0.113.78"),
             _am3_s19jpro_package(),
         )
     )
@@ -516,7 +511,7 @@ def test_create_install_plan_falls_back_to_one_shot_gather_when_upload_closes_se
         return _FakeClosedAfterUploadSession(_stock_amlogic_gather_output())
 
     async def _one_shot(ip: str, user: str, password: str, cmd: str, timeout: float = 10.0):
-        assert ip == "192.168.1.78"
+        assert ip == "203.0.113.78"
         assert user == "miner"
         assert password == "miner"
         assert "STOCK_UPDATEPORC_MODE" in cmd
@@ -528,7 +523,7 @@ def test_create_install_plan_falls_back_to_one_shot_gather_when_upload_closes_se
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.78"),
+            Miner(ip="203.0.113.78"),
             _am3_s19jpro_package(),
         )
     )
@@ -550,13 +545,16 @@ def test_create_install_plan_stock_amlogic_restore_verified_unlocks_rootfs_windo
         tmp_path,
         model="Antminer S21",
         board_target="amlogic-s21",
-        miner_ip="192.168.1.135",
+        miner_ip="203.0.113.135",
     )
 
+    package = _am3_s21_package()
+    assert "current release digest" in installer._validate_amlogic_rootfs_window_payload(package)
+    monkeypatch.setattr(installer, "_CURRENT_S21_WINDOW_ARCHIVES", {package.source_archive_sha256})
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.135"),
-            _am3_s21_package(),
+            Miner(ip="203.0.113.135"),
+            package,
             artifact_dir=str(artifact_dir),
             accept_unsigned_package_lab_only=True,
         )
@@ -564,7 +562,7 @@ def test_create_install_plan_stock_amlogic_restore_verified_unlocks_rootfs_windo
 
     assert plan.source_firmware == "stock"
     assert plan.board_family == "amlogic"
-    assert plan.board_target == "amlogic-stock"
+    assert plan.board_target == "amlogic-s21"
     assert plan.artifact_state == "restore_verified"
     assert plan.method == installer.InstallMethod.AMLOGIC_ROOTFS_WINDOW
     assert plan.planner_outcome == "supported"
@@ -582,7 +580,7 @@ def test_create_install_plan_stock_amlogic_restore_verified_unlocks_rootfs_windo
     assert 22 in plan.miner.ports_open
     assert plan.miner.credentials == ("root", "root")
     assert plan.guarded_action_state == "available"
-    assert "dcent install 192.168.1.135 -f <firmware>" in plan.guarded_action_command
+    assert "dcent install 203.0.113.135 -f <firmware>" in plan.guarded_action_command
     assert install_command._proof_scope_for_plan(plan) == "exact_target_lab_only"
     assert install_command._proof_scope_for_plans([(plan.miner, plan)]) == "exact_target_lab_only"
     stage = install_command._install_stage_fields_for_plan(plan)
@@ -626,7 +624,7 @@ def test_create_install_plan_s19jpro_amlogic_route_follows_enablement_truth(monk
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.78"),
+            Miner(ip="203.0.113.78"),
             _am3_s19jpro_package(),
             artifact_dir=str(artifact_dir),
             accept_unsigned_package_lab_only=True,
@@ -664,7 +662,7 @@ def test_create_install_plan_s19jpro_amlogic_route_follows_enablement_truth(monk
         monkeypatch.setattr(installer, "write_amlogic_rootfs_window", _write)
         result = asyncio.run(
             installer.execute_install(
-                Miner(ip="192.168.1.78"),
+                Miner(ip="203.0.113.78"),
                 plan,
                 _am3_s19jpro_package(),
                 password="rootpw",
@@ -687,7 +685,7 @@ def test_create_install_plan_stock_amlogic_restore_verified_rejects_non_uimage(m
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.78"),
+            Miner(ip="203.0.113.78"),
             _am3_s19jpro_package_with_rootfs(b"hsqs" + (b"\x00" * 1024)),
             artifact_dir=str(artifact_dir),
         )
@@ -712,7 +710,7 @@ def test_create_install_plan_stock_amlogic_restore_verified_rejects_oversize_roo
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.78"),
+            Miner(ip="203.0.113.78"),
             _am3_s19jpro_package_with_rootfs(b"\x27\x05\x19\x56" + (b"\x00" * (oversize - 4))),
             artifact_dir=str(artifact_dir),
         )
@@ -728,7 +726,7 @@ def test_execute_install_stock_amlogic_rootfs_window_uses_guarded_writer(monkeyp
         tmp_path,
         model="Antminer S21",
         board_target="amlogic-s21",
-        miner_ip="192.168.1.135",
+        miner_ip="203.0.113.135",
     )
     package = _am3_s21_package()
     plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
@@ -738,7 +736,7 @@ def test_execute_install_stock_amlogic_rootfs_window_uses_guarded_writer(monkeyp
     async def _write(miner, image_path, artifact_path, password=None):
         calls["write"] += 1
         assert miner is plan.miner
-        assert miner.ip == "192.168.1.135"
+        assert miner.ip == "203.0.113.135"
         assert miner.credentials == ("root", "root")
         assert miner.mac == "aa:bb:cc:dd:ee:ff"
         assert artifact_path == artifact_dir
@@ -755,9 +753,14 @@ def test_execute_install_stock_amlogic_rootfs_window_uses_guarded_writer(monkeyp
 
     monkeypatch.setattr(installer, "write_amlogic_rootfs_window", _write)
 
+    refused = asyncio.run(installer.execute_install(plan.miner, plan, package))
+    assert not refused.success and "current release digest" in refused.error
+    assert calls["write"] == 0
+    monkeypatch.setattr(installer, "_CURRENT_S21_WINDOW_ARCHIVES", {package.source_archive_sha256})
+
     result = asyncio.run(
         installer.execute_install(
-            Miner(ip="192.168.1.135"),
+            Miner(ip="203.0.113.135"),
             plan,
             package,
             password="rootpw",
@@ -768,7 +771,7 @@ def test_execute_install_stock_amlogic_rootfs_window_uses_guarded_writer(monkeyp
     assert calls["write"] == 1
     assert result.evidence_dir == str(artifact_dir)
     assert "reboot not sent" in result.post_verify
-    batch = BatchResult(miner=Miner(ip="192.168.1.135"), success=True, data=result)
+    batch = BatchResult(miner=Miner(ip="203.0.113.135"), success=True, data=result)
     assert install_command._proof_scope_for_results([batch]) == "exact_target_lab_only"
     stage = install_command._install_stage_fields_for_result(batch)
     assert stage["attempted"] == "Amlogic rootfs-window write and readback verification"
@@ -785,7 +788,7 @@ def test_execute_install_forged_t21_rootfs_window_plan_is_policy_denied(monkeypa
         tmp_path,
         model="Antminer S21",
         board_target="amlogic-s21",
-        miner_ip="192.168.1.135",
+        miner_ip="203.0.113.135",
     )
     package = _am3_t21_noninstallable_package()
     plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
@@ -819,7 +822,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rechecks_restore_artifact_b
         tmp_path,
         model="Antminer S21",
         board_target="amlogic-s21",
-        miner_ip="192.168.1.135",
+        miner_ip="203.0.113.135",
     )
     (artifact_dir / "restore_manifest.json").unlink()
     package = _am3_s21_package()
@@ -834,7 +837,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rechecks_restore_artifact_b
 
     result = asyncio.run(
         installer.execute_install(
-            Miner(ip="192.168.1.135"),
+            Miner(ip="203.0.113.135"),
             plan,
             package,
             password="rootpw",
@@ -856,7 +859,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_stale_evidence_gap_
         tmp_path,
         model="Antminer S21",
         board_target="amlogic-s21",
-        miner_ip="192.168.1.135",
+        miner_ip="203.0.113.135",
     )
     package = _am3_s21_package()
     plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
@@ -874,7 +877,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_stale_evidence_gap_
 
     result = asyncio.run(
         installer.execute_install(
-            Miner(ip="192.168.1.135"),
+            Miner(ip="203.0.113.135"),
             plan,
             package,
             password="rootpw",
@@ -904,7 +907,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_package_target_mism
         tmp_path,
         model="Antminer S21",
         board_target="amlogic-s21",
-        miner_ip="192.168.1.135",
+        miner_ip="203.0.113.135",
     )
     package = _am3_s21_package()
     package.manifest.board_target = "am3-s19k"
@@ -919,7 +922,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_package_target_mism
 
     result = asyncio.run(
         installer.execute_install(
-            Miner(ip="192.168.1.135"),
+            Miner(ip="203.0.113.135"),
             plan,
             package,
             password="rootpw",
@@ -936,7 +939,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_missing_host_driven
         tmp_path,
         model="Antminer S21",
         board_target="amlogic-s21",
-        miner_ip="192.168.1.135",
+        miner_ip="203.0.113.135",
     )
     package = _am3_s21_package()
     package.manifest.target_side_sysupgrade = None
@@ -953,7 +956,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_missing_host_driven
 
     result = asyncio.run(
         installer.execute_install(
-            Miner(ip="192.168.1.135"),
+            Miner(ip="203.0.113.135"),
             plan,
             package,
             password="rootpw",
@@ -970,7 +973,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_target_side_claim(m
         tmp_path,
         model="Antminer S21",
         board_target="amlogic-s21",
-        miner_ip="192.168.1.135",
+        miner_ip="203.0.113.135",
     )
     package = _am3_s21_package()
     package.manifest.target_side_sysupgrade = True
@@ -985,7 +988,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_target_side_claim(m
 
     result = asyncio.run(
         installer.execute_install(
-            Miner(ip="192.168.1.135"),
+            Miner(ip="203.0.113.135"),
             plan,
             package,
             password="rootpw",
@@ -1002,7 +1005,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_wrong_toolbox_mode(
         tmp_path,
         model="Antminer S21",
         board_target="amlogic-s21",
-        miner_ip="192.168.1.135",
+        miner_ip="203.0.113.135",
     )
     package = _am3_s21_package()
     package.manifest.toolbox_install_mode = "target_sysupgrade"
@@ -1017,7 +1020,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_wrong_toolbox_mode(
 
     result = asyncio.run(
         installer.execute_install(
-            Miner(ip="192.168.1.135"),
+            Miner(ip="203.0.113.135"),
             plan,
             package,
             password="rootpw",
@@ -1034,7 +1037,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_non_uimage_before_w
         tmp_path,
         model="Antminer S21",
         board_target="amlogic-s21",
-        miner_ip="192.168.1.135",
+        miner_ip="203.0.113.135",
     )
     package = _am3_s21_package_with_rootfs(b"hsqs" + (b"\x00" * 1024))
     plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
@@ -1048,7 +1051,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_non_uimage_before_w
 
     result = asyncio.run(
         installer.execute_install(
-            Miner(ip="192.168.1.135"),
+            Miner(ip="203.0.113.135"),
             plan,
             package,
             password="rootpw",
@@ -1065,7 +1068,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_oversize_before_wri
         tmp_path,
         model="Antminer S21",
         board_target="amlogic-s21",
-        miner_ip="192.168.1.135",
+        miner_ip="203.0.113.135",
     )
     oversize = installer.AMLOGIC_ROOTFS_WINDOW_BYTES + 1
     package = _am3_s21_package_with_rootfs(b"\x27\x05\x19\x56" + (b"\x00" * (oversize - 4)))
@@ -1080,7 +1083,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_oversize_before_wri
 
     result = asyncio.run(
         installer.execute_install(
-            Miner(ip="192.168.1.135"),
+            Miner(ip="203.0.113.135"),
             plan,
             package,
             password="rootpw",
@@ -1104,7 +1107,7 @@ def test_execute_install_stock_amlogic_rootfs_window_rejects_oversize_before_wri
 # call site forgets to pass them through, or hardcodes a misleading ladder term.
 
 
-def _generic_supported_plan(ip: str = "192.168.1.97") -> installer.InstallPlan:
+def _generic_supported_plan(ip: str = "203.0.113.97") -> installer.InstallPlan:
     """A non-rootfs-window supported plan (BraiinsOS UBI replace) for parity tests."""
     miner = Miner(ip=ip)
     miner.firmware = FirmwareType.BRAIINSOS
@@ -1122,7 +1125,7 @@ def _generic_supported_plan(ip: str = "192.168.1.97") -> installer.InstallPlan:
     )
 
 
-def _target_sysupgrade_supported_plan(ip: str = "10.0.0.109") -> installer.InstallPlan:
+def _target_sysupgrade_supported_plan(ip: str = "203.0.113.109") -> installer.InstallPlan:
     """The executable DCENT_OS-source AM2 self-update route.
 
     It writes +
@@ -1278,7 +1281,7 @@ def test_install_dry_run_json_envelope_for_generic_supported_plan_keeps_manageme
 def test_install_dry_run_json_envelope_mixed_plans_falls_back_to_management_proof_scope(tmp_path):
     artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
     rootfs_plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
-    generic_plan = _generic_supported_plan(ip="192.168.1.97")
+    generic_plan = _generic_supported_plan(ip="203.0.113.97")
 
     env = _build_dry_run_envelope_json([
         (rootfs_plan.miner, rootfs_plan),
@@ -1403,7 +1406,7 @@ def test_install_execute_success_json_envelope_for_generic_result_keeps_device_o
 def test_install_execute_mixed_results_collapse_summary_to_generic_wording(tmp_path):
     artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
     rootfs_plan = _stock_amlogic_rootfs_window_plan(artifact_dir)
-    generic_plan = _generic_supported_plan(ip="192.168.1.97")
+    generic_plan = _generic_supported_plan(ip="203.0.113.97")
     rootfs_result = installer.InstallResult(
         success=True,
         plan=rootfs_plan,
@@ -1454,7 +1457,7 @@ def test_post_execute_ssh_hint_for_rootfs_window_tells_operator_to_reboot_first(
     # must NOT claim DCENT_OS SSH is available, since the new firmware has not
     # booted yet.
     assert "Reboot manually" in hint
-    assert "ssh root@192.168.1.135 (password: dcentral)" in hint
+    assert "ssh root@203.0.113.135 (password: dcentral)" in hint
 
 
 def test_post_execute_ssh_hint_for_generic_success_unchanged():
@@ -1469,11 +1472,11 @@ def test_post_execute_ssh_hint_for_generic_success_unchanged():
     hint = install_command._post_execute_ssh_hint(batch)
 
     # Generic supported routes that already reboot keep the original hint.
-    assert hint == "ssh root@192.168.1.97 (password: dcentral)"
+    assert hint == "ssh root@203.0.113.97 (password: dcentral)"
 
 
 def test_post_execute_ssh_hint_for_runtime_only_does_not_claim_dcentral_password():
-    miner = Miner(ip="192.168.1.97")
+    miner = Miner(ip="203.0.113.97")
     miner.firmware = FirmwareType.BRAIINSOS
     plan = installer.InstallPlan(
         miner=miner,
@@ -1499,10 +1502,10 @@ def test_post_execute_ssh_hint_for_runtime_only_does_not_claim_dcentral_password
     # to ssh as root:dcentral would be wrong — the host firmware (BraiinsOS,
     # VNish, etc.) still owns SSH creds.
     assert "password: dcentral" not in hint
-    assert "ssh root@192.168.1.97 (password:" not in hint
+    assert "ssh root@203.0.113.97 (password:" not in hint
     assert "Runtime-only deploy" in hint
     assert "host firmware" in hint
-    assert "192.168.1.97" in hint
+    assert "203.0.113.97" in hint
 
 
 def test_proof_ladder_state_for_target_sysupgrade_result_is_upload_accepted():
@@ -1559,7 +1562,7 @@ def test_install_execute_success_json_envelope_for_target_sysupgrade_is_upload_a
 
 
 def test_post_execute_ssh_hint_for_target_sysupgrade_tells_operator_to_power_cycle():
-    plan = _target_sysupgrade_supported_plan(ip="10.0.0.109")
+    plan = _target_sysupgrade_supported_plan(ip="203.0.113.109")
     install_result = installer.InstallResult(
         success=True,
         plan=plan,
@@ -1573,7 +1576,7 @@ def test_post_execute_ssh_hint_for_target_sysupgrade_tells_operator_to_power_cyc
     # (BraiinsOS/VNish), so the generic `root:dcentral` hint would fail. The
     # operator must power-cycle into the new slot FIRST.
     assert "Power-cycle the unit to boot the new slot" in hint
-    assert "ssh root@10.0.0.109 (password: dcentral)" in hint
+    assert "ssh root@203.0.113.109 (password: dcentral)" in hint
 
 
 def test_install_stage_fields_for_target_sysupgrade_say_reboot_not_sent():
@@ -1601,7 +1604,7 @@ def test_install_stage_fields_for_target_sysupgrade_say_reboot_not_sent():
 
 
 def test_install_execute_failure_json_envelope_keeps_failed_state_for_rootfs_window():
-    miner = Miner(ip="192.168.1.78")
+    miner = Miner(ip="203.0.113.78")
     plan = installer.InstallPlan(
         miner=miner,
         method=installer.InstallMethod.AMLOGIC_ROOTFS_WINDOW,
@@ -1660,13 +1663,13 @@ def test_check_retired_returns_none_for_arbitrary_mac():
 
 
 def test_check_retired_matches_placeholder_74_entry():
-    """The .74 placeholder must remain in the registry until a real MAC
+    """The lab unit placeholder must remain in the registry until a real MAC
     is captured by the operator."""
     from dcent_toolbox.preflight.retired import RetirementInfo, check_retired
 
     info = check_retired("__placeholder_74__")
     assert isinstance(info, RetirementInfo)
-    assert ".74" in info.label
+    assert "lab unit" in info.label
     assert "ICSP" in info.recovery_path
 
 

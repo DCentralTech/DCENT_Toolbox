@@ -4,7 +4,7 @@
 """Deep hardware diagnostics — hw_diag.sh-level checks via SSH.
 
 Comprehensive health check covering SoC identification, FPGA status,
-I2C bus scanning, NAND health, fan control, temperature sensors,
+I2C kernel inventory, NAND health, fan control, temperature sensors,
 and kernel error detection. Based on our hw_diag.sh tool.
 
 Works on: Zynq (S9/S17/S19), Amlogic (S21), BeagleBone, CVitek
@@ -52,7 +52,7 @@ class DeepDiagResult:
 
     # I2C
     i2c_devices: dict[str, list[str]] = field(default_factory=dict)
-    hash_boards_detected: int = 0
+    hash_boards_detected: int | None = None
 
     # Fans  (fan_pwm_pct None = PWM register not read, NOT commanded-0)
     fan_pwm_pct: int | None = None
@@ -107,7 +107,8 @@ class DeepDiagResult:
             "memory": {"total_mb": self.ram_total_mb, "free_mb": self.ram_free_mb},
             "nand": {"bad_blocks": self.nand_bad_blocks, "partitions": len(self.mtd_partitions)},
             "fpga": {"state": self.fpga_state, "done": self.fpga_done, "uio_count": self.uio_count},
-            "i2c": {"boards_detected": self.hash_boards_detected, "devices": self.i2c_devices},
+            "i2c": {"boards_detected": self.hash_boards_detected, "devices": self.i2c_devices,
+                    "source": "kernel registrations", "boards_probed": False},
             "fans": {"pwm_pct": self.fan_pwm_pct, "rpms": self.fan_rpms, "dead": self.dead_fans},
             "temperature": {"soc_c": self.soc_temp_c, "boards": self.board_temps},
             "network": {"speed": self.eth_speed, "ip": self.eth_ip},
@@ -303,29 +304,12 @@ async def run_deep_diagnostics(
         if uio_count and uio_count.isdigit():
             result.uio_count = int(uio_count)
 
-    # --- I2C Devices ---
-    i2c_buses = await run("ls /dev/i2c-* 2>/dev/null")
-    if i2c_buses:
-        for bus_path in i2c_buses.split("\n"):
-            bus_path = bus_path.strip()
-            if not bus_path:
-                continue
-            bus_num = bus_path.split("-")[-1]
-            devices = await run(
-                f"i2cdetect -y {bus_num} 2>/dev/null | "
-                f"grep -oE '[0-9a-f][0-9a-f]' | grep -v '^--'"
-            )
-            if devices:
-                addrs = [a.strip() for a in devices.split("\n") if a.strip() and a.strip() != "--"]
-                if addrs:
-                    result.i2c_devices[f"i2c-{bus_num}"] = addrs
+    # Kernel client registrations carry no proof that a board is populated.
+    from dcent_toolbox.core.hardware_probe import I2C_INVENTORY, registered_i2c_clients
 
-        # Count hash boards (PIC addresses 0x55-0x57)
-        pic_addrs = {"55", "56", "57"}
-        for bus, addrs in result.i2c_devices.items():
-            for addr in addrs:
-                if addr in pic_addrs:
-                    result.hash_boards_detected += 1
+    clients = registered_i2c_clients(await run(I2C_INVENTORY) or "")
+    result.i2c_devices = {f"i2c-{bus}": [f"{addr:02x}" for addr in addrs]
+                          for bus, addrs in clients.items()}
 
     # --- Fans ---
     if result.soc_type == "zynq":

@@ -179,7 +179,7 @@ NEXT_STEP_HINTS: dict[tuple[str, str], str] = {
     ),
     # sdcard write target device not present / not detected
     ("sdcard", "device_not_found"): (
-        "list candidates with `dcent sdcard guide`, "
+        "list candidates with `dcent sdcard devices`, "
         "then re-run `dcent sdcard write <img> --device <dev>`"
     ),
 }

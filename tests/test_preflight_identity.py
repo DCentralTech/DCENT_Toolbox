@@ -6,7 +6,7 @@ PIC RESET) or whose hashboard EEPROM is unreadable. Both conditions
 guarantee the post-install unit will not mine — flashing them wastes
 time AND risks driving a corrupted dsPIC into a worse state.
 
-Live evidence (2026-04-29): on `.74` (S19j Pro Zynq am2), bosminer-plus-
+Live evidence (2026-04-29): on lab unit (S19j Pro Zynq am2), bosminer-plus-
 tuner 0.9.0 rejected fw=0x86 with `{ERR:V3} unexpected power controller
 version 134` and crash-looped. Concurrently hb2 EEPROM decoded as
 garbage. Recovery is physical (ICSP / hashboard swap), not via flash.
@@ -387,7 +387,7 @@ def test_braiinsos_s9_blocks_rootfs_larger_than_live_ubi_volume():
 
 
 def test_realistic_corruption_scenario_74_hb2():
-    """End-to-end: simulate the exact .74 corruption state from 2026-04-29.
+    """End-to-end: simulate the exact lab unit corruption state from 2026-04-29.
     Confirms our preflight would have refused that install."""
     state = _state(
         dspic_probe={"0x20": "", "0x21": "0x86", "0x22": "0xff"},
@@ -397,7 +397,7 @@ def test_realistic_corruption_scenario_74_hb2():
         },
     )
     checks = check_hardware_identity(state)
-    assert has_blockers(checks), "must BLOCK install on .74-style hb2 corruption"
+    assert has_blockers(checks), "must BLOCK install on lab unit-style hb2 corruption"
     blockers = [c for c in checks if c.severity == Severity.BLOCKER]
     assert len(blockers) >= 1
     # Both signals should be reflected in the findings

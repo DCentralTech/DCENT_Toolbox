@@ -13,7 +13,7 @@ import pytest
 from dcent_toolbox.core import classic_aml_candidate as candidate
 
 ROOT = Path(__file__).resolve().parents[3]
-HELD = ROOT / "dcentos/output/beta-enablement-20260907/classic-aml-install-candidate-native17-v1.tar"
+HELD = ROOT / "projects/dcentos/output/beta-enablement-20260907/classic-aml-install-candidate-native17-v1.tar"
 
 
 @pytest.fixture(scope="module")
@@ -130,6 +130,46 @@ def test_wrong_geometry_cannot_be_relabelled(blobs):
     changed["CANDIDATE.json"] = candidate.canonical(manifest)
     with pytest.raises(candidate.ClassicCandidateError, match="persistence"):
         candidate.inspect_bytes(repack(rebind(changed)))
+
+
+# Held real vendor v1.2.6 AML boot packages: the exact Classic source
+# identity, and one alternate board layout the exact decoder must refuse.
+HELD_VENDOR_BOOT_PACKAGES = {
+    "s19jpro-aml-v1.2.6": (
+        "da95e907334bc620bf8559d939cceb431f4dd23a86b661aee2ed923799e34d9b", True),
+    "t21-aml-v1.2.6": (
+        "d2a2769fe1f5aa2e83ded53bc14af772ed9b8c879552572cbf0090d60e336644", False),
+}
+HELD_VENDOR_ROOT = ROOT / "research/extractions/vnish-firmware-2026-05-14-batch"
+
+
+@pytest.mark.parametrize("name,digest,accepted", [
+    (name, digest, accepted)
+    for name, (digest, accepted) in sorted(HELD_VENDOR_BOOT_PACKAGES.items())
+])
+def test_held_real_vendor_boot_package_exact_layout(name, digest, accepted):
+    """Real held bytes bound the Classic container decoder's layout law.
+
+    The decoder accepts the exact held Classic source boot package (the pinned
+    SOURCE_PACKAGE_SHA; its decoded tail is the FIT the inspector requires)
+    and refuses the alternate T21 board's v1.2.6 layout: the Classic layout
+    contract is exact-identity, never a generic AML package reader.
+    Archive-identity only — no vendor execution or board support follows.
+    """
+    path = HELD_VENDOR_ROOT / name / "aml_boot_package.enc"
+    if not path.is_file():
+        pytest.skip(f"held real vendor boot package absent: {path}")
+    raw = path.read_bytes()
+    assert candidate.sha(raw) == digest
+    if accepted:
+        assert digest == candidate.SOURCE_PACKAGE_SHA
+        decoded = candidate.decode_container(raw)
+        fit = decoded[candidate.FIT_OFFSET:]
+        assert fit[:4] == b"\xd0\x0d\xfe\xed"
+        candidate.parse_fdt(fit)
+    else:
+        with pytest.raises(candidate.ClassicCandidateError):
+            candidate.decode_container(raw)
 
 
 def test_reissued_uimage_header_rejected(blobs):
@@ -296,3 +336,25 @@ def test_cli_missing_artifact_fails(tmp_path, capsys):
     args = argparse.Namespace(classic_action="inspect", path=tmp_path / "missing.tar", output_format="json")
     assert package.run_classic_candidate(args) == 2
     assert json.loads(capsys.readouterr().out)["status"] == "local_candidate_refused"
+
+
+@pytest.mark.parametrize("spelling", ["direct", "normalized"])
+def test_recovery_cannot_add_output_to_its_source_transaction(tmp_path, held, spelling):
+    artifact = tmp_path / "artifact.tar"
+    artifact.write_bytes(held)
+    directory = tmp_path / "transaction"
+    candidate.prepare_candidate(artifact, directory, original=artifact,
+                                expected_original_sha256=candidate.sha(held))
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+    destination = (directory / "unexpected.tar" if spelling == "direct" else
+                   tmp_path / "transaction" / ".." / "transaction" / "unexpected.tar")
+    with pytest.raises(candidate.ClassicCandidateError, match="outside transaction"):
+        candidate.recover_candidate(directory, destination)
+    assert not destination.exists()
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+    for ordinal in range(2):
+        restored = tmp_path / ("restored-%d.tar" % ordinal)
+        result = candidate.recover_candidate(directory, restored)
+        assert result["status"] == "original_host_file_restored"
+        assert restored.read_bytes() == held
+        assert {path.name: path.read_bytes() for path in directory.iterdir()} == before

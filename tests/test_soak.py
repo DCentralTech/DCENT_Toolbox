@@ -196,7 +196,7 @@ def test_observe_pass_verdict(monkeypatch):
     monkeypatch.setattr(_httpx, "get", _fake_get)
     monkeypatch.setattr(soak_cmd.time, "sleep", lambda *_: None)
     with pytest.raises(SystemExit) as exc:
-        soak_cmd.run(_args(miner_ip="10.0.0.36", fsm="thermal_supervisor",
+        soak_cmd.run(_args(miner_ip="203.0.113.36", fsm="thermal_supervisor",
                            observe=True, max_iterations=2))
     assert exc.value.code == 0  # PASS
 
@@ -283,7 +283,7 @@ def test_observe_fails_closed_when_fsm_not_enabled(monkeypatch):
     monkeypatch.setattr(_httpx, "get", _fake_get)
     monkeypatch.setattr(soak_cmd.time, "sleep", lambda *_: None)
     with pytest.raises(SystemExit) as exc:
-        soak_cmd.run(_args(miner_ip="10.0.0.36", fsm="thermal_supervisor",
+        soak_cmd.run(_args(miner_ip="203.0.113.36", fsm="thermal_supervisor",
                            observe=True, max_iterations=2))
     assert exc.value.code == 1  # fail closed
 

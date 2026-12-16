@@ -19,7 +19,7 @@ import uuid
 
 from . import signed_runtime_image as runtime
 from .am2_first_install_executor import (
-    Am2FirstInstallError, _atomic_json, _file_sha, _load_json, _sha,
+    Am2FirstInstallError, EXECUTABLE_SOURCES, _atomic_json, _file_sha, _load_json, _sha,
     execute_am2_first_install, executable_capsule_members,
     runtime_board_target, use_recovery_client_key, validate_first_install_config,
 )
@@ -60,17 +60,27 @@ def _save(path, value, *, new=False):
 
 def capsule_scope(capsule: Path):
     report = inspect_am2_first_install_capsule(capsule)
-    if report.verdict != "capsule_ready" or len(report.accepted_source_layouts) != 1:
-        raise Am2FirstInstallError("one authenticated executable capsule target/source required")
-    source = report.accepted_source_layouts[0]
-    files, digest = (executable_stock8_members(capsule, report.board_target)
-        if source == SOURCE_STOCK_8PART else executable_capsule_members(capsule, report.board_target, source))
-    if digest != report.capsule_sha256:
-        raise Am2FirstInstallError("capsule changed while selecting the install journey")
-    return report, runtime.squashfs_files(files["rootfs"])
+    sources = report.accepted_source_layouts
+    if (report.verdict != "capsule_ready" or not sources
+            or (len(sources) > 1 and not set(sources) <= EXECUTABLE_SOURCES)):
+        raise Am2FirstInstallError("authenticated executable capsule target/source required")
+    common_files = None
+    # Authenticate each declared compatible source through its existing owner.
+    # Order never selects the unit's source; that comes from its live capture.
+    for source in sorted(sources):
+        files, digest = (executable_stock8_members(capsule, report.board_target)
+            if source == SOURCE_STOCK_8PART else executable_capsule_members(capsule, report.board_target, source))
+        if digest != report.capsule_sha256:
+            raise Am2FirstInstallError("capsule changed while selecting the install journey")
+        if common_files is not None and files != common_files:
+            raise Am2FirstInstallError("authenticated source owners disagree on capsule members")
+        common_files = files
+    return report, runtime.squashfs_files(common_files["rootfs"])
 
 
 def _unit(transport, original):
+    from .am2_first_install_executor import refuse_braiins_2610
+    refuse_braiins_2610(transport.read_file("/proc/mtd", 16384).decode("ascii"))
     current = {
         "model": transport.read_file("/proc/device-tree/model", 4096).decode().rstrip("\n\0"),
         "compatible": transport.read_file("/proc/device-tree/compatible", 4096).decode().rstrip("\n\0").split("\0"),
@@ -92,6 +102,11 @@ def _remote_sha(transport, path):
 
 
 def verify_installed_idle(transport, original, expected_files, config_bytes, previous_boot):
+    return _verify_installed_process(transport, original, expected_files, config_bytes, previous_boot,
+                                     recipe="board-default")
+
+
+def _verify_installed_process(transport, original, expected_files, config_bytes, previous_boot, *, recipe):
     """Fresh exact process/image observation; no telemetry census substitution."""
     boot = _unit(transport, original)
     if boot == previous_boot:
@@ -102,7 +117,11 @@ def verify_installed_idle(transport, original, expected_files, config_bytes, pre
     key = _load_release_pubkey_bytes()
     if key is None:
         raise Am2FirstInstallError("pinned runtime verification key is unavailable")
-    runtime.verify_files(expected_files, key, board, "beta", manifest["version"], "board-default")
+    from .am2_first_install_policy import LOKI, verified_starter
+    signed = runtime.verify_files(expected_files, key, board, "beta", manifest["version"], recipe)
+    operating = recipe == LOKI
+    if operating and verified_starter(signed, expected_files, recipe) != config_bytes:
+        raise Am2FirstInstallError("installed configuration differs from the signed A7 starter")
     if transport.read_file("/etc/dcentos/board_target", 128).decode().strip() != board:
         raise Am2FirstInstallError("installed board marker differs from signed capsule")
     for member, limit in runtime.required_files(expected_files[runtime.MANIFEST]).items():
@@ -115,7 +134,7 @@ def verify_installed_idle(transport, original, expected_files, config_bytes, pre
         raise Am2FirstInstallError("installed daemon differs from signed capsule")
     config = "/data/dcentrald.toml"
     if transport.read_file(config, 1024**2) != config_bytes:
-        raise Am2FirstInstallError("installed idle configuration differs from admitted bytes")
+        raise Am2FirstInstallError("installed configuration differs from admitted bytes")
     pid = transport.read_file("/var/run/dcentrald-child.pid", 128).decode().strip()
     if not re.fullmatch(r"[1-9][0-9]{0,9}", pid):
         raise Am2FirstInstallError("installed daemon has no single supervised child PID")
@@ -129,20 +148,31 @@ def verify_installed_idle(transport, original, expected_files, config_bytes, pre
             (daemon + "\0--config\0" + config + "\0").encode()
             or _remote_sha(transport, "/proc/" + pid + "/exe") != manifest["daemon_sha256"]):
         raise Am2FirstInstallError("actual running daemon/config differs from installed image")
-    code, _ = transport.run(shlex.quote(daemon) + " --check-firstlight-idle-config " + shlex.quote(config), 30)
+    if operating:
+        # The immutable root companion and exact DATA configuration were
+        # compared above. The installed non-lab parser rechecks its signed roles.
+        code, _ = transport.run(shlex.quote(daemon) + " --check-reset-default", 30)
+    else:
+        code, _ = transport.run(shlex.quote(daemon) + " --check-firstlight-idle-config " + shlex.quote(config), 30)
     if code:
-        raise Am2FirstInstallError("actual installed parser refused explicit idle config")
+        raise Am2FirstInstallError("actual installed parser refused the admitted configuration")
     last = transport.read_file(stat_path, 4096).rsplit(b") ", 1)
     if (len(last) != 2 or len(last[1].split()) < 20 or last[1].split()[19] != start
             or last[1].split()[0] in (b"Z", b"X") or _unit(transport, original) != boot
             or transport.read_file(config, 1024**2) != config_bytes
             or _remote_sha(transport, "/proc/" + pid + "/exe") != manifest["daemon_sha256"]
             or transport.read_file("/var/run/dcentrald-child.pid", 128).decode().strip() != pid):
-        raise Am2FirstInstallError("installed idle process/context changed during verification")
-    return {"state": "installed_idle_verified", "board_target": board, "version": manifest["version"],
+        raise Am2FirstInstallError("installed process/context changed during verification")
+    state = "installed_a7_starter_verified" if operating else "installed_idle_verified"
+    result = {"state": state, "board_target": board, "version": manifest["version"],
             "daemon_sha256": manifest["daemon_sha256"], "boot_changed": True,
-            "config_sha256": _sha(config_bytes), "mining_enabled": False,
+            "config_sha256": _sha(config_bytes), "mining_enabled": operating,
             "asic_census": "not_performed", "work_test": "not_performed", "physical_rails": "unmeasured"}
+    if operating:
+        result.update(boot_id=boot, previous_boot=previous_boot, supervised_pid=int(pid),
+                      process_start_ticks=start.decode("ascii"), source_layout=original["source_layout"],
+                      hardware_recipe=recipe)
+    return result
 
 
 def _reboot_and_wait(transport, original, previous_boot, session_path, session, *, timeout=600, reconnect_host=None):
@@ -218,8 +248,12 @@ def execute_install_journey(*, capsule: Path, artifact_dir: Path, recovery_image
     if confirm is not True:
         raise Am2FirstInstallError("complete install journey requires explicit --yes")
     report, expected_files = capsule_scope(capsule)
-    recovery_sha256 = _validate_config_and_recovery(recovery_image, recovery_sha256, config)
-    config_bytes = validate_first_install_config(config)
+    from .am2_first_install_policy import starter_binding
+    binding = starter_binding(report, expected_files)
+    recovery_sha256 = _validate_config_and_recovery(recovery_image, recovery_sha256, config, **binding)
+    config_bytes = validate_first_install_config(config, **binding)
+    if binding:
+        raise Am2FirstInstallError("XIL first install requires independent live PSU topology before deployment")
     journey_path = session_path.with_name(session_path.name + ".journey.json")
     if session_path.exists() or session_path.is_symlink() or journey_path.exists() or journey_path.is_symlink():
         raise Am2FirstInstallError("retained install session exists; deliberate resume is required")
@@ -229,7 +263,7 @@ def execute_install_journey(*, capsule: Path, artifact_dir: Path, recovery_image
         transport.open()
         original = observe_install_source(transport, report.board_target,
             confirm_non_fan_install=confirm_non_fan_install)
-        if original["source_layout"] != report.accepted_source_layouts[0]:
+        if original["source_layout"] not in report.accepted_source_layouts:
             raise Am2FirstInstallError("observed source layout differs from authenticated capsule")
         if artifact_dir.is_symlink():
             raise Am2FirstInstallError("backup directory cannot be a symlink")
@@ -247,14 +281,27 @@ def execute_install_journey(*, capsule: Path, artifact_dir: Path, recovery_image
         from .am2_stock_backup_capture import capture_am2_stock8_backup
         manifest = capture_am2_stock8_backup(transport, artifact_dir, report.board_target,
             original["mac"], expected_context=original)
-    state.update(original=original, state="backup_verified")
+    state.update(original=original, selected_source_layout=original["source_layout"], state="backup_verified")
     _save(journey_path, state, new=True)
     try:
         inputs = prepare_install_entry(capsule=capsule, artifact_dir=artifact_dir,
             recovery_image=recovery_image, recovery_sha256=recovery_sha256, config=config)
         if (inputs.board_target != original["board_target"] or inputs.mac != original["mac"]
+                or inputs.source_layout != original["source_layout"]
                 or _file_sha(capsule) != report.capsule_sha256 or validate_first_install_config(config) != config_bytes):
             raise Am2FirstInstallError("local capsule/backup/config changed before deployment")
+        try:
+            transport.open()
+            current = observe_install_source(transport, report.board_target,
+                confirm_non_fan_install=confirm_non_fan_install)
+            stable_fields = ("board_target", "model", "compatible", "mac", "boot_id",
+                "source_layout", "firmware", "configured_sku_target", "identity_scope",
+                "proc_mtd_sha256", "environment", "firmware_fingerprint")
+            if any(current[key] != original[key] for key in stable_fields):
+                raise Am2FirstInstallError("observed source/unit changed before deployment")
+            state["predeployment_observation"] = current
+        finally:
+            transport.close()
         if not isinstance(inputs, Am2Stock8Inputs):
             state["restore_source"] = str(stage_dual_ubi_restore_source(artifact_dir, original, manifest))
         else:
@@ -263,6 +310,8 @@ def execute_install_journey(*, capsule: Path, artifact_dir: Path, recovery_image
         _save(journey_path, state)
         executor = execute_am2_stock8_first_install if isinstance(inputs, Am2Stock8Inputs) else execute_am2_first_install
         session = executor(inputs, transport, session_path, confirm=True)
+        if session.get("source_layout") != original["source_layout"]:
+            raise Am2FirstInstallError("transaction source differs from captured install source")
         state["state"] = "committed_boot_pending"
         _save(journey_path, state)
         if stop_after_commit:
@@ -314,10 +363,12 @@ def resume_install_journey(*, capsule: Path, config: Path, transport, session_pa
         raise Am2FirstInstallError("install resume requires explicit --yes")
     from .am2_first_install_executor import resume_am2_first_install
     report, expected_files = capsule_scope(capsule)
-    config_bytes = validate_first_install_config(config)
+    from .am2_first_install_policy import starter_binding
+    binding = starter_binding(report, expected_files)
+    config_bytes = validate_first_install_config(config, **binding)
     path = session_path.with_name(session_path.name + ".journey.json")
     state, session = _load_json(path), _load_json(session_path)
-    if (state.get("schema") != SCHEMA or state.get("state") == "installed_idle_verified"
+    if (state.get("schema") != SCHEMA or state.get("state") in {"installed_idle_verified", "installed_a7_starter_verified"}
             or type(state.get("reboots")) is not int or not 0 <= state["reboots"] <= 2
             or state.get("capsule_sha256") != report.capsule_sha256
             or session.get("capsule_sha256") != report.capsule_sha256
@@ -325,7 +376,9 @@ def resume_install_journey(*, capsule: Path, config: Path, transport, session_pa
         raise Am2FirstInstallError("retained journey is completed or capsule/config binding differs")
     original = state.get("original", {})
     if (original.get("board_target") != report.board_target
-            or original.get("source_layout") != report.accepted_source_layouts[0]
+            or original.get("source_layout") not in report.accepted_source_layouts
+            or session.get("source_layout") != original.get("source_layout")
+            or state.get("selected_source_layout", original.get("source_layout")) != original.get("source_layout")
             or session.get("board_target") != original.get("board_target")
             or session.get("mac") != original.get("mac")):
         raise Am2FirstInstallError("retained journey and transaction unit/source differ")
@@ -349,6 +402,27 @@ def resume_install_journey(*, capsule: Path, config: Path, transport, session_pa
         boot = _unit(transport, original)
     finally:
         transport.close()
+    if binding:
+        # Read-only recognition of an already committed transition. Refuse every
+        # write/reboot retry until independent live PSU topology can be bound.
+        from .am2_first_install_policy import require_origin_commit
+        require_origin_commit(session, original["source_layout"])
+        if not isinstance(previous, str) or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", previous):
+            raise Am2FirstInstallError("A7 resume requires the retained prior boot identity")
+        if boot in (original["boot_id"], previous) or phase not in (
+                "committed_boot_pending", "stock8_stage2_invoked", "stock8_committed_boot_pending",
+                "new_boot_observed"):
+            raise Am2FirstInstallError("A7 resume requires a new boot after the origin-bound commit")
+        use_recovery_client_key(session_path, session, transport)
+        transport.open()
+        try:
+            result = _verify_installed_process(transport, original, expected_files, config_bytes, previous,
+                                               recipe=report.hardware_recipe)
+        finally:
+            transport.close()
+        state.update(state=result["state"], verification=result)
+        _save(path, state)
+        return state
     if boot == original["boot_id"]:
         if phase not in {"deployment_invoked", "committed_boot_pending"}:
             raise Am2FirstInstallError("later phase cannot fall back to the original boot")
@@ -377,12 +451,21 @@ def resume_install_journey(*, capsule: Path, config: Path, transport, session_pa
     if result is None:
         if not stock8:
             raise Am2FirstInstallError("new boot has not verified the installed idle image; no write was retried")
-        if phase == "stock8_committed_boot_pending" and boot == previous:
-            checked = resume_am2_stock8_first_install(session_path, transport,
-                action="status", recovery_boot=True)
-            if checked["state"] != "committed":
+        committed = phase == "stock8_committed_boot_pending" or (
+            session.get("phase") == "stage2" and session.get("state") == "committed")
+        if committed or phase == "stock8_stage2_invoked":
+            if boot != previous:
+                raise Am2FirstInstallError("stock8 boot changed after stage2; installed verification failed")
+            # A lost host response can hide a completed target commit. Query
+            # the authenticated original recovery transaction before any retry.
+            status = resume_am2_stock8_first_install(session_path, transport,
+                action="status", recovery_boot=True)["state"]
+            if committed and status != "committed":
                 raise Am2FirstInstallError("stock8 recovery commit did not survive")
-        else:
+            if status not in {"ready", "writing", "payloads_verified", "committed"}:
+                raise Am2FirstInstallError("stock8 stage2 returned an unknown recovery phase")
+            committed = status == "committed"
+        if not committed:
             state.update(state="stock8_stage2_invoked", previous_boot=boot)
             _save(path, state)
             session = resume_am2_stock8_first_install(session_path, transport,

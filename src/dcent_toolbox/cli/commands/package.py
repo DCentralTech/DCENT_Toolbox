@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from dataclasses import asdict
 import hashlib
 import io
 import json
@@ -25,6 +26,7 @@ from dcent_toolbox.core.artifact_contract import (
     SYSUPGRADE_AUTHORITY_PROFILE,
     UnreadableArtifactArchiveError,
     inspect_archive_contract,
+    inspect_archive_contract_bytes,
     inspect_directory_contract,
     install_rejection,
     parse_manifest_json,
@@ -43,10 +45,9 @@ from dcent_toolbox.core.bcb100_external_media_evidence import (
     analyze_bcb100_held_corpus,
     write_bcb100_evidence_report,
 )
-from dcent_toolbox.core.cv1835_bcb100_variant_evidence import (
-    Cv1835VariantEvidenceError,
-    analyze_cv1835_bcb100_variant_evidence,
-)
+from dcent_toolbox.core.bmm_boot_inputs import BMM_BOOT_TARGETS, process_bmm_boot_inputs
+from dcent_toolbox.core.zynq_stock_boot_inputs import BootInputExportError
+from dcent_toolbox.core.cv1835_bcb100_variant_evidence import analyze_cv1835_bcb100_variant_evidence
 from dcent_toolbox.core.am3_bb_install_evidence import (
     AM3_BB_EVIDENCE_TARGETS,
     Am3BbEvidenceError,
@@ -55,16 +56,38 @@ from dcent_toolbox.core.am3_bb_install_evidence import (
     materialize_am3_bb_vendor_sd_image,
     write_am3_bb_install_evidence_report,
 )
+from dcent_toolbox.core.epic_umcos_beagleboard_package import (
+    EPIC_UMCOS_BEAGLEBOARD_V1220_PROFILE,
+    EPIC_UMCOS_BEAGLEBOARD_V1284_PROFILE,
+    EpicUmcosBeagleboardNandAnalysis,
+    EpicUmcosPackageError,
+    analyze_epic_umcos_beagleboard_package,
+)
+from dcent_toolbox.core.epic_powerplay_swu_package import PowerplaySwuError
+from dcent_toolbox.core.epic_umcos_xilinx_package import (
+    COMPATIBILITY as EPIC_XILINX_COMPATIBILITY,
+    analyze_epic_umcos_xilinx_package,
+)
+from dcent_toolbox.core.fit_image import FitImageError
 from dcent_toolbox.core.firmware_validator import (
     SHA256_HEX_RE,
     candidate_dcentaxe_manifest_path,
     validate_dcentaxe_package_proof,
 )
-from dcent_toolbox.core.install_package import verify_detached_release_signature
+from dcent_toolbox.core.install_package import read_published_sysupgrade_pair, verify_detached_release_signature
+from dcent_toolbox.core.published_sysupgrade import (
+    published_sysupgrade_target,
+    select_published_sysupgrade_pair,
+)
 
 DEVICE_CONTACT = "none"
 INSPECTION_SCOPE = "local_artifact_only"
 PROOF_LADDER_STATE = "local_artifact_only"
+
+_EPIC_BEAGLEBOARD_PROFILES = {
+    "v1.22.0": EPIC_UMCOS_BEAGLEBOARD_V1220_PROFILE.evidence_target,
+    "v1.28.4": EPIC_UMCOS_BEAGLEBOARD_V1284_PROFILE.evidence_target,
+}
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
@@ -73,6 +96,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="Inspect local firmware package metadata only; no scan, upload, or device contact",
     )
     sub = p.add_subparsers(dest="package_action", help="Package action")
+    from dcent_toolbox.cli.commands import cv_minerfs_startup
+    cv_minerfs_startup.register(sub)
 
     classic = sub.add_parser(
         "classic-candidate", help="Inspect or stage a local Classic AML candidate and its original recovery artifact",
@@ -96,9 +121,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         epilog="Support DCENT_: https://d-central.tech/fund/",
     )
     nopic_sub = nopic.add_subparsers(dest="nopic_action", required=True)
-    for action in ("inspect", "prepare", "update", "recovery"):
+    for action in ("inspect", "prepare", "update", "recovery", "recover-original"):
         action_p = nopic_sub.add_parser(action, help=action.capitalize() + " local regular files only")
-        action_p.add_argument("path", type=Path, help="Candidate TAR, or committed update directory for recovery")
+        path_help = {"recovery": "Committed update directory", "recover-original": "Retained original TAR"}
+        action_p.add_argument("path", type=Path, help=path_help.get(action, "Candidate TAR or published release directory"))
         action_p.add_argument("--target", choices=("am3-s19jproa", "am3-s19jproplus"), required=True)
         if action != "inspect":
             action_p.add_argument("--output", required=True, type=Path,
@@ -106,8 +132,36 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         if action == "update":
             action_p.add_argument("--original", required=True, type=Path)
             action_p.add_argument("--expected-original-sha256", required=True)
+        if action == "recover-original":
+            action_p.add_argument("--expected-original-sha256", required=True,
+                                  help="The full SHA-256 recorded independently for this signed original")
         action_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS)
         action_p.set_defaults(func=run_nopic_candidate)
+
+    from dcent_toolbox.core.nopic_operator_config import MODELS as nopic_config_models
+
+    nopic_config = sub.add_parser("nopic-config", help="Verify or recover A126/Plus120 operator settings")
+    nopic_config_sub = nopic_config.add_subparsers(dest="nopic_config_action", required=True)
+    for action in ("inspect", "export"):
+        action_p = nopic_config_sub.add_parser(action, help=action.capitalize() + " a local configuration capture")
+        action_p.add_argument("path", type=Path, help="Ordinary file captured from /data/dcentrald.toml")
+        action_p.add_argument("--runtime", required=True, type=Path, help="Independently trusted signed NoPIC runtime TAR")
+        action_p.add_argument("--target", choices=tuple(nopic_config_models), required=True)
+        action_p.add_argument("--expected-config-sha256", required=True, help="SHA-256 saved at configuration capture")
+        if action == "export":
+            action_p.add_argument("--output", required=True, type=Path, help="New private local TOML file")
+        action_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS)
+        action_p.set_defaults(func=run_nopic_config)
+    nvdata = nopic_config_sub.add_parser("recover-ubi", help="Recover a saved NoPIC nvdata image in an isolated Linux guest")
+    nvdata.add_argument("path", type=Path, help="Complete 185 MiB ordinary nvdata image without NAND OOB bytes")
+    nvdata.add_argument("--runtime", required=True, type=Path, help="Independently trusted signed NoPIC runtime TAR")
+    nvdata.add_argument("--target", choices=tuple(nopic_config_models), required=True)
+    nvdata.add_argument("--expected-image-sha256", required=True, help="SHA-256 recorded when nvdata was captured")
+    nvdata.add_argument("--guest-kernel", required=True, type=Path, help="Trusted local x86-64 Linux kernel file for QEMU")
+    nvdata.add_argument("--kernel-release", required=True, help="Matching release installed under /lib/modules")
+    nvdata.add_argument("--output", type=Path, help="New private TOML file. Omit for receipt-only inspection")
+    nvdata.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS)
+    nvdata.set_defaults(func=run_nopic_config)
 
     nopic_loader = sub.add_parser(
         "nopic-loader", help="Inspect, prepare or recover exact NoPIC loader files on this host",
@@ -159,11 +213,31 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     inspect_p.add_argument(
         "path",
-        help="Local path to a DCENT_axe manifest/payload/directory or typed DCENT_OS artifact",
+        help="Local DCENT_axe package or typed DCENT_OS artifact. Published TARs require their adjacent .tar.sig.",
     )
+    inspect_p.add_argument("--release-board-target", metavar="BOARD",
+                           help="Select one exact published sysupgrade archive from a release folder or require that board for a published file")
     inspect_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS, help="Output as JSON")
     inspect_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
     inspect_p.set_defaults(func=run_inspect)
+
+    stage_p = sub.add_parser(
+        "stage-published", help="Stage, resume, and read back an exact signed release TAR pair",
+    )
+    stage_p.add_argument(
+        "path", type=Path,
+        help="Published TAR, release directory, or a ZIP containing one published TAR and its matching detached signature",
+    )
+    stage_p.add_argument("--release-board-target", required=True, metavar="BOARD", help="Exact signed package board")
+    stage_p.add_argument("--output", required=True, type=Path, help="Ordinary host directory, new unless resuming")
+    stage_p.add_argument("--resume", action="store_true", help="Complete a verified prefix in an existing staging directory")
+    stage_p.add_argument(
+        "--expected-archive-sha256",
+        help="Independently recorded published TAR digest, required with --resume for loose and ZIP inputs",
+    )
+    stage_p.add_argument("--repair-transfer", action="store_true",
+                         help="With --resume, repair a verified transfer that arrived before its complete detached signature")
+    stage_p.set_defaults(func=run_stage_published)
 
     ready_p = sub.add_parser(
         "readiness",
@@ -232,9 +306,14 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="Inventory held BCB100 SD/eMMC boot evidence; never build or write media",
         description=(
             "Validate the already-held BCB100 open-hardware and BOS build-selector "
-            "sources, report the exact missing boot-chain/layout inputs, and consume "
+            "sources, optionally inspect the published Braiins 26.04 eMMC package, and consume "
             "the independent external-media policy. No device or network contact is made."
         ),
+    )
+    bcb100_p.add_argument(
+        "--braiins-emmc",
+        type=Path,
+        help="Local Braiins 26.04 BCB100 eMMC tar matching the published SHA-256",
     )
     bcb100_p.add_argument(
         "--corpus-root",
@@ -251,6 +330,18 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     bcb100_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
     bcb100_p.set_defaults(func=run_bcb100_evidence)
 
+    bmm_p = sub.add_parser(
+        "bmm-boot-inputs",
+        help="Inspect or export published BMM 100/101 boot components for local development",
+    )
+    bmm_p.add_argument("target", choices=BMM_BOOT_TARGETS)
+    bmm_p.add_argument("action", choices=("inspect", "export", "verify", "resume"))
+    bmm_p.add_argument("--stock-archive", type=Path, required=True, help="Local published Braiins eMMC tar")
+    bmm_p.add_argument("--directory", type=Path, help="Ordinary export directory for export, verify or resume")
+    bmm_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS)
+    bmm_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS)
+    bmm_p.set_defaults(func=run_bmm_boot_inputs)
+
     cv_variants_p = sub.add_parser(
         "cv1835-variant-evidence",
         help="Inventory held S19k Pro/S19 XP/T19/T21/S21 CV1835 evidence",
@@ -263,8 +354,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     cv_variants_p.add_argument(
         "--corpus-root",
         type=Path,
-        default=Path(__file__).resolve().parents[6],
-        help="DCENT Projects workspace containing the held firmware corpus (default: current checkout)",
+        help="DCENT Projects workspace containing the held firmware corpus. Defaults to a detected checkout.",
     )
     cv_variants_p.add_argument("--json", dest="output_format", action="store_const", const="json", default=argparse.SUPPRESS, help="Output as JSON")
     cv_variants_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
@@ -296,8 +386,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     am3_bb_p.add_argument(
         "--corpus-root",
         type=Path,
-        default=Path(__file__).resolve().parents[6],
-        help="DCENT Projects workspace containing the held firmware corpus",
+        help="DCENT Projects workspace containing the held firmware corpus. Defaults to a detected checkout.",
     )
     am3_output = am3_bb_p.add_mutually_exclusive_group()
     am3_output.add_argument(
@@ -322,7 +411,127 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     am3_bb_p.add_argument("--csv", dest="output_format", action="store_const", const="csv", default=argparse.SUPPRESS, help="Output as CSV")
     am3_bb_p.set_defaults(func=run_am3_bb_evidence)
 
+    epic_bb = sub.add_parser(
+        "epic-umcos-beagleboard",
+        help="Check an exact ePIC stock BeagleBoard update archive on this host",
+    )
+    epic_inspect = epic_bb.add_subparsers(required=True).add_parser(
+        "inspect", help="Verify a pinned ZIP and report its local artifact evidence",
+    )
+    epic_inspect.add_argument("path", type=Path, help="Local ePIC UMC OS release ZIP")
+    epic_inspect.add_argument("--profile", required=True, choices=_EPIC_BEAGLEBOARD_PROFILES)
+    epic_inspect.add_argument(
+        "--json", dest="output_format", action="store_const", const="json",
+        default=argparse.SUPPRESS, help="Output as JSON",
+    )
+    epic_inspect.set_defaults(func=run_epic_umcos_beagleboard)
+
+    epic_xilinx = sub.add_parser(
+        "epic-umcos-xilinx",
+        help="Inspect the held ePIC stock Xilinx update ZIP and its FIT images",
+    )
+    xilinx_inspect = epic_xilinx.add_subparsers(required=True).add_parser("inspect")
+    xilinx_inspect.add_argument("path", type=Path, help="Local ePIC UMC OS Xilinx release ZIP")
+    xilinx_inspect.add_argument(
+        "--json", dest="output_format", action="store_const", const="json",
+        default=argparse.SUPPRESS, help="Output as JSON",
+    )
+    xilinx_inspect.set_defaults(func=run_epic_umcos_xilinx)
+
     p.set_defaults(func=lambda args: p.print_help())
+
+
+def run_epic_umcos_xilinx(args: argparse.Namespace) -> int:
+    result: dict[str, Any] = {
+        "package_integrity_verified": False,
+        "package_authenticity_verified": False,
+        "live_mtd_mapping_verified": False,
+        "device_contact": "none",
+        "network_contact": "none",
+        "device_write_authorized": False,
+        "persistent_install_authorized": False,
+    }
+    try:
+        analysis = analyze_epic_umcos_xilinx_package(args.path)
+    except (PowerplaySwuError, FitImageError, OSError) as exc:
+        result["error"] = str(exc)
+    else:
+        result.update(
+            **asdict(analysis),
+            package_integrity_verified=True,
+            updater_hardware_compatibility=EPIC_XILINX_COMPATIBILITY,
+        )
+    if getattr(args, "output_format", "table") == "json":
+        sys.stdout.write(json.dumps(result, indent=2) + "\n")
+    else:
+        console = Console(stderr="error" in result)
+        if "error" in result:
+            console.print(f"ePIC stock Xilinx inspection failed. {result['error']}", markup=False)
+        else:
+            console.print(f"ePIC stock Xilinx package integrity verified. ZIP SHA256 {result['source_sha256']}")
+            for image in result["images"]:
+                console.print(
+                    f"{image['filename']}  {image['fit_bytes']:,} bytes  "
+                    f"manifest destination {image['manifest_device']} + {image['manifest_offset']:#x}"
+                )
+    return 0 if result["package_integrity_verified"] else 2
+
+
+def run_epic_umcos_beagleboard(args: argparse.Namespace) -> int:
+    result: dict[str, Any] = {
+        "profile": args.profile,
+        "package_integrity_verified": False,
+        "package_authenticity_verified": False,
+        "device_contact": "none",
+        "network_contact": "none",
+        "persistent_install_authorized": False,
+        "device_write_authorized": False,
+    }
+    try:
+        analysis = analyze_epic_umcos_beagleboard_package(
+            _EPIC_BEAGLEBOARD_PROFILES[args.profile], args.path,
+        )
+    except (EpicUmcosPackageError, OSError) as exc:
+        result["error"] = str(exc)
+    else:
+        result.update(
+            package_integrity_verified=analysis.package_integrity_verified,
+            source_sha256=analysis.source_sha256,
+            swu_sha256=analysis.zip_member.sha256,
+            image_sha256=analysis.declared_image_sha256,
+            updater_hardware_compatibility=analysis.hardware_compatibility,
+        )
+        if isinstance(analysis, EpicUmcosBeagleboardNandAnalysis):
+            declaration = analysis.nand_declaration
+            result["nand_declaration"] = {
+                "profile_key": declaration.profile_key,
+                "fdt_offset": analysis.fdt_offset,
+                "fdt_bytes": declaration.dtb_bytes,
+                "fdt_sha256": declaration.dtb_sha256,
+                "partitions": [
+                    {
+                        "label": row.label,
+                        "parent_relative_offset": row.parent_relative_offset,
+                        "declared_bytes": row.declared_bytes,
+                    }
+                    for row in declaration.partitions
+                ],
+                "live_mtd_mapping_verified": declaration.authority.live_mtd_mapping,
+            }
+
+    if getattr(args, "output_format", "table") == "json":
+        sys.stdout.write(json.dumps(result, indent=2) + "\n")
+    else:
+        console = Console(stderr="error" in result)
+        if "error" in result:
+            console.print(f"ePIC BeagleBoard {args.profile} inspection failed. {result['error']}", markup=False)
+        else:
+            console.print(f"ePIC BeagleBoard {args.profile} package integrity verified")
+            console.print(f"ZIP SHA256  {result['source_sha256']}")
+            if "nand_declaration" in result:
+                partitions = len(result["nand_declaration"]["partitions"])
+                console.print(f"Appended device tree declares {partitions} NAND partitions")
+    return 0 if result["package_integrity_verified"] else 2
 
 
 def run_classic_candidate(args: argparse.Namespace) -> int:
@@ -354,12 +563,17 @@ def run_classic_candidate(args: argparse.Namespace) -> int:
 
 
 def run_nopic_candidate(args: argparse.Namespace) -> int:
-    from dcent_toolbox.core.nopic_aml_candidate import BOUNDARIES, inspect_candidate, prepare_candidate, recover_candidate
+    from dcent_toolbox.core.nopic_aml_candidate import (
+        BOUNDARIES, inspect_candidate, prepare_candidate, recover_candidate, recover_signed_original,
+    )
     try:
         if args.nopic_action == "inspect":
             result = inspect_candidate(args.path, expected_target=args.target)
         elif args.nopic_action == "recovery":
             result = recover_candidate(args.path, args.output, expected_target=args.target)
+        elif args.nopic_action == "recover-original":
+            result = recover_signed_original(args.path, args.output, expected_target=args.target,
+                                             expected_original_sha256=args.expected_original_sha256)
         else:
             result = prepare_candidate(args.path, args.output, expected_target=args.target,
                                        original=getattr(args, "original", None),
@@ -375,6 +589,38 @@ def run_nopic_candidate(args: argparse.Namespace) -> int:
         Console(stderr=True).print(result["status"] + ": " + result["reason"])
     else:
         Console().print(result["status"])
+    return code
+
+
+def run_nopic_config(args: argparse.Namespace) -> int:
+    from dcent_toolbox.core.nopic_operator_config import BOUNDARIES, inspect_operator_config
+
+    try:
+        if args.nopic_config_action == "recover-ubi":
+            from dcent_toolbox.core.nopic_nvdata_recovery import recover_nvdata_config
+
+            result = recover_nvdata_config(
+                args.path, args.runtime, expected_target=args.target, expected_image_sha256=args.expected_image_sha256,
+                guest_kernel=args.guest_kernel, kernel_release=args.kernel_release, output=args.output,
+            )
+        else:
+            result = inspect_operator_config(args.path, args.runtime, expected_target=args.target,
+                                             expected_config_sha256=args.expected_config_sha256,
+                                             output=getattr(args, "output", None))
+    except (ValueError, OSError) as error:
+        result = {"status": "local_nopic_config_refused", "reason": str(error), **BOUNDARIES}
+        code = 2
+    else:
+        code = 0
+    if getattr(args, "output_format", "table") == "json":
+        sys.stdout.write(json.dumps(result, indent=2) + "\n")
+    elif code:
+        Console(stderr=True).print(result["reason"], markup=False)
+    else:
+        console = Console()
+        console.print(f"Verified {result['board_target']} configuration SHA-256 {result['config']['sha256']}")
+        if "output" in result:
+            console.print(f"Exported exact bytes to {result['output']}", markup=False)
     return code
 
 
@@ -482,7 +728,9 @@ def run_readiness(args: argparse.Namespace) -> int:
 def run_inspect(args: argparse.Namespace) -> None:
     console = Console()
     fmt = getattr(args, "output_format", "table")
-    result = inspect_package(Path(args.path))
+    release_board = getattr(args, "release_board_target", None)
+    result = (inspect_package(Path(args.path), release_board_target=release_board)
+              if release_board is not None else inspect_package(Path(args.path)))
 
     if fmt == "json":
         sys.stdout.write(json.dumps(result, indent=2, default=str) + "\n")
@@ -604,7 +852,9 @@ def run_bcb100_evidence(args: argparse.Namespace) -> int:
     """Render the exact-target, host-only BCB100 evidence plan."""
 
     try:
-        analysis = analyze_bcb100_held_corpus(args.corpus_root)
+        analysis = analyze_bcb100_held_corpus(
+            args.corpus_root, braiins_emmc=getattr(args, "braiins_emmc", None)
+        )
         if getattr(args, "output", None) is not None:
             write_bcb100_evidence_report(analysis, args.output)
         result = analysis.to_dict()
@@ -635,6 +885,11 @@ def run_bcb100_evidence(args: argparse.Namespace) -> int:
         console.print("  artifact generation authorized: false")
         console.print("  external-media write authorized: false")
         console.print("  device contact: none")
+        if release := result.get("braiins_emmc_package"):
+            console.print(f"  matched eMMC release: {release['release']}")
+            for revision, evidence in release["revisions"].items():
+                board = evidence["fip_entries"]["hw-config"]["model"]
+                console.print(f"  eMMC revision {revision} ({board})")
         for blocker in result.get("blockers", []):
             console.print(f"  [red]blocked:[/red] {blocker}")
         for gap in result.get("missing_evidence", []):
@@ -642,12 +897,56 @@ def run_bcb100_evidence(args: argparse.Namespace) -> int:
     return 2 if result.get("state") == "evidence-refused" else 0
 
 
+def run_bmm_boot_inputs(args: argparse.Namespace) -> int:
+    try:
+        if (args.action == "inspect") != (args.directory is None):
+            raise ValueError("Specify --directory for export, verify or resume only")
+        result = process_bmm_boot_inputs(args.target, args.stock_archive, args.action, args.directory)
+        code = 0
+    except (OSError, ValueError) as exc:
+        result = {
+            "state": "bmm_stock_boot_inputs_refused",
+            "board_target": args.target,
+            "action": args.action,
+            "error": str(exc),
+            "output_created": isinstance(exc, BootInputExportError) and exc.output_created,
+        }
+        code = 2
+
+    fmt = getattr(args, "output_format", "table")
+    if fmt == "json":
+        sys.stdout.write(json.dumps(result, indent=2) + "\n")
+    elif fmt == "csv":
+        sys.stdout.write(_format_csv(result))
+    else:
+        console = Console()
+        if code:
+            console.print(f"Mini Miner boot inputs refused: {result['error']}", markup=False)
+        else:
+            receipt = result["receipt"]
+            console.print(f"{args.target} {receipt['package']['release']} boot inputs verified")
+            if result["directory"] is not None:
+                console.print(result["directory"], markup=False)
+    return code
+
+
+def _evidence_corpus_root(supplied: Path | None) -> Path:
+    if supplied is not None:
+        return supplied
+    from dcent_toolbox.core.s19k_aml_first_install import find_workspace_root
+
+    root = find_workspace_root()
+    if root is None:
+        raise ValueError("Specify --corpus-root for the DCENT Projects firmware corpus.")
+    return root
+
+
 def run_cv1835_variant_evidence(args: argparse.Namespace) -> int:
     """Render exact, host-only CV1835/BCB100 variant evidence."""
 
     try:
-        result = analyze_cv1835_bcb100_variant_evidence(args.corpus_root).to_dict()
-    except Cv1835VariantEvidenceError as exc:
+        result = analyze_cv1835_bcb100_variant_evidence(_evidence_corpus_root(args.corpus_root)).to_dict()
+    except ValueError as exc:
         result = {
             "state": "evidence-refused",
             "proof_scope": "local-cv1835-bcb100-variant-evidence-only",
@@ -749,14 +1048,15 @@ def run_am3_bb_evidence(args: argparse.Namespace) -> int:
         return _render_am3_bb_evidence(args, result, success=False)
 
     try:
+        corpus_root = _evidence_corpus_root(args.corpus_root)
         analysis = analyze_am3_bb_install_evidence(
-            args.corpus_root,
+            corpus_root,
             board_target=target,
         )
         materialized = None
         if getattr(args, "vendor_image_output", None) is not None:
             materialized = materialize_am3_bb_vendor_sd_image(
-                args.corpus_root,
+                corpus_root,
                 args.vendor_image_output,
                 board_target=target,
                 accept_vendor_artifact=bool(
@@ -793,7 +1093,7 @@ def run_am3_bb_evidence(args: argparse.Namespace) -> int:
                 "analysis_is_not_dcent_install_authority": True,
             }
         )
-    except Am3BbEvidenceError as exc:
+    except ValueError as exc:
         result = {
             "board_target": target,
             "state": "evidence-refused",
@@ -876,8 +1176,42 @@ def _render_am3_bb_evidence(
     return 0 if success else 2
 
 
-def inspect_package(input_path: Path) -> dict[str, Any]:
+def run_stage_published(args: argparse.Namespace) -> int:
+    from dcent_toolbox.core.current_sd_copy import CopyError
+    from dcent_toolbox.core.published_sysupgrade_stage import stage_published_sysupgrade
+
+    try:
+        result = stage_published_sysupgrade(args.path, args.output, board_target=args.release_board_target,
+                                           resume=getattr(args, "resume", False),
+                                           expected_archive_sha256=getattr(args, "expected_archive_sha256", None),
+                                           repair_transfer=getattr(args, "repair_transfer", False))
+    except CopyError as error:
+        print(json.dumps({"state": "refused", "error": str(error), **error.outcome}, indent=2))
+        return 2
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def inspect_package(input_path: Path, *, release_board_target: str | None = None) -> dict[str, Any]:
     input_path = input_path.expanduser()
+    if release_board_target is not None:
+        try:
+            input_path = select_published_sysupgrade_pair(input_path, release_board_target)
+        except (OSError, ValueError) as exc:
+            return _empty_result(input_path, None, False, str(exc))
+    if published_sysupgrade_target(input_path.name):
+        try:
+            snapshot = read_published_sysupgrade_pair(input_path)
+        except ValueError as exc:
+            result = _empty_result(input_path, None, False, str(exc))
+            result["archive_signature_status"] = "invalid"
+            return result
+        result = _maybe_inspect_dcentos_sysupgrade_tar(input_path, published_bytes=snapshot)
+        if result is None:
+            result = _empty_result(input_path, None, False, "Published archive has no DCENT_OS sysupgrade manifest.")
+        result["archive_signature_status"] = "signed"
+        result["archive_sha256"] = hashlib.sha256(snapshot).hexdigest()
+        return result
     nopic_result = _maybe_inspect_nopic_candidate(input_path)
     if nopic_result is not None:
         return nopic_result
@@ -1333,12 +1667,19 @@ def _offline_analysis_result(
     }
 
 
-def _maybe_inspect_dcentos_sysupgrade_tar(input_path: Path) -> dict[str, Any] | None:
-    if not input_path.is_file() or input_path.suffix.lower() not in {".tar", ".tgz", ".gz"}:
+def _maybe_inspect_dcentos_sysupgrade_tar(
+    input_path: Path, *, published_bytes: bytes | None = None,
+) -> dict[str, Any] | None:
+    if published_bytes is None and not input_path.is_file():
+        return None
+    # Match the install loader's content-based archive dispatch. Keep the
+    # established malformed-archive diagnostics for explicit tar suffixes.
+    if input_path.suffix.lower() not in {".tar", ".tgz", ".gz"} and not tarfile.is_tarfile(input_path):
         return None
 
     try:
-        artifact_contract = inspect_archive_contract(input_path)
+        artifact_contract = (inspect_archive_contract_bytes(published_bytes) if published_bytes is not None
+                             else inspect_archive_contract(input_path))
     except ArtifactInspectionError as exc:
         return _empty_result(
             input_path,
@@ -1346,6 +1687,9 @@ def _maybe_inspect_dcentos_sysupgrade_tar(input_path: Path) -> dict[str, Any] | 
             False,
             f"Invalid typed artifact contract: {exc}",
         )
+    if (published_bytes is not None and artifact_contract is not None
+            and artifact_contract.board_target != published_sysupgrade_target(input_path.name)):
+        return _empty_result(input_path, None, False, "Published sysupgrade filename differs from its signed board_target.")
     authority_rejection = (
         install_rejection(artifact_contract)
         if artifact_contract is not None
@@ -1355,7 +1699,9 @@ def _maybe_inspect_dcentos_sysupgrade_tar(input_path: Path) -> dict[str, Any] | 
     )
 
     try:
-        with tarfile.open(input_path, "r:*") as tar:
+        stream = (tarfile.open(input_path, "r:*") if published_bytes is None else
+                  tarfile.open(fileobj=io.BytesIO(published_bytes), mode="r:*"))
+        with stream as tar:
             names = [member.name.rstrip("/") for member in tar.getmembers()]
             prefixes = sorted({
                 name.split("/", 1)[0]
@@ -1652,6 +1998,10 @@ def _inspect_dcentos_sysupgrade_manifest_file(
     manifest_path: Path,
     data: dict[str, Any],
 ) -> dict[str, Any]:
+    try:
+        authority_rejection = install_rejection(inspect_directory_contract(manifest_path.parent))
+    except ArtifactInspectionError as exc:
+        return _empty_result(input_path, manifest_path, False, f"Invalid typed artifact contract: {exc}")
     payloads = _inspect_payloads(manifest_path, data)
     sig_status, sig_detail = _inspect_dcentos_filesystem_signature(manifest_path, data)
     board = str(_first_present(data, "board", "board_target", "boardTarget") or "")
@@ -1664,6 +2014,7 @@ def _inspect_dcentos_sysupgrade_manifest_file(
         payloads=payloads,
         signature_status=sig_status,
         signature_detail=sig_detail,
+        authority_rejection=authority_rejection,
     )
 
 
@@ -1856,11 +2207,39 @@ def _dcentos_result(
     board = str(_first_present(data, "board", "board_target", "boardTarget") or "")
     board_target = str(_first_present(data, "board_target", "boardTarget") or "")
     package_type = str(_first_present(data, "package_type", "packageType") or "")
+    version = data.get("version")
     toolbox = data.get("toolbox") if isinstance(data.get("toolbox"), dict) else {}
     target_side_sysupgrade = _first_present(data, "target_side_sysupgrade", "targetSideSysupgrade")
     toolbox_target_side_sysupgrade = _first_present(toolbox, "target_side_sysupgrade", "targetSideSysupgrade")
     toolbox_install_mode = str(_first_present(toolbox, "install_mode", "installMode") or "")
     structural_errors = _dcentos_structural_errors(data, prefix, payloads, signature_status)
+    sha_status = _dcentos_overall_sha_status(payloads)
+    verified_runtime_only = (
+        not structural_errors
+        and sha_status == "ok"
+        and signature_status == "signed"
+        and data.get("manifest_profile") == SYSUPGRADE_AUTHORITY_PROFILE
+        and type(data.get("schema")) is int and data["schema"] == 1
+        and data.get("package_type") == "sysupgrade"
+        and isinstance(version, str) and version and version == version.strip()
+        and data.get("status") in ("release", "production", "stable")
+        and data.get("artifact_maturity") == "experimental"
+        and data.get("installable") is False
+        and data.get("board") == data.get("board_target") == board_target
+        and target_side_sysupgrade is False
+        and toolbox_target_side_sysupgrade is False
+        and toolbox.get("install_mode") == "package_only_denied"
+        and all(toolbox.get(field) is None for field in (
+            "install_command", "update_command", "upload_endpoint", "board_target_header",
+        ))
+        and all(payload.get("sha_status") == payload.get("size_status") == "ok" for payload in payloads)
+    )
+    _noninstallable_only_rejection = "artifact manifest explicitly declares installable false"
+    has_blocking_authority_rejection = bool(
+        authority_rejection and authority_rejection != _noninstallable_only_rejection
+    )
+    if has_blocking_authority_rejection:
+        verified_runtime_only = False
     if authority_rejection:
         structural_errors.append(f"Mutation authority rejected: {authority_rejection}.")
     if (
@@ -1870,10 +2249,12 @@ def _dcentos_result(
         structural_errors.append(
             "Authority-v1 package is not verified by the configured release key."
         )
-    sha_status = _dcentos_overall_sha_status(payloads)
-    valid = not structural_errors and sha_status == "ok"
+    # Keep the historical install-oriented boolean for callers of this result.
+    valid = not structural_errors and sha_status == "ok" and not verified_runtime_only
     detail_parts = []
-    if structural_errors:
+    if verified_runtime_only:
+        detail_parts.append(f"Verified local DCENT_OS runtime package for {board}. Installation and update are unavailable.")
+    elif structural_errors:
         detail_parts.extend(structural_errors)
     else:
         detail_parts.append(f"Valid local DCENT_OS sysupgrade manifest for {board or 'unknown board'}")
@@ -1883,7 +2264,7 @@ def _dcentos_result(
         "input_path": str(input_path),
         "manifest_path": str(manifest_path),
         "valid": valid,
-        "validity": "valid" if valid else "invalid",
+        "validity": "valid_noninstallable" if verified_runtime_only else ("valid" if valid else "invalid"),
         "detail": " ".join(detail_parts),
         "inspection_scope": INSPECTION_SCOPE,
         "proof_ladder_state": PROOF_LADDER_STATE,
@@ -1908,8 +2289,13 @@ def _dcentos_result(
         "sha_status": sha_status,
         "signature_status": signature_status,
         "payloads": payloads,
-        "recommended_command": _recommended_dcentos_command(input_path, valid, signature_status),
-        "next_step_state": _dcentos_next_step_state(valid, signature_status),
+        "recommended_command": (
+            "Review the verified runtime package locally"
+            if verified_runtime_only else _recommended_dcentos_command(input_path, valid, signature_status)
+        ),
+        "next_step_state": (
+            "verified_runtime_only" if verified_runtime_only else _dcentos_next_step_state(valid, signature_status)
+        ),
         "device_contact": DEVICE_CONTACT,
     }
 
@@ -2070,6 +2456,8 @@ def _format_csv(result: dict[str, Any]) -> str:
         "sha_status",
         "factory_flash_map_status",
         "signature_status",
+        "archive_signature_status",
+        "archive_sha256",
         "target_side_sysupgrade",
         "toolbox_install_mode",
         "toolbox_target_side_sysupgrade",
@@ -2103,6 +2491,8 @@ def _format_csv(result: dict[str, Any]) -> str:
         "sha_status": result.get("sha_status", ""),
         "factory_flash_map_status": result.get("factory_flash_map_status", ""),
         "signature_status": result.get("signature_status", ""),
+        "archive_signature_status": result.get("archive_signature_status", ""),
+        "archive_sha256": result.get("archive_sha256", ""),
         "target_side_sysupgrade": result.get("target_side_sysupgrade", ""),
         "toolbox_install_mode": result.get("toolbox_install_mode", ""),
         "toolbox_target_side_sysupgrade": result.get("toolbox_target_side_sysupgrade", ""),
@@ -2125,7 +2515,9 @@ def _print_table(console: Console, result: dict[str, Any]) -> None:
     table.add_row("Proof ladder state", str(result.get("proof_ladder_state", PROOF_LADDER_STATE)))
     table.add_row("Package family", str(result.get("package_family") or result.get("product") or "unknown"))
     table.add_row("Product", str(result.get("product") or "unknown"))
-    if result.get("valid"):
+    if result.get("next_step_state") == "verified_runtime_only":
+        validity = "[green]verified (runtime only)[/green]"
+    elif result.get("valid"):
         validity = (
             "[green]valid (non-installable)[/green]"
             if result.get("installable") is False
@@ -2156,6 +2548,8 @@ def _print_table(console: Console, result: dict[str, Any]) -> None:
         table.add_row("Factory flash map", str(result.get("factory_flash_map_status")))
     if result.get("signature_status"):
         table.add_row("Signature", str(result.get("signature_status")))
+    if result.get("archive_signature_status"):
+        table.add_row("Detached archive signature", str(result["archive_signature_status"]))
     if result.get("package_family") == "DCENT_OS":
         table.add_row("Target-side sysupgrade", str(result.get("target_side_sysupgrade")))
         table.add_row("Toolbox install mode", str(result.get("toolbox_install_mode") or "unknown"))

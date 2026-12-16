@@ -17,16 +17,17 @@ import subprocess
 from typing import Callable
 
 from dcent_toolbox.core.dcentos_install_matrix import policy_for
+from dcent_toolbox.core.vnish_sd_builder import repo_root_from_here
 
 
 BOARD_TARGET = "am3-bb-s19jpro"
-BUILDER_REL = "dcentos/scripts/build_am3_bb_sd_vnish_bootbin_image.sh"
+BUILDER_REL = "projects/dcentos/scripts/build_am3_bb_sd_vnish_bootbin_image.sh"
 IMAGE_REL = (
-    "dcentos/buildroot/output/images/sd_card_am3_bb_s19jpro/"
+    "projects/dcentos/buildroot/output/images/sd_card_am3_bb_s19jpro/"
     "dcentos-am3-bb-s19jpro-vnish-bootbin.img"
 )
 MANIFEST_REL = (
-    "dcentos/buildroot/output/images/sd_card_am3_bb_s19jpro/"
+    "projects/dcentos/buildroot/output/images/sd_card_am3_bb_s19jpro/"
     "dcentos-am3-bb-s19jpro-vnish-bootbin.manifest.json"
 )
 BOOTBIN_SHA256 = "394bd5271f25dd2a2d9939f2b5b7dd52f763a184a4ca18b9131f2544d9d846ba"
@@ -70,9 +71,7 @@ def validate_am3_bb_image(image: Path, manifest: Path) -> dict[str, object]:
         raise ValueError("AM3-BB image size does not match exact VNish geometry")
     if manifest.stat().st_size > MAX_MANIFEST_BYTES:
         raise ValueError("AM3-BB manifest exceeds the safety limit")
-    document = json.loads(
-        manifest.read_text(encoding="utf-8"), object_pairs_hook=_unique_object
-    )
+    document = json.loads(manifest.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
     if not isinstance(document, dict):
         raise ValueError("AM3-BB manifest root must be an object")
     expected = {
@@ -86,9 +85,7 @@ def validate_am3_bb_image(image: Path, manifest: Path) -> dict[str, object]:
         "boot_bin_match_reference": True,
         "bootbin_pin_override": False,
         "boot_bin_decoded_sha256": DECODED_SHA256,
-        "boot_bin_rsa_verify_behavior": (
-            "runtime-patch-to-success-statically-proven"
-        ),
+        "boot_bin_rsa_verify_behavior": ("runtime-patch-to-success-statically-proven"),
         "rsa_bypass_locator_offset": "0x06d48",
         "rsa_bypass_patcher_offset": "0x06e78",
         "rsa_bypass_main_call_offset": "0x040c0",
@@ -138,7 +135,15 @@ def prepare_am3_bb_external_media(
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> dict[str, object]:
     """Validate inputs or build one exact regular-file Experimental image."""
-    root = (repo_root or Path(__file__).resolve().parents[4]).resolve()
+    # SD-VALIDATE fix (2026-11-03): the historical default anchored the repo
+    # root at ``Path(__file__).resolve().parents[4]``, which resolves one
+    # level TOO SHALLOW for ``src/dcent_toolbox/core/`` (parents[4] is the
+    # ``projects/`` dir, not the repo root that holds ``projects/``). Every
+    # default-root invocation therefore reported ``builder_missing`` with a
+    # doubled ``projects/projects/...`` path even on a full checkout. Reuse
+    # the walking helper the AM2 lane already uses (tests that pin an
+    # explicit ``repo_root`` keep working unchanged).
+    root = (repo_root or repo_root_from_here()).resolve()
     builder = root / BUILDER_REL
     image = root / IMAGE_REL
     manifest = root / MANIFEST_REL

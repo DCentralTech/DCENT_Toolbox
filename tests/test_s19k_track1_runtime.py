@@ -167,7 +167,7 @@ def test_execute_install_track1_does_not_stop_bosminer(monkeypatch, tmp_path):
     )
 
     miner = Miner(
-        ip="192.168.1.88",
+        ip="203.0.113.88",
         make=MinerMake.BITMAIN,
         firmware=FirmwareType.BRAIINSOS,
     )

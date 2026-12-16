@@ -105,11 +105,13 @@ def _test_ramdisk() -> bytes:
 
 
 def test_codec_covers_every_locally_held_complete_xilinx_image() -> None:
-    # 24 since am2-xil-s19a / am2-xil-s19apro / am2-xil-s19i joined the held
-    # complete raw-disk profile set (I01 variant-layout extension); each target
-    # is independently roundtrip-proven by
+    # 26 since am2-xil-s19jpro / am2-xil-s19pro joined the held complete
+    # raw-disk profile set (their exact VNish donor images gained
+    # source_relative with the xilinx-dcent media route); 24 before that via
+    # the I01 variant-layout extension (am2-xil-s19a / am2-xil-s19apro /
+    # am2-xil-s19i). Each target is independently roundtrip-proven by
     # test_real_payload_decodes_crc_checks_and_inverse_roundtrips.
-    assert len(CODEC_TARGETS) == 24
+    assert len(CODEC_TARGETS) == 26
 
 
 @pytest.mark.parametrize("target", CODEC_TARGETS)

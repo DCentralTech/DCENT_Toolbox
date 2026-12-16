@@ -41,8 +41,8 @@ Three methods:
      making this vector unreliable on July 2019 firmware.
 
   Tested on live hardware (March 2026):
-    - 192.168.1.211: S9, Jul 30 2019 — "Cannot Find Signature!!!" on upload
-    - 192.168.1.212: S9i, Jul 31 2019 — "Cannot Find Signature!!!" on upload
+    - 203.0.113.211: S9, Jul 30 2019 — "Cannot Find Signature!!!" on upload
+    - 203.0.113.212: S9i, Jul 31 2019 — "Cannot Find Signature!!!" on upload
     - Both: CVE-2018-11220 endpoint causes reboot on any POST
     - Recommended path for these units: SD card boot (Zynq RSA_EN eFuse not burned)
 

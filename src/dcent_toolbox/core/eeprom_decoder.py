@@ -187,7 +187,7 @@ def parse_eeprom_bytes(value: bytes | str) -> bytes:
 
 
 # ─── x17 plaintext page shape (BM1397 17 family, read-only) ────────────────
-# RE-derived 2026-08-27 (agent A3, from the stock S17 bmminer of sig_5835):
+# RE-derived 2026-08-27 (from the stock S17 bmminer of sig_5835):
 # the 17-era hashboard page at I2C 0x50|(chain&7) is PLAINTEXT with TWO
 # CRC-16/MODBUS checks — NOT an XXTEA format-4/5 page. Constants mirror
 # tools/decrypt_eeprom.py (campaign B2 reuses them read-only; field DECODE is

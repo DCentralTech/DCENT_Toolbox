@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import replace
 import hashlib
 import io
+import os
 from pathlib import Path
 import socket
 import stat
@@ -17,6 +18,8 @@ import pytest
 
 from dcent_toolbox.core.epic_umcos_beagleboard_package import (
     EPIC_UMCOS_BEAGLEBOARD_V1220_PROFILE,
+    EPIC_UMCOS_BEAGLEBOARD_V1284_PROFILE,
+    EpicUmcosBeagleboardNandAnalysis,
     EpicUmcosPackageError,
     EpicUmcosZipMember,
     _parse_exact_crc_cpio,
@@ -112,6 +115,49 @@ def test_unknown_target_is_refused_before_source_contact(tmp_path: Path) -> None
 
     with pytest.raises(EpicUmcosPackageError, match="unsupported exact"):
         analyze_epic_umcos_beagleboard_package("guessed-epic-target", missing)
+
+
+def test_v1284_requires_an_explicit_source_and_exact_source_sha256(tmp_path: Path) -> None:
+    profile = EPIC_UMCOS_BEAGLEBOARD_V1284_PROFILE
+    with pytest.raises(EpicUmcosPackageError, match="explicit local source path"):
+        analyze_epic_umcos_beagleboard_package(profile.evidence_target)
+
+    source = tmp_path / profile.source_name
+    with source.open("wb") as archive:
+        archive.truncate(profile.source_size_bytes)
+    with pytest.raises(EpicUmcosPackageError, match="source SHA256"):
+        analyze_epic_umcos_beagleboard_package(profile.evidence_target, source)
+
+
+def test_exact_v1284_joins_the_appended_fdt_to_the_existing_declaration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = os.environ.get("DCENT_EPIC_BBB_V1284_ZIP")
+    if not source:
+        pytest.skip("set DCENT_EPIC_BBB_V1284_ZIP to the exact local release ZIP")
+
+    def refused(*args: object, **kwargs: object) -> object:
+        raise AssertionError("host-only analyzer attempted a network or process action")
+
+    monkeypatch.setattr(socket, "socket", refused)
+    monkeypatch.setattr(subprocess, "Popen", refused)
+    analysis = analyze_epic_umcos_beagleboard_package(
+        EPIC_UMCOS_BEAGLEBOARD_V1284_PROFILE.evidence_target, Path(source),
+    )
+    assert isinstance(analysis, EpicUmcosBeagleboardNandAnalysis)
+    assert analysis.version == "1.28.4"
+    assert analysis.fdt_offset == 30_258_352
+    declaration = analysis.nand_declaration
+    assert declaration.profile_key == "epic-umcos-bb-v1.26.3-13part-declaration/v1"
+    assert declaration.dtb_sha256 == "581d9a54ae0718ce08ac3df8a95607bf4580e99d5dd60acbc3a45d01fcc172af"
+    assert len(declaration.partitions) == 13
+    assert declaration.declared_epickernel.declared_bytes == 32 * 1024 * 1024
+    assert declaration.preserved_epicdata in declaration.preserved_partitions
+    assert all(row.live_mtd_device is None for row in declaration.partitions)
+    assert analysis.package_integrity_verified
+    assert not analysis.package_authenticity_verified
+    assert not analysis.device_write_authorized
+    assert not analysis.persistent_install_authorized
 
 
 def test_wrong_source_basename_is_refused() -> None:

@@ -177,13 +177,14 @@ class StockAntminerBackend:
 
     async def get_info(self, miner: Miner) -> Miner:
         # Try HTTP system info
-        cred = miner.credentials or ("root", "root")
+        cred = miner.http_credentials or miner.credentials or ("root", "root")
         data = await http_get_json(
             f"http://{miner.ip}/cgi-bin/get_system_info.cgi",
             username=cred[0], password=cred[1],
             timeout=5.0, digest_auth=True,
         )
         if data:
+            miner.http_credentials = cred
             miner.model = data.get("minertype", miner.model)
             miner.firmware_version = data.get("system_filesystem_version", "")
             miner.make = MinerMake.BITMAIN
@@ -252,10 +253,11 @@ class StockAntminerBackend:
         )
 
     async def _read_stock_config(self, miner: Miner) -> tuple[str, str] | None:
-        if not miner.has_ssh or not miner.credentials:
+        credential = miner.ssh_credentials or miner.credentials
+        if not miner.has_ssh or not credential:
             return None
 
-        user, passwd = miner.credentials
+        user, passwd = credential
         read_cmd = (
             "for f in /config/bmminer.conf /config/cgminer.conf; do "
             'if [ -f "$f" ]; then '
@@ -277,10 +279,11 @@ class StockAntminerBackend:
         success_marker: str = "DCENT_CONFIG_UPDATED",
         temp_prefix: str = "dcent-stock-config-",
     ) -> bool:
-        if not miner.has_ssh or not miner.credentials:
+        credential = miner.ssh_credentials or miner.credentials
+        if not miner.has_ssh or not credential:
             return False
 
-        user, passwd = miner.credentials
+        user, passwd = credential
         temp_path = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -318,7 +321,7 @@ class StockAntminerBackend:
 
     async def reboot(self, miner: Miner) -> bool:
         # Try HTTP reboot first
-        cred = miner.credentials or ("root", "root")
+        cred = miner.http_credentials or miner.credentials or ("root", "root")
         resp = await http_get(
             f"http://{miner.ip}/cgi-bin/reboot.cgi",
             username=cred[0], password=cred[1],
@@ -335,7 +338,10 @@ class StockAntminerBackend:
         # only that the command was ISSUED (`dcent reboot` frames this as
         # COMMAND_SENT, never a verified reboot).
         if miner.has_ssh:
-            creds = get_credentials(miner.firmware, password=cred[1])
+            # An independently authenticated SSH account outranks unrelated
+            # HTTP credentials, especially stock's non-root miner account.
+            creds = ([miner.ssh_credentials] if miner.ssh_credentials else
+                     get_credentials(miner.firmware, password=(miner.credentials or cred)[1]))
             reboot_cmd = "sync; /sbin/reboot 2>/dev/null || kill -15 1"
             for user, pwd in creds:
                 await ssh_command(miner.ip, user, pwd, reboot_cmd, timeout=5.0)
@@ -344,9 +350,10 @@ class StockAntminerBackend:
         return False
 
     async def get_logs(self, miner: Miner) -> str:
-        if not miner.has_ssh or not miner.credentials:
+        credential = miner.ssh_credentials or miner.credentials
+        if not miner.has_ssh or not credential:
             return ""
-        user, passwd = miner.credentials
+        user, passwd = credential
         result = await ssh_command(
             miner.ip, user, passwd,
             "tail -100 /var/log/messages 2>/dev/null || dmesg | tail -100",

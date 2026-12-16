@@ -36,7 +36,7 @@ ESP32_CHIP_IDS = {
 
 # Size limits
 MIN_FIRMWARE_SIZE = 64 * 1024        # 64 KB
-MAX_APP_SIZE = 3 * 1024 * 1024       # 3 MB (app-only images)
+MAX_APP_SIZE = 3 * 1024 * 1024       # 3 MB fallback when no partition table/manifest slotSize is known
 MAX_MERGED_SIZE = 16 * 1024 * 1024   # 16 MB (merged full-flash images from espflash --merge)
 
 # Known ESP32 flash sizes. Generic merged images are padded to exact flash
@@ -57,8 +57,24 @@ SUPPORTED_DCENTAXE_BOARD_TARGETS: dict[str, str] = {
     "bitaxe-gamma": "gamma",
     "bitaxe-hex-ultra": "hexultra",
     "bitaxe-hex-supra": "suprahex",
+    "bitaxe-gamma-duo": "gammaduo",
+    "bitaxe-gt": "gammaturbo",
+    "bitaxe-touch": "touch",
+    "bitaxe-gt-touch": "gt_touch",
+    "nerdnos": "nerdnos",
+    "nerdaxe": "nerdaxe",
+    "nerdaxe-gamma": "nerdaxegamma",
+    "nerdqaxe": "nerdqaxe",
+    "nerdqaxe-plus": "nerdqaxeplus",
+    "nerdqaxe-pp": "nerdqaxepp",
+    "nerdoctaxe-plus": "nerdoctaxeplus",
+    "nerdoctaxe-gamma": "nerdoctaxegamma",
+    "nerdqx": "nerdqx",
+    "nerdhaxe-gamma": "nerdhaxegamma",
+    "nerdeko": "nerdeko",
 }
 DCENTAXE_SIGNATURE_ALGORITHM = "ed25519"
+SUPPORTED_DCENTAXE_FAMILIES = frozenset({"bitaxe", "nerdaxe", "nerdqaxe", "esp32-s3"})
 
 
 @dataclass(frozen=True)
@@ -230,15 +246,23 @@ def _resolve_esp_ota_public_key_hex(public_key_hex: str | None = None) -> tuple[
     env_hex = os.environ.get("DCENT_OTA_PUBLIC_KEY_HEX", "").strip()
     if env_hex:
         return env_hex.lower(), "DCENT_OTA_PUBLIC_KEY_HEX"
-    env_file = os.environ.get("DCENT_OTA_PUBLIC_KEY_FILE", "").strip()
+    env_file = (
+        os.environ.get("DCENT_OTA_PUBLIC_KEY_FILE", "").strip()
+        or os.environ.get("DCENT_OTA_PUBLIC_KEY_HEX_FILE", "").strip()
+    )
     if env_file:
+        source_var = (
+            "DCENT_OTA_PUBLIC_KEY_FILE"
+            if os.environ.get("DCENT_OTA_PUBLIC_KEY_FILE", "").strip()
+            else "DCENT_OTA_PUBLIC_KEY_HEX_FILE"
+        )
         try:
             data = Path(env_file).read_bytes()
         except OSError:
             return "", ""
         raw = _decode_pubkey_bytes(data)
         if raw is not None:
-            return raw.hex(), "DCENT_OTA_PUBLIC_KEY_FILE"
+            return raw.hex(), source_var
     baked = get_default_esp_ota_pubkey_hex()
     if baked:
         return baked, "baked_default"
@@ -347,8 +371,8 @@ def validate_dcentaxe_manifest(
 
     if not isinstance(raw, dict):
         return False, "Manifest JSON must be an object", None
-    if raw.get("product") != "DCENT_axe" or raw.get("family") != "bitaxe":
-        return False, "Manifest is not a DCENT_axe Bitaxe package", None
+    if raw.get("product") != "DCENT_axe" or raw.get("family") not in SUPPORTED_DCENTAXE_FAMILIES:
+        return False, "Manifest is not a DCENT_axe ESP package", None
     if raw.get("packageType") != "esp32-factory-and-ota-bundle":
         return False, "Manifest packageType is not supported for Bitaxe OTA", None
 
@@ -539,7 +563,14 @@ def validate_dcentaxe_package_proof(
         if ota_signature or bundle_signature:
             if not public_key:
                 if require_signatures:
-                    raise ValueError("Signed DCENT_axe manifest requires DCENT_OTA_PUBLIC_KEY_HEX")
+                    raise ValueError(
+                        "Signed DCENT_axe manifest requires DCENT_OTA_PUBLIC_KEY_HEX "
+                        "— the image is signed, but the verification key is not "
+                        "configured on this computer, so the toolbox refuses to "
+                        "flash it (fail-closed). What to do next: set "
+                        "DCENT_OTA_PUBLIC_KEY_HEX (or DCENT_OTA_PUBLIC_KEY_FILE) "
+                        "to the published DCENT_axe OTA public key, then retry."
+                    )
             else:
                 factory_data, _factory_payload = _resolve_payload_bytes(
                     manifest_path, payloads, "factory"
@@ -747,11 +778,54 @@ def validate_dcentaxe_esp_flash(
     )
 
 
-def validate_esp32_binary(path: str | Path) -> tuple[bool, str]:
+def resolve_esp_app_max_size(
+    path: str | Path,
+    *,
+    ota_slot_size: int | None = None,
+) -> int:
+    """Resolve the dynamic maximum ESP32 app image size.
+
+    Priority:
+      1. Explicit ``ota_slot_size`` (e.g. queried from live device partition table).
+      2. Companion ``*-manifest.json`` ``ota.slotSize`` (supports 4 MB/6 MB slots on
+         16 MB N16R8 boards instead of hardcoding 3 MB).
+      3. Fallback :data:`MAX_APP_SIZE` (3 MB) when no partition metadata is available.
+    """
+    if (
+        ota_slot_size is not None
+        and not isinstance(ota_slot_size, bool)
+        and isinstance(ota_slot_size, int)
+        and MIN_FIRMWARE_SIZE <= ota_slot_size <= MAX_MERGED_SIZE
+    ):
+        return ota_slot_size
+    manifest_path = discover_dcentaxe_manifest_for_image(path)
+    if manifest_path is not None and manifest_path.is_file():
+        try:
+            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = None
+        if isinstance(raw, dict):
+            ota = raw.get("ota")
+            if isinstance(ota, dict):
+                slot_size = ota.get("slotSize")
+                if (
+                    not isinstance(slot_size, bool)
+                    and isinstance(slot_size, int)
+                    and MIN_FIRMWARE_SIZE <= slot_size <= MAX_MERGED_SIZE
+                ):
+                    return slot_size
+    return MAX_APP_SIZE
+
+
+def validate_esp32_binary(
+    path: str | Path,
+    *,
+    ota_slot_size: int | None = None,
+) -> tuple[bool, str]:
     """Validate an ESP32 firmware binary file.
 
-    Supports both app-only images (.bin at ~2MB) and merged full-flash
-    images (from espflash save-image --merge, at 4/8/16/32 MB).
+    Supports both app-only images (.bin bounded by dynamic OTA partition size)
+    and merged full-flash images (from espflash save-image --merge, at 4/8/16/32 MB).
 
     Returns:
         (valid, message) — True + info string if valid, False + error string if not.
@@ -771,7 +845,11 @@ def validate_esp32_binary(path: str | Path) -> tuple[bool, str]:
     if size < MIN_FIRMWARE_SIZE:
         return False, f"File too small: {size} bytes (min {MIN_FIRMWARE_SIZE})"
 
-    max_size = MAX_MERGED_SIZE if (merged or dcentaxe_factory) else MAX_APP_SIZE
+    max_size = (
+        MAX_MERGED_SIZE
+        if (merged or dcentaxe_factory)
+        else resolve_esp_app_max_size(path, ota_slot_size=ota_slot_size)
+    )
     if size > max_size:
         return False, f"File too large: {size} bytes (max {max_size})"
 

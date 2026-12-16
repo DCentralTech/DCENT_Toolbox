@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import dcent_toolbox.core.deployed_eeprom_page as deployed_eeprom_page
+from dcent_toolbox.cli.commands import controlboard_route
 from dcent_toolbox.core.deployed_eeprom_page import (
     DeployedEepromPageError,
     verify_deployed_eeprom_page,
@@ -70,6 +72,84 @@ def _replace_encrypted_region(raw: bytes, start: int, end: int, plaintext: bytes
     changed = bytearray(raw)
     changed[start:end] = xxtea_encrypt_bytes(plaintext, KEY_1)
     return bytes(changed)
+
+
+@pytest.fixture
+def stock_route_with_pages(tmp_path, capsys):
+    parser = argparse.ArgumentParser()
+    controlboard_route.register(parser.add_subparsers(dest="command"))
+
+    def run(pages, *, board="amlogic", variant="C76", soc="A113D", extra=()):
+        fingerprint = tmp_path / "fingerprint.json"
+        fingerprint.write_text(json.dumps({"results": [{
+            "ip": "192.0.2.10", "success": True, "fingerprint_state": "target_observed_identified",
+            "proof_scope": "target_observed_identified", "board_type": board,
+            "board_variant": variant, "soc": soc, "miner_model": "Antminer S19j Pro",
+        }]}), encoding="utf-8")
+        argv = ["controlboard-route", "--fingerprint-json", str(fingerprint), "--source-firmware", "stock"]
+        for i, raw in enumerate(pages):
+            path = tmp_path / f"board-{i}.bin"
+            path.write_bytes(raw)
+            argv.extend(("--hashboard-eeprom", str(path)))
+        args = parser.parse_args([*argv, *extra])
+        args.output_format = "json"
+        status = args.func(args)
+        return status, json.loads(capsys.readouterr().out)
+
+    return run
+
+
+@pytest.mark.parametrize(("board", "variant", "soc", "code", "target"), [
+    ("amlogic", "C76", "A113D", "BHB42601", "amlogic-s19j"),
+    ("amlogic", "C81", "A113D", "BHB42603", "am3-s19jpro-nopic-bhb42603"),
+    ("amlogic", "C81", "A113D", "BHB42631", "am3-s19jpro-nopic-bhb42631"),
+    ("bbb", "C78", "AM335x", "BHB42631", "am3-bb-s19jpro-nopic"),
+])
+def test_stock_route_uses_held_eeprom_and_independent_controller(stock_route_with_pages, board, variant, soc, code, target):
+    name = f"{code}|fmt=4|keyver=17"
+    rc, report = stock_route_with_pages([_held_page(name)], board=board, variant=variant, soc=soc)
+    assert rc == 0 and report["identity"]["board_target"] == target
+    assert report["identity"]["hashboard"] == code
+    assert report["hashboard_eeprom_evidence"] == [{
+        "board_name": code, "format_version": 4, "page_sha256": PAGE_SHA256[name],
+        "integrity_status": "region1_region2_crc5_verified_not_authenticated", "authenticated": False,
+    }]
+    assert report["selector_authorizes_execution"] is False
+
+
+@pytest.mark.parametrize(("case", "reason"), [
+    ("mixed", "conflicting observations"), ("duplicate", "duplicates an earlier page"),
+    ("bad_crc", "CRC5 mismatch"), ("format1", "CRC5-checked"),
+    ("oversize", "bounded regular file"), ("crossed_manual", "conflicting observations"),
+])
+def test_stock_route_refuses_unusable_eeprom_before_opening_artifact(
+    stock_route_with_pages, case, reason, monkeypatch,
+):
+    from dcent_toolbox.core import amlogic_native_sd
+
+    classic = _held_page("BHB42601|fmt=4|keyver=17")
+    pages = [classic]
+    options = ["--classic-release", "never-opened"]
+    if case == "mixed":
+        pages.append(_held_page("BHB42631|fmt=4|keyver=17"))
+    elif case == "duplicate":
+        pages.append(classic)
+    elif case == "bad_crc":
+        region1 = bytearray(xxtea_decrypt_bytes(classic[2:98], KEY_1))
+        region1[95] ^= 1
+        pages = [_replace_encrypted_region(classic, 2, 98, bytes(region1))]
+    elif case == "format1":
+        pages = [_held_page("A3HB70501|fmt=1|keyver=65")]
+    elif case == "oversize":
+        pages = [classic + b"\x00"]
+    elif case == "crossed_manual":
+        options.extend(("--hashboard", "BHB42631"))
+
+    monkeypatch.setattr(amlogic_native_sd, "inspect_native_card",
+                        lambda *values: pytest.fail("Artifacts opened after an EEPROM refusal"))
+    rc, report = stock_route_with_pages(pages, extra=options)
+    assert rc == 2 and report["selected"] is False
+    assert any(reason in detail for detail in report["blockers"])
 
 
 def test_held_corpus_pin_and_page_identity_set_are_exact():
@@ -218,6 +298,36 @@ def test_refuses_hidden_data_after_identity_nul():
 
     with pytest.raises(DeployedEepromPageError, match="after its NUL terminator"):
         verify_deployed_eeprom_page(hostile)
+
+
+@pytest.mark.parametrize(
+    "board", ["BHB56804", "BHB56902", "BHB56903", "BHB68603", "BHB68701"]
+)
+def test_verifies_exact_dashed_name_with_crc(board):
+    raw = _held_page(f"{board}|fmt=5|keyver=17")
+    region1 = bytearray(xxtea_decrypt_bytes(raw[2:98], KEY_1))
+    region1[60:69] = (board + "-").encode("ascii")
+    region1[95] = deployed_eeprom_page._bitmain_crc5(raw[:2] + region1[:95])
+    changed = _replace_encrypted_region(raw, 2, 98, bytes(region1))
+
+    evidence = verify_deployed_eeprom_page(changed)
+    assert evidence.board_name == board + "-"
+    assert not evidence.model_identity_authority
+    assert not evidence.admission_authority
+
+    region1[95] ^= 1
+    with pytest.raises(DeployedEepromPageError, match="board-information CRC5 mismatch"):
+        verify_deployed_eeprom_page(_replace_encrypted_region(raw, 2, 98, bytes(region1)))
+
+
+@pytest.mark.parametrize("board", [b"BHB56904-", b"BHB68703-", b"BHB5690-2", b"BHB56902_"])
+def test_refuses_uncataloged_punctuation_even_with_a_valid_crc(board):
+    raw = _held_page("BHB56903|fmt=5|keyver=17")
+    region1 = bytearray(xxtea_decrypt_bytes(raw[2:98], KEY_1))
+    region1[60:69] = board
+    region1[95] = deployed_eeprom_page._bitmain_crc5(raw[:2] + region1[:95])
+    with pytest.raises(DeployedEepromPageError, match="implausible decrypted board_name"):
+        verify_deployed_eeprom_page(_replace_encrypted_region(raw, 2, 98, bytes(region1)))
 
 
 def test_refuses_each_stored_crc5_mismatch():

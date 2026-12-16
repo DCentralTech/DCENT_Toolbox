@@ -106,6 +106,20 @@ def _s19k_s21_collision(*, identity_parts: tuple[str, ...], package_parts: tuple
     return looks_like_s19k(*identity_parts) and looks_like_s21(*package_parts)
 
 
+def _s21_s19k_collision(*, identity_parts: tuple[str, ...], package_parts: tuple[str, ...]) -> bool:
+    """True when identity is S21 and the named package looks like S19k.
+
+    Lane C1 (2026-10-11): the symmetric half of ``_s19k_s21_collision``.
+    Without it an S19k-named package on an S21 board only failed later (the
+    board-keyed expected-filename miss), with no typed collision blocker —
+    the exact ambiguity the original gate was built to remove. S21 (BM1368)
+    and S19k Pro (BM1366 NoPic) share the Amlogic control board but are
+    distinct SKUs; neither direction may silently borrow the other's image.
+    """
+
+    return looks_like_s21(*identity_parts) and looks_like_s19k(*package_parts)
+
+
 def plan_first_install_readiness(
     obs: DeviceObservation | None = None,
     *,
@@ -179,6 +193,25 @@ def plan_first_install_readiness(
             ready_for_plan=False,
             write_allowed=False,
             reason="S19k Pro is BM1366 NoPic and is not S21. Refusing this package.",
+            next_action=f"dcent artifact --board {target}",
+            board_target=target,
+            blockers=tuple(blockers),
+            gates=gates,
+        )
+    if _s21_s19k_collision(
+        identity_parts=(target, profile.model),
+        package_parts=names + (inspect_name,),
+    ):
+        blockers.append("s21-is-not-s19k")
+        gates["artifact"] = GATE_FAIL
+        return FirstInstallReadiness(
+            status=READINESS_BLOCKED,
+            ready_for_plan=False,
+            write_allowed=False,
+            reason=(
+                "This S21-class board is BM1368 and is not S19k Pro "
+                "(BM1366 NoPic). Refusing the S19k-named package."
+            ),
             next_action=f"dcent artifact --board {target}",
             board_target=target,
             blockers=tuple(blockers),

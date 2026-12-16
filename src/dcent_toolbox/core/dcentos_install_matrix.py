@@ -44,18 +44,32 @@ _ROW_FIELDS = frozenset(
 _STORAGE_TOPOLOGIES = frozenset(
     {"redundant_slots", "single_slot", "external_media_only", "unknown"}
 )
-_BOARD_FAMILIES = frozenset({"zynq", "beaglebone", "amlogic", "cvitek", "stm32mp15"})
+_BOARD_FAMILIES = frozenset({"zynq", "beaglebone", "amlogic", "cvitek", "stm32mp15", "whatsminer", "k230"})
 _TRANSPORTS = frozenset({"fpga_uio", "zynq_hybrid", "serial", "stock_fpga", "uart_trans", "none"})
 _UPDATE_MECHANISMS = frozenset(
     {
         "zynq_ubi_fw_setenv",
+        # am1-s9 only: the same U-Boot env A/B writer entered via the
+        # CONDITIONAL (stock date < 2019-07-31) era-A stock-web-UI bootstrap
+        # container (wave 16 stock-upgrade-re / wave 17 eraa-journey).
+        "zynq_ubi_fw_setenv+stock_web_ui_era_a",
         "host_rootfs_window",
+        "host_nvdata_ubifs",
+        "cv1835_nvdata_overlay",
         "emmc_content_selector_evidence_only",
         "sd_image",
         "none",
     }
 )
-_SYSUPGRADE_MECHANISMS = frozenset({"zynq_ubi_fw_setenv", "host_rootfs_window"})
+_SYSUPGRADE_MECHANISMS = frozenset(
+    {
+        "zynq_ubi_fw_setenv",
+        "zynq_ubi_fw_setenv+stock_web_ui_era_a",
+        "host_rootfs_window",
+        "host_nvdata_ubifs",
+        "cv1835_nvdata_overlay",
+    }
+)
 _UPDATE_MATURITIES = frozenset({"not_implemented", "experimental", "production"})
 _INSTALL_AUTHORIZATIONS = frozenset({"denied", "lab_only", "public_beta", "production"})
 _RECOVERY_MATURITIES = frozenset({"not_implemented", "evidence_only", "verified"})

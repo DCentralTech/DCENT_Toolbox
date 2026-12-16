@@ -26,6 +26,10 @@ class SSHHostKeyMismatchError(RuntimeError):
     """Terminal SSH trust failure; callers must not try weaker fallbacks."""
 
 
+class SSHAuthenticationError(RuntimeError):
+    """SSH negotiated successfully, but the supplied account was rejected."""
+
+
 _NODE_HOST_KEY_REFUSAL_MARKERS = (
     "DCENT SSH HOST KEY CHANGED",
     "known-hosts file is unreadable/corrupt",

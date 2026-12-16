@@ -150,7 +150,7 @@ def test_mz_blob_in_budget_still_requires_python(tmp_path: Path):
 
 
 def test_missing_entry_blocks_spec(tmp_path: Path):
-    ready = assess_packaging_readiness
+    ready = assess_packaging_readiness(project_root=tmp_path)
     assert ready.status == PACKAGING_STATUS_SPEC_BLOCKED
     assert ready.entry_ok is False
     assert ready.spec_ok is False
@@ -176,7 +176,7 @@ exe = EXE()
 """,
         encoding="utf-8",
     )
-    ready = assess_packaging_readiness
+    ready = assess_packaging_readiness(project_root=tmp_path)
     assert ready.status in {
         PACKAGING_STATUS_SPEC_INCOMPLETE,
         PACKAGING_STATUS_SPEC_BLOCKED,
@@ -215,7 +215,7 @@ hiddenimports = ["dcent_toolbox.cli.app"]
 """,
         encoding="utf-8",
     )
-    ready = assess_packaging_readiness
+    ready = assess_packaging_readiness(project_root=tmp_path)
     assert ready.status == PACKAGING_STATUS_SPEC_INCOMPLETE
     assert ready.hiddenimports_ok is False
     assert "prepare" in " ".join(ready.missing_hiddenimports)

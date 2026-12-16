@@ -81,7 +81,7 @@ def test_model_only_s19j_pro_does_not_name_a_package():
 def test_s9_missing_lists_expected_and_stays_plan_only(tmp_path):
     result = locate_signed_artifact_from_mapping(
         {
-            "ip": "10.0.0.36",
+            "ip": "203.0.113.36",
             "model": "Antminer S9",
             "board_target": "am1-s9",
         },
@@ -102,7 +102,7 @@ def test_s9_found_in_search_dir_points_at_inspect(tmp_path):
     digest = _write(tmp_path / "DCENTOS_XIL1_S9_beta20260617.tar", payload)
     result = locate_signed_artifact_from_mapping(
         {
-            "ip": "10.0.0.36",
+            "ip": "203.0.113.36",
             "model": "Antminer S9",
             "board_target": "am1-s9",
         },
@@ -136,7 +136,7 @@ def test_s19k_refuses_s21_tar_in_the_same_folder(tmp_path):
     _write(tmp_path / "dcentos-sysupgrade-am3-s21.tar")
     result = locate_signed_artifact_from_mapping(
         {
-            "ip": "192.168.1.78",
+            "ip": "203.0.113.78",
             "model": "S19k Pro",
             "board_family": "amlogic",
             "board_target": "amlogic-s19k",
@@ -169,6 +169,18 @@ def test_s21_refuses_s19k_tar(tmp_path):
     assert result.status == ARTIFACT_STATUS_MISSING
     assert result.matches == ()
     assert any("s19k" in item["reason"] for item in result.refused)
+
+
+def test_multiple_exact_published_archive_pairs_preserve_an_explicit_choice(tmp_path):
+    for date in ("20261002", "20261119"):
+        name = f"DCENTOS_AML3_S21_beta{date}.tar"
+        _write(tmp_path / name)
+        _write(tmp_path / (name + ".sig"))
+    result = locate_signed_artifact_from_mapping({"board_target": "amlogic-s21"}, search_roots=[tmp_path])
+    assert result.status == ARTIFACT_STATUS_AMBIGUOUS
+    assert {item["filename"] for item in result.matches} == {
+        "DCENTOS_AML3_S21_beta20261002.tar", "DCENTOS_AML3_S21_beta20261119.tar"}
+    assert result.next_action == "dcent package inspect <exact-archive.tar>"
 
 
 def test_cli_from_facts_am2_is_plan_only(capsys):

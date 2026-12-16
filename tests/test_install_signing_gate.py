@@ -151,7 +151,7 @@ def _plan_with_package(monkeypatch, package, accept_unsigned: bool = False):
 
     return asyncio.run(
         create_install_plan(
-            Miner(ip="192.168.1.97"),
+            Miner(ip="203.0.113.97"),
             package=package,
             accept_unsigned_package_lab_only=accept_unsigned,
         )
@@ -241,7 +241,7 @@ def test_create_install_plan_accept_unsigned_kwarg_records_on_plan(
 
     plan = asyncio.run(
         create_install_plan(
-            Miner(ip="192.168.1.97"),
+            Miner(ip="203.0.113.97"),
             package=None,
             accept_unsigned_package_lab_only=True,
         )

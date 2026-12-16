@@ -7,6 +7,8 @@ reader independently verifies signatures, boot components and filesystems.
 import uuid
 
 TARGETS = frozenset({"am2-s19", "am2-t19", "am2-s19a", "am2-s19plus"})
+BM1397_COMPACT_TARGETS = frozenset({"am2-s17p", "am2-s17plus", "am2-t17", "am2-t17plus"})
+BM1397_COMPACT_IMAGE_BYTES = 127_926_272
 # Independent captured AM2 root-payload budget; never a NAND write admission.
 BM1398_ROOTFS_MAX_BYTES = 22728704
 
@@ -21,7 +23,7 @@ BM1398_DEFAULTS = {
 }
 
 
-def validate_bm1398_config(target: str, config: dict) -> None:
+def validate_bm1398_config(target: str, config: dict, *, mining_enabled: bool = False) -> None:
     """Check the final signed root's exact BM1398 profile independently."""
     if target not in BM1398_DEFAULTS:
         raise ValueError("exact current BM1398 config target required")
@@ -29,7 +31,7 @@ def validate_bm1398_config(target: str, config: dict) -> None:
     sections = {
         "mining": {
             "model": model, "serial_chip_type": "BM1398", "serial_chip_count": chips,
-            "frequency_mhz": frequency, "voltage_mv": native_rail, "enabled": False,
+            "frequency_mhz": frequency, "voltage_mv": native_rail, "enabled": mining_enabled,
             "passthrough": False, "am2_pll_ramp": False, "am2_no_nonce_timeout_s": 90,
             "skip_fifo_reset": False, "skip_board_temp": False, "version_rolling": False,
             "serial_device": "/dev/ttyS1", "fpga_chain_base": "0x43C00000", "fpga_chain_id": 1,
@@ -74,4 +76,15 @@ def geometry(target: str) -> dict:
         "partitions": [(2048, 196608, 0x0c), (198656, 98304, 0x83), (296960, 131072, 0x83)],
         "data_uuid": str(uuid.uuid5(uuid.NAMESPACE_URL, "https://d-cent.local/native-sd/v1/" + target)),
         "image_bytes": 219152384, "data_offset": 152043520,
+    }
+
+
+def compact_bm1397_geometry(target: str) -> dict:
+    if target not in BM1397_COMPACT_TARGETS:
+        raise ValueError("exact compact BM1397 SD target required")
+    return {
+        "am1": False,
+        "partitions": [(2048, 67584, 0x0C), (69632, 49152, 0x83), (118784, 131072, 0x83)],
+        "data_uuid": str(uuid.uuid5(uuid.NAMESPACE_URL, "https://d-cent.local/native-sd/v1/" + target)),
+        "image_bytes": BM1397_COMPACT_IMAGE_BYTES, "data_offset": 60_817_408,
     }

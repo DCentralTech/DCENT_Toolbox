@@ -1,29 +1,7 @@
 # SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""eeprom command - read and decrypt hash board EEPROM data.
-
-Read-only EEPROM probe: scans I2C buses 0-9 (or a specific bus) for
-EEPROMs at addresses 0x50/0x51/0x52, dumps 256 bytes via i2cdump, and
-attempts XXTEA decryption with known Bitmain keys. Reports a per-target
-proof scope distinguishing five observable outcomes:
-
-- target_observed_eeproms_decoded — at least one EEPROM was found on the
-  miner AND XXTEA decryption produced a parseable record.
-- target_observed_no_eeproms — SSH succeeded but no readable EEPROMs were
-  detected on any scanned bus/address.
-- target_unreachable_ssh_auth_failed — SSH port reachable but credential
-  cycle failed.
-- target_unreachable_ssh_unavailable — SSH transport not available on the
-  target (e.g., locked stock firmware before unlock).
-- target_unreachable — exception during op.
-- not_target_contacted — `--dry-run/--plan` only.
-
-Note: decryption uses the documented Bitmain XXTEA key set. A high `score`
-indicates the decoded record looks plausible, but does NOT guarantee the
-factory data is current — old EEPROMs may decrypt with stale keys to
-plausible-but-stale values.
-"""
+"""Observe bounded at24 headers on qualified miners or verify a saved page offline."""
 
 from __future__ import annotations
 
@@ -32,17 +10,25 @@ import asyncio
 import csv
 import io
 import json
+import os
+import stat
+from pathlib import Path
 
 from rich.console import Console
 from rich.table import Table
 
 from dcent_toolbox.cli.common import get_targets
-from dcent_toolbox.cli.error_handler import next_step_hint
 from dcent_toolbox.core.detector import detect_firmware
 from dcent_toolbox.core.batch import run_batch, BatchResult
 from dcent_toolbox.core.credentials import get_credentials
+from dcent_toolbox.core.deployed_eeprom_page import (
+    PAGE_SIZE,
+    DeployedEepromPageError,
+    verify_deployed_eeprom_page,
+)
 from dcent_toolbox.transport.ssh import ssh_command
-from dcent_toolbox.unlocks.eeprom_decrypt import decrypt_eeprom, parse_hex_dump, EEPROMData
+from dcent_toolbox.core.hardware_probe import eeprom_header_command
+from dcent_toolbox.core.preflight import observed_eeprom_headers
 
 
 EEPROM_STATE_DRY_RUN_READY = "dry_run_ready"
@@ -79,29 +65,29 @@ _FIELDNAMES = (
 def register(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
         "eeprom",
-        help="Read and decrypt hash board EEPROM",
+        help="Read hashboard EEPROMs or verify a saved page",
         description=(
-            "Read-only EEPROM probe across I2C buses. Reports a per-target "
-            "proof scope: target_observed_eeproms_decoded (at least one EEPROM "
-            "decoded), target_observed_no_eeproms (scan completed empty), "
-            "target_unreachable_ssh_auth_failed, target_unreachable_ssh_unavailable, "
-            "target_unreachable (exception), or not_target_contacted (--dry-run). "
-            "A high score does NOT guarantee the factory data is current — old "
-            "EEPROMs may decrypt with stale keys to plausible-but-stale values."
+            "Verify a saved full page offline or observe up to 32 bytes at each "
+            "qualified, driver-bound EEPROM. Live headers do not establish factory settings."
         ),
     )
-    p.add_argument("targets", nargs="+", help="Target IPs")
+    inputs = p.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("targets", nargs="*", default=[], help="Target IPs")
+    inputs.add_argument(
+        "--file", type=Path,
+        help="Verify one saved raw 256-byte EEPROM page offline",
+    )
     p.add_argument(
         "--all-keys", action="store_true",
-        help="Try all 4 decryption keys (slower but more thorough)",
+        help="Legacy decode option. Live reads return headers only.",
     )
     p.add_argument(
         "--bus", type=int, default=None,
-        help="Specific I2C bus number (auto-detect if not specified)",
+        help="Restrict the qualified EEPROM bus",
     )
     p.add_argument(
         "--save", default=None,
-        help="Save raw EEPROM dumps to directory",
+        help="Save observed 32-byte headers to directory",
     )
     p.add_argument(
         "--dry-run", "--plan",
@@ -135,46 +121,24 @@ def _eeprom_row(
 
 def _print_eeprom_rows(
     console: Console,
-    results: list[BatchResult],
     rows: list[dict[str, object]],
     *,
     fmt: str,
 ) -> None:
     if fmt == "json":
-        envelope_results = []
-        for result, row in zip(results, rows):
-            payload = dict(row)
-            if isinstance(result.data, list) and result.data:
-                payload["eeproms"] = [
-                    {
-                        "bus": bus,
-                        "addr": f"{addr:#x}",
-                        **data.to_dict(),
-                    }
-                    for bus, addr, data in result.data
-                ]
-            envelope_results.append(payload)
-        print(json.dumps({"results": envelope_results}, indent=2))
+        print(json.dumps({"results": rows}, indent=2))
         return
     if fmt == "csv":
         out = io.StringIO()
-        writer = csv.DictWriter(out, fieldnames=_FIELDNAMES)
+        writer = csv.DictWriter(out, fieldnames=_FIELDNAMES, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
         print(out.getvalue().rstrip())
         return
-    for r, row in zip(results, rows):
-        if isinstance(r.data, list) and r.data:
-            for bus_num, addr, data in r.data:
-                _print_eeprom_table(r.miner.ip, bus_num, addr, data, console)
-        else:
-            console.print(
-                f"  [red]{r.miner.ip}: {row.get('detail', 'EEPROM read failed')}[/red]"
-            )
-    if results and all(not (isinstance(r.data, list) and r.data) for r in results):
-        hint = next_step_hint("eeprom", error_kind="decrypt_failed")
-        if hint:
-            console.print(f"[dim]hint:[/dim] {hint}")
+    for row in rows:
+        console.print(f"{row['ip']}: {row['detail']}")
+        for item in row.get("eeproms", []):
+            console.print(f"  i2c-{item['bus']} {item['addr']}  {item['header']}")
 
 
 def _empty_envelope(fmt: str) -> None:
@@ -188,10 +152,61 @@ def _empty_envelope(fmt: str) -> None:
         print(out.getvalue().rstrip())
 
 
+def _verify_saved_page(path: Path, fmt: str) -> None:
+    try:
+        if not path.is_file():
+            raise DeployedEepromPageError("a regular EEPROM dump file is required")
+        with open(
+            path, "rb",
+            opener=lambda name, flags: os.open(name, flags | getattr(os, "O_NONBLOCK", 0)),
+        ) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise DeployedEepromPageError("a regular EEPROM dump file is required")
+            evidence = verify_deployed_eeprom_page(stream.read(PAGE_SIZE + 1))
+    except (OSError, DeployedEepromPageError) as error:
+        raise SystemExit(f"EEPROM file verification failed: {error}") from error
+
+    if fmt == "json":
+        print(json.dumps(evidence.to_dict(), indent=2))
+        return
+    summary = {
+        "board_name": evidence.board_name,
+        "format_version": evidence.format_version,
+        "key_index": evidence.key_index,
+        "integrity_status": evidence.integrity_status,
+        "page_sha256": evidence.page_sha256,
+        "authenticated": evidence.authenticated,
+    }
+    if fmt == "csv":
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=tuple(summary))
+        writer.writeheader()
+        writer.writerow(summary)
+        print(out.getvalue().rstrip())
+        return
+    table = Table(title="Saved EEPROM page")
+    table.add_column("Field")
+    table.add_column("Value")
+    for field, value in summary.items():
+        table.add_row(field.replace("_", " ").capitalize(), str(value) if value is not None else "—")
+    Console().print(table)
+
+
 def run(args: argparse.Namespace) -> None:
+    fmt = getattr(args, "output_format", "table")
+    saved_page = getattr(args, "file", None)
+    if saved_page is not None:
+        if (
+            getattr(args, "targets", None) or getattr(args, "target_list", None)
+            or getattr(args, "dry_run", False) or getattr(args, "all_keys", False)
+            or getattr(args, "bus", None) is not None or getattr(args, "save", None) is not None
+        ):
+            raise SystemExit("--file must be used without targets, --dry-run, --all-keys, --bus, or --save")
+        _verify_saved_page(saved_page, fmt)
+        return
+
     console = Console()
     miners = get_targets(args)
-    fmt = getattr(args, "output_format", "table")
     structured = fmt in ("json", "csv")
     dry_run = getattr(args, "dry_run", False)
 
@@ -208,7 +223,7 @@ def run(args: argparse.Namespace) -> None:
     save_dir = getattr(args, "save", None)
 
     if dry_run:
-        bus_summary = f"bus {bus}" if bus is not None else "buses 0-9"
+        bus_summary = f"bus {bus}" if bus is not None else "the qualified bus"
         rows = [
             _eeprom_row(
                 ip=miner.ip,
@@ -218,11 +233,10 @@ def run(args: argparse.Namespace) -> None:
                 eeproms_count=0,
                 ssh_status="not_attempted",
                 detail=(
-                    f"Plan only; would scan {bus_summary} for EEPROMs at "
-                    "addresses 0x50/0x51/0x52, dump 256 bytes via i2cdump, "
-                    f"and try XXTEA decryption ({'all 4 keys' if all_keys else 'fast key set'}). "
-                    "No miner contact, no SSH commands. "
-                    f"Caveat on execute: {EEPROM_OBSERVATION_CAVEAT}."
+                    f"Plan only. Match passive identity, then read up to 32 bytes from "
+                    f"each bound at24 slot on {bus_summary}. No SSH commands were issued. "
+                    + ("Trying all 4 keys requires a full page. " if all_keys else "")
+                    + "A header does not guarantee the factory data is current."
                 ),
             )
             for miner in miners
@@ -269,59 +283,18 @@ def run(args: argparse.Namespace) -> None:
                     data={"ssh_status": "auth_failed"},
                 )
 
-            # Find I2C buses with EEPROM devices
-            eeproms: list[tuple[int, int, EEPROMData]] = []
-            buses = [bus] if bus is not None else range(0, 10)
-
-            for b in buses:
-                found_on_bus = False
-                for addr in [0x50, 0x51, 0x52]:
-                    cmd = (
-                        f"i2cdump -y -r 0x00-0xFF {b} {addr:#x} b 2>/dev/null | "
-                        f"grep -E '^[0-9a-f]' | "
-                        f"sed 's/^[0-9a-f]*: //' | sed 's/    .*//' | tr -s ' '"
-                    )
-                    output = await ssh_command(miner.ip, user, pwd, cmd, timeout=10.0)
-                    if not output or len(output.strip()) < 20:
-                        continue
-
-                    found_on_bus = True
-
-                    try:
-                        raw = parse_hex_dump(output)
-                        if len(raw) < 16:
-                            continue
-
-                        if save_dir:
-                            from pathlib import Path
-                            save_path = Path(save_dir)
-                            save_path.mkdir(parents=True, exist_ok=True)
-                            dump_file = save_path / f"eeprom_{miner.ip}_{b}_{addr:#x}.hex"
-                            dump_file.write_text(output)
-
-                        data = decrypt_eeprom(raw, try_all_keys=all_keys)
-                        if data:
-                            eeproms.append((b, addr, data))
-                    except Exception:
-                        continue
-
-                # Auto-scan: stop after the first bus that had EEPROMs (the
-                # boards live on one bus). Keep scanning past empty buses —
-                # EEPROMs commonly sit on bus 1+ (S17/S19), so an empty bus 0
-                # must not abort the scan.
-                if found_on_bus and bus is None:
-                    break
-
-            if eeproms:
-                return BatchResult(
-                    miner=miner, success=True, data=eeproms,
-                )
-            return BatchResult(
-                miner=miner,
-                success=False,
-                error="No EEPROM data found",
-                data={"ssh_status": "ok"},
-            )
+            receipt = await ssh_command(miner.ip, user, pwd, eeprom_header_command(bus), timeout=15.0)
+            observations, notes = observed_eeprom_headers(receipt)
+            headers = []
+            for (bus_id, addr), header in observations.items():
+                headers.append({"bus": bus_id, "addr": addr, "header": header})
+                if save_dir:
+                    directory = Path(save_dir)
+                    directory.mkdir(parents=True, exist_ok=True)
+                    (directory / f"eeprom_header_{miner.ip}_{bus_id}_{addr}.hex").write_text(header + "\n")
+            return BatchResult(miner=miner, success=bool(headers), data={
+                "ssh_status": "ok", "headers": headers, "observations": notes,
+            })
         except Exception as e:
             return BatchResult(miner=miner, success=False, error=str(e))
 
@@ -332,25 +305,7 @@ def run(args: argparse.Namespace) -> None:
 
     rows = []
     for r in results:
-        # The op stores either a list of tuples (success), a dict with
-        # ssh_status (auth/SSH issues), or None (exception).
-        if isinstance(r.data, list) and r.data:
-            rows.append(_eeprom_row(
-                ip=r.miner.ip,
-                success=True,
-                eeprom_state=EEPROM_STATE_DECODED,
-                proof_scope=EEPROM_PROOF_TARGET_OBSERVED_EEPROMS_DECODED,
-                eeproms_count=len(r.data),
-                ssh_status="ok",
-                detail=(
-                    f"Decoded {len(r.data)} EEPROM(s). "
-                    f"Caveat: {EEPROM_OBSERVATION_CAVEAT}."
-                ),
-            ))
-            continue
-        ssh_status = ""
-        if isinstance(r.data, dict):
-            ssh_status = r.data.get("ssh_status", "")
+        ssh_status = r.data.get("ssh_status", "") if isinstance(r.data, dict) else ""
         if ssh_status == "unavailable":
             rows.append(_eeprom_row(
                 ip=r.miner.ip,
@@ -374,15 +329,17 @@ def run(args: argparse.Namespace) -> None:
             ))
             continue
         if ssh_status == "ok":
-            rows.append(_eeprom_row(
-                ip=r.miner.ip,
-                success=False,
-                eeprom_state=EEPROM_STATE_NO_EEPROMS,
-                proof_scope=EEPROM_PROOF_TARGET_OBSERVED_NO_EEPROMS,
-                eeproms_count=0,
-                ssh_status="ok",
-                detail=r.error or "No EEPROM data found",
-            ))
+            headers = r.data["headers"]
+            detail = " ".join(r.data["observations"])
+            row = _eeprom_row(
+                ip=r.miner.ip, success=bool(headers),
+                eeprom_state="headers_observed" if headers else "headers_unavailable",
+                proof_scope="target_observed_eeprom_headers" if headers else "target_header_checks_omitted",
+                eeproms_count=len(headers), ssh_status="ok",
+                detail=detail + " A header does not guarantee the factory data is current.",
+            )
+            row["eeproms"] = headers
+            rows.append(row)
             continue
         # Exception path — no data attached.
         rows.append(_eeprom_row(
@@ -395,37 +352,4 @@ def run(args: argparse.Namespace) -> None:
             detail=r.error or "EEPROM read failed",
         ))
 
-    _print_eeprom_rows(console, results, rows, fmt=fmt)
-
-
-def _print_eeprom_table(
-    ip: str, bus: int, addr: int, data: EEPROMData, console: Console,
-) -> None:
-    """Print EEPROM data as a rich table."""
-    table = Table(
-        title=f"EEPROM - {ip} (i2c-{bus} @ {addr:#x}) [{data.method}, score={data.score}/110]",
-    )
-    table.add_column("Field", style="bold")
-    table.add_column("Value", style="cyan")
-
-    b = data.board
-    f = data.factory
-
-    table.add_row("Board Name", b.board_name)
-    table.add_row("Board Serial", b.board_serial)
-    table.add_row("Chip Die", b.chip_die)
-    table.add_row("Chip Marking", b.chip_marking)
-    table.add_row("Chip Tech", b.chip_tech)
-    table.add_row("PCB Version", str(b.pcb_version))
-    table.add_row("BOM Version", str(b.bom_version))
-    table.add_row("Factory Job", b.factory_job)
-    table.add_row("---", "---")
-    table.add_row("Voltage", f"{f.voltage_v:.2f} V ({f.voltage_cv} cV)")
-    table.add_row("Frequency", f"{f.frequency_mhz} MHz")
-    table.add_row("Nonce Rate", str(f.nonce_rate))
-    table.add_row("PCB Temp In", f"{f.pcb_temp_in} C")
-    table.add_row("PCB Temp Out", f"{f.pcb_temp_out} C")
-    table.add_row("PT1 Result", f"{b.pt1_result} (count: {b.pt1_count})")
-    table.add_row("PT2 Result", f"{f.pt2_result} (count: {f.pt2_count})")
-
-    console.print(table)
+    _print_eeprom_rows(console, rows, fmt=fmt)

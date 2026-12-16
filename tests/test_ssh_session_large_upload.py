@@ -3,7 +3,7 @@
 CONTEXT (reproduced live twice on lab unit, am2 S19j Pro, DCENT_OS,
 `dropbear_2025.88`):
 
-`dcent install 10.0.0.25 --runtime-only --runtime-binary <17MB dcentrald>`
+`dcent install 203.0.113.25 --runtime-only --runtime-binary <17MB dcentrald>`
 progressed `[5%] staging → [20%] stopping daemons → [35%] Uploading
 runtime binary (17324KB)` then died with `Socket exception: An existing
 connection was forcibly closed by the remote host (10054)`. Identical on
@@ -60,6 +60,15 @@ class _FakeSftp:
     def open_sftp(self):  # pragma: no cover - exercised via SSHSession
         raise OSError("Channel closed (no sftp-server on this dropbear)")
 
+    def get_transport(self):
+        return self
+
+    def is_active(self):
+        return True
+
+    def open_sftp_client(self):
+        return self.open_sftp()
+
 
 def _connected_session(remote_size_for):
     """An SSHSession wired so:
@@ -68,7 +77,7 @@ def _connected_session(remote_size_for):
     * `exec_command` answers `wc -c < <path>` with `remote_size_for(path)`
       and rc 0 for everything else.
     """
-    sess = SSHSession("10.0.0.25", user="root", password="root")
+    sess = SSHSession("203.0.113.25", user="root", password="root")
     sess._client = _FakeSftp()  # is_connected uses transport; patched below
 
     async def _fake_exec(cmd, timeout=30.0):
@@ -198,7 +207,7 @@ def test_upload_bytes_remote_size_unreadable_raises_fail_closed():
     success — it must raise (fail closed)."""
     data = b"D" * 4096
 
-    sess = SSHSession("10.0.0.25", user="root", password="root")
+    sess = SSHSession("203.0.113.25", user="root", password="root")
     sess._client = _FakeSftp()
 
     async def _fake_exec(cmd, timeout=30.0):
@@ -226,6 +235,15 @@ class _OkSftp:
 
     def open_sftp(self):
         return self
+
+    def get_transport(self):
+        return self
+
+    def is_active(self):
+        return True
+
+    def open_sftp_client(self):
+        return self.open_sftp()
 
     def file(self, path, mode):
         store = self._store
@@ -257,7 +275,7 @@ class _OkSftp:
 def test_sftp_fast_path_still_works_for_sftp_capable_target():
     store: dict[str, int] = {}
     data = b"S" * (3 * 1024 * 1024)
-    sess = SSHSession("10.0.0.99", user="root", password="root")
+    sess = SSHSession("203.0.113.99", user="root", password="root")
     sess._client = _OkSftp(store)
 
     async def _fake_exec(cmd, timeout=30.0):
@@ -286,7 +304,7 @@ def test_sftp_fast_path_short_write_fails_closed():
     payload without a size check, even on the SFTP path)."""
     store: dict[str, int] = {}
     data = b"S" * (2 * 1024 * 1024)
-    sess = SSHSession("10.0.0.99", user="root", password="root")
+    sess = SSHSession("203.0.113.99", user="root", password="root")
 
     class _ShortSftp(_OkSftp):
         def file(self, path, mode):
@@ -355,7 +373,12 @@ def test_node_sftp_put_passes_remote_path_unmangled(tmp_path):
         returncode = 0
 
         async def communicate(self):
+            seen["communicate_calls"] = seen.get("communicate_calls", 0) + 1
             return (b"", b"")
+
+        async def wait(self):
+            seen["wait_calls"] = seen.get("wait_calls", 0) + 1
+            return self.returncode
 
     async def _fake_create(*args, **kwargs):
         seen["argv"] = args
@@ -365,7 +388,7 @@ def test_node_sftp_put_passes_remote_path_unmangled(tmp_path):
     with patch("asyncio.create_subprocess_exec", _fake_create):
         ok = _run(
             ssh_session._node_sftp_put(
-                "10.0.0.25", "root", "root", str(f),
+                "203.0.113.25", "root", "root", str(f),
                 "/tmp/dcentrald_runtime", 30.0,
             )
         )
@@ -374,6 +397,8 @@ def test_node_sftp_put_passes_remote_path_unmangled(tmp_path):
         "the remote POSIX path must be passed to sftp_put.js verbatim"
     )
     assert seen["env"]["MSYS_NO_PATHCONV"] == "1"
+    assert seen["communicate_calls"] == 1
+    assert seen["wait_calls"] == 1
 
 
 if __name__ == "__main__":

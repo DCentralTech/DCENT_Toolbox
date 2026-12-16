@@ -42,6 +42,11 @@ _XXTEA_KEYS = (
 )
 _FORMAT_1_BOARD_RE = re.compile(r"A3HB[A-Z0-9]{5}\Z")
 _XXTEA_BOARD_RE = re.compile(r"(?:BHB|BHL)[A-Z0-9]{1,6}\Z")
+# Exact documented selector spellings. Keep in sync with the daemon EEPROM
+# catalog. A family prefix or a similar suffix is insufficient.
+_DASHED_BOARDS = frozenset(
+    ("BHB56804-", "BHB56902-", "BHB56903-", "BHB68603-", "BHB68701-")
+)
 
 
 class DeployedEepromPageError(ValueError):
@@ -240,7 +245,7 @@ def _verify_xxtea(raw: bytes, format_version: int) -> DeployedEepromPageEvidence
     region2 = xxtea_decrypt_bytes(raw[REGION_2[0] : REGION_2[1]], key)
 
     board_name = _ascii_field(region1, 60, 9, name="board_name")
-    if _XXTEA_BOARD_RE.fullmatch(board_name) is None:
+    if _XXTEA_BOARD_RE.fullmatch(board_name) is None and board_name not in _DASHED_BOARDS:
         raise DeployedEepromPageError(f"implausible decrypted board_name {board_name!r}")
 
     board_crc = _crc5_evidence(

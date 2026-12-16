@@ -102,7 +102,7 @@ def refuse_evidence_gap_target(host: str | None) -> None:
 #: deliberately carries NO intent-acknowledgment flag, so it refuses the unit
 #: outright — a strictly stronger gate, never a weaker one. Single-source
 #: rule: if install.py's sentinels ever change, update this pair with them.
-XIL25_PROTECTED_IP = "10.0.0.25"
+XIL25_PROTECTED_IP = "203.0.113.25"
 XIL25_PROTECTED_MAC = "aa:bb:cc:dd:ee:ff"
 
 

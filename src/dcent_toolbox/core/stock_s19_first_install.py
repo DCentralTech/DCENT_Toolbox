@@ -172,18 +172,13 @@ def first_install_write_block(
     Missing stamps are resolved from the miner when the context is an
     S19-class, S21-class, or T21-class stock first-install SKU.
 
-    ``guarded_amlogic_route=True`` (set ONLY by ``execute_install`` for a
-    plan that committed to the guarded Amlogic rootfs-window route with a
-    restore-verified artifact of this exact unit) skips the *unstamped*
-    context resolution: that route's own gates — identity-bound
-    restore_verified artifact + root SSH + product-family + package-board
-    match + payload window validation, all re-checked after this point —
-    are a STRICTER identification than the S19-lane SKU heuristic, and the
-    heuristic's ``_REFUSED_TARGETS`` (amlogic-s21, amlogic-s19k, ...) refuse
-    because those targets are outside the *S19 first-install lane*, not
-    because the unit is unidentified. An EXPLICITLY stamped blocking
-    ``first_install`` dict and ``capability.customer_writable=false`` still
-    refuse even on the guarded route (S19k Track2 stays blocked).
+    ``guarded_amlogic_route=True`` skips the fallback lookup when there is
+    no first-install stamp. The planner uses it after matching the base S21,
+    its registered six-partition map, and the rootfs-window package. The
+    executor uses it only for a committed Amlogic rootfs-window plan with
+    identity-bound verified restore evidence. Each caller still checks its
+    route and package requirements. Explicit blocking stamps and
+    ``capability.customer_writable=false`` still refuse the operation.
     """
 
     stamped = isinstance(first_install, dict) and str(first_install.get("status") or "")

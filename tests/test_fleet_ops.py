@@ -47,11 +47,11 @@ def _spec_by_name(name: str) -> ToolSpec:
 
 
 _FLEET_TARGETS = [
-    "192.168.1.139",
-    "192.168.1.74",
-    "192.168.1.78",
-    "192.168.1.135",
-    "192.168.1.79",
+    "203.0.113.139",
+    "203.0.113.74",
+    "203.0.113.78",
+    "203.0.113.135",
+    "203.0.113.79",
 ]
 
 
@@ -112,7 +112,7 @@ async def test_scope_toggle_cycles_all_selected_subset():
         await pilot.pause()
         menu = FleetOpsMenu(
             all_targets=_FLEET_TARGETS,
-            selected_targets=["192.168.1.139", "192.168.1.74"],
+            selected_targets=["203.0.113.139", "203.0.113.74"],
             initial_scope="all",
         )
         await app.push_screen(menu)
@@ -124,7 +124,7 @@ async def test_scope_toggle_cycles_all_selected_subset():
         menu.action_cycle_scope()
         assert menu.scope == "selected"
         assert menu.resolved_targets() == [
-            "192.168.1.139", "192.168.1.74"
+            "203.0.113.139", "203.0.113.74"
         ]
         # Cycle: selected → subset.
         menu.action_cycle_scope()
@@ -282,7 +282,7 @@ async def test_destructive_op_routes_to_fleet_plan_table():
 
 @pytest.mark.asyncio
 async def test_fleet_plan_table_default_deselects_78_for_destructive():
-    """the project docs rule: 192.168.1.78 is evidence-gap. For destructive
+    """the project docs rule: 203.0.113.78 is evidence-gap. For destructive
     fleet ops the lab unit row defaults to UNCHECKED."""
     from dcent_toolbox.tui.app import DcentToolboxTUI
 
@@ -295,15 +295,15 @@ async def test_fleet_plan_table_default_deselects_78_for_destructive():
         await pilot.pause()
         # lab unit is in the target list AND op is destructive — must be
         # default-deselected.
-        assert "192.168.1.78" in EVIDENCE_GAP_TARGETS
-        assert table.is_selected("192.168.1.78") is False
+        assert "203.0.113.78" in EVIDENCE_GAP_TARGETS
+        assert table.is_selected("203.0.113.78") is False
         # Other targets default-checked.
-        assert table.is_selected("192.168.1.139") is True
-        assert table.is_selected("192.168.1.74") is True
-        assert table.is_selected("192.168.1.135") is True
+        assert table.is_selected("203.0.113.139") is True
+        assert table.is_selected("203.0.113.74") is True
+        assert table.is_selected("203.0.113.135") is True
         # The selected list excludes lab unit.
         sel = table.selected_targets
-        assert "192.168.1.78" not in sel
+        assert "203.0.113.78" not in sel
         await app.pop_screen()
 
 
@@ -316,7 +316,7 @@ async def test_fleet_plan_table_does_not_deselect_78_for_write_risk():
     pools_spec = _spec_by_name("pools-set")
     assert pools_spec.risk == "write"
     table = FleetPlanTable(pools_spec, _FLEET_TARGETS, {})
-    assert table.is_selected("192.168.1.78") is True
+    assert table.is_selected("203.0.113.78") is True
 
 
 @pytest.mark.asyncio
@@ -408,7 +408,7 @@ async def test_fleet_plan_table_a_n_keys_select_all_and_none():
             r = table.plan_results.get(t)
             if r is not None and not r.ok:
                 continue
-            if t == "192.168.1.78":
+            if t == "203.0.113.78":
                 # SAFETY-3b: must stay deselected after A.
                 assert t not in sel, (
                     "A silently re-checked lab unit on destructive op — "
@@ -419,13 +419,13 @@ async def test_fleet_plan_table_a_n_keys_select_all_and_none():
         # And Space on the lab unit row can still opt-in manually.
         # Use action_toggle_row by setting cursor to lab unit's index.
         if table._table is not None:
-            idx_78 = _FLEET_TARGETS.index("192.168.1.78")
+            idx_78 = _FLEET_TARGETS.index("203.0.113.78")
             try:
                 table._table.move_cursor(row=idx_78)
             except Exception:
                 pass
             table.action_toggle_row()
-            assert "192.168.1.78" in set(table.selected_targets)
+            assert "203.0.113.78" in set(table.selected_targets)
         await app.pop_screen()
 
 

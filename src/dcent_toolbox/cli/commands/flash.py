@@ -65,7 +65,13 @@ from dcent_toolbox.core.k230_release_manifest import (
     K230ReleaseManifestError,
     verify_k230_release_bundle,
 )
-from dcent_toolbox.core.kdimg import KdImage, KdimgError
+from dcent_toolbox.core.kdimg import (
+    KDIMG_MAX_BYTES,
+    KdImage,
+    KdimgError,
+    decompress_kdimg_bytes,
+)
+from dcent_toolbox.core import nano3s_install_warning as nano3s_warning
 from dcent_toolbox.core.nano3_deployment_permit import (
     NANO3_DEPLOYMENT_PERMIT_MAX_BYTES,
     NANO3_DEPLOYMENT_PERMIT_SIGNATURE_BYTES,
@@ -237,6 +243,7 @@ def _print_flash_rows(console: Console, rows: list[dict[str, object]], fmt: str)
         writer = csv.DictWriter(
             output,
             fieldnames=[
+                *(["risk_warning", "risk_acknowledged", "risk_scope", "risk_flag"] if any("risk_warning" in row for row in rows) else []),
                 "target",
                 "operation",
                 "firmware",
@@ -449,6 +456,7 @@ def _validate_usb_serial_dcentaxe_manifest(
     inspection: FirmwareInspection,
     *,
     accept_unsigned_esp_lab_only: bool = False,
+    device: str = "", accept_ds4432u_risk=(), payload_digest=None, risk_fields=None, plan_only=False,
 ) -> tuple[bool, str, bool]:
     """Validate DCENT_axe bundle metadata before USB serial flashing.
 
@@ -459,6 +467,14 @@ def _validate_usb_serial_dcentaxe_manifest(
     images are gated separately by ``--accept-elf-dev`` in the caller, so this
     only manifest-gates classified ``esp32_bin`` images.
     """
+    from dcent_toolbox.core.esp_rail_risk import electrical_warning
+    if inspection.kind == "esp32_elf":
+        risk = electrical_warning(None, "factory", device, accepted=accept_ds4432u_risk, image=firmware_path,
+                                  payload_digest=payload_digest)
+        if risk_fields is not None:
+            risk_fields.update(risk.fields())
+        Console(stderr=True).print(risk.detail(), markup=False)
+        return plan_only or not risk.pending, risk.detail(), False
     if inspection.kind != "esp32_bin":
         return True, "", False
 
@@ -478,6 +494,16 @@ def _validate_usb_serial_dcentaxe_manifest(
         required_payload_name="factory",
         accept_unsigned_esp_lab_only=accept_unsigned_esp_lab_only,
     )
+    if gate.manifest_verified and payload_digest is not None and gate.manifest.factory_payload["sha256"] != payload_digest:
+        return False, "Factory payload changed while validating", False
+    if gate.ok:
+        risk = electrical_warning(gate, "factory", device, accepted=accept_ds4432u_risk, image=firmware_path,
+                                  payload_digest=payload_digest)
+        if risk:
+            if risk_fields is not None:
+                risk_fields.update(risk.fields())
+            Console(stderr=True).print(risk.detail(), markup=False)
+            return plan_only or not risk.pending, gate.detail + " " + risk.detail(), gate.lab_override_used
     return gate.ok, gate.detail, gate.lab_override_used
 
 
@@ -492,6 +518,7 @@ def _validation_failure_rows(
     dry_run: bool,
     yes: bool,
     console: Console,
+    risk_fields=None,
 ) -> None:
     if dry_run:
         confirmation_state = CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN
@@ -516,7 +543,7 @@ def _validation_failure_rows(
                 proof_scope=PROOF_SCOPE_LOCAL_ARTIFACT_ONLY,
                 confirmation_state=confirmation_state,
                 detail=detail,
-            )
+            ) | (risk_fields or {})
             for target in targets
         ],
         fmt,
@@ -696,6 +723,39 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "this is permit-attested, not USB-observed."
         ),
     )
+    p.add_argument(
+        "--backup-manifest",
+        metavar="FILE",
+        help=(
+            "Nano 3S backup-first manifest JSON mapping backed-up config paths "
+            "to their SHA-256 digests (enforced by nano3s_install_warning)."
+        ),
+    )
+    p.add_argument(
+        "--full-backup-receipt",
+        metavar="FILE",
+        help=(
+            "Restore-verified full NAND backup receipt JSON "
+            "({backup_sha256, restored_sha256, restore_verified: true}) for "
+            "non-A/B Nano 3S writes."
+        ),
+    )
+    p.add_argument(
+        "--skip-backup",
+        action="store_true",
+        help=(
+            "Skip Nano 3S pre-flash backup ONLY when paired with the distinct "
+            "severe-warning --skip-backup-ack identity."
+        ),
+    )
+    p.add_argument(
+        "--skip-backup-ack",
+        metavar="SHA256",
+        help=(
+            "Distinct severe-warning identity from nano3s_install_warning."
+            "skip_backup_warning_identity() required with --skip-backup."
+        ),
+    )
     data_policy = p.add_mutually_exclusive_group()
     data_policy.add_argument(
         "--erase-data",
@@ -749,6 +809,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "preserving config (a full config reset)."
         ),
     )
+    from dcent_toolbox.core.esp_rail_risk import add_ds4432u_argument
+    add_ds4432u_argument(p)
     p.set_defaults(func=run)
 
 
@@ -1131,6 +1193,17 @@ def _k230_open_destructive() -> tuple[
 def _k230_list(console: Console, fmt: str) -> None:
     """Read-only enumeration of K230 USB devices (no erase/write path)."""
     devices = k230_kburn.list_devices()
+    if fmt == "json":
+        print(
+            json.dumps(
+                {
+                    "devices": devices,
+                    "pyusb_available": bool(k230_kburn.HAVE_PYUSB),
+                },
+                indent=2,
+            )
+        )
+        return
     if not devices:
         if not k230_kburn.HAVE_PYUSB:
             console.print("[red]pyusb not installed — run:[/red]", end=" ")
@@ -1737,6 +1810,75 @@ def _k230_flash(
     if erase_data and bool(getattr(args, "no_data_erase", False)):
         return _fail("--erase-data and --no-data-erase are mutually exclusive")
 
+    probe_only = bool(getattr(args, "k230_probe_only", False))
+
+    # Read-only probe path: opens the device for DEV_PROBE/DEV_GET_INFO only
+    # and returns — does NOT require --firmware/-f or a signed release bundle,
+    # and can NEVER fall through to the destructive flash, even when -y/--yes
+    # is also passed.
+    if probe_only:
+        if model not in K230_MODELS:
+            return _fail(
+                f"unknown K230 model {model!r} (choose from {sorted(K230_MODELS)})"
+            )
+        if dry_run:
+            row = _k230_completion_row(
+                target=target,
+                firmware_name=firmware_name,
+                success=True,
+                flash_state=FLASH_STATE_DRY_RUN_READY,
+                transfer_state=TRANSFER_STATE_NOT_STARTED,
+                proof_ladder_state=FLASH_STATE_DRY_RUN_READY,
+                proof_scope=PROOF_SCOPE_NOT_TARGET_CONTACTED,
+                confirmation_state=CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
+                detail=(
+                    f"read-only K230 USB probe plan for {model}; "
+                    "no device contacted (read-only probe, no erase/write)"
+                ),
+            )
+            _print_flash_rows(console, [row], fmt=fmt)
+            return 0
+        try:
+            tp = _k230_open_first()
+            target_contacted = True
+        except k230_kburn.K230Error as exc:
+            return _fail(str(exc))
+        try:
+            mode = tp.detect_mode()
+            label = {
+                k230_kburn.DEV_BROM: "BROM",
+                k230_kburn.DEV_UBOOT: "loader",
+                k230_kburn.DEV_INVALID: "invalid",
+            }.get(mode, str(mode))
+            detail = f"mode={label} cpu_info={tp.banner!r}"
+            if mode == k230_kburn.DEV_UBOOT:
+                out_chunk, _in_chunk = tp.probe()
+                info = tp.get_info()
+                detail += (
+                    f" out_chunk={out_chunk} capacity={info.capacity:#x}"
+                    f" blk={info.block_size} erase={info.erase_size:#x}"
+                )
+            row = _k230_completion_row(
+                target=_k230_target_label(getattr(tp, "dev", None)),
+                firmware_name=firmware_name,
+                success=True,
+                flash_state=FLASH_STATE_COMPLETED,
+                transfer_state=TRANSFER_STATE_NOT_STARTED,
+                proof_ladder_state=PROOF_LADDER_LOCAL_ARTIFACT_ONLY,
+                proof_scope=PROOF_SCOPE_LOCAL_ARTIFACT_ONLY,
+                confirmation_state=CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
+                detail=detail + " (read-only probe, no erase/write)",
+            )
+            _print_flash_rows(console, [row], fmt=fmt)
+        except k230_kburn.K230Error as exc:
+            return _fail(f"probe failed: {exc}")
+        finally:
+            try:
+                tp.close()
+            except Exception:  # noqa: BLE001
+                pass
+        return 0
+
     if not firmware:
         return _fail("--firmware/-f (a .kdimg image) is required for --k230 flashing")
     firmware_path = Path(firmware)
@@ -1744,10 +1886,15 @@ def _k230_flash(
         return _fail(f"Firmware file not found: {firmware}")
 
     # Read the candidate exactly once and retain that immutable in-memory
-    # object through the flash.  The later signed-manifest result is compared
-    # to these same bytes, closing path-replacement/TOCTOU races before USB.
+    # object through the flash. Transparently detect gzip magic (1f 8b) and
+    # bounded-decompress .kdimg.gz up to KDIMG_MAX_BYTES while retaining the
+    # exact on-disk raw bytes for TOCTOU-free SHA-256 comparison against the
+    # signed release bundle.
     try:
-        firmware_bytes = firmware_path.read_bytes()
+        firmware_raw_bytes = firmware_path.read_bytes()
+        firmware_bytes = decompress_kdimg_bytes(
+            firmware_raw_bytes, max_bytes=KDIMG_MAX_BYTES
+        )
         image = KdImage(firmware_bytes)
         image.verify_all()
         plan = plan_flash(
@@ -1758,8 +1905,51 @@ def _k230_flash(
     except (OSError, KdimgError, K230FlashError) as exc:
         return _fail(f"kdimg rejected: {exc}")
 
-    probe_only = getattr(args, "k230_probe_only", False)
+    raw_image_sha256 = hashlib.sha256(firmware_raw_bytes).hexdigest()
+    decompressed_image_sha256 = hashlib.sha256(firmware_bytes).hexdigest()
+    if firmware_raw_bytes[:2] == b"\x1f\x8b":
+        plan["compressed_source"] = {
+            "encoding": "gzip",
+            "compressed_bytes": len(firmware_raw_bytes),
+            "decompressed_bytes": len(firmware_bytes),
+            "compressed_sha256": raw_image_sha256,
+            "decompressed_sha256": decompressed_image_sha256,
+        }
+
     yes = bool(getattr(args, "yes", False))
+
+    # Nano 3S backup-first acknowledgment (nano3s_install_warning.py):
+    # enforce a verified config backup (plus restore-verified full NAND backup
+    # receipt for non-A/B writes) OR an explicit --skip-backup paired with the
+    # distinct severe-warning --skip-backup-ack identity before destructive
+    # --k230 nano3s flashing.
+    nano3s_backup_row = None
+    nano3s_non_ab_write = False
+    if model == "nano3s":
+        is_sdk_ab_layout = getattr(image, "board_info", "") == "K230_nano3s"
+        nano3s_non_ab_write = (not is_sdk_ab_layout) or erase_data
+        nano3s_backup_row = {
+            "ip": target,
+            "package": {"archive_sha256": raw_image_sha256},
+            "risk_warning": {
+                "board_target": "avalon-nano3s",
+                "route_id": "k230-usb-nano3s-sdk" if is_sdk_ab_layout else "k230-usb-nano3s",
+                "tier": "lab",
+                "surface": "k230-usb",
+                "summary": "Avalon Nano 3S USB SPI-NAND flash requires a verified backup first.",
+                "unproven": ["Full cross-layout stock recovery after bootloader replacement."],
+                "risks": ["Persistent NAND write over USB KBURN can erase stock firmware."],
+                "recovery": ["Capture a full NAND/config backup before writing."],
+                "acknowledgement_required": True,
+            },
+        }
+        plan["nano3s_backup_policy"] = {
+            "non_ab_write": nano3s_non_ab_write,
+            "skip_backup_warning_identity": nano3s_warning.skip_backup_warning_identity(
+                nano3s_backup_row
+            ),
+            "backup_required": True,
+        }
 
     # A release KDIMG is not self-authenticating: its internal SHA/CRC fields
     # detect corruption but do not prove publisher, model, donor provenance,
@@ -1805,8 +1995,7 @@ def _k230_flash(
             )
         except K230ReleaseManifestError as exc:
             return _fail(f"signed K230 release bundle rejected: {exc}")
-        retained_image_sha256 = hashlib.sha256(firmware_bytes).hexdigest()
-        if retained_image_sha256 != release_verification.image_sha256:
+        if raw_image_sha256 != release_verification.image_sha256:
             return _fail(
                 "signed K230 release image changed during local admission; "
                 "refusing before USB contact"
@@ -1892,52 +2081,11 @@ def _k230_flash(
                 f"{plan['persistent_data']}; no device contacted"
             ),
         )
+        if fmt == "json":
+            row["image_sha256"] = release_verification.image_sha256
+            row["decompressed_image_sha256"] = decompressed_image_sha256
+            row["manifest_sha256"] = release_verification.manifest_sha256
         _print_flash_rows(console, [row], fmt=fmt)
-        return 0
-
-    # Read-only probe path: opens the device for DEV_PROBE/DEV_GET_INFO only
-    # and returns — it can NEVER fall through to the destructive flash, even
-    # when -y/--yes is also passed.
-    if probe_only:
-        try:
-            tp = _k230_open_first()
-            target_contacted = True
-        except k230_kburn.K230Error as exc:
-            return _fail(str(exc))
-        try:
-            mode = tp.detect_mode()
-            label = {
-                k230_kburn.DEV_BROM: "BROM",
-                k230_kburn.DEV_UBOOT: "loader",
-                k230_kburn.DEV_INVALID: "invalid",
-            }.get(mode, str(mode))
-            detail = f"mode={label} cpu_info={tp.banner!r}"
-            if mode == k230_kburn.DEV_UBOOT:
-                out_chunk, _in_chunk = tp.probe()
-                info = tp.get_info()
-                detail += (
-                    f" out_chunk={out_chunk} capacity={info.capacity:#x}"
-                    f" blk={info.block_size} erase={info.erase_size:#x}"
-                )
-            row = _k230_completion_row(
-                target=_k230_target_label(getattr(tp, "dev", None)),
-                firmware_name=firmware_name,
-                success=True,
-                flash_state=FLASH_STATE_COMPLETED,
-                transfer_state=TRANSFER_STATE_NOT_STARTED,
-                proof_ladder_state=PROOF_LADDER_LOCAL_ARTIFACT_ONLY,
-                proof_scope=PROOF_SCOPE_LOCAL_ARTIFACT_ONLY,
-                confirmation_state=CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
-                detail=detail + " (read-only probe, no erase/write)",
-            )
-            _print_flash_rows(console, [row], fmt=fmt)
-        except k230_kburn.K230Error as exc:
-            return _fail(f"probe failed: {exc}")
-        finally:
-            try:
-                tp.close()
-            except Exception:  # noqa: BLE001
-                pass
         return 0
 
     if not yes:
@@ -1968,6 +2116,45 @@ def _k230_flash(
         )
         _print_flash_rows(console, [row], fmt=fmt)
         return K230_EXIT_FAILURE
+
+    if nano3s_backup_row is not None:
+        def _load_json_dict(raw_path: str | None, label: str) -> dict | None:
+            if not raw_path:
+                return None
+            try:
+                loaded = json.loads(Path(raw_path).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"invalid {label} JSON ({raw_path}): {exc}") from exc
+            if not isinstance(loaded, dict):
+                raise ValueError(f"{label} must be a JSON object")
+            return loaded
+
+        try:
+            cfg_backup = _load_json_dict(
+                getattr(args, "backup_manifest", None), "--backup-manifest"
+            )
+            full_receipt = _load_json_dict(
+                getattr(args, "full_backup_receipt", None), "--full-backup-receipt"
+            )
+            backup_verdict = nano3s_warning.require_backup_or_explicit_skip(
+                nano3s_backup_row,
+                config_backup=cfg_backup,
+                full_backup=full_receipt,
+                skip_backup=bool(getattr(args, "skip_backup", False)),
+                skip_backup_ack=getattr(args, "skip_backup_ack", None),
+                non_ab_write=nano3s_non_ab_write,
+            )
+            plan["nano3s_backup_verification"] = backup_verdict
+        except ValueError as exc:
+            expected_skip = nano3s_warning.skip_backup_warning_identity(
+                nano3s_backup_row
+            )
+            return _fail(
+                f"Nano 3S backup-first gate blocked flash: {exc} "
+                f"(pass --backup-manifest <json>"
+                f"{' and --full-backup-receipt <json>' if nano3s_non_ab_write else ''}, "
+                f"or --skip-backup --skip-backup-ack {expected_skip})"
+            )
 
     # Retain the exact verified rollback bytes for the whole destructive
     # session. A later pathname replacement cannot remove the in-process
@@ -2393,6 +2580,8 @@ def _run_preserving_flash(
     partition_table: str | None,
     on_progress,
     console: Console,
+    expected_digest: str,
+    writer_options: dict,
 ) -> tuple[bool, str, str]:
     """Run the read->flash->restore->verify NVS-preserving flash.
 
@@ -2415,6 +2604,8 @@ def _run_preserving_flash(
                 str(firmware_path),
                 offset=NVS_DEFAULT_OFFSET,
                 size=NVS_DEFAULT_SIZE,
+                expected_digest=expected_digest,
+                **writer_options,
                 baud=baud,
                 erase_first=erase,
                 partition_table=partition_table,
@@ -2439,6 +2630,8 @@ def _usb_flash(console: Console, args: argparse.Namespace, port: str, *, fmt: st
         console.print(f"[red]Firmware file not found: {args.firmware}[/red]")
         return
 
+    from dcent_toolbox.core.esp_rail_risk import image_digest
+    expected_digest = image_digest(firmware_path)
     firmware_name = firmware_path.name
     yes = getattr(args, "yes", False)
     inspection = _inspect_firmware_local(firmware_path)
@@ -2493,10 +2686,12 @@ def _usb_flash(console: Console, args: argparse.Namespace, port: str, *, fmt: st
             return
         elf_override_used = True
 
+    risk_fields = {}
     manifest_ok, manifest_detail, lab_override_used = _validate_usb_serial_dcentaxe_manifest(
         firmware_path,
         inspection,
-        accept_unsigned_esp_lab_only=accept_unsigned,
+        accept_unsigned_esp_lab_only=accept_unsigned, device=port, payload_digest=expected_digest,
+        accept_ds4432u_risk=getattr(args, "accept_ds4432u_risk", ()), risk_fields=risk_fields, plan_only=dry_run,
     )
     if not manifest_ok:
         _validation_failure_rows(
@@ -2505,6 +2700,7 @@ def _usb_flash(console: Console, args: argparse.Namespace, port: str, *, fmt: st
             firmware_name=firmware_name,
             image_type=inspection.image_type,
             detail=manifest_detail,
+            risk_fields=risk_fields,
             fmt=fmt,
             dry_run=dry_run,
             yes=yes,
@@ -2565,7 +2761,7 @@ def _usb_flash(console: Console, args: argparse.Namespace, port: str, *, fmt: st
                     proof_scope=PROOF_SCOPE_LOCAL_ARTIFACT_ONLY,
                     confirmation_state=CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
                     detail=detail,
-                )
+                ) | risk_fields
             ],
             fmt,
         )
@@ -2661,16 +2857,21 @@ def _usb_flash(console: Console, args: argparse.Namespace, port: str, *, fmt: st
             console.print("[dim]For ELF support, also install: cargo install espflash[/dim]")
         return
 
+    writer_options = {
+        "accept_ds4432u_risk": tuple(getattr(args, "accept_ds4432u_risk", ())),
+        "accept_unsigned_esp_lab_only": accept_unsigned,
+        "accept_elf_dev": elf_override_used,
+    }
     nvs_note = ""
     if structured:
         if preserve_nvs:
             success, result_msg, nvs_note = _run_preserving_flash(
-                port, firmware_path, baud=baud, erase=erase,
+                port, firmware_path, baud=baud, erase=erase, expected_digest=expected_digest, writer_options=writer_options,
                 partition_table=partition_table, on_progress=None, console=console,
             )
         else:
             success, result_msg = asyncio.run(usb_flash(
-                port, str(firmware_path), baud=baud, erase_first=erase,
+                port, str(firmware_path), baud=baud, erase_first=erase, expected_digest=expected_digest, **writer_options,
                 partition_table=partition_table,
             ))
     else:
@@ -2690,13 +2891,13 @@ def _usb_flash(console: Console, args: argparse.Namespace, port: str, *, fmt: st
 
             if preserve_nvs:
                 success, result_msg, nvs_note = _run_preserving_flash(
-                    port, firmware_path, baud=baud, erase=erase,
+                    port, firmware_path, baud=baud, erase=erase, expected_digest=expected_digest, writer_options=writer_options,
                     partition_table=partition_table, on_progress=on_progress,
                     console=console,
                 )
             else:
                 success, result_msg = asyncio.run(usb_flash(
-                    port, str(firmware_path), baud=baud, erase_first=erase,
+                    port, str(firmware_path), baud=baud, erase_first=erase, expected_digest=expected_digest, **writer_options,
                     partition_table=partition_table, on_progress=on_progress,
                 ))
 
@@ -2718,7 +2919,7 @@ def _usb_flash(console: Console, args: argparse.Namespace, port: str, *, fmt: st
                 image_type=inspection.image_type,
                 success=success,
                 detail=detail,
-            )],
+            ) | risk_fields],
             fmt,
         )
         return

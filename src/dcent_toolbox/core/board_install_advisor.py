@@ -33,14 +33,65 @@ Composition rules (do not regress):
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import PurePosixPath
+from shlex import quote
 from typing import Any, Iterable, Sequence
 
+from dcent_toolbox.core.am2_xilinx_held_media_census import (
+    HELD_XILINX_MEDIA,
+    S19_PRO_HYDRO_120_ARCHIVE_TARGET,
+    S19_PRO_HYDRO_120_TARGET,
+)
+from dcent_toolbox.core.am3_bb_reference_model import PROFILES as BB_REFERENCE_MODELS
+from dcent_toolbox.core.am3_bb_reference_model import S19K_PRO as BB_S19K_PRO
+from dcent_toolbox.core.amlogic_s19_stock_boot_inputs import S19J_PRO_PIC as AML_S19J_PRO_PIC
+from dcent_toolbox.core.amlogic_s19_stock_boot_inputs import SUPPORTED_TARGETS as AML_S19_STOCK_INPUT_TARGETS
+from dcent_toolbox.core.cv1835_bcb100_variant_evidence import S19_SERIES_RUNTIME_PROFILES
+from dcent_toolbox.core.cv1835_model_lineage import LINEAGE as CVITEK_MODEL_LINEAGE, U3_TARGET as CVITEK_U3_TARGET
+from dcent_toolbox.core.cv1835_stock_boot_inputs import (
+    S19J_PRO as CV1835_S19J_PRO,
+    S21_PLUS_HYDRO as CV1835_S21_PLUS_HYDRO,
+    SUPPORTED_TARGETS as CV1835_STOCK_BOOT_INPUT_TARGETS,
+)
 from dcent_toolbox.core.dcentos_install_matrix import (
     HardwareEnablementRow,
     load_enablement_matrix,
 )
-from dcent_toolbox.core.flash_readiness import FlashReadinessRow, build_flash_readiness
+from dcent_toolbox.core.flash_readiness import (
+    BB_S19J_PRO_A,
+    BB_S19J_PRO_PLUS_TARGET,
+    BB_STOCK_BOOT_INPUT_TARGETS,
+    CVITEK_U3_MODEL_SCOPE,
+    DATED_AMLOGIC_STOCK_RECOVERY_TARGETS,
+    S19_88_MANAGEMENT_TARGET,
+    S19_126_MANAGEMENT_TARGET,
+    S19J_PLUS_MANAGEMENT_TARGET,
+    S19_AMLOGIC_MANAGEMENT_MODELS,
+    S19_XP_PLUS_MANAGEMENT_TARGET,
+    S21_MANAGEMENT_MODEL_VERIFIERS,
+    S23E_MODEL_COMMANDS,
+    S23E_MODEL_PROOF_CEILING,
+    AMLOGIC_FIT_MODELS,
+    FlashReadinessRow,
+    SDCARD_STATE_NATIVE_MODEL_QUALIFIED,
+    bb_model_commands,
+    build_flash_readiness,
+    cvitek_model_commands,
+    dated_amlogic_stock_recovery_previews,
+    stock_boot_input_preview,
+)
 from dcent_toolbox.core.route_registry import RouteInfo, list_routes
+from dcent_toolbox.core.am3_bb_merged_stock_boot_inputs import S19J_PRO_PIC as BB_S19J_PRO_PIC
+from dcent_toolbox.core.s19xpplus_fit_media import CVITEK as XP_PLUS_CVITEK, XILINX as XP_PLUS_XILINX
+from dcent_toolbox.core.s19xpplus_fit_media import PROFILES as XP_PLUS_FIT_MODELS
+from dcent_toolbox.core.s19k_honesty import S19K_TRACK1_POOL_EVIDENCE
+from dcent_toolbox.core.s19j_xp_zynq_reference import TARGET as S19J_XP_ZYNQ_REFERENCE_TARGET
+from dcent_toolbox.core import s19kpro_dashed_reference as s19k_reference
+from dcent_toolbox.core.s23e_sd_inputs import TARGET as S23E_U2H_TARGET
+from dcent_toolbox.core.s23_stock_recovery import S23_STOCK_RECOVERY_TARGETS
+from dcent_toolbox.core.t21_hashboard_reference import ZYNQ_TARGET as T21_ZYNQ_REFERENCE_TARGET
+from dcent_toolbox.core.zynq_stock_boot_inputs import S19J_PRO_PIC as ZYNQ_S19J_PRO_PIC
+from dcent_toolbox.core.zynq_stock_boot_inputs import S21E_HYDRO
 
 
 ADVISOR_SCHEMA_VERSION = 1
@@ -51,6 +102,7 @@ FAMILY_BB = "bb"
 FAMILY_AML = "aml"
 FAMILY_CV = "cv"
 ADVISOR_FAMILIES: tuple[str, ...] = (FAMILY_XIL, FAMILY_BB, FAMILY_AML, FAMILY_CV)
+_S21E_HYDRO_AMLOGIC = "amlogic-s21ehydro"
 
 # board_family vocabulary used by install facts (installer.py) and flash
 # readiness rows, joined to each advisor family.
@@ -484,7 +536,9 @@ def _cv_ladder() -> tuple[AccessStep, ...]:
                 "CV S19j Pro installer whose bootos.sh runs ON the stock "
                 "rootfs as a userspace overlay (stock kernel/boot chain "
                 "untouched — the FIP lock is irrelevant to this rail); "
-                "ePIC's roster includes CVITek the same way. The FIP "
+                "The current ePIC public FAQ lists Amlogic, Xilinx and "
+                "BeagleBone stock controllers; it does not corroborate "
+                "this CV rail. The FIP "
                 "block applies ONLY to the SD/boot rail (step 2's "
                 "gates), never to this userspace OTA rail."
             ),
@@ -831,7 +885,15 @@ _SWAP_TABLE: tuple[BoardVariant, ...] = (
     BoardVariant("S19j Pro", "am3-bb-s19jpro", FAMILY_BB, "SD-first lab"),
     BoardVariant("S19j Pro", "am3-s19jpro-aml", FAMILY_AML, "rootfs-window lab"),
     BoardVariant("S19j Pro", "cv1835-s19jpro", FAMILY_CV, "denied; swap source, not target"),
+    BoardVariant("S19j Pro-A", BB_S19J_PRO_A.target, FAMILY_BB, "Authenticated exact Bitmain boot inputs",
+                 recovery_only_unregistered=True),
+    BoardVariant("S19j Pro+", BB_S19J_PRO_PLUS_TARGET, FAMILY_BB, "Exact held vendor media evidence",
+                 recovery_only_unregistered=True),
+    *(BoardVariant(profile.model.removeprefix("Antminer "), target, FAMILY_CV, "Signed management CPU model",
+                   recovery_only_unregistered=True)
+      for target, profile in S19_SERIES_RUNTIME_PROFILES.items()),
     BoardVariant("S19 Pro", "am2-s19pro", FAMILY_XIL, "lab-only"),
+    BoardVariant("S19 Pro Hydro (120)", S19_PRO_HYDRO_120_TARGET, FAMILY_XIL, "Exact held vendor SD archive"),
     BoardVariant(
         "S17 Pro",
         "am2-s17p",
@@ -866,19 +928,27 @@ _SWAP_TABLE: tuple[BoardVariant, ...] = (
         "S19k Pro",
         "am3-s19k",
         FAMILY_AML,
-        "content-bound /tmp runtime lab; bounded work proof complete "
-        "2026-08-29 (both UARTs credited, ttyS1+ttyS2); persistent "
-        "artifact is inspection-only",
+        f"{S19K_TRACK1_POOL_EVIDENCE} Persistent artifact is inspection-only.",
     ),
-    BoardVariant("S19k Pro", "cv1835-s19kpro", FAMILY_CV, "classifier SKU; no matrix row", classifier_sku_only=True),
+    BoardVariant("S19k Pro", "cv1835-s19kpro", FAMILY_CV, "Retained firmware evidence only."),
     BoardVariant("S19 XP", "am3-s19xp", FAMILY_AML, "rootfs-window lab"),
-    BoardVariant("S19 XP", "cv1835-s19xp", FAMILY_CV, "classifier SKU; no matrix row", classifier_sku_only=True),
+    BoardVariant("S19 XP", "cv1835-s19xp", FAMILY_CV, "Retained firmware evidence only."),
+    BoardVariant("S19 XP+", S19_XP_PLUS_MANAGEMENT_TARGET, FAMILY_AML, "Signed management CPU model"),
+    BoardVariant("S19 XP+", XP_PLUS_XILINX.target, FAMILY_XIL, "Signed BHB68707 Xilinx QEMU card",
+                 recovery_only_unregistered=True),
+    BoardVariant("S19 XP+", XP_PLUS_CVITEK.target, FAMILY_CV, "Signed BHB68707 Cortex-A53 QEMU card",
+                 recovery_only_unregistered=True),
+    BoardVariant("S19 (88)", S19_88_MANAGEMENT_TARGET, FAMILY_AML, "Signed management CPU model"),
+    BoardVariant("S19 (126)", S19_126_MANAGEMENT_TARGET, FAMILY_AML, "Signed management CPU model"),
+    BoardVariant("S19j+", S19J_PLUS_MANAGEMENT_TARGET, FAMILY_AML, "Signed management CPU model"),
     BoardVariant("S19j XP", "am3-s19jxp", FAMILY_AML, "rootfs-window lab (exact route target amlogic-s19jxp)"),
     BoardVariant("S19j Pro+", "am3-s19jproplus", FAMILY_AML, "rootfs-window lab"),
     BoardVariant("S21", "am3-s21", FAMILY_AML, "rootfs-window lab"),
     BoardVariant("S21", "cv1835-s21", FAMILY_CV, "classifier SKU; no matrix row", classifier_sku_only=True),
     BoardVariant("S21 Pro", "am3-s21pro", FAMILY_AML, "rootfs-window lab"),
     BoardVariant("S21 XP", "am3-s21xp", FAMILY_AML, "rootfs-window lab"),
+    BoardVariant("S21e Hydro", S21E_HYDRO.target, FAMILY_XIL, "Authenticated FR-1.42 stock boot inputs"),
+    BoardVariant("S21e Hydro", _S21E_HYDRO_AMLOGIC, FAMILY_AML, "Amlogic management identity"),
     BoardVariant("T21", "am3-t21", FAMILY_AML, "package recipe only; install denied"),
     BoardVariant(
         "T21",
@@ -887,7 +957,7 @@ _SWAP_TABLE: tuple[BoardVariant, ...] = (
         "held Xilinx recovery donor only; no DCENT_OS install target",
         recovery_only_unregistered=True,
     ),
-    BoardVariant("T21", "cv1835-t21", FAMILY_CV, "classifier SKU; no matrix row", classifier_sku_only=True),
+    BoardVariant("T21", "cv1835-t21", FAMILY_CV, "Retained firmware evidence only."),
 )
 
 
@@ -922,9 +992,11 @@ def validate_swap_table(
                 )
             continue
         if variant.recovery_only_unregistered:
-            if variant.advisor_family != FAMILY_XIL:
+            if (variant.advisor_family not in {FAMILY_XIL, FAMILY_BB}
+                    and not (variant.advisor_family == FAMILY_CV
+                             and (variant.board_target in S19_SERIES_RUNTIME_PROFILES or variant.board_target == XP_PLUS_CVITEK.target))):
                 problems.append(
-                    f"recovery-only entry {variant.board_target} is not Xilinx"
+                    f"recovery-only entry {variant.board_target} has no supported held-media family"
                 )
             if variant.board_target in by_target:
                 problems.append(
@@ -969,6 +1041,10 @@ def control_board_swap_options(
                 row.persistent_update_allowed or row.external_media_write_allowed
             )
             matrix_backed = True
+        elif variant.board_target in XP_PLUS_FIT_MODELS:
+            authorization = "denied"
+            installable = False
+            matrix_backed = False
         elif variant.recovery_only_unregistered:
             authorization = "recovery_only"
             installable = False
@@ -1019,10 +1095,18 @@ def _tier_fields(
             ),
             "installable_with_risk_ack": False,
         }
+    has_persistent_artifact = row.artifact_kind in {"sysupgrade", "sdcard_payload"}
+    if row.board_target == _S21E_HYDRO_AMLOGIC:
+        # The generated experimental artifact kind can precede an exact writer.
+        has_persistent_artifact = has_persistent_artifact and any(
+            route.board_target == row.board_target and route.is_dcent_os_install
+            and route.planner_outcome == "supported" and route.install_method
+            for route in list_routes()
+        )
     return {
         "install_tier_label": tier_label(authorization),
         "installable_with_risk_ack": bool(
-            row.artifact_kind in {"sysupgrade", "sdcard_payload"}
+            has_persistent_artifact
             or (
                 row.external_media_mode != "none"
                 and row.external_media_maturity != "not_implemented"
@@ -1141,6 +1225,12 @@ def build_family_playbook(
                 "board_target": row.board_target,
                 "verdict": row.verdict,
                 "toolbox_state": row.toolbox_state,
+                "sdcard_state": row.sdcard_state,
+                "sdcard_preview": (
+                    row.sdcard_commands[0]
+                    if row.sdcard_state == SDCARD_STATE_NATIVE_MODEL_QUALIFIED else ""
+                ),
+                "proof_ceiling": row.proof_ceiling,
                 "expected_artifacts": _expected_artifacts(row),
                 "blockers": list(row.blockers),
             }
@@ -1190,11 +1280,93 @@ def build_advisor_report(
     }
 
 
+def _stock_recovery_preview(board_target: str, artifacts: Sequence[str]) -> dict[str, Any]:
+    if board_target in DATED_AMLOGIC_STOCK_RECOVERY_TARGETS:
+        releases = dated_amlogic_stock_recovery_previews(board_target)
+        return {
+            "board_target": board_target,
+            "source_artifacts": [release["source_artifact"] for release in releases],
+            "releases": releases,
+            "scope": (
+                "Local custody of a release-pinned stock web-upgrade BMU. Stock issuer trust, "
+                "resident loader acceptance, and physical recovery remain unverified."
+            ),
+        }
+    sources = [artifact for artifact in artifacts if artifact.endswith(".bmu")]
+    if len(sources) != 1:
+        raise ValueError(f"{board_target} requires one exact stock recovery BMU")
+    folder = f"./{board_target}-stock-recovery"
+    prepare = (
+        f"dcent amlogic-route --prepare-stock-recovery {quote(sources[0])} "
+        f"--expect-stock-board {board_target} --output {folder}"
+    )
+    return {
+        "board_target": board_target,
+        "source_artifacts": sources,
+        "plan_command": f"{prepare} --dry-run",
+        "resume_plan_command": f"{prepare} --resume-stock-recovery --dry-run",
+        "verify_command": f"dcent amlogic-route --verify-stock-recovery {folder} --expect-stock-board {board_target}",
+        "scope": (
+            "Local custody of the exact stock web-upgrade BMU. Stock issuer trust, "
+            "resident loader acceptance, and physical recovery remain unverified."
+        ),
+    }
+
+
+def _cv1835_stock_boot_input_preview() -> dict[str, Any]:
+    from dcent_toolbox.core.cv1835_overlay_author import CV1835_STOCK_DONORS
+
+    profile = CV1835_S21_PLUS_HYDRO
+    source = PurePosixPath(CV1835_STOCK_DONORS[profile.target].donor_rel).name
+    inputs = f"--board-target {profile.target} --stock-bmu {quote(source)}"
+    output = f"--directory ./{profile.target}-stock-boot"
+    return {
+        "board_target": profile.target,
+        "source_artifacts": [source],
+        "stock_subtype": profile.subtype,
+        "plan_command": f"dcent sdcard boot-inputs inspect {inputs}",
+        "export_command": f"dcent sdcard boot-inputs export {inputs} {output}",
+        "verify_command": f"dcent sdcard boot-inputs verify {inputs} {output}",
+        "resume_command": f"dcent sdcard boot-inputs resume {inputs} {output}",
+        "model_commands": list(cvitek_model_commands(profile.target)),
+        "proof_ceiling": (
+            "Authenticated ordinary Cvitek February 2025 stock boot roles, including the pinned stock p3 "
+            "input for the offline Cvitek package author. FIT signer admission and physical SD boot remain unverified."
+        ),
+    }
+
+
+def _s19_pro_hydro_120_held_sd() -> dict[str, Any]:
+    profile = HELD_XILINX_MEDIA[S19_PRO_HYDRO_120_ARCHIVE_TARGET]
+    return {
+        "archive_target": profile.board_target,
+        "archive_name": PurePosixPath(profile.relative_path).name,
+        "archive_sha256": profile.sha256,
+        "analysis_command": f"dcent recovery xilinx-held {profile.board_target} --json",
+        "scope": "Exact HHB30601 held vendor SD archive metadata. Issuer-verified stock inputs require an exact source.",
+    }
+
+
 def advisor_report_for_board_target(board_target: str) -> dict[str, Any]:
     """Advisor envelope scoped to one exact board target."""
 
+    if board_target == "amlogic-t21":
+        board_target = "am3-t21"
     matrix = load_enablement_matrix()
     row = next((r for r in matrix if r.board_target == board_target), None)
+    management_model = S19_AMLOGIC_MANAGEMENT_MODELS.get(board_target)
+    bb_reference_model = board_target in BB_REFERENCE_MODELS
+    xp_plus_fit = board_target in XP_PLUS_FIT_MODELS
+    cv_development_model = board_target in CVITEK_MODEL_LINEAGE or board_target == s19k_reference.CVITEK_TARGET
+    stock_family = FAMILY_XIL
+    if board_target in CV1835_STOCK_BOOT_INPUT_TARGETS:
+        stock_family = FAMILY_CV
+    elif board_target in BB_STOCK_BOOT_INPUT_TARGETS:
+        stock_family = FAMILY_BB
+    elif board_target in AML_S19_STOCK_INPUT_TARGETS:
+        stock_family = FAMILY_AML
+    stock_inputs = (_cv1835_stock_boot_input_preview() if board_target == CV1835_S21_PLUS_HYDRO.target
+                    else stock_boot_input_preview(board_target))
     recovery_variant = next(
         (
             variant
@@ -1203,19 +1375,27 @@ def advisor_report_for_board_target(board_target: str) -> dict[str, Any]:
         ),
         None,
     )
-    if row is None and recovery_variant is None:
+    if (row is None and recovery_variant is None and stock_inputs is None and management_model is None
+            and not bb_reference_model and not cv_development_model):
         raise ValueError(
             f"unknown board target {board_target!r}; run `dcent board-advisor --list-families` "
             "and select by family, or use `dcent controlboard-route --list-targets`"
         )
-    family = (
-        recovery_variant.advisor_family
-        if recovery_variant is not None
-        else next(
+    if management_model is not None:
+        family = FAMILY_AML
+    elif bb_reference_model:
+        family = FAMILY_BB
+    elif cv_development_model:
+        family = FAMILY_CV
+    elif stock_inputs is not None:
+        family = stock_family
+    elif recovery_variant is not None:
+        family = recovery_variant.advisor_family
+    else:
+        family = next(
             (key for key, value in _MATRIX_FAMILIES.items() if value == row.family),
             None,
         )
-    )
     if family is None:
         raise ValueError(
             f"board target {board_target!r} has no advisor playbook"
@@ -1223,23 +1403,144 @@ def advisor_report_for_board_target(board_target: str) -> dict[str, Any]:
     playbook = build_family_playbook(family, matrix_rows=matrix)
     playbook["board_target"] = board_target
     playbook["swap_options"] = control_board_swap_options(board_target, matrix)
+    if family in {FAMILY_XIL, FAMILY_AML}:
+        from dcent_toolbox.core.installer import external_media_inspection_hint
+
+        hint = external_media_inspection_hint(board_target.partition("-")[0], board_target)
+        if hint:
+            playbook["external_media_inspection_hint"] = hint
+    native_sd = next(
+        (entry for entry in playbook["flash_readiness"]
+         if entry["board_target"] == board_target and entry["sdcard_preview"]),
+        None,
+    )
+    if native_sd is not None:
+        playbook["signed_native_sd"] = {
+            "plan_command": native_sd["sdcard_preview"],
+            "proof_ceiling": native_sd["proof_ceiling"],
+        }
+    stock_inputs_only = stock_inputs is not None and board_target != CV1835_S19J_PRO.target and (
+        row is None or not (row.persistent_update_allowed or row.external_media_write_allowed)
+    ) and (management_model is None or board_target not in AML_S19_STOCK_INPUT_TARGETS)
+    if stock_inputs is not None:
+        playbook["stock_boot_inputs"] = stock_inputs
+    if board_target == S23E_U2H_TARGET:
+        playbook["signed_s23e_model"] = {"commands": list(S23E_MODEL_COMMANDS), "proof_ceiling": S23E_MODEL_PROOF_CEILING}
+    if cv_development_model:
+        playbook["signed_cvitek_model"] = _cvitek_development_model_preview(board_target)
+    if board_target in (T21_ZYNQ_REFERENCE_TARGET, s19k_reference.ZYNQ_TARGET, S19J_XP_ZYNQ_REFERENCE_TARGET):
+        playbook["signed_zynq_model"] = {"commands": stock_inputs["model_commands"],
+                                         "proof_ceiling": stock_inputs["proof_ceiling"]}
+    cv_s19_series_model = board_target in S19_SERIES_RUNTIME_PROFILES or cv_development_model
+    if ((stock_inputs_only and board_target != "am3-t21") or board_target == BB_S19J_PRO_PLUS_TARGET
+            or cv_s19_series_model or bb_reference_model or xp_plus_fit):
+        surface = "stock boot inputs" if stock_inputs_only else "held vendor media"
+        if cv_s19_series_model:
+            surface = "signed management CPU model"
+        if bb_reference_model or xp_plus_fit:
+            surface = "signed volatile CPU model"
+        playbook["label"] = f"{family.upper()} — {board_target} {surface}"
+        playbook["stock_ssh_state"] = (
+            "not needed for local boot-input preparation" if stock_inputs_only else "local ordinary-file evidence"
+        )
+        playbook["ssh_access_ladder"] = []
+        playbook["install_paths"] = []
+        playbook["install_authorized_targets"] = []
+        for section in ("dcentos_package_targets", "flash_readiness"):
+            playbook[section] = [entry for entry in playbook[section] if entry["board_target"] == board_target]
+        playbook["blocked_lanes"] = []
+        playbook["dcentos_side"] = {}
+        if board_target == CV1835_S21_PLUS_HYDRO.target:
+            playbook["dcentos_side"] = {
+                "build_targets": [],
+                "artifact": "Offline Cvitek package author and rehearsal using the authenticated stock p3 input.",
+                "signed_beta_artifacts": [],
+                "gaps": ["Cvitek resident-loader admission and physical SD boot, write and recovery."],
+            }
+    stock_recovery = None
+    if board_target in DATED_AMLOGIC_STOCK_RECOVERY_TARGETS or board_target in S23_STOCK_RECOVERY_TARGETS:
+        matches = [entry for entry in playbook["flash_readiness"] if entry["board_target"] == board_target]
+        if len(matches) != 1:
+            raise ValueError(f"Missing exact stock recovery evidence for {board_target}")
+        exact = matches[0]
+        stock_recovery = _stock_recovery_preview(board_target, exact["expected_artifacts"])
+        playbook.update(
+            label=f"AML — {exact['model']} stock recovery",
+            stock_recovery=stock_recovery,
+            stock_ssh_state="not needed for local stock recovery kit preparation",
+            ssh_access_ladder=[],
+            install_paths=[],
+            install_authorized_targets=[],
+            dcentos_package_targets=[],
+            flash_readiness=matches,
+            blocked_lanes=[],
+            dcentos_side={},
+        )
+        playbook.pop("external_media_inspection_hint", None)
+        playbook.pop("signed_native_sd", None)
+        if model_media := AMLOGIC_FIT_MODELS.get(board_target):
+            playbook[model_media["advisor_key"]] = {
+                "commands": list(model_media["commands"]),
+                "boot_bundle_commands": list(model_media["boot_bundle_commands"]),
+                "proof_ceiling": model_media["proof_ceiling"],
+            }
+    if management_model is not None:
+        matches = [entry for entry in playbook["flash_readiness"] if entry["board_target"] == board_target]
+        if len(matches) != 1:
+            raise ValueError(f"Missing exact signed management model evidence for {board_target}")
+        model_name = matches[0]["model"]
+        if board_target == S19_XP_PLUS_MANAGEMENT_TARGET:
+            model_name += " air"
+        playbook.update(
+            label=f"AML — {model_name} management model",
+            signed_management_model=dict(management_model),
+            stock_ssh_state="local management-model verification",
+            ssh_access_ladder=[],
+            install_paths=[],
+            install_authorized_targets=[],
+            dcentos_package_targets=[],
+            flash_readiness=matches,
+            swap_options=[],
+            blocked_lanes=[],
+            dcentos_side={},
+        )
+        playbook.pop("external_media_inspection_hint", None)
+        playbook.pop("signed_native_sd", None)
+    if board_target == S19_PRO_HYDRO_120_TARGET:
+        playbook.update(
+            label="XIL — Antminer S19 Pro Hydro (120) held SD archive",
+            held_vendor_sd=_s19_pro_hydro_120_held_sd(),
+            stock_ssh_state="local held archive verification",
+            ssh_access_ladder=[],
+            install_paths=[],
+            install_authorized_targets=[],
+            dcentos_package_targets=[],
+            flash_readiness=[entry for entry in playbook["flash_readiness"]
+                             if entry["board_target"] == S19_PRO_HYDRO_120_ARCHIVE_TARGET],
+            swap_options=[],
+            blocked_lanes=[],
+            dcentos_side={},
+        )
+        playbook.pop("external_media_inspection_hint", None)
+        playbook.pop("signed_native_sd", None)
     if board_target == "am3-t21":
+        model_media = AMLOGIC_FIT_MODELS[board_target]
+        playbook[model_media["advisor_key"]] = model_media
         # This exact-target report must not inherit the AML family's S19/S21
-        # rootfs-window contracts. T21 has a retained, non-installable package
-        # recipe but no evidenced storage geometry, writer, or rollback path.
+        # rootfs-window contracts. T21 has an OEM recovery ZIP preview and
+        # still needs physical storage geometry and rollback evidence.
         playbook["ssh_access_ladder"] = [
             {
                 "step": 1,
-                "kind": "software",
-                "name": "T21 identity and package inspection (read-only)",
-                "plan_command": "dcent fingerprint <ip>",
+                "kind": "offline",
+                "name": "Inspect the original Bitmain T21 Amlogic recovery ZIP",
+                "plan_command": "dcent recovery t21-amlogic-inspect --source t21-flash-card-aml.zip",
                 "execution_gates": "",
                 "state": "evidence-only",
                 "applies_to": "exact am3-t21 / AMLCtrl_BHB6870X observations",
                 "notes": (
-                    "No persistent install route is authorized. Preserve the exact controller "
-                    "identity, inspect the non-installable package recipe offline, and reconstruct "
-                    "storage, boot selection, and rollback before proposing a writer."
+                    "Verify the original Bitmain ZIP and inspect its recovery roles and erase/reboot "
+                    "declarations. Physical storage, boot selection, and rollback require separate evidence."
                 ),
             }
         ]
@@ -1284,10 +1585,7 @@ def advisor_report_for_board_target(board_target: str) -> dict[str, Any]:
         ]
         playbook["dcentos_side"] = {
             "build_targets": [],
-            "artifact": (
-                "am3-t21 is a non-installable package recipe for offline inspection; "
-                "there is no supported producer, writer, or persistent install route"
-            ),
+            "artifact": "Signed DCENT_OS Amlogic development SD and authenticated T21 stock inputs",
             "signed_beta_artifacts": [],
             "gaps": [
                 "exact T21 NAND/eMMC geometry and boot-selection contract",
@@ -1296,6 +1594,8 @@ def advisor_report_for_board_target(board_target: str) -> dict[str, Any]:
             ],
         }
     elif board_target == "t21-xil":
+        playbook["signed_zynq_model"] = {"commands": stock_inputs["model_commands"],
+                                         "proof_ceiling": stock_inputs["proof_ceiling"]}
         playbook["ssh_access_ladder"] = [
             {
                 "step": 1,
@@ -1306,8 +1606,7 @@ def advisor_report_for_board_target(board_target: str) -> dict[str, Any]:
                 "state": "recovery-evidence-only",
                 "applies_to": "exact t21-xil held recovery artifact",
                 "notes": (
-                    "The donor is byte-verified recovery evidence only; it is not a "
-                    "DCENT_OS build, installer, or board-runtime claim."
+                    "Verify the exact recovery donor before beginning an offline stock inspection."
                 ),
             }
         ]
@@ -1323,21 +1622,66 @@ def advisor_report_for_board_target(board_target: str) -> dict[str, Any]:
             {
                 "lane": "T21 Xilinx DCENT_OS install and runtime",
                 "reason": (
-                    "Held vendor recovery media proves a controller variant, not a "
-                    "DCENT_OS board descriptor, install target, or mining runtime."
+                    "The controller needs a physical boot and rollback witness and a qualified mining runtime."
                 ),
-                "workaround": "Use the artifact only for offline verification and recovery research.",
+                "workaround": "Use the signed development SD for offline preparation, boot and DATA recovery tests.",
             }
         ]
         playbook["dcentos_side"] = {
             "build_targets": [],
-            "artifact": "held vendor recovery media only; no DCENT_OS package producer",
+            "artifact": "Signed DCENT_OS Zynq development SD and authenticated vendor recovery inputs",
             "signed_beta_artifacts": [],
             "gaps": [
                 "registered T21 Xilinx board descriptor and controller contract",
                 "DCENT_OS install, rollback, and runtime evidence",
             ],
         }
+    if management_model is not None:
+        next_steps = [management_model[key] for key in ("verify_command", "prepare_command") if key in management_model]
+    elif board_target == S19_PRO_HYDRO_120_TARGET:
+        next_steps = [playbook["held_vendor_sd"]["analysis_command"]]
+    elif stock_recovery:
+        next_steps = [
+            release[key]
+            for release in stock_recovery.get("releases", (stock_recovery,))
+            for key in ("plan_command", "prepare_command", "resume_plan_command", "verify_command")
+            if key in release
+        ]
+        if model_verifier := S21_MANAGEMENT_MODEL_VERIFIERS.get(board_target):
+            next_steps.append(model_verifier)
+        if model_media := AMLOGIC_FIT_MODELS.get(board_target):
+            next_steps.extend(model_media["commands"])
+            next_steps.extend(model_media["boot_bundle_commands"])
+    elif stock_inputs_only:
+        next_steps = [
+            stock_inputs[key] for key in ("plan_command", "inspect_command", "export_command", "verify_command", "resume_command")
+            if key in stock_inputs
+        ]
+        next_steps.extend(bb_model_commands(board_target))
+        next_steps.extend(stock_inputs.get("model_commands", ()))
+        if board_target == "am3-t21":
+            next_steps.append("dcent recovery t21-amlogic-inspect --source t21-flash-card-aml.zip")
+        if model_media := AMLOGIC_FIT_MODELS.get(board_target):
+            next_steps.extend(model_media["commands"])
+            next_steps.extend(model_media["boot_bundle_commands"])
+        if board_target == S23E_U2H_TARGET:
+            next_steps.extend(S23E_MODEL_COMMANDS)
+    elif board_target == BB_S19J_PRO_PLUS_TARGET:
+        exact, = (entry for entry in build_flash_readiness() if entry.board_target == board_target)
+        next_steps = [exact.sdcard_commands[0]]
+    elif cv_s19_series_model or bb_reference_model or xp_plus_fit:
+        exact, = (entry for entry in build_flash_readiness() if entry.board_target == board_target)
+        next_steps = list(exact.next_steps)
+    else:
+        next_steps = [
+            "dcent doctor <ip>  # canonical read-only first step",
+            (
+                "dcent fingerprint <ip>  # retain exact T21 controller evidence; "
+                "no install route is authorized"
+                if board_target in {"am3-t21", "t21-xil"}
+                else "dcent install <ip> --plan  # proof-ladder install plan"
+            ),
+        ]
     swap_problems = validate_swap_table(matrix)
     return {
         "schema_version": ADVISOR_SCHEMA_VERSION,
@@ -1349,23 +1693,112 @@ def advisor_report_for_board_target(board_target: str) -> dict[str, Any]:
         "families": [playbook],
         "swap_table_consistent": not swap_problems,
         "swap_table_problems": swap_problems,
-        "next_steps": [
-            "dcent doctor <ip>  # canonical read-only first step",
-            (
-                "dcent fingerprint <ip>  # retain exact T21 controller evidence; "
-                "no install route is authorized"
-                if board_target in {"am3-t21", "t21-xil"}
-                else "dcent install <ip> --plan  # proof-ladder install plan"
-            ),
-        ],
+        "next_steps": next_steps,
     }
+
+
+def _advisor_model_key(model: str) -> str:
+    token = (model or "").strip().lower().removeprefix("antminer ")
+    if token in {"u3 s21e xp hydro", "u3s21exphydro"}:
+        return "u3s21exph"
+    if token in {"s23 hyd", "s23 hyd."}:
+        return "s23 hydro"
+    # Braiins lists S19J88 for the BHB42801 retail S19 (88); its NoPic row is separate.
+    if token in {"s19 88", "s19 88t", "s19-88", "s19j88", "s19j 88"}:
+        return "s19 (88)"
+    if token == "s19j126nopic":
+        return "s19 (126)"
+    if token == "s19j pro+ nopic":
+        return "s19j pro plus nopic"
+    if token in {"s19k pro nopic (bhb56902)", "s19k pro nopic (bhb56902, bhb56903, bhb56907)"}:
+        return "s19k pro nopic"
+    if token in {"s19j pro a", "s19jpro-a"}:
+        return "s19j pro-a"
+    if token == "s19j plus":
+        return "s19j+"
+    if token in {"s21imm", "s21 imm", "s21 imm.", "s21 (immersion)"}:
+        return "s21 immersion"
+    if token in {"s21xpimm", "s21 xp imm", "s21 xp imm.", "s21 xp (immersion)"}:
+        return "s21 xp immersion"
+    if token == "s21 plus":
+        return "s21+"
+    if token in {"s19 xp hyd", "s19 xp hyd."}:
+        return "s19 xp hydro"
+    if token == "s19 xp+ air":
+        return "s19 xp+"
+    if token == "s19 pro hydro 120":
+        return "s19 pro hydro (120)"
+    if token in {"s19 pro plus hydro", "s19 pro+ hyd", "s19 pro+ hyd."}:
+        return "s19 pro+ hydro"
+    if token in {"s21+ hyd", "s21+ hyd."}:
+        return "s21+ hydro"
+    if token in {"s21+ hyd hv", "s21+ hyd. hv"}:
+        return "s21+ hydro hv"
+    if token in {"s21 xp hyd hv", "s21 xp hyd. hv"}:
+        return "s21 xp hydro hv"
+    if token in {"s21e hyd", "s21e hyd.", "s21e xp hyd", "s21e xp hyd."}:
+        return token.rstrip(".") + "ro"
+    return token
+
+
+def _cvitek_development_model_preview(board_target: str) -> dict[str, Any]:
+    if board_target == s19k_reference.CVITEK_TARGET:
+        return {"commands": list(cvitek_model_commands(board_target)),
+                "model_reference": s19k_reference.model_reference("cv1835-s19kpro-nopic"),
+                "proof_ceiling": "Signed BHB56902- development model and authenticated BHB56902 Cvitek boot inputs"}
+    return {"commands": list(cvitek_model_commands(board_target)), "product_stock_lineage": CVITEK_MODEL_LINEAGE[board_target],
+            "proof_ceiling": (CVITEK_U3_MODEL_SCOPE if board_target == CVITEK_U3_TARGET else
+                              "Authenticated Cvitek stock kernel and signed Cortex-A53 development media. Physical SD boot remains unverified.")}
 
 
 def advisor_families_for_model(model: str) -> list[dict[str, Any]]:
     """All control boards a miner model shipped on (never unique-picks)."""
 
-    token = (model or "").strip().lower()
-    variants = [v for v in _SWAP_TABLE if v.model.lower() == token]
+    token = _advisor_model_key(model)
+    variants = [v for v in _SWAP_TABLE if _advisor_model_key(v.model) == token]
+    readiness = [
+        row for row in build_flash_readiness()
+        if _advisor_model_key(row.model) == token
+        or (token == "s19k pro nopic" and row.board_target == BB_S19K_PRO.target)
+    ]
+    signed_sd = {
+        row.board_target: row for row in readiness
+        if row.sdcard_state == SDCARD_STATE_NATIVE_MODEL_QUALIFIED
+    }
+    stock_inputs = {}
+    stock_recovery = {}
+    for row in readiness:
+        if preview := stock_boot_input_preview(row.board_target, rows=(row,)):
+            stock_inputs[row.board_target] = preview
+        if row.board_target in DATED_AMLOGIC_STOCK_RECOVERY_TARGETS or row.board_target in S23_STOCK_RECOVERY_TARGETS:
+            stock_recovery[row.board_target] = _stock_recovery_preview(row.board_target, row.artifacts)
+    cv = CV1835_S21_PLUS_HYDRO
+    if token == _advisor_model_key(cv.merge.board_label):
+        preview = _cv1835_stock_boot_input_preview()
+        stock_inputs[cv.target] = preview
+        if all(variant.board_target != cv.target for variant in variants):
+            variants.append(BoardVariant("S21+ Hydro", cv.target, FAMILY_CV, "Authenticated stock boot inputs"))
+    management_targets = S19_AMLOGIC_MANAGEMENT_MODELS.keys() & {row.board_target for row in readiness}
+    bb_model = next((row for row in readiness if row.board_target in BB_REFERENCE_MODELS), None)
+    if bb_model is not None:
+        variants.append(BoardVariant(bb_model.model.removeprefix("Antminer "), bb_model.board_target,
+                                     FAMILY_BB, bb_model.install_path_class))
+    if signed_sd or stock_inputs or stock_recovery or management_targets:
+        known = {variant.board_target for variant in variants}
+        if "am3-t21" in known:
+            known.add("amlogic-t21")
+        # These previews augment the established roster without adding related aliases.
+        existing_only = {"am3-bb-s19j", "am3-bb-s19jpro", BB_S19J_PRO_PIC.target,
+                         AML_S19J_PRO_PIC.target, CV1835_S19J_PRO.target, ZYNQ_S19J_PRO_PIC.target}
+        join_related_rows = signed_sd or stock_recovery or management_targets or stock_inputs.keys() - existing_only
+        for row in readiness:
+            if row.board_target in known or (not join_related_rows and row.board_target not in stock_inputs):
+                continue
+            family = next((key for key, values in _FACT_FAMILIES.items() if row.board_family in values), None)
+            if family is not None:
+                variants.append(BoardVariant(row.model.removeprefix("Antminer "), row.board_target,
+                                             family, row.install_path_class))
+                known.add(row.board_target)
     if not variants:
         raise ValueError(
             f"model {model!r} is not in the control-board swap table; run "
@@ -1373,34 +1806,74 @@ def advisor_families_for_model(model: str) -> list[dict[str, Any]]:
         )
     matrix = load_enablement_matrix()
     by_target = {row.board_target: row for row in matrix}
+    xp_plus_fit = {row.board_target: row for row in readiness if row.board_target in XP_PLUS_FIT_MODELS}
+    ambiguous = len({v.advisor_family for v in variants}) > 1
     out: list[dict[str, Any]] = []
     for variant in sorted(variants, key=lambda v: (v.advisor_family, v.board_target)):
         row = by_target.get(variant.board_target)
         authorization = (
             row.install_authorization
             if row
+            else "denied"
+            if variant.board_target in management_targets or variant.board_target in BB_REFERENCE_MODELS
+            or variant.board_target in xp_plus_fit or variant.board_target in CVITEK_MODEL_LINEAGE
+            or variant.board_target in (T21_ZYNQ_REFERENCE_TARGET, s19k_reference.ZYNQ_TARGET, s19k_reference.CVITEK_TARGET,
+                                        S19J_XP_ZYNQ_REFERENCE_TARGET)
             else "recovery_only"
             if variant.recovery_only_unregistered
             else "family_denied"
         )
-        out.append(
-            {
-                "model": variant.model,
-                "board_target": variant.board_target,
-                "family": variant.advisor_family,
-                "ambiguous_model": len({v.advisor_family for v in variants}) > 1,
-                "install_authorization": authorization,
-                **_tier_fields(authorization, row),
-                "dcentos_installable": bool(
-                    row
-                    and (
-                        row.persistent_update_allowed
-                        or row.external_media_write_allowed
-                    )
-                ),
-                "notes": variant.notes,
+        entry = {
+            "model": variant.model,
+            "board_target": variant.board_target,
+            "family": variant.advisor_family,
+            "ambiguous_model": ambiguous,
+            "install_authorization": authorization,
+            **_tier_fields(authorization, row),
+            "dcentos_installable": bool(
+                row and (row.persistent_update_allowed or row.external_media_write_allowed)
+            ),
+            "notes": variant.notes,
+        }
+        if native := signed_sd.get(variant.board_target):
+            entry["signed_native_sd"] = {
+                "plan_command": native.sdcard_commands[0],
+                "proof_ceiling": native.proof_ceiling,
             }
-        )
+            entry["notes"] = native.install_path_class
+        if bb_model is not None and variant.board_target == bb_model.board_target:
+            entry["signed_bbctrl_model"] = {
+                "commands": list(bb_model_commands(bb_model.board_target)),
+                "hashboard_selectors": [profile.hashboard for profile in BB_REFERENCE_MODELS[bb_model.board_target]],
+                "proof_ceiling": bb_model.proof_ceiling,
+            }
+        if fit_model := xp_plus_fit.get(variant.board_target):
+            entry["signed_xp_plus_fit_model"] = {"commands": list(fit_model.source_inspection_commands
+                                                                  or fit_model.sdcard_commands),
+                                                 "proof_ceiling": fit_model.proof_ceiling}
+        if preview := stock_inputs.get(variant.board_target):
+            entry["stock_boot_inputs"] = preview
+            if variant.board_target in (T21_ZYNQ_REFERENCE_TARGET, s19k_reference.ZYNQ_TARGET, S19J_XP_ZYNQ_REFERENCE_TARGET):
+                entry["signed_zynq_model"] = {"commands": preview["model_commands"],
+                                               "proof_ceiling": preview["proof_ceiling"]}
+        if variant.board_target in CVITEK_MODEL_LINEAGE or variant.board_target == s19k_reference.CVITEK_TARGET:
+            entry["signed_cvitek_model"] = _cvitek_development_model_preview(variant.board_target)
+        if variant.board_target == S23E_U2H_TARGET:
+            entry["signed_s23e_model"] = {"commands": list(S23E_MODEL_COMMANDS), "proof_ceiling": S23E_MODEL_PROOF_CEILING}
+        if preview := stock_recovery.get(variant.board_target):
+            entry["stock_recovery"] = preview
+        if model_media := AMLOGIC_FIT_MODELS.get(variant.board_target):
+            entry[model_media["advisor_key"]] = {
+                "commands": list(model_media["commands"]),
+                "boot_bundle_commands": list(model_media["boot_bundle_commands"]),
+                "proof_ceiling": model_media["proof_ceiling"],
+            }
+        if management_model := S19_AMLOGIC_MANAGEMENT_MODELS.get(variant.board_target):
+            entry["signed_management_model"] = dict(management_model)
+            entry["installable_with_risk_ack"] = False
+        if variant.board_target == S19_PRO_HYDRO_120_TARGET:
+            entry["held_vendor_sd"] = _s19_pro_hydro_120_held_sd()
+        out.append(entry)
     return out
 
 

@@ -63,4 +63,5 @@ def test_prebuilt_image_reaches_guarded_writer_with_exact_hash(image, monkeypatc
     result = install.plan_sd_first_install("am1-s9i", path, "/dev/test-sd", dry_run=False, yes=True)
     assert result["sd_first_state"] == install.SdFirstState.MEDIA_WRITTEN
     assert calls == [((path, "/dev/test-sd"), {"verify": True, "yes": True, "dry_run": False,
-                                              "expected_sha256": data["image_sha256"]})]
+                                              "expected_sha256": data["image_sha256"],
+                                              "historical_recovery": False})]

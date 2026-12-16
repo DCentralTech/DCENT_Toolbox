@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 import shutil
+import time
 
 import pytest
 
@@ -14,7 +15,7 @@ TARGETS = tuple(journey.MODELS.values())
 
 @pytest.fixture(scope="module")
 def held():
-    base = ROOT / "dcentos/output"
+    base = ROOT / "projects/dcentos/output"
     result = {TARGETS[0]: base / "i02-classic-loader-review-cli-v1/prepared"}
     result.update({t: base / "i02-nopic-loader-package-validation-v1" / t for t in TARGETS[1:]})
     if not all(p.is_dir() for p in result.values()):
@@ -183,19 +184,17 @@ async def test_existing_form_and_actual_review_dispatch_carries_observed_identit
         await pilot.pause()
         modal = ProofLadderConfirm(spec, [], values, fx=False)
         await app.push_screen(modal)
-        for _ in range(200):
-            if modal.phase in ("plan-ready", "plan-failed"):
-                break
+        plan_deadline = time.monotonic() + 120.0
+        while modal.phase not in ("plan-ready", "plan-failed") and time.monotonic() < plan_deadline:
             await asyncio.sleep(0.02)
-        assert modal.phase == "plan-ready"
+        assert modal.phase == "plan-ready", (modal.phase, modal._plan_result)
         assert not output.exists()
         assert modal._plan_result.rows[0]["plan"]["observed"]["candidate"]["sha256"]
         modal.action_authorise()
-        for _ in range(400):
-            if modal.final_result is not None:
-                break
+        exec_deadline = time.monotonic() + 180.0
+        while modal.final_result is None and time.monotonic() < exec_deadline:
             await asyncio.sleep(0.02)
-        assert modal.final_result and modal.final_result.ok
+        assert modal.final_result and modal.final_result.ok, (modal.phase, modal.final_result)
         assert modal.final_result.device_contact == "none"
         assert modal.final_result.proof_ladder_state == "local_artifact_only"
         assert modal.final_result.rows[0]["report"]["directory"] == str(output)

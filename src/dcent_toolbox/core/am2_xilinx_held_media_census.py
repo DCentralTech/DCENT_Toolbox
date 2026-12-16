@@ -30,6 +30,8 @@ from dcent_toolbox.bmu.parser import BmuSingleHeader, SINGLE_BMU_HEADER_LEN
 
 
 MAX_ARCHIVE_BYTES: Final = 64 * 1024 * 1024
+S19_PRO_HYDRO_120_ARCHIVE_TARGET: Final = "am2-xil-s19pro-hydro-120"
+S19_PRO_HYDRO_120_TARGET: Final = "am2-s19pro-hydro-120"
 MAX_ARCHIVE_MEMBERS: Final = 64
 MAX_MEMBER_BYTES: Final = 128 * 1024 * 1024
 MAX_TOTAL_DECLARED_BYTES: Final = 256 * 1024 * 1024
@@ -301,10 +303,10 @@ HELD_XILINX_MEDIA: Final[dict[str, XilinxHeldMediaProfile]] = {
         17_208_839,
         "d0734b5dd9cd00cad6805471fb41a58f6bd98042502f5f32dd4e17a50b2b8a2d",
     ),
-    "am2-xil-s19pro-hydro-120": _modern_profile(
+    S19_PRO_HYDRO_120_ARCHIVE_TARGET: _modern_profile(
         "s19pro-hydro-120",
-        "am2-xil-s19pro-hydro-120",
-        "Antminer S19 Pro Hydro 120T",
+        S19_PRO_HYDRO_120_ARCHIVE_TARGET,
+        "Antminer S19 Pro Hydro (120)",
         17_208_152,
         "8a961eafcba2c52a52f0dc5b8051a0871fc613cde871e463d924665d3dc9c8cb",
     ),

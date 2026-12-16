@@ -159,6 +159,28 @@ def test_axe_wizard_authorise_blocked_when_plan_failed():
     assert w._step == _STEP_PLAN  # still on Plan
 
 
+def test_ds4432u_warning_requires_its_own_acknowledgement():
+    from textual.widgets import Checkbox
+    from dcent_toolbox.tui.tools import ToolResult
+
+    wizard = AxeInstallWizard()
+    wizard._step = _STEP_PLAN
+    wizard._plan_result = ToolResult(ok=True, proof_ladder_state="dry_run_ready",
+        proof_scope="not_target_contacted", summary="DS4432U electrical risk",
+        rows=[{"risk_scope": "COM7@bitaxe-max@102@digest", "risk_warning": "DS4432U electrical risk"}])
+    wizard._open_execute_confirm = MagicMock()
+    wizard._show_inline_error = MagicMock()
+    box = MagicMock(spec=Checkbox)
+    box.value = False
+    wizard.query_one_safe = MagicMock(return_value=box)
+    wizard.action_authorise()
+    wizard._open_execute_confirm.assert_not_called()
+    box.value = True
+    wizard.action_authorise()
+    wizard._open_execute_confirm.assert_called_once()
+    assert wizard._build_invocation()[1]["accept_ds4432u_risk"] == ["COM7@bitaxe-max@102@digest"]
+
+
 def test_axe_wizard_authorise_opens_confirm_when_plan_ok():
     """Plan with ok=True opens the canonical ProofLadderConfirm modal
     (H1) — it does NOT inline-advance straight into Execute."""
@@ -216,14 +238,14 @@ def test_axe_wizard_dot78_requires_double_y_before_confirm():
     w = AxeInstallWizard()
     w._step = _STEP_PLAN
     w._mode = _MODE_OTA
-    w._target_ip = "192.168.1.78"
+    w._target_ip = "203.0.113.78"
     w._firmware_path = "/tmp/axe.bin"
     w._plan_result = ToolResult(
         ok=True,
         proof_ladder_state="dry_run_ready",
         proof_scope="not_target_contacted",
         summary="plan ok",
-        targets=["192.168.1.78"],
+        targets=["203.0.113.78"],
     )
     assert w.has_evidence_gap_target is True
     w._open_execute_confirm = MagicMock()  # type: ignore[method-assign]

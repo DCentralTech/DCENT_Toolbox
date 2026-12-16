@@ -32,7 +32,7 @@ from dcent_toolbox.core.stock_s19_first_install import (
 
 def test_model_only_s19_is_ambiguous():
     plan = plan_stock_s19_first_install_from_mapping(
-        {"ip": "10.0.0.40", "model": "Antminer S19", "firmware": "stock"}
+        {"ip": "203.0.113.40", "model": "Antminer S19", "firmware": "stock"}
     )
     assert plan.status == "ambiguous"
     assert plan.board_target == ""
@@ -78,7 +78,7 @@ def test_homer_am2_s19_ignores_poisoned_pro_filename():
 def test_unique_am2_s19_is_named_evidence_gap():
     plan = plan_stock_s19_first_install_from_mapping(
         {
-            "ip": "10.0.0.40",
+            "ip": "203.0.113.40",
             "model": "Antminer S19",
             "board_target": "am2-s19",
             "board_family": "am2",
@@ -184,7 +184,7 @@ def _poison_stage(monkeypatch):
 def test_execute_install_am2_s19_refuses_yes(monkeypatch):
     _poison_stage(monkeypatch)
     plan = InstallPlan(
-        miner=Miner(ip="10.0.0.40"),
+        miner=Miner(ip="203.0.113.40"),
         method=None,
         source_firmware="stock",
         board_family="am2",
@@ -193,7 +193,7 @@ def test_execute_install_am2_s19_refuses_yes(monkeypatch):
     plan.planner_outcome = "supported"
     plan.first_install = plan_stock_s19_first_install_from_mapping(
         {
-            "ip": "10.0.0.40",
+            "ip": "203.0.113.40",
             "model": "Antminer S19",
             "board_target": "am2-s19",
             "board_family": "am2",
@@ -210,7 +210,7 @@ def test_execute_install_model_only_s19_refuses_yes(monkeypatch):
     _poison_stage(monkeypatch)
     plan = InstallPlan(
         miner=Miner(
-            ip="10.0.0.41",
+            ip="203.0.113.41",
             make=MinerMake.BITMAIN,
             model="Antminer S19",
             firmware=FirmwareType.STOCK_BITMAIN,
@@ -221,7 +221,7 @@ def test_execute_install_model_only_s19_refuses_yes(monkeypatch):
     )
     plan.planner_outcome = "supported"
     plan.first_install = plan_stock_s19_first_install_from_mapping(
-        {"ip": "10.0.0.41", "model": "Antminer S19", "firmware": "stock"}
+        {"ip": "203.0.113.41", "model": "Antminer S19", "firmware": "stock"}
     ).to_dict()
     result = asyncio.run(execute_install(plan.miner, plan, package=None, password="x"))
     assert result.success is False
@@ -232,7 +232,7 @@ def test_execute_install_model_only_s19_refuses_yes(monkeypatch):
 def test_execute_install_unstamped_s21_still_refuses(monkeypatch):
     _poison_stage(monkeypatch)
     miner = Miner(
-        ip="10.0.0.80",
+        ip="203.0.113.80",
         make=MinerMake.BITMAIN,
         model="Antminer S21",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -265,7 +265,7 @@ def test_write_block_board_target_without_miner_still_refuses_t21():
 
 def test_execute_install_unstamped_s9_is_not_s19_class_write_block(monkeypatch):
     miner = Miner(
-        ip="10.0.0.36",
+        ip="203.0.113.36",
         make=MinerMake.BITMAIN,
         model="Antminer S9",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -280,7 +280,7 @@ def test_execute_install_unstamped_s9_is_not_s19_class_write_block(monkeypatch):
 def test_execute_install_unstamped_s19k_still_refuses(monkeypatch):
     _poison_stage(monkeypatch)
     miner = Miner(
-        ip="192.168.1.78",
+        ip="203.0.113.78",
         make=MinerMake.BITMAIN,
         model="Antminer S19k Pro",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -306,7 +306,7 @@ def test_resume_install_unstamped_s21_still_refuses(monkeypatch):
 
     _poison_stage(monkeypatch)
     miner = Miner(
-        ip="10.0.0.80",
+        ip="203.0.113.80",
         make=MinerMake.BITMAIN,
         model="Antminer S21",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -329,7 +329,7 @@ def test_resume_install_unstamped_s21_still_refuses(monkeypatch):
 def test_execute_install_unstamped_am2_s19_still_refuses(monkeypatch):
     _poison_stage(monkeypatch)
     miner = Miner(
-        ip="10.0.0.40",
+        ip="203.0.113.40",
         make=MinerMake.BITMAIN,
         model="Antminer S19",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -355,7 +355,7 @@ def test_resume_install_am2_s19_refuses(monkeypatch):
 
     _poison_stage(monkeypatch)
     plan = InstallPlan(
-        miner=Miner(ip="10.0.0.40"),
+        miner=Miner(ip="203.0.113.40"),
         method=None,
         source_firmware="stock",
         board_family="am2",
@@ -364,7 +364,7 @@ def test_resume_install_am2_s19_refuses(monkeypatch):
     plan.planner_outcome = "supported"
     plan.first_install = plan_stock_s19_first_install_from_mapping(
         {
-            "ip": "10.0.0.40",
+            "ip": "203.0.113.40",
             "board_target": "am2-s19",
             "board_family": "am2",
             "firmware": "stock",
@@ -383,7 +383,7 @@ def test_create_install_plan_am2_s19_is_blocked(monkeypatch):
 
     monkeypatch.setattr(installer, "_check_ssh_port", _ssh_open)
     miner = Miner(
-        ip="10.0.0.40",
+        ip="203.0.113.40",
         make=MinerMake.BITMAIN,
         model="Antminer S19",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -451,7 +451,7 @@ def test_classify_s19_sku_does_not_collapse_variants():
 
 def test_model_only_s19_lists_candidate_families_and_no_package():
     plan = plan_stock_s19_first_install_from_mapping(
-        {"ip": "10.0.0.40", "model": "Antminer S19", "firmware": "stock"}
+        {"ip": "203.0.113.40", "model": "Antminer S19", "firmware": "stock"}
     )
     assert plan.status == "ambiguous"
     assert plan.sku_class == SKU_BASE_S19
@@ -656,7 +656,7 @@ def test_model_only_t21_is_ambiguous_write_block_not_s19():
     assert "S19 name" not in plan.reason
     assert first_install_write_block(plan.to_dict())
     miner = Miner(
-        ip="10.0.0.91",
+        ip="203.0.113.91",
         make=MinerMake.BITMAIN,
         model="Antminer T21",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -668,7 +668,7 @@ def test_model_only_t21_is_ambiguous_write_block_not_s19():
 def test_execute_install_unstamped_t21_still_refuses(monkeypatch):
     _poison_stage(monkeypatch)
     miner = Miner(
-        ip="10.0.0.91",
+        ip="203.0.113.91",
         make=MinerMake.BITMAIN,
         model="Antminer T21",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -695,7 +695,7 @@ def test_execute_install_unstamped_t21_still_refuses(monkeypatch):
 def test_execute_install_unstamped_cv1835_s21_still_refuses(monkeypatch):
     _poison_stage(monkeypatch)
     miner = Miner(
-        ip="10.0.0.82",
+        ip="203.0.113.82",
         make=MinerMake.BITMAIN,
         model="Antminer S21",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -719,7 +719,7 @@ def test_execute_install_unstamped_cv1835_s21_still_refuses(monkeypatch):
 def test_execute_install_unstamped_s21_hydro_still_refuses(monkeypatch):
     _poison_stage(monkeypatch)
     miner = Miner(
-        ip="10.0.0.83",
+        ip="203.0.113.83",
         make=MinerMake.BITMAIN,
         model="Antminer S21 Hydro",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -743,7 +743,7 @@ def test_execute_install_unstamped_s21_hydro_still_refuses(monkeypatch):
 def test_execute_install_unstamped_t19_still_refuses(monkeypatch):
     _poison_stage(monkeypatch)
     miner = Miner(
-        ip="10.0.0.92",
+        ip="203.0.113.92",
         make=MinerMake.BITMAIN,
         model="Antminer T19",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -769,7 +769,7 @@ def test_resume_install_unstamped_t21_still_refuses(monkeypatch):
 
     _poison_stage(monkeypatch)
     miner = Miner(
-        ip="10.0.0.91",
+        ip="203.0.113.91",
         make=MinerMake.BITMAIN,
         model="Antminer T21",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -795,7 +795,7 @@ def test_stock_am2_s19_capsule_stays_empty_and_does_not_inherit_xil3():
     assert _signed_package_names("am2-s19") == ()
     plan = plan_stock_s19_first_install_from_mapping(
         {
-            "ip": "10.0.0.40",
+            "ip": "203.0.113.40",
             "model": "Antminer S19",
             "board_target": "am2-s19",
             "board_family": "am2",

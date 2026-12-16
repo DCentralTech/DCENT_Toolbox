@@ -87,6 +87,10 @@ async def flash_preserving_nvs(
     partition_table: str | None = None,
     on_progress: Callable[[int, str], None] | None = None,
     console: Console | None = None,
+    expected_digest: str | None = None,
+    accept_ds4432u_risk: tuple[str, ...] = (),
+    accept_unsigned_esp_lab_only: bool = False,
+    accept_elf_dev: bool = False,
 ) -> tuple[bool, str, dict]:
     """Flash ``firmware_path`` to ``port`` while preserving the NVS partition.
 
@@ -136,6 +140,10 @@ async def flash_preserving_nvs(
         erase_first=erase_first,
         partition_table=partition_table,
         on_progress=on_progress,
+        **({"accept_ds4432u_risk": accept_ds4432u_risk} if accept_ds4432u_risk else {}),
+        **({"accept_unsigned_esp_lab_only": True} if accept_unsigned_esp_lab_only else {}),
+        **({"accept_elf_dev": True} if accept_elf_dev else {}),
+        **({"expected_digest": expected_digest} if expected_digest else {}),
     )
     proof["flash"] = "written" if ok else "failed"
     if not ok:

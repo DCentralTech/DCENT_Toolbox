@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import hashlib
 import json
 import uuid
@@ -436,7 +438,8 @@ def test_result_positive_flags_cannot_be_constructed() -> None:
     result = _verify()
     names = {item.name for item in fields(result)}
     assert not any("signature_verified" in name for name in names)
-    with pytest.raises(ValueError):
+    replace_error = TypeError if sys.version_info >= (3, 13) else ValueError
+    with pytest.raises(replace_error):
         replace(result, physical_readback_proven=True)
 
 
@@ -524,6 +527,9 @@ def test_capsule_prefix_and_opaque_journal_geometry_is_exact(
         ("read_offset_bytes", 1),
         ("bytes_read_back", PREFIX_SIZE - v2.NANO3_RECOVERY_ALIGNMENT_BYTES),
         ("readback_sha256", _sha("wrong-readback")),
+        ("immutable_payload_prefix_sha256", _sha("wrong-immutable-prefix")),
+        ("immutable_payload_prefix_offset_bytes", v2.NANO3_RECOVERY_ALIGNMENT_BYTES),
+        ("immutable_payload_prefix_size_bytes", PREFIX_SIZE + v2.NANO3_RECOVERY_ALIGNMENT_BYTES),
         ("receipt_journal_status", "verified"),
         ("completion_state", "complete"),
     ),

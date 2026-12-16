@@ -143,11 +143,28 @@ def encrypt_v3_param(cmd: str, password: str, salt: str, ts: int, param_str: str
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
     key = _v3_aes_key(cmd, password, salt, ts)
-    pad_len = 16 - (len(param_str.encode("utf-8")) % 16)
-    padded = param_str + (chr(pad_len) * pad_len)
+    raw = param_str.encode("utf-8")
+    pad_len = 16 - (len(raw) % 16)
+    padded = raw + bytes([pad_len]) * pad_len
     encryptor = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
-    ciphertext = encryptor.update(padded.encode("utf-8")) + encryptor.finalize()
+    ciphertext = encryptor.update(padded) + encryptor.finalize()
     return base64.b64encode(ciphertext).decode("ascii")
+
+
+def decrypt_v3_param(cmd: str, password: str, salt: str, ts: int, b64_ciphertext: str) -> str:
+    """Symmetric AES-256-ECB + PKCS7 decryptor for BTMiner V3 params."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    ciphertext = base64.b64decode(b64_ciphertext, validate=True)
+    if not ciphertext or len(ciphertext) % 16 != 0:
+        raise ValueError("invalid V3 ciphertext block alignment")
+    key = _v3_aes_key(cmd, password, salt, ts)
+    decryptor = Cipher(algorithms.AES(key), modes.ECB()).decryptor()
+    padded = decryptor.update(ciphertext) + decryptor.finalize()
+    pad_len = padded[-1]
+    if not (1 <= pad_len <= 16) or padded[-pad_len:] != bytes([pad_len]) * pad_len:
+        raise ValueError("invalid PKCS7 padding on V3 param")
+    return padded[:-pad_len].decode("utf-8")
 
 
 def fw_ver_is_v3(fw_ver: str | None) -> bool:
@@ -245,6 +262,8 @@ class WhatsMinerV3Backend:
 
         try:
             body = json.dumps(payload).encode("utf-8")
+            if len(body) > V3_MAX_RESPONSE_SIZE:
+                return None
             writer.write(len(body).to_bytes(4, "little") + body)
             await writer.drain()
 
@@ -264,9 +283,10 @@ class WhatsMinerV3Backend:
                 pass
 
         try:
-            return json.loads(data.decode("utf-8", errors="replace"))
+            parsed = json.loads(data.decode("utf-8", errors="replace"))
         except json.JSONDecodeError:
             return None
+        return parsed if isinstance(parsed, dict) else None
 
     @staticmethod
     def _read_command(cmd: str, param: Any = None) -> dict:
@@ -538,6 +558,45 @@ class WhatsMinerV3Backend:
             ))
         return out
 
+    async def get_psu(self, miner: Miner) -> dict | None:
+        """Read PSU telemetry from ``get.device.info`` ``power`` section."""
+        msg = await self.get_device_info(miner)
+        if isinstance(msg, dict) and isinstance(msg.get("power"), dict):
+            return msg["power"]
+        return None
+
+    async def get_error_code(self, miner: Miner) -> list[dict]:
+        """Read active fault codes via ``get.miner.status`` (``error_code``)."""
+        reply = await self._send_framed(
+            miner.ip, self._read_command("get.miner.status", "error_code"),
+        )
+        if not isinstance(reply, dict):
+            return []
+        msg = reply.get("msg")
+        if isinstance(msg, dict):
+            codes = msg.get("error-code", msg.get("error_code"))
+            if isinstance(codes, list):
+                return [c for c in codes if isinstance(c, dict)]
+        if isinstance(msg, list):
+            return [c for c in msg if isinstance(c, dict)]
+        return []
+
+    async def get_edevs(self, miner: Miner) -> list[dict]:
+        """Read per-hashboard slot telemetry via ``get.miner.status`` (``edevs``)."""
+        reply = await self._send_framed(
+            miner.ip, self._read_command("get.miner.status", "edevs"),
+        )
+        if not isinstance(reply, dict):
+            return []
+        msg = reply.get("msg")
+        if isinstance(msg, dict):
+            boards = msg.get("edevs", msg.get("boards"))
+            if isinstance(boards, list):
+                return [b for b in boards if isinstance(b, dict)]
+        if isinstance(msg, list):
+            return [b for b in msg if isinstance(b, dict)]
+        return []
+
     async def get_logs(self, miner: Miner) -> str:
         # V3 exposes logs only through a privileged upload command; nothing to
         # read on the unauthenticated surface.
@@ -567,10 +626,29 @@ class WhatsMinerV3Backend:
                 command="set.miner.pools",
                 vendor="microbt",
             )
-        param = [
-            {"pool": p.url, "worker": p.worker, "passwd": p.password or "x"}
-            for p in pools[:3]
-        ]
+        param = []
+        for idx, p in enumerate(pools[:3], start=1):
+            raw_url = p.url or ""
+            raw_worker = p.worker or ""
+            url = raw_url.strip()
+            worker = raw_worker.strip()
+            if not url or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_url):
+                return OpOutcome(
+                    status=OUTCOME_UNSUPPORTED,
+                    message=f"Pool {idx} URL is empty or contains control characters",
+                    command="set.miner.pools",
+                    device_contact=False,
+                    vendor="microbt",
+                )
+            if not worker or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_worker):
+                return OpOutcome(
+                    status=OUTCOME_UNSUPPORTED,
+                    message=f"Pool {idx} worker is empty or contains control characters",
+                    command="set.miner.pools",
+                    device_contact=False,
+                    vendor="microbt",
+                )
+            param.append({"pool": url, "worker": worker, "passwd": p.password or "x"})
         return await self._exec_privileged(
             miner, "set.miner.pools", param, encrypt_param=True,
         )
@@ -605,6 +683,13 @@ class WhatsMinerV3Backend:
 
     async def set_power_watts_op(self, miner: Miner, watts: int) -> OpOutcome:
         """Set an absolute power target in watts (``set.miner.power``)."""
+        if isinstance(watts, bool):
+            return OpOutcome(
+                status=OUTCOME_UNSUPPORTED,
+                message=f"power watts must be an integer, got {watts!r}",
+                command="set.miner.power",
+                vendor="microbt",
+            )
         try:
             w = int(watts)
         except (TypeError, ValueError):
@@ -658,7 +743,7 @@ class WhatsMinerV3Backend:
         if k in ("power_mode", "mode"):
             return await self.set_power_mode_op(miner, value)
         if k in ("power", "power_watts", "power_target"):
-            return await self.set_power_watts_op(miner, int(value))
+            return await self.set_power_watts_op(miner, value)  # type: ignore[arg-type]
         return OpOutcome(
             status=OUTCOME_UNSUPPORTED,
             message=(

@@ -133,11 +133,11 @@ def test_run_plan_from_arp_emits_vendor_hints_not_identity(capsys, monkeypatch):
     assert payload["proof_scope"] == "not_target_contacted"
     disc = payload["discovery"]
     by_ip = {row["ip"]: row for row in disc["candidates"]}
-    assert by_ip["10.0.0.25"]["vendor_hint"] == "bitmain"
-    assert by_ip["10.0.0.25"]["board_target"] == ""
-    assert by_ip["10.0.0.36"]["vendor_hint"] == "xilinx"
-    assert by_ip["10.0.0.36"]["board_target"] == ""
-    assert by_ip["10.0.0.1"]["vendor_hint"] == ""
+    assert by_ip["203.0.113.25"]["vendor_hint"] == "bitmain"
+    assert by_ip["203.0.113.25"]["board_target"] == ""
+    assert by_ip["203.0.113.36"]["vendor_hint"] == "xilinx"
+    assert by_ip["203.0.113.36"]["board_target"] == ""
+    assert by_ip["203.0.113.1"]["vendor_hint"] == ""
     dumped = json.dumps(payload)
     assert "--yes" not in dumped
     assert "https://github.com" not in dumped
@@ -273,8 +273,8 @@ def test_run_csv_mode_with_no_miners_emits_header_only(capsys, monkeypatch):
 
 
 def test_resolve_scan_range_uses_explicit_range():
-    assert scan.resolve_scan_range("10.0.0.0/24") == "10.0.0.0/24"
-    assert scan.resolve_scan_range("  10.0.0.0/24  ") == "10.0.0.0/24"
+    assert scan.resolve_scan_range("203.0.113.0/24") == "203.0.113.0/24"
+    assert scan.resolve_scan_range("  203.0.113.0/24  ") == "203.0.113.0/24"
 
 
 def test_resolve_scan_range_empty_uses_local_default_cidr(monkeypatch):
@@ -289,7 +289,7 @@ def test_resolve_scan_range_empty_uses_local_default_cidr(monkeypatch):
 def test_run_default_range_is_local_cidr_not_hardcoded_home_lan(capsys, monkeypatch):
     from dcent_toolbox.cli.commands import scan as scan_mod
 
-    monkeypatch.setattr(scan_mod, "local_default_cidr", lambda: "10.0.0.0/24")
+    monkeypatch.setattr(scan_mod, "local_default_cidr", lambda: "203.0.113.0/24")
 
     def fail_scan(*args, **kwargs):
         raise AssertionError("scan_network must not run during --dry-run")
@@ -297,7 +297,7 @@ def test_run_default_range_is_local_cidr_not_hardcoded_home_lan(capsys, monkeypa
     monkeypatch.setattr(scan, "scan_network", fail_scan)
     scan.run(_scan_args(dry_run=True, range=None, no_arp=True))
     payload = json.loads(capsys.readouterr().out)
-    assert payload["range"] == "10.0.0.0/24"
+    assert payload["range"] == "203.0.113.0/24"
     assert payload["range"] != "192.168.1.0/24"
 
 
@@ -306,7 +306,7 @@ def test_run_capabilities_does_not_guess_s19j_pro_control_board(capsys, monkeypa
     from dcent_toolbox.core.miner import MinerMake, PlatformProfile
 
     miner = Miner(
-        ip="10.0.0.25",
+        ip="203.0.113.25",
         make=MinerMake.BITMAIN,
         model="Antminer S19j Pro",
         firmware=FirmwareType.STOCK_BITMAIN,

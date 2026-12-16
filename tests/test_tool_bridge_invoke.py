@@ -177,8 +177,8 @@ def test_parse_envelope_and_rows_returns_envelope_without_rows() -> None:
 
 def test_safeguard_warning_fires_for_78() -> None:
     lines: list[str] = []
-    emit_safeguard_warning(["192.168.1.78"], "destructive", lines.append)
-    assert lines and "192.168.1.78" in lines[0]
+    emit_safeguard_warning(["203.0.113.78"], "destructive", lines.append)
+    assert lines and "203.0.113.78" in lines[0]
     assert "[safeguard]" in lines[0]
 
 
@@ -190,19 +190,19 @@ def test_safeguard_warning_silent_for_non_78() -> None:
 
 def test_safeguard_warning_silent_for_read() -> None:
     lines: list[str] = []
-    emit_safeguard_warning(["192.168.1.78"], "read", lines.append)
+    emit_safeguard_warning(["203.0.113.78"], "read", lines.append)
     assert lines == []
 
 
 def test_safeguard_warning_silent_when_no_callback() -> None:
     # Just shouldn't crash.
-    emit_safeguard_warning(["192.168.1.78"], "destructive", None)
+    emit_safeguard_warning(["203.0.113.78"], "destructive", None)
 
 
 def test_safeguard_warning_fires_for_lab_risk() -> None:
     lines: list[str] = []
-    emit_safeguard_warning(["192.168.1.78"], "lab", lines.append)
-    assert lines and "192.168.1.78" in lines[0]
+    emit_safeguard_warning(["203.0.113.78"], "lab", lines.append)
+    assert lines and "203.0.113.78" in lines[0]
 
 
 # ---------------------------------------------------------------------------

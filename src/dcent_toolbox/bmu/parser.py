@@ -40,6 +40,7 @@ NOT touch the network. See module docstring in :mod:`dcent_toolbox.bmu`.
 
 from __future__ import annotations
 
+import io
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -321,6 +322,139 @@ def city_hash64(data: bytes) -> int:
     )
 
 
+# === Bitmain FileParser device hash (>= 33 B divergence) ============
+#
+# Clean-room RE result (2026-10-12 ghidra-quad lane): the hash routine
+# at sub_12180 of the stock FileParser binaries is a *modified*
+# CityHash64 family — identical to stock CityHash64 for inputs <= 32
+# bytes and structurally different for every input >= 33 bytes. The
+# divergence was measured through the device oracle (P4 S21 XP Hyd
+# minerfs FileParser, sha256 23dc7156..., executed under qemu-arm) and
+# the modified branches were reversed from the binary's ARM disassembly:
+#
+# * 33-64 B (sub_11be0): TWO chained rounds of the 17-32 mixer shape.
+#   Round 1 is the canonical HashLen17to32 arithmetic except
+#   ``a = Fetch64(s) * k2`` (canonical uses k1). Round 2 mixes
+#   ``Fetch64(s+16)``, ``Fetch64(s+24)`` and the tail words with R1's
+#   intermediates (``t`` and the R1 output hash) and outputs
+#   ``HashLen16(t2, v2, mul)`` where ``v2 = Rotate(b2 + a_R1, 18)
+#   + a2 + c2``.
+# * > 64 B (sub_12180 tail): the v1.1 main loop is kept, but the
+#   seeding is constant-derived instead of tail-derived —
+#   ``x = Fetch64(s) + k2*81``, ``y = k1*81 + 113``,
+#   ``z = ShiftMix(k2*y + 113) * k2``, ``v = w = 0`` (seed 81,
+#   ``mov r2, #0x51``) — and after the loop ONE extra pass over the
+#   last 64 bytes runs with ``mul2 = k1 + ((2*z) & 0x1fe)``,
+#   ``v0 += w0 + e`` / ``w0 = (w0 + e) + v0'`` (``e = (len-1) & 63``),
+#   ``x ^= w1*9``, ``y += v0'*9``, and a final
+#   ``HashLen16(HashLen16(v0,w0,mul2) + ShiftMix(y)*k0 + z,
+#   HashLen16(v1,w1,mul2) + x, mul2)`` — k0, not k1, in the final
+#   shiftmix multiply. (The stock kMul 0x9ddfea08... constant is
+#   absent from the binaries entirely; every HashLen16 call passes an
+#   explicit mul.)
+#
+# Oracle verification (device binary executed; only numbers harvested):
+# boundary probes 7/7, randomized structured strings P4 61/62 (the one
+# miss is the device's own 256 B argv limit, rc=3) and P5 (U3S19XP+H
+# 2022-12 CV build, sha256 51d0bf05...) 29/29 — the family is uniform
+# across Bitmain generations and carriers. Test vectors:
+# ``tests/test_bmu_bitmain_hash.py``.
+
+
+def _bm_hashlen33to64(s: bytes, length: int) -> int:
+    mul = _ch_u64(_CH_K2 + length * 2)
+    # Round 1: canonical HashLen17to32 shape, k2 (not k1) on the first word.
+    a1 = _ch_u64(_ch_fetch64(s, 0) * _CH_K2)
+    b1 = _ch_fetch64(s, 8)
+    c1 = _ch_u64(_ch_fetch64(s, length - 8) * mul)
+    d1 = _ch_u64(_ch_fetch64(s, length - 16) * _CH_K2)
+    t1 = _ch_u64(_ch_rotate(_ch_u64(a1 + b1), 43) + _ch_rotate(c1, 30) + d1)
+    v1 = _ch_u64(a1 + _ch_rotate(_ch_u64(b1 + _CH_K2), 18) + c1)
+    h1 = _ch_hashlen16_mul(t1, v1, mul)
+    # Round 2: second mixer over s[16:32] and the far tail words, chained
+    # to R1's t1, a1 and h1.
+    a2 = _ch_u64(_ch_fetch64(s, 16) * mul)
+    b2 = _ch_fetch64(s, 24)
+    c2 = _ch_u64(_ch_u64(t1 + _ch_fetch64(s, length - 32)) * mul)
+    d2 = _ch_u64(_ch_u64(h1 + _ch_fetch64(s, length - 24)) * mul)
+    t2 = _ch_u64(_ch_rotate(_ch_u64(a2 + b2), 43) + _ch_rotate(c2, 30) + d2)
+    v2 = _ch_u64(_ch_rotate(_ch_u64(b2 + a1), 18) + a2 + c2)
+    return _ch_hashlen16_mul(t2, v2, mul)
+
+
+def _bm_hash_over64(s: bytes, length: int) -> int:
+    seed = 81  # mov r2, #0x51 in the binary
+    x = _ch_u64(_ch_fetch64(s, 0) + _ch_u64(_CH_K2 * seed))
+    y = _ch_u64(_CH_K1 * seed + 113)
+    z = _ch_u64(_ch_shiftmix(_ch_u64(_CH_K2 * y + 113)) * _CH_K2)
+    v0 = v1 = w0 = w1 = 0
+    p = 0
+    end = (length - 1) & ~63
+    while p != end:
+        x = _ch_u64(_ch_rotate(_ch_u64(x + y + v0 + _ch_fetch64(s, p + 8)), 37) * _CH_K1)
+        y = _ch_u64(_ch_rotate(_ch_u64(y + v1 + _ch_fetch64(s, p + 48)), 42) * _CH_K1)
+        x ^= w1
+        y = _ch_u64(y + v0 + _ch_fetch64(s, p + 40))
+        z = _ch_u64(_ch_rotate(_ch_u64(z + w0), 33) * _CH_K1)
+        v0, v1 = _ch_weak32_s(s, p, _ch_u64(v1 * _CH_K1), _ch_u64(x + w0))
+        w0, w1 = _ch_weak32_s(
+            s, p + 32, _ch_u64(z + w1), _ch_u64(y + _ch_fetch64(s, p + 16))
+        )
+        z, x = x, z
+        p += 64
+    # One tail pass over the last 64 bytes, mul2-derived.
+    t_ = length - 64
+    e = (length - 1) & 63
+    v0m = _ch_u64(v0 + _ch_u64(w0 + e))
+    w0m = _ch_u64(_ch_u64(w0 + e) + v0m)
+    mul2 = _ch_u64(_CH_K1 + (_ch_u64(2 * z) & 0x1FE))
+    x = _ch_u64(_ch_rotate(_ch_u64(x + y + v0m + _ch_fetch64(s, t_ + 8)), 37) * mul2)
+    y = _ch_u64(_ch_rotate(_ch_u64(y + v1 + _ch_fetch64(s, t_ + 48)), 42) * mul2)
+    x = _ch_u64(x ^ _ch_u64(w1 * 9))
+    y = _ch_u64(y + _ch_u64(v0m * 9) + _ch_fetch64(s, t_ + 40))
+    z = _ch_u64(_ch_rotate(_ch_u64(z + w0m), 33) * mul2)
+    v0, v1 = _ch_weak32_s(s, t_, _ch_u64(v1 * mul2), _ch_u64(x + w0m))
+    w0, w1 = _ch_weak32_s(s, t_ + 32, _ch_u64(z + w1), _ch_u64(y + _ch_fetch64(s, t_ + 16)))
+    z, x = x, z
+    return _ch_hashlen16_mul(
+        _ch_u64(_ch_hashlen16_mul(v0, w0, mul2) + _ch_u64(_ch_shiftmix(y) * _CH_K0) + z),
+        _ch_u64(_ch_hashlen16_mul(v1, w1, mul2) + x),
+        mul2,
+    )
+
+
+def city_hash64_bitmain(data: bytes) -> int:
+    """Return the Bitmain FileParser device hash of ``data``.
+
+    This is the hash the stock FileParser gate (sub_12180) actually
+    computes for the miner-type string — the value the single-BMU
+    header ``miner_type_hash`` field and the rc=30 gate compare
+    against. It equals stock :func:`city_hash64` (Google CityHash64
+    v1.1 / farmhash Fingerprint64) for every input of at most 32 bytes
+    and **diverges for every input of 33 bytes or more** (measured
+    through the device oracle; see the module commentary above for the
+    reversed branch structure). Use this — not the stock hash — when
+    hashing identity candidates of unknown length.
+
+    Example::
+
+        >>> hex(city_hash64_bitmain(b"AMLCtrl_BHB68603_IMMERSION_V1_xxxx"))
+        '0x3feafe3271ec3f0f'
+    """
+    if isinstance(data, str):  # tolerate str for convenience
+        data = data.encode("utf-8")
+    length = len(data)
+    if length <= 32:
+        # Oracle-verified: the device and stock implementations agree
+        # on the entire <= 32 B range (boundary probes n = 16..80).
+        if length <= 16:
+            return _ch_hashlen0to16(data, length)
+        return _ch_hashlen17to32(data, length)
+    if length <= 64:
+        return _bm_hashlen33to64(data, length)
+    return _bm_hash_over64(data, length)
+
+
 # Per-partition descriptor field offsets (within a 0xAC-stride record):
 _REC_FILENAME_OFFSET = 0x04
 _REC_FILENAME_LEN = 64
@@ -536,24 +670,30 @@ def _decode_record(buf: bytes, index: int) -> BmuPartition:
     )
 
 
-def parse_bmu(path: Path) -> BmuContainer:
+def parse_bmu(path: Path, *, snapshot: bytes | None = None) -> BmuContainer:
     """Parse a BMU container at ``path`` and return a :class:`BmuContainer`.
+
+    When supplied, parse the immutable ``snapshot`` and retain ``path`` solely
+    as its source label. The parser does not reopen the named source.
 
     Raises:
         FileNotFoundError: if ``path`` doesn't exist.
         ValueError: if the BMU magic is wrong or the file is truncated.
     """
     path = Path(path)
-    if not path.is_file():
-        raise FileNotFoundError(f"BMU file not found: {path}")
+    if snapshot is None:
+        if not path.is_file():
+            raise FileNotFoundError(f"BMU file not found: {path}")
+        file_size = path.stat().st_size
+    else:
+        file_size = len(snapshot)
 
-    file_size = path.stat().st_size
     # Only the 64-byte global header is read unconditionally; an empty
     # partition table (part_count=0) is valid at exactly 64 bytes.
     if file_size < 64:
         raise ValueError(f"BMU truncated: {file_size} bytes, need at least 64 for global header")
 
-    with path.open("rb") as f:
+    with (path.open("rb") if snapshot is None else io.BytesIO(snapshot)) as f:
         header_buf = f.read(64)
         header = BmuGlobalHeader.from_bytes(header_buf)
 
@@ -844,13 +984,17 @@ def parse_single_bmu(path: Path) -> BmuSingleContainer:
 
 
 def extract_bmu(path: Path, output_dir: Path) -> List[Path]:
-    """Extract each partition to ``output_dir/<variant_name>.bin``.
+    """Extract merge partitions or single-BMU components verbatim.
 
-    Returns the list of files written, in partition order.
+    Merge output remains ``<variant_name>.bin`` in partition order. Single
+    images use the fixed component-name table (``datafile.bin`` for type 9)
+    in descriptor order; the original image retains all signatures.
 
     The full payload (signed-partition header + encrypted body) is
     written verbatim — this module does NOT decrypt encrypted payloads.
     """
+    if is_single_bmu(path):
+        return _extract_single_bmu(path, output_dir)
     container = parse_bmu(path)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -884,3 +1028,42 @@ def extract_bmu(path: Path, output_dir: Path) -> List[Path]:
                     remaining -= len(chunk)
             written.append(out_path)
     return written
+
+
+def _extract_single_bmu(path: Path, output_dir: Path) -> List[Path]:
+    """Copy bounded component spans; extraction does not authenticate them."""
+    container = parse_single_bmu(path)
+    if not container.size_matches():
+        raise ValueError("single-BMU declared size does not match file size")
+    if not container.file_count_matches():
+        raise ValueError("single-BMU content bitmap does not match file count")
+
+    output_dir = Path(output_dir)
+    destinations: List[Path] = []
+    used_names: dict[str, int] = {}
+    for component in container.header.files:
+        name = component.name
+        if name in ("datafile", "reserve") or name.startswith("component_"):
+            name += ".bin"
+        seq = used_names.get(name, 0)
+        used_names[name] = seq + 1
+        if seq:
+            name += f".{seq:02d}"
+        destination = output_dir / name
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(f"refusing to overwrite extracted component: {destination}")
+        destinations.append(destination)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with Path(path).open("rb") as source:
+        for component, destination in zip(container.header.files, destinations):
+            source.seek(component.data_offset)
+            with destination.open("xb") as target:
+                remaining = component.size
+                while remaining:
+                    chunk = source.read(min(1 << 20, remaining))
+                    if not chunk:
+                        raise ValueError("single-BMU component truncated during extraction")
+                    target.write(chunk)
+                    remaining -= len(chunk)
+    return destinations

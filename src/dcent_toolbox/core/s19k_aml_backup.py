@@ -41,13 +41,13 @@ BACKUP_BUNDLE_SCHEMA: Final = "dcent-toolbox.s19k-aml-backup-bundle/v1"
 BACKUP_BUNDLE_MEMBERS: Final = (
     (
         "install_amlogic_persistent.sh",
-        79874,
-        "bf2e30ef2048d42869b222900239f15d6dc6403f8e3ac630355f813758583979",
+        84_890,
+        "028b64b9848589d1622eb702bc9aba81e4e4d158564b926406e78ce8704ce33e",
     ),
     (
         "lib/am3_geometry.sh",
-        7_210,
-        "e57a7ffc4ed55bdd9b4eedc37106fc6e0adf5f8ee36143c9b5d3a7da67eb35ab",
+        9_223,
+        "4ab66a16d394082a4eab0f81ec95fc2e8e7bbddb87e89138ae594798d03f5f51",
     ),
     (
         "lib/amlogic_identity_guard.sh",
@@ -61,13 +61,13 @@ BACKUP_BUNDLE_MEMBERS: Final = (
     ),
     (
         "recover_amlogic_to_stock.sh",
-        19_838,
-        "0429e37d36adcc1a87d2d30a29249d31e5a54d56e0d5970cd901fb590da63cc4",
+        19_837,
+        "b7633ef4cc0bca8b3697ad0f9b4b83f8708a2008c6d38fc4bed57eae2299ee5a",
     ),
     (
         "s19k_write_recovery_flag.sh",
-        11_495,
-        "45991bee963060757179667176585087eb6b4580957c274c44aada65d241adb0",
+        11_494,
+        "fcddf0e8de1ab78327da30c4e1364dac19759e967d1d470ab24e30f17ea0f507",
     ),
 )
 _BUNDLE_CANONICAL = json.dumps(

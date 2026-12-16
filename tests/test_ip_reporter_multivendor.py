@@ -51,8 +51,8 @@ def _sealminer_datagram() -> bytes:
             "Firmware": "1.0.0",
             "MainBoardSN": "SNSEAL123",
         },
-        {"IPV4": "10.0.0.18"},
-        {"IPV4": "10.0.0.18"},
+        {"IPV4": "203.0.113.18"},
+        {"IPV4": "203.0.113.18"},
         {},
         {},
         {},
@@ -68,10 +68,10 @@ def _sealminer_datagram() -> bytes:
 
 def test_bitmain_common_two_field_arity():
     # The canonical "common" format is 2-field "<ip>,<mac>".
-    r = parse_report("10.0.0.110", b"10.0.0.110,AA:BB:CC:DD:EE:66", port=14235)
+    r = parse_report("203.0.113.110", b"203.0.113.110,AA:BB:CC:DD:EE:66", port=14235)
     assert r.vendor == "bitmain"
     assert r.source == "bitmain"
-    assert r.ip == "10.0.0.110"  # source authoritative
+    assert r.ip == "203.0.113.110"  # source authoritative
     assert r.mac == "aa:bb:cc:dd:ee:66"
     assert r.model is None
 
@@ -79,7 +79,7 @@ def test_bitmain_common_two_field_arity():
 def test_bitmain_common_three_field_arity_unchanged():
     # DCENT_OS / stock ipreport emit "<model>,<ip>,<mac>".
     r = parse_report(
-        "10.0.0.111", b"Antminer S19,10.0.0.111,AA:BB:CC:DD:EE:77", port=14235
+        "203.0.113.111", b"Antminer S19,203.0.113.111,AA:BB:CC:DD:EE:77", port=14235
     )
     assert r.vendor == "bitmain"
     assert r.model == "Antminer S19"
@@ -91,12 +91,12 @@ def test_dcent_extended_json_port_14237_unchanged():
         {
             "model": "Antminer S19j Pro",
             "hostname": "rig01",
-            "ip": "10.0.0.79",
+            "ip": "203.0.113.79",
             "mac": "AA:BB:CC:DD:EE:02",
             "firmware": "dcentos",
         }
     ).encode()
-    r = parse_report("10.0.0.79", payload, port=14237)
+    r = parse_report("203.0.113.79", payload, port=14237)
     assert r.source == "dcent"
     assert r.model == "Antminer S19j Pro"
     assert r.hostname == "rig01"
@@ -105,16 +105,16 @@ def test_dcent_extended_json_port_14237_unchanged():
 
 
 def test_iceriver_addr_payload():
-    r = parse_report("10.0.0.100", b"addr:10.0.0.100", port=11503)
+    r = parse_report("203.0.113.100", b"addr:203.0.113.100", port=11503)
     assert r.vendor == "iceriver"
-    assert r.ip == "10.0.0.100"  # source authoritative; no MAC in payload
+    assert r.ip == "203.0.113.100"  # source authoritative; no MAC in payload
     assert r.mac is None
 
 
 def test_whatsminer_ip_mac_payload():
-    r = parse_report("10.0.0.90", b"IP:10.0.0.90MAC:AA:BB:CC:DD:EE:55", port=8888)
+    r = parse_report("203.0.113.90", b"IP:203.0.113.90MAC:AA:BB:CC:DD:EE:55", port=8888)
     assert r.vendor == "whatsminer"
-    assert r.ip == "10.0.0.90"
+    assert r.ip == "203.0.113.90"
     assert r.mac == "aa:bb:cc:dd:ee:55"
 
 
@@ -122,17 +122,17 @@ def test_goldshell_json_payload():
     payload = json.dumps(
         {
             "version": "1.2",
-            "ip": "10.0.0.80",
+            "ip": "203.0.113.80",
             "dhcp": "1",
             "model": "KD Box II",
             "ctrlsn": "C1",
             "mac": "AA:BB:CC:DD:EE:44",
             "mask": "255.255.255.0",
-            "gateway": "10.0.0.1",
+            "gateway": "203.0.113.1",
             "boxsn": "BOX123",
         }
     ).encode()
-    r = parse_report("10.0.0.80", payload, port=1314)
+    r = parse_report("203.0.113.80", payload, port=1314)
     assert r.vendor == "goldshell"
     assert r.mac == "aa:bb:cc:dd:ee:44"
     assert r.model == "KD Box II"
@@ -140,9 +140,9 @@ def test_goldshell_json_payload():
 
 
 def test_sealminer_zlib_payload():
-    r = parse_report("10.0.0.18", _sealminer_datagram(), port=18650)
+    r = parse_report("203.0.113.18", _sealminer_datagram(), port=18650)
     assert r.vendor == "sealminer"
-    assert r.ip == "10.0.0.18"  # source authoritative
+    assert r.ip == "203.0.113.18"  # source authoritative
     assert r.mac == "aa:bb:cc:dd:ee:11"
     assert r.model == "SealMiner A2"
     assert r.firmware == "1.0.0"
@@ -151,9 +151,9 @@ def test_sealminer_zlib_payload():
 
 def test_elphapex_source_ip_fallback():
     # Payload carries no address at all; IP MUST come from the datagram src.
-    r = parse_report("10.0.0.42", b"DG_IPREPORT_ONLY", port=9999)
+    r = parse_report("203.0.113.42", b"DG_IPREPORT_ONLY", port=9999)
     assert r.vendor == "elphapex"
-    assert r.ip == "10.0.0.42"
+    assert r.ip == "203.0.113.42"
     assert r.mac is None
 
 
@@ -162,7 +162,7 @@ def test_auradine_json_payload():
         {
             "command": "ip_report",
             "SerialNo": "AUR123",
-            "ip": "10.0.0.50",
+            "ip": "203.0.113.50",
             "mac": "AA:BB:CC:DD:EE:22",
             "model": "AT2860",
             "version": "1.2.3",
@@ -170,7 +170,7 @@ def test_auradine_json_payload():
             "InternalType": "teraflex",
         }
     ).encode()
-    r = parse_report("10.0.0.50", payload, port=12345)
+    r = parse_report("203.0.113.50", payload, port=12345)
     assert r.vendor == "auradine"
     assert r.mac == "aa:bb:cc:dd:ee:22"
     assert r.model == "AT2860"
@@ -180,29 +180,29 @@ def test_auradine_json_payload():
 
 
 def test_ipollo_bracketed_payload():
-    payload = b"IP Addr:[10.0.0.60]  MAC Addr:[AA:BB:CC:DD:EE:33]"
-    r = parse_report("10.0.0.60", payload, port=54321)
+    payload = b"IP Addr:[203.0.113.60]  MAC Addr:[AA:BB:CC:DD:EE:33]"
+    r = parse_report("203.0.113.60", payload, port=54321)
     assert r.vendor == "ipollo"
     assert r.mac == "aa:bb:cc:dd:ee:33"
 
 
 def test_hivegpu_payload():
-    r = parse_report("10.0.0.70", b"HiveOS 10.0.0.70", port=42069)
+    r = parse_report("203.0.113.70", b"HiveOS 203.0.113.70", port=42069)
     assert r.vendor == "hivegpu"
-    assert r.ip == "10.0.0.70"
+    assert r.ip == "203.0.113.70"
     assert r.mac is None
 
 
 def test_unknown_port_falls_back_to_bitmain_common():
     # A datagram on an unrecognised port keeps the historical behaviour.
-    r = parse_report("10.0.0.5", b"10.0.0.5,AA:BB:CC:DD:EE:99", port=40000)
+    r = parse_report("203.0.113.5", b"203.0.113.5,AA:BB:CC:DD:EE:99", port=40000)
     assert r.mac == "aa:bb:cc:dd:ee:99"
 
 
 def test_sealminer_garbage_does_not_raise():
-    r = parse_report("10.0.0.18", b"not-zlib-at-all", port=18650)
+    r = parse_report("203.0.113.18", b"not-zlib-at-all", port=18650)
     assert r.vendor == "sealminer"
-    assert r.ip == "10.0.0.18"
+    assert r.ip == "203.0.113.18"
 
 
 # --------------------------------------------------------------------------- #
@@ -273,8 +273,8 @@ async def test_listener_binds_multiple_ports():
     async def _send_soon():
         await asyncio.sleep(0.2)
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.sendto(b"10.0.0.201,AA:BB:CC:DD:EE:01", ("127.0.0.1", p1))
-        s.sendto(b"10.0.0.202,AA:BB:CC:DD:EE:02", ("127.0.0.1", p2))
+        s.sendto(b"203.0.113.201,AA:BB:CC:DD:EE:01", ("127.0.0.1", p1))
+        s.sendto(b"203.0.113.202,AA:BB:CC:DD:EE:02", ("127.0.0.1", p2))
         s.close()
 
     send = asyncio.create_task(_send_soon())
@@ -304,7 +304,7 @@ async def test_listener_bind_failure_is_non_fatal(monkeypatch):
     async def _send_soon():
         await asyncio.sleep(0.2)
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.sendto(b"10.0.0.210,AA:BB:CC:DD:EE:aa", ("127.0.0.1", good))
+        s.sendto(b"203.0.113.210,AA:BB:CC:DD:EE:aa", ("127.0.0.1", good))
         s.close()
 
     send = asyncio.create_task(_send_soon())

@@ -248,6 +248,35 @@ def parse_k230_secure_image(data: bytes) -> K230SecureImage:
     return img
 
 
+def parse_legacy_multi_components(data: bytes) -> tuple[bytes, ...]:
+    """Extract components from the bounded legacy uImage multi-image data."""
+    lengths: list[int] = []
+    cursor = 0
+    for _ in range(16):
+        if cursor + 4 > len(data):
+            raise K230SecureImageError("legacy multi-image length table is truncated")
+        length = struct.unpack_from(">I", data, cursor)[0]
+        cursor += 4
+        if length == 0:
+            break
+        lengths.append(length)
+    else:
+        raise K230SecureImageError("legacy multi-image has more than 16 components")
+    if not lengths:
+        raise K230SecureImageError("legacy multi-image has no components")
+
+    components: list[bytes] = []
+    for length in lengths:
+        end = cursor + length
+        if end > len(data):
+            raise K230SecureImageError("legacy multi-image component overruns data")
+        components.append(data[cursor:end])
+        cursor = (end + 3) & ~3
+    if any(data[cursor:]):
+        raise K230SecureImageError("legacy multi-image has nonzero trailing bytes")
+    return tuple(components)
+
+
 @dataclass
 class Aup2Container:
     """Parsed ``AUP format`` v2 blob (encrypted RT executable)."""

@@ -43,7 +43,7 @@ SshInvoker = Callable[[str, str, str, str, float], Awaitable["str | None"]]
 # Each entry is a (low, high, name, why) tuple. The poke path refuses any
 # address in [low, high] EVEN when the operator has passed the safety
 # flag. Cross-referenced documentation (the project docs memory rules) is cited
-# in the ``why`` field so future agents understand why each range is
+# in the ``why`` field so future maintainers understand why each range is
 # load-bearing and must not be removed.
 #
 # Numbers come from durable memory rules + Wave 10/11/12/15 RE:
@@ -87,7 +87,7 @@ DANGEROUS_ADDRESSES: list[tuple[int, int, str, str]] = [
     # and have historically toggled APW12/dsPIC/PIC1704. See
     # the project docs "Corruption-prevention guarantees" §1 — EEPROM I²C
     # addresses are write-protected at the HAL by an explicit denylist
-    # because the lab unit/.74 incident downgraded a dsPIC to fw=0x86.
+    # because the lab units incident downgraded a dsPIC to fw=0x86.
     (0x43C00030, 0x43C0003F,
      "FPGA_IIC_COMMAND (stock + Braiins compatible)",
      "I²C tunnel — writes have corrupted dsPIC firmware to fw=0x86"),
@@ -386,7 +386,7 @@ async def poke(
             refusal_reason=(
                 "destructive poke refused: --yes-i-know-what-im-doing flag "
                 "is required (no shorter alias). poke writes are NEVER "
-                "default"
+                "default — see feedback_dcent_live_devmem_destructive_gating"
             ),
         )
 

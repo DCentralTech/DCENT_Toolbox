@@ -1,0 +1,67 @@
+/* SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
+ * SPDX-License-Identifier: GPL-3.0-only
+ *
+ * DCENT_OS Sovereign Flasher — Industrial Cypherpunk Design Tokens.
+ * Aligned with docs/design-system/DCENT_DESIGN_LANGUAGE token contract:
+ *   - Void floor #070710 / canvas #0c0c14
+ *   - D-Central Amber #FAA500 / Ember #FA6700
+ *   - Reserved Terminal Phosphor Green #00FF41 (wire console + VERIFIED stamps)
+ *   - Crisp 1px architectural borders, 2px status rails, 8px chamfered hero frames
+ *   - 100% air-gapped offline font stack (zero external CDN requests)
+ */
+
+:root {
+  /* Void Surface Ladder */
+  --bg-void: #070710;
+  --bg-base: #0c0c14;
+  --bg-subtle: #12121d;
+  --bg-raised: #1a1a28;
+  --bg-overlay: #232334;
+  --bg-terminal: #05050a;
+
+  /* Brand & Sovereign Accents */
+  --accent: #FAA500;
+  --accent-deep: #FA6700;
+  --accent-hover: #FFC94D;
+  --accent-soft: rgba(250, 165, 0, 0.14);
+  --accent-border: rgba(250, 165, 0, 0.45);
+  --orange-bitcoin: #F7931A;
+
+  /* Terminal & Cryptographic Verification */
+  --term-green: #00FF41;
+  --term-green-soft: rgba(0, 255, 65, 0.12);
+  --term-green-border: rgba(0, 255, 65, 0.45);
+
+  /* Semantic Status Roles */
+  --green: #22C55E;
+  --green-soft: rgba(34, 197, 94, 0.14);
+  --yellow: #EAB308;
+  --yellow-soft: rgba(234, 179, 8, 0.14);
+  --red: #EF4444;
+  --red-soft: rgba(239, 68, 68, 0.14);
+  --red-border: rgba(239, 68, 68, 0.5);
+  --cyan: #22D3EE;
+  --cyan-soft: rgba(34, 211, 238, 0.14);
+  --blue: #3B82F6;
+
+  /* Typography */
+  --text-primary: #F1F1F5;
+  --text-secondary: #A1A1B5;
+  --text-muted: #6C6C82;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  /* Architectural Borders & Geometry */
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --chamfer-8: polygon(
+    0 0,
+    calc(100% - 8px) 0,
+    100% 8px,
+    100% 100%,
+    8px 100%,
+    0 calc(100% - 8px)
+  );
+}

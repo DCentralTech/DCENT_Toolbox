@@ -97,13 +97,13 @@ TARGETED_GRANDFATHERED_FUNCTIONS = {
     "ota.py": (
         "_fleet_plan_row",
         "_fleet_result",
-        "run_update_fleet",
+        "_run_loaded_fleet_ota",
         "_classify_fleet_result",
     ),
 }
 
 FUNCTION_SUCCESS_HELPERS = {
-    "run_update_fleet": ("_fleet_plan_row",),
+    "_run_loaded_fleet_ota": ("_fleet_plan_row",),
     "_classify_fleet_result": ("_fleet_result",),
 }
 

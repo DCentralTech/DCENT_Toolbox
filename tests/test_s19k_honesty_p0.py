@@ -422,7 +422,7 @@ def test_install_cli_track1_is_never_password_dry_run_ready():
 
     plan = InstallPlan(
         miner=Miner(
-            ip="192.168.1.88",
+            ip="203.0.113.88",
             make=MinerMake.BITMAIN,
             firmware=FirmwareType.BRAIINSOS,
         ),
@@ -449,7 +449,7 @@ def test_wizard_bundle_uses_s19k_aml_install_plan():
     from dcent_toolbox.core.wizard_identity import profile_bundle_for_target
 
     bundle = profile_bundle_for_target(
-        "192.168.1.78",
+        "203.0.113.78",
         {
             "model": "Antminer S19k Pro",
             "soc": "amlogic",
@@ -468,7 +468,7 @@ def test_wizard_bundle_uses_s19k_aml_install_plan():
 # ── doctor footer ────────────────────────────────────────────────────────────
 def test_doctor_footer_board_family_before_advice():
     lines = s19k_doctor_footer_lines(
-        target_ip="10.0.0.78",
+        target_ip="203.0.113.78",
         board_family="amlogic",
         board_target="amlogic-s19k",
         firmware="braiinsos",
@@ -487,7 +487,7 @@ def test_doctor_footer_board_family_before_advice():
 
 def test_doctor_footer_branches_cv():
     lines = s19k_doctor_footer_lines(
-        target_ip="10.0.0.1",
+        target_ip="203.0.113.1",
         board_family="cvitek",
         board_target="cv1835-s19kpro",
         firmware="stock",

@@ -165,7 +165,7 @@ def test_s19k_unique_refuses_s21_floor():
 
 def test_wizard_bundle_includes_verify_and_blocks_model_only_s19():
     bundle = profile_bundle_for_target(
-        "10.0.0.40", {"model": "Antminer S19", "firmware_type": "stock"}
+        "203.0.113.40", {"model": "Antminer S19", "firmware_type": "stock"}
     )
     assert "verify" in bundle
     assert "first_install" in bundle
@@ -253,7 +253,7 @@ def test_live_verify_mining_t21_blocks_without_ssh(monkeypatch, capsys):
         raise AssertionError("live verify-mining must not SSH when admission is blocked")
 
     monkeypatch.setattr(vm, "_gather_artifacts", _must_not_ssh)
-    ns = _live_verify_ns("10.0.0.91")
+    ns = _live_verify_ns("203.0.113.91")
     vm.run(ns)
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == VERIFY_STATUS_BLOCKED
@@ -284,7 +284,7 @@ def test_live_verify_mining_leftover_s21_blocks_without_ssh(monkeypatch, capsys)
         raise AssertionError("leftover S21 must not SSH when admission is blocked")
 
     monkeypatch.setattr(vm, "_gather_artifacts", _must_not_ssh)
-    vm.run(_live_verify_ns("10.0.0.82"))
+    vm.run(_live_verify_ns("203.0.113.82"))
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == VERIFY_STATUS_BLOCKED
     assert payload["mining_proof_allowed"] is False
@@ -313,7 +313,7 @@ def test_live_verify_with_wait_t21_is_unverifiable_not_proven(monkeypatch):
         raise AssertionError("TUI live path must not SSH a refused T21")
 
     monkeypatch.setattr(vm, "_gather_artifacts", _must_not_ssh)
-    ns = _live_verify_ns("10.0.0.91")
+    ns = _live_verify_ns("203.0.113.91")
     ns.wait = 180
     started = time.monotonic()
     result = asyncio.run(vm._verify_with_wait(ns))
@@ -357,7 +357,7 @@ def test_live_verify_mining_s9_is_not_blocked_by_t21_gate(monkeypatch, capsys):
         return MiningProofVerification(status=MiningProofStatus.PARTIAL)
 
     monkeypatch.setattr(vm, "_verify_with_wait", _fake_verify)
-    ns = _live_verify_ns("10.0.0.20")
+    ns = _live_verify_ns("203.0.113.20")
     with pytest.raises(SystemExit) as exc:
         vm.run(ns)
     assert exc.value.code == 0
@@ -403,8 +403,8 @@ async def test_install_wizard_does_not_call_verify_tool_when_blocked():
         raise AssertionError("verify tool must not run when admission is blocked")
 
     w = InstallWizard(
-        targets=["10.0.0.40"],
-        contexts={"10.0.0.40": {"firmware_type": "stock", "model": "Antminer S19"}},
+        targets=["203.0.113.40"],
+        contexts={"203.0.113.40": {"firmware_type": "stock", "model": "Antminer S19"}},
         run_tool_async=_bridge,
         catalog_scanner=lambda: [],
     )

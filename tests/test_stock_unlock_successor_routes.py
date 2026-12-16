@@ -120,12 +120,29 @@ def test_zynq_sd_fallback_builds_and_readback_verifies_on_desk_fixtures(tmp_path
     boot_dir = tmp_path / "boot"
     _zynq_boot_fixture(boot_dir)
     # the successor window is the S19j Pro XIL era — deliberately NOT an
-    # S9-class target (those demand the SHA-pinned private-beta chain)
+    # S9-class target (those demand the SHA-pinned private-beta chain), so
+    # the SD-ADV-H3 pin law requires naming the desk-fixture boot file for
+    # this deliberately unpinned lab build
     image = build_sd_image(boot_dir, tmp_path / "successor-fallback.img",
                            target_model="S19j Pro", image_size_mb=32,
-                           backend="handrolled", verify=True)
+                           backend="handrolled", verify=True,
+                           allow_unpinned_boot="BOOT.bin")
     assert (tmp_path / "successor-fallback.img").is_file()
     assert image.verified is True
+
+
+def test_zynq_sd_fallback_refuses_unnamed_unpinned_boot_chain(tmp_path: Path):
+    """SD-ADV-H3: without the named override the same desk fixture is
+    refused at the door — a Zynq header alone must not build green."""
+    route = _route("zynq-sd-boot-fallback")
+    build_sd_image = sus.load_route_adapter(route)
+    boot_dir = tmp_path / "boot"
+    _zynq_boot_fixture(boot_dir)
+    with pytest.raises(ValueError, match="unpinned boot chain refused"):
+        build_sd_image(boot_dir, tmp_path / "refused.img",
+                       target_model="S19j Pro", image_size_mb=32,
+                       backend="handrolled", verify=True)
+    assert not (tmp_path / "refused.img").exists()
 
 
 def test_zynq_sd_fallback_resolves_only_inside_the_exact_successor_window():

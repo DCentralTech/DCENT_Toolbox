@@ -50,7 +50,9 @@ def get_credentials(
 ) -> list[tuple[str, str]]:
     """Get ordered credential list for a firmware type.
 
-    If password is provided, it's prepended as ("root", password).
+    If password is provided, it's prepended as ("root", password). Stock
+    Bitmain and not-yet-identified miners also try the documented "miner"
+    account with that password: several stock images disable root SSH.
     ``extra_creds`` (e.g. image-derived provisioned accounts from
     ``unlocks.provisioned_accounts.ProvisionedAccountReport.to_credentials``)
     are tried next, before the firmware-specific and universal defaults — a
@@ -68,6 +70,8 @@ def get_credentials(
     # User-supplied password first
     if password is not None:
         _add(("root", password))
+        if firmware in (None, FirmwareType.UNKNOWN, FirmwareType.STOCK_BITMAIN):
+            _add(("miner", password))
 
     # Image-derived provisioned accounts next (highest-signal after an explicit
     # operator password: these were read out of the model's own firmware image).

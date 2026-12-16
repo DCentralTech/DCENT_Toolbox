@@ -235,12 +235,12 @@ def _interface(
 
 
 _COMMON_REVERT_SOURCE: Final[tuple[str, str]] = (
-    "dcentos/scripts/lib/revert_common.sh",
+    "projects/dcentos/scripts/lib/revert_common.sh",
     "198a6bd784a915f9407c5c350abb9d52612e35ebeaa4d88a63136e493f893990",
 )
 _AM3_GEOMETRY_SOURCE: Final[tuple[str, str]] = (
-    "dcentos/scripts/lib/am3_geometry.sh",
-    "e57a7ffc4ed55bdd9b4eedc37106fc6e0adf5f8ee36143c9b5d3a7da67eb35ab",
+    "projects/dcentos/scripts/lib/am3_geometry.sh",
+    "4ab66a16d394082a4eab0f81ec95fc2e8e7bbddb87e89138ae594798d03f5f51",
 )
 _COMMON_ARTIFACT_OPTIONS: Final[tuple[str, ...]] = (
     "--bootbin",
@@ -255,9 +255,9 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
         (
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.host-stock-transaction",
-                script_path="dcentos/scripts/revert_to_stock_host.py",
+                script_path="projects/dcentos/scripts/revert_to_stock_host.py",
                 mapped_families=("am1-s9", "am2-s19jpro", "am2-xil", "am3-bb-s19jpro", "am3-bb", "am3-aml-s19jpro", "am3-aml", "bcb100"),
-                source_sha256s=(("dcentos/scripts/revert_to_stock_host.py",
+                source_sha256s=(("projects/dcentos/scripts/revert_to_stock_host.py",
                     "4bd949adc88055382088d17237604c151eb6dd2a55c35be2b542b429e3011f07"),),
                 state=ExternalRecoveryScriptState.HOST_SSH_EXECUTOR,
                 accepted_artifact_options=("--source",), tui_artifact_option="--source",
@@ -272,11 +272,11 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
             ),
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.am1-s9",
-                script_path="dcentos/scripts/revert_to_stock_s9.sh",
+                script_path="projects/dcentos/scripts/revert_to_stock_s9.sh",
                 mapped_families=(),
                 source_sha256s=(
                     (
-                        "dcentos/scripts/revert_to_stock_s9.sh",
+                        "projects/dcentos/scripts/revert_to_stock_s9.sh",
                         "8e827ee604a541db468160bf42bed797c5aefe3455c4182d971bc560183a8cd6",
                     ),
                 ),
@@ -298,14 +298,14 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
             ),
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.am2-xil",
-                script_path="dcentos/scripts/revert_to_stock_xil.sh",
+                script_path="projects/dcentos/scripts/revert_to_stock_xil.sh",
                 mapped_families=(),
                 source_sha256s=tuple(
                     sorted(
                         (
                             _COMMON_REVERT_SOURCE,
                             (
-                                "dcentos/scripts/revert_to_stock_xil.sh",
+                                "projects/dcentos/scripts/revert_to_stock_xil.sh",
                                 "eb3b98164a5b7aff42fc7c772f30d59e5c37e98f978b0ec1c2c1a5816d638281",
                             ),
                         )
@@ -332,7 +332,7 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
             ),
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.am3-aml-s19jpro",
-                script_path="dcentos/scripts/revert_to_stock_am3_aml_s19jpro.sh",
+                script_path="projects/dcentos/scripts/revert_to_stock_am3_aml_s19jpro.sh",
                 mapped_families=(),
                 source_sha256s=tuple(
                     sorted(
@@ -340,7 +340,7 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
                             _AM3_GEOMETRY_SOURCE,
                             _COMMON_REVERT_SOURCE,
                             (
-                                "dcentos/scripts/revert_to_stock_am3_aml_s19jpro.sh",
+                                "projects/dcentos/scripts/revert_to_stock_am3_aml_s19jpro.sh",
                                 "61ab829566684196f6d746d748387d7dceb75bb458fa854af35a160cbe46c1a9",
                             ),
                         )
@@ -367,11 +367,11 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
             ),
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.am3-aml-t21",
-                script_path="dcentos/scripts/revert_to_stock_am3_aml_t21.sh",
+                script_path="projects/dcentos/scripts/revert_to_stock_am3_aml_t21.sh",
                 mapped_families=(),
                 source_sha256s=(
                     (
-                        "dcentos/scripts/revert_to_stock_am3_aml_t21.sh",
+                        "projects/dcentos/scripts/revert_to_stock_am3_aml_t21.sh",
                         "45d6f0c386d7da4cd4aa642f00ba1b04227a12a89148a1ef3f5a0a87288af0ae",
                     ),
                 ),
@@ -396,11 +396,11 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
             ),
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.am3-bb",
-                script_path="dcentos/scripts/revert_to_stock_am335x_bb.sh",
+                script_path="projects/dcentos/scripts/revert_to_stock_am335x_bb.sh",
                 mapped_families=(),
                 source_sha256s=(
                     (
-                        "dcentos/scripts/revert_to_stock_am335x_bb.sh",
+                        "projects/dcentos/scripts/revert_to_stock_am335x_bb.sh",
                         "21608119827c5ed30661d118d8e0911357da674e7ac23006d74fe2c457fbd5a7",
                     ),
                 ),
@@ -422,11 +422,11 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
             ),
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.am3-bb-s19jpro",
-                script_path="dcentos/scripts/revert_to_stock_am335x_bb_s19jpro.sh",
+                script_path="projects/dcentos/scripts/revert_to_stock_am335x_bb_s19jpro.sh",
                 mapped_families=(),
                 source_sha256s=(
                     (
-                        "dcentos/scripts/revert_to_stock_am335x_bb_s19jpro.sh",
+                        "projects/dcentos/scripts/revert_to_stock_am335x_bb_s19jpro.sh",
                         "767b1852f15d7b7568f25236973d21723991bbdaf59863b87364642381910a9f",
                     ),
                 ),
@@ -448,14 +448,14 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
             ),
             ExternalRecoveryScriptBinding(
                 binding_id="external-revert-script.bcb100",
-                script_path="dcentos/scripts/revert_to_stock_bcb100.sh",
+                script_path="projects/dcentos/scripts/revert_to_stock_bcb100.sh",
                 mapped_families=(),
                 source_sha256s=tuple(
                     sorted(
                         (
                             _COMMON_REVERT_SOURCE,
                             (
-                                "dcentos/scripts/revert_to_stock_bcb100.sh",
+                                "projects/dcentos/scripts/revert_to_stock_bcb100.sh",
                                 "74961e3adad9220f1b9fd51dc963b70341d456c8da3404e4d22de405cb5212ac",
                             ),
                         )
@@ -487,6 +487,21 @@ EXTERNAL_RECOVERY_SCRIPT_BINDINGS: Final[tuple[ExternalRecoveryScriptBinding, ..
 
 
 _FORMAT_ANALYZERS: Final = (
+    _interface(
+        "amlogic-stock-loader.read",
+        "dcent_toolbox.core.amlogic_stock_sd",
+        "read_verified_stock_loader",
+        RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note="Reads the exact loader after unchanged full stock admission; no execution or model promotion.",
+    ),
+    _interface(
+        "amlogic-resolved-sd.readback",
+        "dcent_toolbox.core.amlogic_resolved_sd_readback",
+        "read_prepared_inputs",
+        RecoveryInterfaceKind.FORMAT_ANALYZER,
+        existing_surface="dcent recovery amlogic-vendor --readback",
+        authority_note="Independent five-file/source-pair readback only; no writes, card or device access.",
+    ),
     _interface(
         "recovery-media.verify",
         "dcent_toolbox.core.recovery_media",
@@ -568,6 +583,14 @@ _EVIDENCE_ANALYZERS: Final = (
 
 
 _HOST_PLANNERS: Final = (
+    _interface(
+        "amlogic-resolved-sd.plan",
+        "dcent_toolbox.core.amlogic_resolved_sd_inputs",
+        "plan_s19k_aml_sd_sources",
+        RecoveryInterfaceKind.HOST_PLANNER,
+        existing_surface="dcent recovery amlogic-vendor --vendor-source",
+        authority_note="Legacy S19k-only API: resolves its exact named source pair without output or install authority.",
+    ),
     _interface(
         "install-cli-recovery.resolve-route",
         "dcent_toolbox.cli.commands.install",
@@ -664,6 +687,26 @@ _HOST_PLANNERS: Final = (
 
 _HOST_MATERIALIZERS: Final = (
     _interface(
+        "am3-aml-vendor-sd-recovery.prepare",
+        "dcent_toolbox.core.am3aml_install",
+        "prepare_vendor_sd_recovery",
+        RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True,
+        requires_explicit_execute=True,
+        existing_surface="dcent recovery amlogic-vendor",
+        authority_note="Exact stock/default or eleven named two-source ordinary host profiles; no board/install admission or device orchestration.",
+    ),
+    _interface(
+        "amlogic-resolved-sd.prepare",
+        "dcent_toolbox.core.amlogic_resolved_sd_inputs",
+        "prepare_s19k_aml_sd_inputs",
+        RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True,
+        requires_explicit_execute=True,
+        existing_surface="dcent recovery amlogic-vendor --vendor-source --execute",
+        authority_note="Legacy S19k-only API: fresh ordinary five-file input set, pending separate independent readback.",
+    ),
+    _interface(
         "recovery-media.produce",
         "dcent_toolbox.core.recovery_media",
         "produce_recovery_media",
@@ -722,15 +765,6 @@ _HOST_MATERIALIZERS: Final = (
 
 
 _STUBS: Final = (
-    _interface(
-        "am3-aml-vendor-sd-recovery.stub",
-        "dcent_toolbox.core.am3aml_install",
-        "prepare_vendor_sd_recovery",
-        RecoveryInterfaceKind.UNIMPLEMENTED_STUB,
-        implementation_state=ImplementationState.UNIMPLEMENTED,
-        host_analysis=False,
-        authority_note="Raises NotImplementedError; no vendor SD orchestration exists.",
-    ),
     _interface(
         "braiins-recovery.execute-stub",
         "dcent_toolbox.core.braiins_revert",
@@ -989,6 +1023,14 @@ _CURRENT_SOURCE_INTERFACES = (
     _interface('source.am3_bb_modern_boot.validate_recovery_pins', 'dcent_toolbox.core.am3_bb_modern_boot',
         'validate_recovery_pins', RecoveryInterfaceKind.FORMAT_ANALYZER,
         authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.am3_bb_recovery_media.compose_recovery_media', 'dcent_toolbox.core.am3_bb_recovery_media',
+        'compose_recovery_media', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, existing_surface='dcent bb-recovery-media compose',
+        authority_note='Compose and independently inspect a local recovery-only image; no miner, device or NAND authority.'),
+    _interface('source.am3_bb_recovery_media.inspect_recovery_media', 'dcent_toolbox.core.am3_bb_recovery_media',
+        'inspect_recovery_media', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, existing_surface='dcent bb-recovery-media inspect',
+        authority_note='Materialize only private temporary partition copies for inspection; authenticate only the retained recovery bundle.'),
     _interface('source.classic_aml_candidate.recover_candidate', 'dcent_toolbox.core.classic_aml_candidate',
         'recover_candidate', RecoveryInterfaceKind.HOST_MATERIALIZER,
         host_regular_file_write=True, authority_note='Restore the exact preserved original to a new host file after replay.'),
@@ -1091,6 +1133,33 @@ _CURRENT_SOURCE_INTERFACES = (
     _interface('source.nano3_recovery_medium_v2.verify_nano3_recovery_medium_set_v2', 'dcent_toolbox.core.nano3_recovery_medium_v2',
         'verify_nano3_recovery_medium_set_v2', RecoveryInterfaceKind.FORMAT_ANALYZER,
         authority_note='Verify exact raw v2 evidence while returning no authority.'),
+    _interface('source.nano3_recovery_medium_writer.compose_nano3_recovery_medium', 'dcent_toolbox.core.nano3_recovery_medium_writer',
+        'compose_nano3_recovery_medium', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, existing_surface='dcent nano3-recovery build',
+        authority_note='Emit the medium image + manifest as new regular host files (exclusive-create, compose-then-inspect); never a block device.'),
+    _interface('source.nano3_recovery_medium_writer.import_nano3_recovery_medium', 'dcent_toolbox.core.nano3_recovery_medium_writer',
+        'import_nano3_recovery_medium', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, existing_surface='dcent nano3-recovery import',
+        authority_note='Import a composed medium set: verify, plan the rollback onto the nano3 K230 rail, and extract role artifacts as new host files; device flashing stays the separately-gated kburn rail.'),
+    _interface('source.nano3_recovery_medium_writer.inspect_nano3_recovery_medium', 'dcent_toolbox.core.nano3_recovery_medium_writer',
+        'inspect_nano3_recovery_medium', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        existing_surface='dcent nano3-recovery inspect',
+        authority_note='Re-verify an existing medium image (and manifest) through the full payload inspector; read-only.'),
+    _interface('source.nano3_recovery_medium_writer.load_nano3_recovery_inputs', 'dcent_toolbox.core.nano3_recovery_medium_writer',
+        'load_nano3_recovery_inputs', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Read the seven role files from a directory through the bounded regular-file path.'),
+    _interface('source.nano3_recovery_medium_writer.nano3_recovery_expected_bindings_from_record', 'dcent_toolbox.core.nano3_recovery_medium_writer',
+        'nano3_recovery_expected_bindings_from_record', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Reconstruct typed expected bindings from the canonical record; the builder/inspector remain the authority.'),
+    _interface('source.nano3_recovery_medium_writer.nano3_recovery_expected_bindings_record', 'dcent_toolbox.core.nano3_recovery_medium_writer',
+        'nano3_recovery_expected_bindings_record', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Project typed expected bindings into the canonical JSON record.'),
+    _interface('source.nano3_recovery_medium_writer.parse_nano3_recovery_medium_manifest', 'dcent_toolbox.core.nano3_recovery_medium_writer',
+        'parse_nano3_recovery_medium_manifest', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Strictly parse a medium manifest; unknown sections and authority claims refuse.'),
+    _interface('source.nano3_recovery_medium_writer.plan_nano3_recovery_medium', 'dcent_toolbox.core.nano3_recovery_medium_writer',
+        'plan_nano3_recovery_medium', RecoveryInterfaceKind.HOST_PLANNER,
+        authority_note='Pure G4 medium composition plan from the real builder; touches no file.'),
     _interface('source.nano3_recovery_payload.build_nano3_recovery_payload', 'dcent_toolbox.core.nano3_recovery_payload',
         'build_nano3_recovery_payload', RecoveryInterfaceKind.FORMAT_ANALYZER,
         authority_note='Build a deterministic prefix plus a separate blank journal reservation.'),
@@ -1124,6 +1193,14 @@ _CURRENT_SOURCE_INTERFACES = (
     _interface('source.nopic_aml_loader.recover_host', 'dcent_toolbox.core.nopic_aml_loader',
         'recover_host', RecoveryInterfaceKind.HOST_MATERIALIZER,
         host_regular_file_write=True, authority_note='Restore all original bytes into a fresh host directory; no boot commands.'),
+    _interface('source.recovery_media_publication.recovery_media_index', 'dcent_toolbox.core.recovery_media_publication',
+        'recovery_media_index', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        existing_surface='dcent recovery catalog',
+        authority_note='The per-rail recovery-media catalog document (pure; deterministic; no I/O) — closes the registration gap left by the round-5 catalog lane.'),
+    _interface('source.recovery_media_publication.verify_recovery_media_index', 'dcent_toolbox.core.recovery_media_publication',
+        'verify_recovery_media_index', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        existing_surface='dcent recovery catalog',
+        authority_note='Fail-closed validation of a catalog document; returns the summary.'),
     _interface('source.recovery_script_source.materialize_pinned_recovery_script', 'dcent_toolbox.core.recovery_script_source',
         'materialize_pinned_recovery_script', RecoveryInterfaceKind.HOST_MATERIALIZER,
         host_regular_file_write=True, authority_note='Yield a private ordinary-file snapshot; clean it up when the child exits.'),
@@ -1133,6 +1210,42 @@ _CURRENT_SOURCE_INTERFACES = (
     _interface('source.s19k_nand_env_crc.emit_nandrecovery_env_fixture', 'dcent_toolbox._s19k_backup.s19k_nand_env_crc',
         'emit_nandrecovery_env_fixture', RecoveryInterfaceKind.FORMAT_ANALYZER,
         authority_note='Pure schema/identity parsing, encoding or verification; no device execution.'),
+    _interface('source.am3_bb_recovery_media.has_recovery_label', 'dcent_toolbox.core.am3_bb_recovery_media',
+        'has_recovery_label', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Inspect the label of a regular BBCtrl image.'),
+    _interface('source.am3_bb_recovery_media.copy_signed_recovery_media', 'dcent_toolbox.core.am3_bb_recovery_media',
+        'copy_signed_recovery_media', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, authority_note='Validate and copy signed RAM recovery media to an ordinary file.'),
+    _interface('source.amlogic_stock_recovery_profiles.admit_stock_recovery', 'dcent_toolbox.core.amlogic_stock_recovery_profiles',
+        'admit_stock_recovery', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Check exact target and archive pins and return admitted bytes.'),
+    _interface('source.epic_powerplay_swu_package.analyze_powerplay_sdrecovery', 'dcent_toolbox.core.epic_powerplay_swu_package',
+        'analyze_powerplay_sdrecovery', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Inspect the offline PowerPlay GPT layout.'),
+    _interface('source.nopic_aml_candidate.recover_signed_original', 'dcent_toolbox.core.nopic_aml_candidate',
+        'recover_signed_original', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, authority_note='Revalidate the pinned original and recover an ordinary host copy.'),
+    _interface('source.nopic_nvdata_recovery.recover_nvdata_config', 'dcent_toolbox.core.nopic_nvdata_recovery',
+        'recover_nvdata_config', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, authority_note='Recover configuration in an offline model with optional host output.'),
+    _interface('source.s19_nopic_model_media.recover_package', 'dcent_toolbox.core.s19_nopic_model_media',
+        'recover_package', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, authority_note='Publish replacement signed BOOT and preserve used model data in host files.'),
+    _interface('source.s23_stock_recovery.inspect_amlogic_stock_recovery_source', 'dcent_toolbox.core.s23_stock_recovery',
+        'inspect_amlogic_stock_recovery_source', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Inspect an exact stock BMU without creating a recovery directory.'),
+    _interface('source.s23_stock_recovery.prepare_amlogic_stock_recovery', 'dcent_toolbox.core.s23_stock_recovery',
+        'prepare_amlogic_stock_recovery', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, authority_note='Stage and verify an ordinary copy of the exact reviewed BMU.'),
+    _interface('source.s23_stock_recovery.verify_amlogic_stock_recovery', 'dcent_toolbox.core.s23_stock_recovery',
+        'verify_amlogic_stock_recovery', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Revalidate the existing ordinary-file recovery kit.'),
+    _interface('source.s23e_model_media.recover', 'dcent_toolbox.core.s23e_model_media',
+        'recover', RecoveryInterfaceKind.HOST_MATERIALIZER,
+        host_regular_file_write=True, authority_note='Recover exact model media into a new ordinary output directory.'),
+    _interface('source.t21_amlogic_oem_recovery.inspect_t21_amlogic_oem_recovery', 'dcent_toolbox.core.t21_amlogic_oem_recovery',
+        'inspect_t21_amlogic_oem_recovery', RecoveryInterfaceKind.FORMAT_ANALYZER,
+        authority_note='Inspect the exact OEM source without granting burn or boot authority.'),
     _interface('source.stock_onramp.refuse_class_c_recovery_enabler', 'dcent_toolbox.core.stock_onramp',
         'refuse_class_c_recovery_enabler', RecoveryInterfaceKind.HOST_PLANNER,
         authority_note='Returns an explicit lost-credential recovery-enabler refusal; no target contact or mutation.'),
@@ -1155,6 +1268,26 @@ RECOVERY_INTERFACES: Final[tuple[RecoveryInterface, ...]] = tuple(
 
 
 RECOVERY_NAME_EXCLUSIONS: Final[tuple[RecoveryNameExclusion, ...]] = (
+    RecoveryNameExclusion(
+        "dcent_toolbox.core.amlogic_window_geometry.recovery_flag_eb_guard_function",
+        "pure shell-snippet generator for the mtd5 recovery-flag eraseblock guard; performs no I/O or recovery operation",
+    ),
+    RecoveryNameExclusion(
+        'dcent_toolbox.core.flash_readiness.dated_amlogic_stock_recovery_previews',
+        'pure presentation of stock recovery commands for the selected release',
+    ),
+    RecoveryNameExclusion(
+        "dcent_toolbox.core.installer.amlogic_recovery_steps",
+        "pure presentation tuple of Amlogic backup/restore guidance strings; performs no recovery operation",
+    ),
+    RecoveryNameExclusion(
+        'dcent_toolbox.core.omniboard_rails.classify_recovery_rail',
+        'pure presentation classification of supplied maturity metadata; no artifact parsing, recovery operation, or execution',
+    ),
+    RecoveryNameExclusion(
+        'dcent_toolbox.core.vendor_origin.render_revert_safety_md',
+        'pure presentation helper; formats existing revert-safety metadata as text without performing recovery or revert',
+    ),
     RecoveryNameExclusion(
         "dcent_toolbox.locked_install.amlogic_otg_unlock.recovery_date_is_pre_lock",
         "pure bootloader-date predicate; it parses no recovery artifact and performs no operation",

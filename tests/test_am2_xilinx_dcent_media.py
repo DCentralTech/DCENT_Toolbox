@@ -29,7 +29,7 @@ from dcent_toolbox.core.am2_xilinx_recovery import _fat16_files
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DCENTOS_ROOT = REPO_ROOT / "dcentos"
+DCENTOS_ROOT = REPO_ROOT / "projects/dcentos"
 ZYNQ_INIT_DIR = (
     DCENTOS_ROOT / "br2_external_dcentos/board/zynq/rootfs-overlay/etc/init.d"
 )
@@ -38,7 +38,7 @@ S19PRO_SOURCE = REPO_ROOT / (
     "research/extractions/vnish-farm/s19pro/awesome-1.2.6-xil-sd-install/"
     "awesome-s19pro-xil-sd-v1.2.6-install.img"
 )
-RAMDISK_PRODUCER_PATH = REPO_ROOT / "dcentos/scripts/build_am2_xilinx_legacy_ramdisk.py"
+RAMDISK_PRODUCER_PATH = REPO_ROOT / "projects/dcentos/scripts/build_am2_xilinx_legacy_ramdisk.py"
 PRODUCER_SPEC = importlib.util.spec_from_file_location(
     "test_am2_xilinx_legacy_ramdisk_producer", RAMDISK_PRODUCER_PATH
 )
@@ -80,7 +80,7 @@ def _target_config(board_target: str) -> bytes:
     ).encode()
 
 
-def _rootfs_cpio(board_target: str) -> bytes:
+def _rootfs_cpio(board_target: str, *, init_shim: bytes | None = None) -> bytes:
     init_binary = _arm_elf(b"init")
     members = {
         "bin/busybox": _arm_elf(b"busybox"),
@@ -144,10 +144,12 @@ def _rootfs_cpio(board_target: str) -> bytes:
             b"#!/bin/sh\nDCENTOS_EXTERNAL_MEDIA_MARKER=marker\n"
             b"echo 'External-media posture: XIL lab unit persistent mining seed is disabled'\n"
         )
+    if init_shim is not None:
+        members["init"] = init_shim
     cpio = b""
     for inode, (name, data) in enumerate(members.items(), 1):
         if name == "init":
-            mode = 0o120777
+            mode = 0o120777 if init_shim is None else 0o100755
         elif name == "usr/libexec/dcentos/zynq-external-media-ephemeral.sh":
             mode = 0o100644
         else:
@@ -157,9 +159,9 @@ def _rootfs_cpio(board_target: str) -> bytes:
     return cpio
 
 
-def _write_payload(tmp_path: Path, board_target: str = "am2-s19pro") -> Path:
+def _write_payload(tmp_path: Path, board_target: str = "am2-s19pro", *, init_shim: bytes | None = None) -> Path:
     source = tmp_path / f"{board_target}-rootfs.cpio.gz"
-    source.write_bytes(gzip.compress(_rootfs_cpio(board_target), compresslevel=9, mtime=0))
+    source.write_bytes(gzip.compress(_rootfs_cpio(board_target, init_shim=init_shim), compresslevel=9, mtime=0))
     payload = tmp_path / f"dcent-{board_target}-ramdisk.uimg"
     RAMDISK_PRODUCER.prepare_legacy_ramdisk(
         board_target,
@@ -201,6 +203,76 @@ def _insert_before_trailer(cpio: bytes, name: str, payload: bytes) -> bytes:
         + _newc_entry(name, payload, analysis.maximum_inode + 1)
         + cpio[analysis.trailer_offset :]
     )
+
+
+@pytest.mark.parametrize("target", ("am2-s19j", "am2-s19pro"))
+def test_exact_real_buildroot_shim_survives_packaging_and_independent_inspection(tmp_path: Path, target: str) -> None:
+    shim = (DCENTOS_ROOT / "scripts/tests/fixtures/legacy-ramdisk/Buildroot-init-b2b964a5.fixture").read_bytes()
+    assert (len(shim), hashlib.sha256(shim).hexdigest()) == (
+        462, "b2b964a5b67f90fece2c83dad0986ae44189fc1b7128c5ed9a38c0ca38e89c90"
+    )
+    image = _write_payload(tmp_path, target, init_shim=shim).read_bytes()
+    info = validate_dcent_legacy_ramdisk(image, expected_board_target=target)
+    assert info.image_sha256 == hashlib.sha256(image).hexdigest()
+
+
+@pytest.mark.parametrize("variant", ("extra-prelude", "extra-tail", "comment-change", "added-comment", "indentation", "line-endings", "missing-newline"))
+def test_independent_reader_rejects_unreviewed_regular_shim_in_valid_container(tmp_path: Path, variant: str) -> None:
+    shim = (DCENTOS_ROOT / "scripts/tests/fixtures/legacy-ramdisk/Buildroot-init-b2b964a5.fixture").read_bytes()
+    changes = {
+        "extra-prelude": shim.replace(b"/bin/mount", b"unreviewed_preinit_command\n/bin/mount", 1),
+        "extra-tail": shim + b"unreviewed_tail_command\n",
+        "comment-change": shim.replace(b"devtmpfs does", b"devtmpfs Does", 1),
+        "added-comment": shim.replace(b"/bin/mount", b"# alternate comment\n/bin/mount", 1),
+        "indentation": shim.replace(b"    exec", b"\texec", 1),
+        "line-endings": shim.replace(b"\n", b"\r\n"),
+        "missing-newline": shim[:-1],
+    }
+    image = _write_payload(tmp_path, init_shim=shim).read_bytes()
+    cpio = gzip.decompress(image[64:])
+    analysis = RAMDISK_PRODUCER._analyze_newc(cpio)
+    start, end = analysis.member_spans["init"]
+    replacement = _newc_entry("init", changes[variant], int(cpio[start + 6:start + 14], 16), 0o100755)
+    changed_image = _legacy_from_cpio(cpio[:start] + replacement + cpio[end:])
+    with pytest.raises(Am2XilinxPayloadCodecError, match="canonical Buildroot"):
+        validate_dcent_legacy_ramdisk(changed_image, expected_board_target="am2-s19pro")
+
+
+@pytest.mark.parametrize("target", ("am2-s19j", "am2-s19pro"))
+@pytest.mark.parametrize("generation", ("current", "05124af24", "45c432fd5"))
+def test_exact_current_and_historical_network_services_remain_inspectable(
+    tmp_path: Path, target: str, generation: str,
+) -> None:
+    payload = _write_payload(tmp_path, target)
+    image = payload.read_bytes()
+    if generation != "current":
+        cpio = gzip.decompress(image[64:])
+        analysis = RAMDISK_PRODUCER._analyze_newc(cpio)
+        name = "etc/init.d/S40network"
+        start, end = analysis.member_spans[name]
+        historical = (
+            DCENTOS_ROOT / "scripts/tests/fixtures/legacy-ramdisk"
+            / f"S40network-{generation}.fixture"
+        ).read_bytes()
+        inode = int(cpio[start + 6:start + 14], 16)
+        replacement = _newc_entry(name, historical, inode, analysis.member_modes[name])
+        image = _legacy_from_cpio(cpio[:start] + replacement + cpio[end:], f"DCENT_OS {target}".encode())
+    before = hashlib.sha256(image).hexdigest()
+    info = validate_dcent_legacy_ramdisk(image, expected_board_target=target)
+    assert info.image_sha256 == before == hashlib.sha256(image).hexdigest()
+
+
+def test_unreviewed_network_service_is_rejected_even_in_valid_legacy_container(tmp_path: Path) -> None:
+    image = _write_payload(tmp_path).read_bytes()
+    cpio = gzip.decompress(image[64:])
+    analysis = RAMDISK_PRODUCER._analyze_newc(cpio)
+    name = "etc/init.d/S40network"
+    start, end = analysis.member_spans[name]
+    changed = analysis.selected[name][1] + b"\necho unreviewed-network-code\n"
+    replacement = _newc_entry(name, changed, int(cpio[start + 6:start + 14], 16), analysis.member_modes[name])
+    tampered = _legacy_from_cpio(cpio[:start] + replacement + cpio[end:])
+    with pytest.raises(Am2XilinxPayloadCodecError, match="startup member hash mismatch"):
+        validate_dcent_legacy_ramdisk(tampered, expected_board_target="am2-s19pro")
 
 
 def test_plan_and_ack_refusal_create_no_output(tmp_path: Path) -> None:

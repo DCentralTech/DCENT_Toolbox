@@ -153,8 +153,8 @@ def test_cli_verified_artifact_flows_through_guarded_writer(monkeypatch, capsys)
     assert observed["expected_sha256"] == "a" * 64
     assert observed["verify"] is True
     assert observed["yes"] is True
-    assert document["state"] == "experimental-media-written-sampled-readback-verified"
-    assert document["block_device_write"] == "complete-sampled-readback-verified"
+    assert document["state"] == "experimental-media-written-full-readback-verified"
+    assert document["block_device_write"] == "complete-full-readback-verified"
     assert document["experimental_operator_boot_authorized"] is False
     assert document["persistent_storage_write_authorized"] is False
     assert document["cold_boot_witnessed"] is False

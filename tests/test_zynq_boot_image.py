@@ -22,6 +22,7 @@ from dcent_toolbox.core.zynq_boot_image import (
     ZynqBootImageLimits,
     analyze_zynq_boot_image,
 )
+from dcent_toolbox.core.zynq_boot_signatures import verify_zynq_boot_signatures
 
 
 _WORKSPACE_ROOT = Path(__file__).resolve().parents[3]
@@ -50,9 +51,7 @@ _HELD_BOOT_IMAGES = (
         0,
     ),
     (
-        "research/extractions/antminer-stock/s17/unknown-sd/"
-        "sd_set_default_password_enhanced_0527_S17/"
-        "sd_set_default_password_enhanced_0527_S17/bin/BOOT.bin",
+        "research/extractions/antminer-stock/t17e/unknown-sd/SD_T17e/BOOT.bin",
         2_751_032,
         "1bb18abbecbd45c33f81a9d5d3175b7f723d3fa87fb5d18a79462680e8c486bf",
         "Zynq7000_BTC.elf",
@@ -91,6 +90,43 @@ _HELD_BOOT_IMAGES = (
         2_559_872,
         "fcc08aa48b62549a2ec4db5fe29783bbd9d5a2ac14d3d0322887a06917802b01",
         "Zynq7010_BTC.elf",
+        0,
+    ),
+    # Four identities admitted 2026-10-13 (test-debt lane, wave 11) from the
+    # 2026-09-01 asicminingsupplies acquisition batch (recorded in-repo by the
+    # wave-10 ledger 217f1c773 and wave-11 corpus verdicts 3bdb69f1a; also
+    # e6b85d66 gained two further path copies from the 2026-09-13 mskminers
+    # batch, bd73b7e0a). Each parses as a checksum-valid plaintext Zynq
+    # Bootgen image with the admitted table geometry, so the census sentinel
+    # correctly refused to leave them unpinned. Admission here is evidence
+    # classification only: every authority flag stays False and certificates
+    # stay present-not-cryptographically-verified.
+    (
+        "research/extractions/asicminingsupplies/s11-all-20190801/fw/7007/BOOT.bin",
+        2_752_048,
+        "e7353cb4a4b06434f3fc36b203fb0c794c54dc70491d319c23b0df3bfdaab222",
+        "Zynq7000_BTC.elf",
+        0,
+    ),
+    (
+        "research/extractions/asicminingsupplies/s15-om-20191213/fw/BOOT.bin",
+        2_735_664,
+        "e6b85d66e226856203588794afb56da458716129852848c2c6069cb0ba84ab32",
+        "bm1391_bsp.elf",
+        0,
+    ),
+    (
+        "research/extractions/asicminingsupplies/s21-hydro-20240519/components/BOOT.bin",
+        2_788_480,
+        "e1d25505e66e2c5c153749776a2fe3e67e13fda9eacb74b319f8820f6a122d94",
+        "Zynq7007_miner.elf",
+        4,
+    ),
+    (
+        "research/extractions/asicminingsupplies/s9-hydro-xilinx-20190920/fw/xilinx/BOOT.bin",
+        2_559_872,
+        "331223be286eb5e12211116095bc54343ec4036d5fe665861cd21b239c6e6254",
+        "Zynq7010_T9_plus_water_cool.elf",
         0,
     ),
     (
@@ -518,24 +554,61 @@ def test_exhaustive_current_held_census_admits_only_the_exact_pinned_identity_se
     current_identities = set(identity_paths)
     refused_identities = current_identities - admitted_identities
 
-    assert readable_path_count == 115
-    assert len(current_identities) == 48
+    # Census repin 2026-10-13 (test-debt lane, wave 11): the held corpus grew
+    # after the 2026-08-11 pin (5feeaf726) through three acquisition batches
+    # recorded in-repo -- vnish-new-wave-2026-08-20 (15235acbf),
+    # extractions/asicminingsupplies 2026-09-01 (wave-10 ledger 217f1c773 and
+    # wave-11 corpus verdicts 3bdb69f1a), and extractions/mskminers 2026-09-13
+    # (bd73b7e0a). Four of the new identities are checksum-valid plaintext
+    # Bootgen images with the admitted geometry and are now pinned as admitted
+    # (see _HELD_BOOT_IMAGES); the rest only add refused identities and
+    # duplicate paths of already-admitted images.
+    # The 2026-11-06 S21+ Hydro acquisition adds its single gzip CVCtrl
+    # component. That artifact has a BOOT.bin name and a different format.
+    assert readable_path_count == 165
+    assert len(current_identities) == 61
     assert admitted_identities <= current_identities
-    assert len(admitted_identities) == 11
-    assert len(refused_identities) == 37
-    assert sum(len(identity_paths[item]) for item in admitted_identities) == 77
-    assert sum(len(identity_paths[item]) for item in refused_identities) == 38
-    assert Counter(size for size, _ in refused_identities) == Counter({49_152: 8, 81_920: 29})
+    assert len(admitted_identities) == 15
+    assert len(refused_identities) == 46
+    assert sum(len(identity_paths[item]) for item in admitted_identities) == 114
+    assert sum(len(identity_paths[item]) for item in refused_identities) == 51
+    assert Counter(size for size, _ in refused_identities) == Counter(
+        {
+            49_152: 8,
+            81_920: 29,
+            397_800: 2,
+            7_896_208: 1,
+            8_014_774: 1,
+            8_027_028: 1,
+            8_034_059: 1,
+            8_048_683: 1,
+            8_052_604: 1,
+            8_064_637: 1,
+        }
+    )
     assert Counter(
         size
         for identity, paths in identity_paths.items()
         if identity in refused_identities
         for size, _ in [identity]
         for _path in paths
-    ) == Counter({49_152: 8, 81_920: 30})
+    ) == Counter(
+        {
+            49_152: 8,
+            81_920: 31,
+            397_800: 5,
+            7_896_208: 1,
+            8_014_774: 1,
+            8_027_028: 1,
+            8_034_059: 1,
+            8_048_683: 1,
+            8_052_604: 1,
+            8_064_637: 1,
+        }
+    )
 
     evidence_document = (
-        _WORKSPACE_ROOT / "docs/held-zynq-boot-image-evidence.md"
+        _WORKSPACE_ROOT / "projects/dcent-toolbox/docs/held-zynq-boot-image-evidence.md"
     ).read_text(encoding="utf-8")
     for _size, sha256 in current_identities:
         assert sha256 in evidence_document
@@ -545,6 +618,10 @@ def test_exhaustive_current_held_census_admits_only_the_exact_pinned_identity_se
         if identity in admitted_identities:
             evidence = analyze_zynq_boot_image(payload)
             assert (evidence.image_size, evidence.image_sha256) == identity
+            if evidence.authentication_certificate_present_count:
+                checked = verify_zynq_boot_signatures(payload)
+                assert len(checked["certificates"]) == evidence.authentication_certificate_present_count
+                assert not checked["trust_anchor_admitted"]
             observed_admitted.add(identity)
         else:
             with pytest.raises(ZynqBootImageError):

@@ -178,6 +178,19 @@ MODEL_PROFILES: dict[str, AmlogicModelProfile] = {
         "am3-s19jproplus",
         frozenset({"amlctrl_bhb42xxx", "amlctrl_bhb42612"}),
     ),
+    # S19j Pro-A (VR-05, round-5 2026-11-05): hardware revision of the S19j
+    # Pro on the same AML carrier — per the held VNish jpro-a package the
+    # kernel/DTB/bitstream are byte-identical to jpro; only the ramdisk
+    # (cgminer/hwscan) and the fw-info model key differ ("Antminer S19j Pro
+    # A" / "s19jpro-a"). Merge evidence: SUPPORT_MATRIX S19j Pro-A row,
+    # BHB42603/31/51, APW12[117,118,119]. Previously misclassified to the
+    # broad amlogic-s19j branch (no heuristic token).
+    "s19jproa": AmlogicModelProfile(
+        "s19jproa",
+        frozenset({"C76", "C81"}),
+        "am3-s19jproa",
+        frozenset({"amlctrl_bhb42xxx", "amlctrl_bhb42601", "amlctrl_bhb42603"}),
+    ),
     "s19xp": AmlogicModelProfile(
         "s19xp",
         frozenset({"C76", "C81", "C83"}),
@@ -208,8 +221,8 @@ AMLOGIC_EVIDENCE_REFS: tuple[str, ...] = (
     "research/security/2026-05-21-bitmain-signature-bypass-version-table.md:94",
     "research/firmware-archive/bitmain-amlogic-downgrade/aml_sdc_burn.ini",
     "research/s21/2026-05-16-aml-autoscript-sdc-burn-decode.md",
-    "dcentos/scripts/lib/am3_geometry.sh",
-    "dcentos/scripts/build_amlogic_native_install.sh",
+    "projects/dcentos/scripts/lib/am3_geometry.sh",
+    "projects/dcentos/scripts/build_amlogic_native_install.sh",
     "tools/board_identifier.py:649",
     "Latest Bitmain FW/Antminer-S19-XP-merge-release-20250208020137.bmu",
     "Latest Bitmain FW/FR-1.28(251010-S19k Pro).bmu",
@@ -693,6 +706,9 @@ def _normalize_model(value: Any) -> str:
         "antminers19pro": "s19pro",
         "antminers19j": "s19j",
         "antminers19jpro": "s19jpro",
+        # "Antminer S19j Pro A" (held jpro-a fw-info, VR-05); the hyphenated
+        # "s19jpro-a" form tokenizes to "s19jproa" without an alias.
+        "antminers19jproa": "s19jproa",
         "antminers19jproplus": "s19jproplus",
         "antminers19xp": "s19xp",
         "antminers19jxp": "s19jxp",

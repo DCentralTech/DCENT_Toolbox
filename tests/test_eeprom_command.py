@@ -1,8 +1,8 @@
 """Tests for `dcent eeprom` CLI structured output and proof scope.
 
-Read-only EEPROM probe with multiple observable outcomes:
-- target_observed_eeproms_decoded — at least one EEPROM decoded.
-- target_observed_no_eeproms — SSH ok but scan empty.
+The live command reports the scope of each observation:
+- target_observed_eeprom_headers — at least one complete header from a qualified slot.
+- target_header_checks_omitted — no complete header available.
 - target_unreachable_ssh_auth_failed — credentials cycle exhausted.
 - target_unreachable_ssh_unavailable — SSH transport not available.
 - target_unreachable — exception during op.
@@ -93,6 +93,32 @@ def _eeprom_args(**overrides: Any) -> argparse.Namespace:
     return argparse.Namespace(**base)
 
 
+def test_saved_page_verifies_without_resolving_targets(tmp_path, monkeypatch, capsys):
+    page = tmp_path / "format1.bin"
+    page.write_bytes(b"\x01A3HB70501".ljust(256, b"\0"))
+    monkeypatch.setattr(eeprom, "get_targets", lambda _: pytest.fail("target discovery"))
+    parser = argparse.ArgumentParser()
+    eeprom.register(parser.add_subparsers(required=True))
+    args = parser.parse_args(["eeprom", "--file", str(page)])
+    args.output_format = "json"
+
+    args.func(args)
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["board_name"] == "A3HB70501"
+    assert report["device_io"] is False
+    assert report["authenticated"] is False
+    assert report["admission_authority"] is False
+
+
+def test_saved_page_with_live_target_is_rejected(tmp_path):
+    parser = argparse.ArgumentParser()
+    eeprom.register(parser.add_subparsers(required=True))
+    with pytest.raises(SystemExit) as error:
+        parser.parse_args(["eeprom", "192.0.2.10", "--file", str(tmp_path / "page.bin")])
+    assert error.value.code == 2
+
+
 # ---------------------------------------------------------------------------
 # Helper-level coverage
 # ---------------------------------------------------------------------------
@@ -162,8 +188,8 @@ def test_run_dry_run_with_default_bus_says_buses_0_to_9(capsys, monkeypatch):
     eeprom.run(_eeprom_args(dry_run=True))
 
     row = json.loads(capsys.readouterr().out)["results"][0]
-    assert "buses 0-9" in row["detail"]
-    assert "fast key set" in row["detail"]
+    assert "qualified bus" in row["detail"] and "32 bytes" in row["detail"]
+    assert "No SSH commands" in row["detail"] and "all 4 keys" not in row["detail"]
 
 
 def test_run_ssh_unavailable_emits_target_unreachable_ssh_unavailable(capsys, monkeypatch):
@@ -231,7 +257,7 @@ def test_run_no_eeproms_emits_target_observed_no_eeproms_proof_scope(capsys, mon
         # Auth probe succeeds; later i2cdump returns nothing.
         if cmd == "echo OK":
             return "OK"
-        return ""  # no EEPROM data
+        return "\n "  # no topology receipt
 
     monkeypatch.setattr(eeprom, "detect_firmware", fake_detect)
     monkeypatch.setattr(eeprom, "ssh_command", fake_ssh)
@@ -242,10 +268,10 @@ def test_run_no_eeproms_emits_target_observed_no_eeproms_proof_scope(capsys, mon
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is False
-    assert row["eeprom_state"] == "no_eeproms_found"
-    assert row["proof_scope"] == "target_observed_no_eeproms"
+    assert row["eeprom_state"] == "headers_unavailable"
+    assert row["proof_scope"] == "target_header_checks_omitted"
     assert row["ssh_status"] == "ok"
-    assert "No EEPROM data found" in row["detail"]
+    assert "no topology receipt" in row["detail"] and row["eeproms"] == []
 
 
 def test_run_decoded_emits_target_observed_eeproms_decoded_proof_scope(capsys, monkeypatch):
@@ -259,34 +285,24 @@ def test_run_decoded_emits_target_observed_eeproms_decoded_proof_scope(capsys, m
     async def fake_ssh(ip, user, pwd, cmd, timeout=5.0):
         if cmd == "echo OK":
             return "OK"
-        # Bus/addr probe — return enough hex to pass the 20-char minimum.
-        return (
-            "00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff "
-            "00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff"
-        )
-
-    def fake_parse(output: str) -> bytes:
-        return bytes(range(64))
-
-    decoded = _FakeEEPROMData(score=95)
-
-    def fake_decrypt(raw: bytes, try_all_keys: bool = False):
-        return decoded
+        header = " ".join(f"{n:02x}" for n in range(32))
+        return "HARDWARE_PROFILE=s19j-zynq\n" + "\n".join(
+            f"EEPROM_PROBE={addr}={header}\nEEPROM_BUS={addr}=0\nEEPROM_STATUS={addr}=complete"
+            for addr in ("0x50", "0x51", "0x52")
+        ) + "\nHEADER_DONE"
 
     monkeypatch.setattr(eeprom, "detect_firmware", fake_detect)
     monkeypatch.setattr(eeprom, "ssh_command", fake_ssh)
     monkeypatch.setattr(eeprom, "get_credentials", lambda firmware, password=None: [("root", "root")])
-    monkeypatch.setattr(eeprom, "parse_hex_dump", fake_parse)
-    monkeypatch.setattr(eeprom, "decrypt_eeprom", fake_decrypt)
 
-    eeprom.run(_eeprom_args(bus=0))  # bus=0 keeps the scan to one bus, three addrs
+    eeprom.run(_eeprom_args(bus=0))
 
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["success"] is True
-    assert row["eeprom_state"] == "eeproms_decoded"
-    assert row["proof_scope"] == "target_observed_eeproms_decoded"
-    # Three addresses scanned on bus 0 — each returns the same fake EEPROM.
+    assert row["eeprom_state"] == "headers_observed"
+    assert row["proof_scope"] == "target_observed_eeprom_headers"
+    # All three qualified slots supplied a complete header on bus 0.
     assert row["eeproms_count"] == 3
     assert row["ssh_status"] == "ok"
     # Honest caveat in detail.
@@ -296,7 +312,9 @@ def test_run_decoded_emits_target_observed_eeproms_decoded_proof_scope(capsys, m
     assert len(row["eeproms"]) == 3
     assert row["eeproms"][0]["bus"] == 0
     assert row["eeproms"][0]["addr"] == "0x50"
-    assert row["eeproms"][0]["score"] == 95
+    assert [h["addr"] for h in row["eeproms"]] == ["0x50", "0x51", "0x52"]
+    assert all(bytes.fromhex(h["header"]) == bytes(range(32)) for h in row["eeproms"])
+    assert all("score" not in h and "factory" not in h for h in row["eeproms"])
 
 
 def test_run_exception_emits_target_unreachable_proof_scope(capsys, monkeypatch):

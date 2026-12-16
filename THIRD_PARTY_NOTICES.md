@@ -18,6 +18,7 @@ GPL-3.0; please consult each upstream repository for its authoritative terms.
 
 - **Upstream:** https://github.com/skot/amlogic-cb-tools
 - **License:** GNU General Public License v3.0 (GPL-3.0)
+- **Pinned reference revision:** `2439d6061c20d0294da66875f2fa6390c25b0ffb` (tracked under WP-35; Toolbox records GPL-3.0 here and `dcentrald-api-types/src/deployed_eeprom.rs` removed its earlier unverified MIT comment so both implementations defer to the authoritative license headers at the exact upstream revision)
 - **Used in:** `src/dcent_toolbox/parsers/hashboard_eeprom.py`,
   `src/dcent_toolbox/unlocks/eeprom_decrypt.py`
 

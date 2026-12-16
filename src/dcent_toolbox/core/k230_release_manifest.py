@@ -41,6 +41,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from dcent_toolbox.core.k230_execution_contract import k230_execution_fact
 from dcent_toolbox.core.k230_fingerprint import K230_FINGERPRINT_PROFILES
 from dcent_toolbox.core.k230_image_build import NAND_ERASE_BLOCK, image_map_for
+from dcent_toolbox.core import k230_nano3s_sdk as _nano3s_sdk
 from dcent_toolbox.core.kdimg import KdImage, KdimgError, KdimgPartition, load_kdimg
 from dcent_toolbox.core.nano3_production_qualification import (
     MAX_NANO3_QUALIFICATION_RECORD_BYTES,
@@ -294,10 +295,79 @@ _NANO3_RELEASE_SLOTS = (
 )
 
 
-# Nano 3S has a
-# fingerprint donor in AUP/update form, not a held raw-NAND donor suitable for
-# mechanical slot diffing; it therefore remains fail-closed until its own
-# provenance profile is built from a held factory recovery master.
+def _slots_from_nano3s_sdk_windows() -> Tuple[K230ReleaseSlot, ...]:
+    """Derive the 14 writable system slots from ``k230_nano3s_sdk.WINDOWS``.
+
+    The 15th window in ``k230_nano3s_sdk.WINDOWS`` is the preserved ``data``
+    region at ``200 MiB .. 256 MiB`` (recorded in ``data_offset`` / ``data_size``).
+    """
+    slots = []
+    for name in _nano3s_sdk.ORDER:
+        offset, size = _nano3s_sdk.WINDOWS[name]
+        logical = name.rsplit("_", 1)[0]
+        slots.append(
+            K230ReleaseSlot(
+                name=name,
+                logical_part=logical,
+                offset=offset,
+                size=size,
+                erase_size=size,
+            )
+        )
+    return tuple(sorted(slots, key=lambda item: item.offset))
+
+
+# Nano 3S 15-window SDK profile (14 writable A/B system windows + preserved
+# ``data`` window at 200 MiB / 56 MiB = 256 MiB SPI-NAND). Kept literal and
+# cross-checked against ``k230_nano3s_sdk.WINDOWS`` in ``_validate_profile``.
+_NANO3S_SDK_RELEASE_SLOTS = (
+    K230ReleaseSlot("uboot_spl_a", "uboot_spl", 0x00000000, 0x00080000, 0x00080000),
+    K230ReleaseSlot("uboot_spl_b", "uboot_spl", 0x00080000, 0x00080000, 0x00080000),
+    K230ReleaseSlot("uboot_a", "uboot", 0x00100000, 0x00200000, 0x00200000),
+    K230ReleaseSlot("uboot_b", "uboot", 0x00300000, 0x00200000, 0x00200000),
+    K230ReleaseSlot("uboot_env_a", "uboot_env", 0x00500000, 0x00080000, 0x00080000),
+    K230ReleaseSlot("uboot_env_b", "uboot_env", 0x00580000, 0x00080000, 0x00080000),
+    K230ReleaseSlot("rtt_a", "rtt", 0x00600000, 0x00400000, 0x00400000),
+    K230ReleaseSlot("rtt_b", "rtt", 0x00A00000, 0x00400000, 0x00400000),
+    K230ReleaseSlot("linux_a", "linux", 0x00E00000, 0x00800000, 0x00800000),
+    K230ReleaseSlot("linux_b", "linux", 0x01600000, 0x00800000, 0x00800000),
+    K230ReleaseSlot("rootfs_a", "rootfs", 0x01E00000, 0x03000000, 0x03000000),
+    K230ReleaseSlot("rootfs_b", "rootfs", 0x04E00000, 0x03000000, 0x03000000),
+    K230ReleaseSlot("app_a", "app", 0x07E00000, 0x00E00000, 0x00E00000),
+    K230ReleaseSlot("app_b", "app", 0x08C00000, 0x00E00000, 0x00E00000),
+)
+
+# Fail-closed placeholder schema for Avalon Q (512 MiB K230 SPI-NAND).
+# Deliberately NOT placed in K230_RELEASE_PROFILES until a held stock 512 MiB
+# Avalon Q factory recovery donor master is hashed and pinned; `_profile("avalonq")`
+# inspects this registry to emit a structured fail-closed error naming the
+# exact missing donor provenance requirements.
+K230_AVALONQ_PLACEHOLDER_SCHEMA: Dict[str, object] = {
+    "schema": "dcent.k230.release-profile-placeholder.v1",
+    "model": "avalonq",
+    "display_name": "Avalon Q",
+    "status": "fail_closed_awaiting_donor_master",
+    "expected_nand_capacity_bytes": 0x20000000,  # 512 MiB SPI-NAND
+    "expected_block_size": 0x800,
+    "expected_erase_size": 0x20000,
+    "required_provenance_fields": (
+        "donor_revision",
+        "donor_sha256",
+        "fingerprint_profile_revision",
+        "data_offset",
+        "data_size",
+        "slots",
+    ),
+    "reason": (
+        "Avalon Q 512 MiB K230 SPI-NAND release profile is fail-closed until a "
+        "held stock Avalon Q donor master and verified NAND window map are pinned."
+    ),
+}
+
+K230_RELEASE_PLACEHOLDER_PROFILES: Dict[str, Dict[str, object]] = {
+    "avalonq": K230_AVALONQ_PLACEHOLDER_SCHEMA,
+}
+
 K230_RELEASE_PROFILES: Dict[str, K230ReleaseProfile] = {
     "nano3": K230ReleaseProfile(
         model="nano3",
@@ -315,6 +385,26 @@ K230_RELEASE_PROFILES: Dict[str, K230ReleaseProfile] = {
         data_offset=0x06400000,
         data_size=0x01C00000,
         slots=_NANO3_RELEASE_SLOTS,
+    ),
+    "nano3s": K230ReleaseProfile(
+        model="nano3s",
+        display_name="Avalon Nano 3S",
+        model_profile_revision="nano3s-sdk-15window-release-r1",
+        fingerprint_profile_revision="nano3s-r1-udisk-fixed-chain",
+        donor_revision="udisk-2026040201-9c6d602d",
+        donor_sha256=(
+            "9c6d602d4cc756c2d27eeaa5807ee80bedac9de855bcd38dedd77ca770a9c9ed"
+        ),
+        donor_description=(
+            "Avalon Nano 3S 15-window SDK layout (14 A/B system windows + "
+            "56 MiB preserved data@200 MiB; stock donor USB_UP.AUP 2026040201)"
+        ),
+        capacity=0x10000000,
+        block_size=0x800,
+        erase_size=0x20000,
+        data_offset=0x0C800000,
+        data_size=0x03800000,
+        slots=_NANO3S_SDK_RELEASE_SLOTS,
     ),
 }
 
@@ -335,6 +425,12 @@ def _profile(model: str) -> K230ReleaseProfile:
     try:
         profile = K230_RELEASE_PROFILES[model]
     except KeyError:
+        placeholder = K230_RELEASE_PLACEHOLDER_PROFILES.get(model)
+        if placeholder is not None:
+            raise K230ReleaseManifestError(
+                f"K230 model {model!r} is fail-closed (placeholder schema "
+                f"{placeholder['schema']!r}): {placeholder['reason']}"
+            ) from None
         raise K230ReleaseManifestError(
             f"no signed-release provenance profile for K230 model {model!r}; "
             f"available: {sorted(K230_RELEASE_PROFILES)}"
@@ -565,7 +661,7 @@ def _validate_profile(profile: K230ReleaseProfile) -> None:
             or slot.size <= 0
             or slot.size % profile.block_size
             or slot.offset + slot.size > profile.data_offset
-            or slot.erase_size not in (0, profile.erase_size)
+            or slot.erase_size not in (0, profile.erase_size, slot.size)
         ):
             raise K230ReleaseManifestError(
                 f"release profile {profile.model!r} slot {slot.name!r} has "
@@ -578,7 +674,12 @@ def _validate_profile(profile: K230ReleaseProfile) -> None:
     # model keys and never enter this branch.
     fingerprint = K230_FINGERPRINT_PROFILES.get(profile.model)
     if fingerprint is not None:
-        if _slots_from_image_map(profile.model) != profile.slots:
+        expected_slots = (
+            _slots_from_nano3s_sdk_windows()
+            if profile.model == "nano3s"
+            else _slots_from_image_map(profile.model)
+        )
+        if expected_slots != profile.slots:
             raise K230ReleaseManifestError(
                 f"release profile {profile.model!r} image-map drift; bump the "
                 "model profile revision after review"
@@ -666,7 +767,17 @@ def _validate_kdimg_slots(
 ) -> Dict[str, KdimgPartition]:
     canonical = _slot_index(profile)
     observed: Dict[str, KdimgPartition] = {}
+    is_nano3s_sdk = profile.model == "nano3s"
     for part in image.partitions:
+        if (
+            is_nano3s_sdk
+            and part.name == "data"
+            and part.nand_offset == profile.data_offset
+            and part.erase_size == profile.data_size
+        ):
+            # Nano 3S SDK full .kdimg embeds the 15th ``data`` window entry,
+            # which is excluded from system writes by the data-preservation gate.
+            continue
         slot = canonical.get(part.name)
         if slot is None:
             raise K230ReleaseManifestError(
@@ -676,12 +787,26 @@ def _validate_kdimg_slots(
             raise K230ReleaseManifestError(
                 f"{label} repeats canonical slot {part.name!r}"
             )
-        if (
-            part.nand_offset != slot.offset
-            or part.part_size != slot.size
-            or part.erase_size != slot.erase_size
-            or part.max_size != slot.size
-        ):
+        if is_nano3s_sdk:
+            expected_max = (
+                slot.size - _nano3s_sdk.MIB
+                if part.name.startswith(("rootfs_", "app_"))
+                else slot.size
+            )
+            geometry_ok = (
+                part.nand_offset == slot.offset
+                and part.erase_size == slot.erase_size
+                and part.max_size == expected_max
+                and 0 < part.part_size == part.content_size <= expected_max
+            )
+        else:
+            geometry_ok = (
+                part.nand_offset == slot.offset
+                and part.part_size == slot.size
+                and part.erase_size == slot.erase_size
+                and part.max_size == slot.size
+            )
+        if not geometry_ok:
             raise K230ReleaseManifestError(
                 f"{label} slot {part.name!r} geometry/erase policy differs "
                 "from the canonical model profile"
@@ -974,7 +1099,7 @@ def _protected_runtime_fact(
             "size_bytes": profile["daemon_size_bytes"],
         },
         "semantic_verifier": {
-            "id": "dcentos-avalon/scripts/verify_nano3_coexistence_image.sh",
+            "id": "projects/dcentos-avalon/scripts/verify_nano3_coexistence_image.sh",
             "sha256": profile["semantic_verifier_sha256"],
             "rootfs_a_round_trip": True,
             "rootfs_b_round_trip": True,
@@ -2597,6 +2722,8 @@ __all__ = [
     "K230_PROTECTED_PROOF_MAXIMUM_OBSERVATION_SECONDS",
     "K230_PROOF_LEVELS",
     "K230_ROLLBACK_PROOF_LEVELS",
+    "K230_AVALONQ_PLACEHOLDER_SCHEMA",
+    "K230_RELEASE_PLACEHOLDER_PROFILES",
     "K230_RELEASE_PROFILES",
     "K230ReleaseManifestError",
     "K230ReleaseSlot",

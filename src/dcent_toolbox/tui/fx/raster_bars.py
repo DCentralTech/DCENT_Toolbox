@@ -29,14 +29,14 @@ by the fleet's total hashrate via an injected ``get_hashrate`` callable.
 A busy mine = livelier copper. The background literally *is* the mine's
 pulse.
 
-Cross-agent contract (do NOT change without re-coordinating with the
+Cross-module contract (do NOT change without re-coordinating with the
 main-screen mount author):
 
 * Module: ``dcent_toolbox.tui.fx.raster_bars``
 * Public class: :class:`RasterBars` (a Textual :class:`~textual.widget.Widget`)
 * Constructor:
   ``RasterBars(get_hashrate: Optional[Callable[[], Optional[float]]] = None, *, id: str | None = None)``
-  where ``get_hashrate()`` returns total fleet TH/s or ``None``.
+  where ``get_hashrate`` returns total fleet TH/s or ``None``.
 
 ``--no-fx`` posture: the caller does not mount this widget under
 ``--no-fx`` (same as ``RainbowBorderTimer``). If it *is* mounted anyway

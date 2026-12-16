@@ -23,7 +23,7 @@ from dcent_toolbox.core.am2_persistent_transaction import (
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 S19J_WRITER = (
-    "dcentos/br2_external_dcentos/board/zynq/am2-s19jpro/"
+    "projects/dcentos/br2_external_dcentos/board/zynq/am2-s19jpro/"
     "rootfs-overlay/usr/sbin/sysupgrade"
 )
 
@@ -32,18 +32,30 @@ def test_inventory_pins_exact_dcent_writers_and_distinct_storage_dialects() -> N
     inventory = inventory_am2_persistence(REPO_ROOT)
     by_target = {writer.board_target: writer for writer in inventory.writers}
 
-    assert set(by_target) == {"am2-s17p", "am2-s19j", "am2-s19pro"}
+    # wave-19 s17-update +3 (2026-10-17): the remaining BM1397 17-series
+    # writers (naming-clones of the am2-s17p writer) joined the inventory
+    # alongside their toolbox route registration.
+    assert set(by_target) == {
+        "am2-s17p", "am2-s19j", "am2-s19pro",
+        "am2-s17plus", "am2-t17", "am2-t17plus",
+    }
     assert by_target["am2-s19j"].integrity_state == "exact-hash-verified"
     # 2026-09-15 re-pin: bytes follow the native AM2 OTA integration landed
     # by 05124af24 (see the _WRITER_SPECS note in
     # core/am2_persistent_transaction.py).
     assert by_target["am2-s19j"].actual_sha256 == (
-        "37d1e765114e05893ca6b4bff5386024a0edc2510350210db81a41af457f4d76"
+        "1d9c60d0d75b7bfa9b976648d97cc1255bad201e20d33faa018ace7d6df6453d"
     )
     assert by_target["am2-s19j"].ubi_leb_template == (23, 179, 210)
     assert by_target["am2-s19j"].exact_field_layout_proven is True
     assert by_target["am2-s19pro"].exact_field_layout_proven is False
     assert by_target["am2-s17p"].exact_field_layout_proven is False
+    # wave-19 writers: naming-clones with the INHERITED 23/179/210 template;
+    # exact field layout stays unproven on every one of them (no live unit).
+    for wave19_target in ("am2-s17plus", "am2-t17", "am2-t17plus"):
+        assert by_target[wave19_target].ubi_leb_template == (23, 179, 210)
+        assert by_target[wave19_target].exact_field_layout_proven is False
+        assert by_target[wave19_target].integrity_state == "exact-hash-verified"
     assert all(writer.raw_mtd4_write_authorized is False for writer in inventory.writers)
     assert all(
         writer.automatic_boot_recovery_proven is False

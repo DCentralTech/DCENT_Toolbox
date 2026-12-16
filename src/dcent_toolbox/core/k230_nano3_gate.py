@@ -29,6 +29,7 @@ from dcent_toolbox.core.k230_secure_image import (
     K230_ENC_HASH,
     K230SecureImageError,
     parse_k230_secure_image,
+    parse_legacy_multi_components,
 )
 from dcent_toolbox.core.kdimg import (
     KdimgBuildResult,
@@ -114,38 +115,6 @@ def _cells(document: FdtDocument, path: str, name: str) -> Tuple[int, ...]:
         return document.u32_cells(path, name)
     except ValueError as exc:
         raise Nano3GateError(str(exc)) from exc
-
-
-def _legacy_multi_components(data: bytes) -> Tuple[bytes, ...]:
-    """Parse the bounded legacy multi-image data field."""
-    lengths: List[int] = []
-    cursor = 0
-    for _index in range(16):
-        if cursor + 4 > len(data):
-            raise Nano3GateError("legacy multi-image length table is truncated")
-        length = struct.unpack_from(">I", data, cursor)[0]
-        cursor += 4
-        if length == 0:
-            break
-        lengths.append(length)
-    else:
-        raise Nano3GateError("legacy multi-image has more than 16 components")
-    if not lengths:
-        raise Nano3GateError("legacy multi-image has no components")
-
-    components: List[bytes] = []
-    for length in lengths:
-        end = cursor + length
-        if end > len(data):
-            raise Nano3GateError("legacy multi-image component overruns data")
-        components.append(data[cursor:end])
-        cursor = (end + 3) & ~3
-    if cursor > len(data):
-        # The final component need not carry alignment bytes in the uImage.
-        cursor = len(data)
-    if any(data[cursor:]):
-        raise Nano3GateError("legacy multi-image has nonzero trailing bytes")
-    return tuple(components)
 
 
 def _validate_nano3_dtb(dtb: bytes) -> Tuple[FdtDocument, Tuple[int, ...]]:
@@ -251,7 +220,10 @@ def validate_nano3_linux(linux: bytes) -> Nano3LinuxReport:
     uimage_data = image.payload[
         header.data_offset : header.data_offset + header.data_size
     ]
-    components = _legacy_multi_components(uimage_data)
+    try:
+        components = parse_legacy_multi_components(uimage_data)
+    except K230SecureImageError as exc:
+        raise Nano3GateError(str(exc)) from exc
     if len(components) != 3:
         raise Nano3GateError(
             f"Nano 3 Linux must have kernel/ramdisk/DTB components, got "

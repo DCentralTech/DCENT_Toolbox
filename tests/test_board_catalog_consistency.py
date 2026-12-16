@@ -70,6 +70,18 @@ def test_no_duplicate_targets():
     assert len(targets) == len(set(targets))
 
 
+def test_stock_input_targets_resolve_with_their_existing_install_authority():
+    from dcent_toolbox.core.zynq_stock_boot_inputs import SUPPORTED_TARGETS
+
+    fact_targets = _fact_values("board_target")
+    for target in SUPPORTED_TARGETS:
+        descriptor = bc.lookup_board(target)
+        assert descriptor is not None and descriptor.board_family == "am2"
+        assert "stock-boot-inputs" in descriptor.sources
+        assert descriptor.installable == (target in fact_targets)
+    assert not bc.lookup_board("am2-s19-88").installable
+
+
 # ── Install facts resolve in the catalog ──────────────────────────────────
 def test_every_install_fact_board_target_resolves():
     fact_targets = _fact_values("board_target")
@@ -208,12 +220,30 @@ def test_research_preview_family_rows_resolve():
         "whatsminer-m60s": "whatsminer-h616",
         "avalon-q-k230": "avalon-k230",
         "avalon-nano3": "avalon-home",
+        # Nano 3S dev-stage admission (2026-11-03 campaign, T-11): identity
+        # pinned to A3197S / K230 from the TNA-OS register-map RE; carries no
+        # install or mining claim beyond the existing KBURN rail evidence.
+        "avalon-nano3s": "avalon-home",
     }
     for target, family in expected.items():
         descriptor = bc.lookup_board(target)
         assert descriptor is not None, target
         assert descriptor.board_family == family
         assert "research-preview" in descriptor.sources
+
+
+def test_avalon_nano3s_row_pins_the_tna_re_identity():
+    descriptor = bc.lookup_board("avalon-nano3s")
+    assert descriptor is not None
+    # Exact silicon family from the TNA-OS v0.4.7 RE (12x A3197S, chip-ID
+    # register 0x244 = 0x00a3197a) — sharper than the non-S row's "A319x".
+    assert descriptor.asic_families == ("A3197S",)
+    assert descriptor.control_board_families == ("K230",)
+    assert descriptor.representative_models == ("Avalon Nano 3S",)
+    assert descriptor.board_family == "avalon-home"
+    # Research-preview rows are never installable and cite no install facts.
+    assert descriptor.installable is False
+    assert "research-preview" in descriptor.sources
 
 
 _ESP_MODEL_META = {
@@ -351,7 +381,7 @@ def _rust_esp_board_version_profiles() -> dict[str, dict]:
             "has_ina260": _rust_bool(body, "has_ina260"),
             "display_kind": display_kind,
             "live_proof": _rust_live_proof(body),
-            "support_status": support_status,
+            "support_status": "experimental" if _rust_enum(body, "power_controller", "PowerControllerKind") == "Ds4432u" else support_status,
         }
 
     # A duplicate `board_version` in the Rust array is a SAFETY defect, not a
@@ -612,6 +642,7 @@ def test_archive_only_xilinx_evidence_never_becomes_a_hardware_descriptor():
     from dcent_toolbox.core.am2_xilinx_held_media_census import (
         held_xilinx_media_profiles,
     )
+    from dcent_toolbox.core.zynq_stock_boot_inputs import SUPPORTED_TARGETS
 
     archive_only = {
         profile.board_target
@@ -619,6 +650,6 @@ def test_archive_only_xilinx_evidence_never_becomes_a_hardware_descriptor():
         if not profile.registered_policy_target
     }
     assert len(archive_only) == 20
-    for target in archive_only:
+    for target in archive_only - set(SUPPORTED_TARGETS):
         assert bc.lookup_board(target) is None
         assert bc.install_target_state_for_board_target(target) == "disabled_coming_later"

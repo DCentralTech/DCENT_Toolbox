@@ -59,7 +59,7 @@ def prepared(tmp_path, monkeypatch):
     config.write_text('[mining]\nenabled=false\n')
     calls = []
     monkeypatch.setattr(core, "validate_recovery_inputs", lambda *a: calls.append(("backup", a)))
-    monkeypatch.setattr(core, "executable_capsule_members", lambda *a: calls.append(("capsule", a)))
+    monkeypatch.setattr(core, "executable_capsule_members", lambda *a: calls.append(("capsule", a)) or ({}, "f" * 64))
     kwargs = dict(capsule=tmp_path / "capsule.tar", artifact_dir=tmp_path, recovery_image=recovery,
                   recovery_sha256=hashlib.sha256(recovery.read_bytes()).hexdigest(), config=config)
     return kwargs, manifest, env, calls
@@ -113,7 +113,7 @@ def test_stock_entry_uses_source_specific_backup_identity_and_capsule(prepared, 
     monkeypatch.setattr(core, "validated_stock8_hwid",
                         lambda *args: calls.append(("stock_identity", args)) or "unit-stock")
     monkeypatch.setattr(core, "executable_stock8_members",
-                        lambda *args: calls.append(("stock_capsule", args)))
+                        lambda *args: calls.append(("stock_capsule", args)) or ({}, "f" * 64))
     inputs = core.prepare_install_entry(**kwargs)
     assert isinstance(inputs, core.Am2Stock8Inputs)
     assert inputs.source_layout == core.SOURCE_STOCK_8PART

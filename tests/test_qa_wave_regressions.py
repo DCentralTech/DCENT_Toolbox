@@ -1,4 +1,4 @@
-"""Focused QA regression pins for the multi-agent integration wave."""
+"""Focused QA regression pins for the integration wave."""
 
 from __future__ import annotations
 
@@ -94,7 +94,7 @@ def test_install_unknown_route_json_is_clean_and_safety_guided(
             "install",
             "--route",
             "braiinsos-am2-bogus-key",
-            "10.0.0.109",
+            "203.0.113.109",
             "--json",
         ])
     captured = capsys.readouterr()

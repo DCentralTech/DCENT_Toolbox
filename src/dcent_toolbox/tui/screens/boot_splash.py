@@ -44,12 +44,15 @@ import sys
 from typing import List, Optional
 
 from rich.text import Text
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Center, Vertical
+from textual.geometry import Size
 from textual.screen import ModalScreen
 from textual.widgets import Static
 
+from ..assets.splash_logo import particle_splash_logo
 from ..fx.decode_chars import DecodeChars, DecodeComplete
 from ..fx.rainbow_border import RainbowHueTicker, render_rainbow
 from ..widgets.group_tag import GroupTag
@@ -87,6 +90,12 @@ _RAINBOW_TICK_S: float = 0.1
 # already adapt to any length).
 _WELCOME_TEXT: str = "DCENTRAL presents :: DCENT_TOOLBOX"
 _WELCOME_UNDERLINE: str = "═" * len(_WELCOME_TEXT)
+
+
+def _logo_for_size(size: Size) -> str:
+    # Leave room for padding, the group tag, four checks, the welcome,
+    # the underline, and their margins when fully revealed.
+    return particle_splash_logo(size.width - 6, size.height - 12)
 
 
 def _system_check_lines() -> List[tuple[bool, str]]:
@@ -163,10 +172,8 @@ class BootSplashScreen(ModalScreen[None]):
     Parameters
     ----------
     logo_text
-        The string passed to :class:`DecodeChars`. Any Rich markup is
-        preserved through to the final reveal. Pass
-        ``PARTICLES_LOGO_LARGE`` from :mod:`tui.app`, or fall back to
-        :data:`DCENT_TOOLBOX_FALLBACK_LOGO`.
+        Optional override for the responsive D-Central particle mark.
+        Rich markup is preserved through to the final reveal.
     auto_dismiss_ms
         Hard ceiling for the splash; the screen self-dismisses at this
         time. Defaults to 1.5 s. Do not raise — gentle-vibe contract.
@@ -190,7 +197,7 @@ class BootSplashScreen(ModalScreen[None]):
     #boot-splash-root {
         width: auto;
         height: auto;
-        padding: 2 4;
+        padding: 1 3;
         background: #04060a;
     }
     #boot-splash-logo {
@@ -223,7 +230,7 @@ class BootSplashScreen(ModalScreen[None]):
 
     def __init__(
         self,
-        logo_text: str,
+        logo_text: str | None = None,
         *,
         auto_dismiss_ms: int = DEFAULT_AUTO_DISMISS_MS,
         decode_ticks_per_char: int = 12,
@@ -238,6 +245,7 @@ class BootSplashScreen(ModalScreen[None]):
         # Boot fanfare sting fires exactly once, when the logo locks.
         self._boot_sting_fired = False
         # Lifecycle: filled in compose / on_mount.
+        self._logo_widget: DecodeChars | None = None
         self._syscheck_widget: Optional[Static] = None
         self._welcome_widget: Optional[Static] = None
         self._underline_widget: Optional[Static] = None
@@ -255,17 +263,17 @@ class BootSplashScreen(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="boot-splash-root"):
             with Center():
-                yield DecodeChars(
-                    self._logo_text,
+                logo = self._logo_text
+                if logo is None:
+                    logo = _logo_for_size(self.app.size)
+                self._logo_widget = DecodeChars(
+                    logo,
                     ticks_per_char=self._decode_ticks_per_char,
                     fx=self._fx,
-                    # CRT scanline dim on the SETTLED logo only (after
-                    # decode locks). Decorative; fx-gated so --no-fx
-                    # skips it. Operator text is never scanline'd —
-                    # legibility wins over vibe.
-                    scanlines_on_complete=self._fx,
+                    scanlines_on_complete=self._fx and self._logo_text is not None,
                     id="boot-splash-logo",
                 )
+                yield self._logo_widget
             # The DCENTRAL release-group sigil renders directly under the
             # decoded LOGO — the scene crew tag. `fx=self._fx` honors
             # `--no-fx` (static frame, no flicker timer); GroupTag owns
@@ -288,6 +296,19 @@ class BootSplashScreen(ModalScreen[None]):
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
+    def on_resize(self, event: events.Resize) -> None:
+        logo = self._logo_widget
+        if self._logo_text is not None or logo is None:
+            return
+        target = _logo_for_size(event.size)
+        if target == logo.target_text:
+            return
+        if logo.completed:
+            logo.target_text = target
+            logo.update(target)
+        else:
+            logo.set_target(target)
+
     def on_mount(self) -> None:
         # Capture the system-check rows up front so the cosmetic
         # animation reflects the launch-time state.

@@ -175,8 +175,8 @@ def test_duplicate_digest_rows_are_inventory_aliases_not_compatibility_claims(ca
     payload = json.loads(capsys.readouterr().out)
     rows = {row["target"]: row for row in payload["producible"]}
     expected_aliases = {
-        "am2-s19pro": "am2-xil-s19",
-        "am2-s19j": "am2-xil-s19j",
+        "am2-s19pro": "am2-xil-s19pro",
+        "am2-s19j": "am2-xil-s19jpro",
         "t21-xil": "am2-xil-t21",
         "s21-hydro-xil": "am2-xil-s21-hydro",
     }
@@ -195,3 +195,67 @@ def test_duplicate_digest_rows_are_inventory_aliases_not_compatibility_claims(ca
             assert row["dcent_payload_substitution_authorized"] is False
             assert row["dcent_install_authorized"] is False
             assert row["persistent_install_authorized"] is False
+
+
+
+def test_classic_recovery_alias_cli_renders_canonical_artifact_in_all_formats(tmp_path, monkeypatch, capsys):
+    import csv
+    from dataclasses import replace
+    import hashlib
+    import io
+
+    from dcent_toolbox.core import recovery_media as rm
+
+    body = b"authored-classic-cli-vendor-image"
+    spec = replace(rm.EXTRA_ZYNQ_MEDIA_SPECS["am1-s9"],
+                   image_sha256=hashlib.sha256(body).hexdigest(), image_size=len(body))
+    donor = tmp_path / spec.repository_rel_path
+    donor.parent.mkdir(parents=True)
+    donor.write_bytes(body)
+    monkeypatch.setitem(rm.EXTRA_ZYNQ_MEDIA_SPECS, "am1-s9", spec)
+    monkeypatch.setattr(rm, "repo_root_from_here", lambda: tmp_path)
+    for alias in ("am1-s9i", "am1-s9j"):
+        for fmt in ("json", "csv", "table"):
+            recovery.run_media(argparse.Namespace(board_target=alias, output=None, output_format=fmt))
+            text = capsys.readouterr().out
+            if fmt == "json":
+                row = json.loads(text)["result"]
+                assert row["board_target"] == "am1-s9" and row["outcome"] == "plan_verified"
+                assert row["rank38_followable"] is False and row["recovery_maturity_claim"] == ""
+                assert row["console_proof_state"] == "absent-no-retained-target-console-transcript"
+            elif fmt == "csv":
+                row = next(csv.DictReader(io.StringIO(text)))
+                assert row["board_target"] == "am1-s9" and row["outcome"] == "plan_verified"
+                assert row["rank38_followable"] == "False" and row["recovery_maturity_claim"] == ""
+            else:
+                assert "PLAN: held recovery image for 'am1-s9' verified" in text
+                assert "no media emitted" in text
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["knowledge-base"]
+
+
+def test_classic_recovery_alias_help_names_controller_and_c43_boundary(capsys):
+    import pytest
+
+    parser = argparse.ArgumentParser()
+    recovery.register(parser.add_subparsers())
+    with pytest.raises(SystemExit) as exit_info:
+        parser.parse_args(["recovery", "media", "--help"])
+    assert exit_info.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert "Classic Zynq am1-s9i/am1-s9j" in text
+    assert "S9 SE/S9k C43 profiles are separate" in text
+
+
+def test_classic_recovery_list_names_aliases_without_registering_sibling_inventory(capsys):
+    recovery.run_list(argparse.Namespace(output_format="json"))
+    rows = {row["target"]: row for row in json.loads(capsys.readouterr().out)["producible"]}
+    assert "am1-s9i" not in rows and "am1-s9j" not in rows
+    classic = rows["am1-s9"]
+    assert "Classic Zynq S9/S9i/S9j only" in classic["note"]
+    assert "S9 SE/S9k C43 profiles" in classic["note"]
+    assert classic["recovery_maturity_claim"] == "(none)" and not classic["rank38_followable"]
+    assert not classic["operator_boot_authorized"] and not classic["dcent_install_authorized"]
+    recovery.run_list(argparse.Namespace(output_format="table"))
+    text = " ".join(capsys.readouterr().out.split())
+    assert "am1-s9i/am1-s9j select the am1-s9 artifact" in text
+    assert "am1-s9 / am2-s17p have no held single bootable SD image" not in text

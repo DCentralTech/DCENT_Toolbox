@@ -58,7 +58,7 @@ def _model_target(value):
     return target
 
 
-def observe_install_source(transport, target: str, *, confirm_non_fan_install=False) -> dict:
+def _observe_install_source_details(transport, target: str, *, confirm_non_fan_install=False) -> dict:
     """Require consistent actual controller and configured SKU observations."""
     target = canonical_first_install_target(target)
     model = _text(transport.read_file("/proc/device-tree/model", 4096))
@@ -74,9 +74,11 @@ def observe_install_source(transport, target: str, *, confirm_non_fan_install=Fa
     from dcent_toolbox.preflight.retired import check_retired
     if check_retired(mac) is not None:
         raise Am2FirstInstallError("retired unit cannot enter the signed first-install journey")
-    if (mac == "aa:bb:cc:dd:ee:ff" or transport.target_host == "10.0.0.25") and confirm_non_fan_install is not True:
+    if (mac == "aa:bb:cc:dd:ee:ff" or transport.target_host == "203.0.113.25") and confirm_non_fan_install is not True:
         raise Am2FirstInstallError("protected lab unit unit requires its separate non-fan operation acknowledgement")
     proc = transport.read_file("/proc/mtd", 16384)
+    from .am2_first_install_executor import refuse_braiins_2610
+    refuse_braiins_2610(proc.decode("ascii", errors="replace"))
     configured = []
     raw_model = _optional(transport, "/config/CONF_MINER_TYPE", 4096)
     if raw_model is not None:
@@ -94,25 +96,36 @@ def observe_install_source(transport, target: str, *, confirm_non_fan_install=Fa
         if bos is not None or lux is not None:
             raise Am2FirstInstallError("stock8 source has conflicting third-party firmware markers")
         source, firmware = SOURCE_STOCK_8PART, "bitmain-stock"
-        env = None
+        env, env_config = None, None
     else:
         validate_partition_map(proc.decode("ascii"))
         if (bos is None) == (lux is None):
             raise Am2FirstInstallError("dual-UBI source firmware is ambiguous")
         source = "braiins-dual-ubi-mtd7-mtd8" if bos is not None else "luxos-dual-ubi-mtd7-mtd8"
         firmware = "braiinsos" if bos is not None else "luxos"
-        validate_fw_env_config(transport.read_file("/etc/fw_env.config", 4096))
+        env_config = transport.read_file("/etc/fw_env.config", 4096)
+        validate_fw_env_config(env_config)
         code, output = transport.run("fw_printenv -c /etc/fw_env.config", 30)
         if code:
             raise Am2FirstInstallError("original complete environment could not be read")
         env = _parse_kv(output)
         if not env.get("miner_hwid"):
             raise Am2FirstInstallError("original environment has no hardware ID")
-    return {"board_target": target, "model": model, "compatible": compatible, "mac": mac,
+    observation = {"board_target": target, "model": model, "compatible": compatible, "mac": mac,
             "boot_id": boot, "source_layout": source, "firmware": firmware,
             "configured_sku_target": target, "identity_scope": "controller_and_vendor_configured_sku",
             "proc_mtd_sha256": hashlib.sha256(proc).hexdigest(), "environment": env,
             "firmware_fingerprint": fingerprint}
+    return {"observation": observation,
+            "public_inputs": {"proc_mtd": proc.decode("ascii"),
+                              "fw_env_config": env_config.decode("ascii") if env_config is not None else None},
+            "source_markers": {"braiins": bos is not None, "luxos": lux is not None}}
+
+
+def observe_install_source(transport, target: str, *, confirm_non_fan_install=False) -> dict:
+    """Preserve the existing twelve-field observation and default operation trace."""
+    return _observe_install_source_details(transport, target,
+        confirm_non_fan_install=confirm_non_fan_install)["observation"]
 
 
 def retained_partition(path: Path, size: int, *, sparse=False):
@@ -141,8 +154,11 @@ def retained_partition(path: Path, size: int, *, sparse=False):
     return digest.hexdigest(), SparseImage(size, 131072, blocks) if sparse else None
 
 
-def verify_dual_ubi_backup(transport, directory: Path, observation: dict, manifest: dict) -> None:
+def verify_dual_ubi_backup(transport, directory: Path, observation: dict, manifest: dict,
+                           *, return_public_observation=False) -> dict | None:
     """Rejoin a retained full backup to the same live source before deployment."""
+    if type(return_public_observation) is not bool:
+        raise Am2FirstInstallError("public observation return option must be boolean")
     rows = manifest.get("partitions", [])
     if (len(rows) != len(EXPECTED_PARTITIONS) or (directory / "full_nand").is_symlink()
             or manifest.get("readback_verified") is not True):
@@ -158,8 +174,16 @@ def verify_dual_ubi_backup(transport, directory: Path, observation: dict, manife
         if (code or not re.fullmatch(r"[0-9a-f]{64}  /dev/mtd[0-9]+\n?", output)
                 or output.split()[0] != digest or row.get("sha256") != digest):
             raise Am2FirstInstallError("independent complete NAND readback differs")
-    if observe_install_source(transport, observation["board_target"], confirm_non_fan_install=True) != observation:
+    if return_public_observation:
+        details = _observe_install_source_details(transport, observation["board_target"],
+            confirm_non_fan_install=True)
+        current = details["observation"]
+    else:
+        current = observe_install_source(transport, observation["board_target"], confirm_non_fan_install=True)
+    if current != observation:
         raise Am2FirstInstallError("source tuple/boot/environment changed during full backup")
+    if return_public_observation:
+        return details
 
 
 def stage_dual_ubi_restore_source(directory: Path, observation: dict, manifest: dict) -> Path:

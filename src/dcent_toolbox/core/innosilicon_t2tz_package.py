@@ -260,7 +260,7 @@ def _workspace_root(*, _path_type=Path, _error_type=InnosiliconT2tzError) -> Pat
     )
     for candidate in candidates:
         if (candidate / "knowledge-base").is_dir() and (
-            candidate / "the toolbox"
+            candidate / "projects/dcent-toolbox"
         ).is_dir():
             return candidate
     raise _error_type("workspace root containing held evidence was not found")
@@ -942,7 +942,7 @@ def _make_analyzer(
         candidates = (path_type.cwd(), resolved_module, *resolved_module.parents)
         for candidate in candidates:
             if (candidate / "knowledge-base").is_dir() and (
-                candidate / "the toolbox"
+                candidate / "projects/dcent-toolbox"
             ).is_dir():
                 return candidate
         raise error_type("workspace root containing held evidence was not found")

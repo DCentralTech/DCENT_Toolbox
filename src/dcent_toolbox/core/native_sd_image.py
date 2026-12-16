@@ -10,11 +10,34 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
+import re
 import stat
 from contextlib import contextmanager
+from pathlib import Path
 
 ARTIFACTS = ("BOOT.bin", "uImage", "devicetree.dtb", "uEnv.txt", "bitstream", "rootfs")
+
+
+def direct_path_stat(path: Path, *, label: str) -> os.stat_result:
+    info = path.lstat()
+    reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    if stat.S_ISLNK(info.st_mode) or reparse:
+        raise ValueError(f"{label} paths cannot use links or reparse points")
+    return info
+
+
+def direct_path(path: Path, *, label: str) -> tuple[Path, dict[Path, os.stat_result]]:
+    """Admit ordinary path components and record their directory identities."""
+    path = Path(path).absolute()
+    if ".." in path.parts or (os.name == "nt" and not re.fullmatch(r"[A-Za-z]:", path.drive)):
+        raise ValueError(f"Use a direct {label} path on a local drive")
+    directories = {}
+    for parent in reversed(path.parents):
+        info = direct_path_stat(parent, label=label)
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"{label} parent must be a directory")
+        directories[parent] = info
+    return path, directories
 
 
 def _unique(pairs):
@@ -26,15 +49,15 @@ def _unique(pairs):
     return result
 
 
-def _regular(path: Path, maximum: int) -> os.stat_result:
+def _regular(path: Path, maximum: int, *, label: str = "native SD input") -> os.stat_result:
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= maximum:
-        raise ValueError("native SD input must be a bounded regular file without links")
+        raise ValueError(f"{label} must be a bounded regular file without links")
     return info
 
 
 @contextmanager
-def _open_regular(path, before):
+def _open_regular(path, before, *, label="native SD input"):
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     descriptor = os.open(path, flags)
     with os.fdopen(descriptor, "rb") as stream:
@@ -42,8 +65,38 @@ def _open_regular(path, before):
         if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
                 or not os.path.samestat(before, opened)
                 or opened.st_size != before.st_size or opened.st_mtime_ns != before.st_mtime_ns):
-            raise ValueError("native SD input changed while opening")
+            raise ValueError(f"{label} changed while opening")
         yield stream
+
+
+def read_regular_snapshot(path: Path, maximum: int, *, label: str = "native SD input") -> bytes:
+    """Read a bounded regular file while checking the open and named identities."""
+    before = _regular(path, maximum, label=label)
+    with _open_regular(path, before, label=label) as stream:
+        opened = os.fstat(stream.fileno())
+        raw = stream.read(before.st_size + 1)
+        after = os.fstat(stream.fileno())
+    if len(raw) != before.st_size or not os.path.samestat(after, path.lstat()) or any(
+        getattr(opened, key) != getattr(after, key)
+        for key in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns", "st_nlink")
+    ):
+        raise ValueError(f"{label} changed during complete read")
+    return raw
+
+
+def read_direct_snapshot(path: Path, maximum: int, *, label: str) -> bytes:
+    """Capture bounded bytes and recheck the named file and its direct parents."""
+    path, parents = direct_path(path, label=label)
+    before = direct_path_stat(path, label=label)
+    raw = read_regular_snapshot(path, maximum, label=label)
+    after = direct_path_stat(path, label=label)
+    if any(getattr(before, key) != getattr(after, key)
+           for key in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns", "st_nlink")):
+        raise ValueError(f"{label} changed during review")
+    if any(not os.path.samestat(previous, direct_path_stat(parent, label=label))
+           for parent, previous in parents.items()):
+        raise ValueError(f"{label} parent changed during review")
+    return raw
 
 
 def validate_native_image(path: Path, target: str, *, schema: str,

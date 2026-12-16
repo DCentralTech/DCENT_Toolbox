@@ -435,7 +435,7 @@ def test_create_install_plan_runtime_only_for_am2_s19pro_when_runtime_binary_pre
 
 def test_am2_s19jpro_zynq_runtime_recovery_uses_xil_quiet_handoff():
     plan = InstallPlan(
-        miner=Miner(ip="10.0.0.109"),
+        miner=Miner(ip="203.0.113.109"),
         method=None,
         source_firmware="braiinsos",
         board_family="am2",
@@ -600,7 +600,7 @@ def _persistent_lab_plan_skeleton(artifact_state="none", root_ssh=False, accepte
     """Build an InstallPlan in the post-planner state used by
     `_matched_install_support_fact`. Bypasses the SSH/gather path."""
     plan = InstallPlan(
-        miner=Miner(ip="10.0.0.109"),
+        miner=Miner(ip="203.0.113.109"),
         method=None,
         source_firmware="braiinsos",
         board_family="am2",
@@ -807,7 +807,7 @@ def test_am2_operator_actions_emit_only_canonical_persistent_lab_vocabulary():
     )
 
     plan = InstallPlan(
-        miner=Miner(ip="10.0.0.109"),
+        miner=Miner(ip="203.0.113.109"),
         method=None,
         source_firmware="dcentos",
         board_family="am2",
@@ -815,7 +815,7 @@ def test_am2_operator_actions_emit_only_canonical_persistent_lab_vocabulary():
         artifact_dir="artifacts/am2",
         available_capabilities=["auth-ssh"],
         guarded_action_command=(
-            "dcent install 10.0.0.109 -f <signed-sysupgrade.tar> "
+            "dcent install 203.0.113.109 -f <signed-sysupgrade.tar> "
             "--artifact-dir artifacts/am2 --accept-am2-persistent-lab "
             "--i-have-recovery --yes"
         ),
@@ -906,7 +906,7 @@ def test_create_install_plan_accept_am2_persistent_beta_kwarg_flows_through(
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="10.0.0.109"),
+            Miner(ip="203.0.113.109"),
             package=None,
             runtime_binary_path=_make_runtime_binary(tmp_path),
             accept_am2_persistent_beta=True,
@@ -1033,7 +1033,9 @@ def test_no_stock_am2_persistent_install_route_registered():
         and f.board_family == "am2"
         and f.install_method  # an actual install method (not "" evidence-gap)
     ]
-    assert stock_am2_install_routes == []
+    assert [f.route_id for f in stock_am2_install_routes] == [
+        "stock-am2-s19pro-zynq-stock8_first_install"
+    ]
 
 
 def _evidence_gap_plan_for(firmware_type: str):
@@ -1128,7 +1130,7 @@ def _runtime_lane_plan(tmp_path) -> InstallPlan:
     binary = tmp_path / "dcentrald"
     binary.write_bytes(b"\x7fELF" + b"\x00" * 32)
     return InstallPlan(
-        miner=Miner(ip="10.0.0.129", model="Antminer S19 Pro"),
+        miner=Miner(ip="203.0.113.129", model="Antminer S19 Pro"),
         method=None,
         source_firmware="braiinsos",
         board_family="am2",
@@ -1143,7 +1145,7 @@ def _runtime_lane_plan(tmp_path) -> InstallPlan:
 
 
 def _persistent_lab_plan(*, source: str = "dcentos") -> InstallPlan:
-    miner = Miner(ip="10.0.0.129", model="Antminer S19 Pro")
+    miner = Miner(ip="203.0.113.129", model="Antminer S19 Pro")
     miner.firmware = FirmwareType.DCENTOS
     miner.platform.board_family = "am2"
     miner.platform.board_target = "am2-s19pro"
@@ -1264,7 +1266,16 @@ def test_execute_install_am2_s19pro_vendor_source_sysupgrade_keeps_refusal():
     result = asyncio.run(execute_install(plan.miner, plan, package=None, password=""))
 
     assert result.success is False
-    assert _SKU_REFUSAL in (result.error or "")
+    assert "Target sysupgrade is executable only as a DCENT_OS self-update" in (result.error or "")
+    from dcent_toolbox.core.stock_s19_first_install import first_install_write_block
+
+    write_block = first_install_write_block(
+        plan.first_install,
+        capability=plan.capability,
+        miner=plan.miner,
+        board_target=plan.board_target,
+    )
+    assert _SKU_REFUSAL in (write_block or "")
 
 
 def test_resume_install_am2_s19pro_runtime_lane_passes_sku_write_block(tmp_path):

@@ -10,11 +10,16 @@ import struct
 import zlib
 
 from . import nopic_aml_candidate as reader
+from .capsule_rail import GeometryError, SECTOR, parse_dos_mbr
+from .firmware_validator import SHA256_HEX_RE
+from .flat_fat32 import read_flat_fat32
 
 ENTRY_ADDRESS, DESCRIPTOR_ADDRESS, CHECK_ADDRESS = 0x07800000, 0x07810000, 0x07810200
 NAMES = ("Image", "initrd.gz", "final.dtb", "descriptor.bin", "nopic-entry.bin")
 FILES = (*NAMES, "LOAD_REVIEW.txt", "LOADER_REVIEW.json")
 LIMITS = dict(zip(FILES, (32 * 1024 * 1024, 32 * 1024 * 1024, 65536, 256, 65536, 4096, 65536)))
+REVIEW_FAT_BYTES = 96 * 1024**2
+MAX_REVIEW_IMAGE_BYTES = 128 * 1024**2
 BOOT_SOURCES = {
     "am3-s19jproa": {"bytes": 41823184, "sha256": "152edc734bcc71af5530c78f39f9e4473606ab263545d795d6809f4830c41d61"},
     "am3-s19jproplus": {"bytes": 41823293, "sha256": "8dce899c56de509e65eff96fcbb66dbbe06af0f4eccdab59d4c9c834074f3ecd"},
@@ -130,6 +135,38 @@ def _read_package(directory, target):
 
 def inspect_package(directory, *, expected_target):
     return _read_package(directory, expected_target)[1]
+
+
+def inspect_media(image, *, expected_target, expected_package_sha256):
+    """Read back the exact review namespace through the declared filesystem."""
+    require(expected_target in PROFILES, "exact NoPIC target required")
+    require(isinstance(expected_package_sha256, str) and SHA256_HEX_RE.fullmatch(expected_package_sha256),
+            "independently recorded loader package SHA-256 required")
+    raw = reader.regular_bytes(image, MAX_REVIEW_IMAGE_BYTES)
+    if len(raw) == REVIEW_FAT_BYTES and raw[82:90] == b"FAT32   ":
+        layout, offset = "flat_fat32", 0
+    else:
+        try:
+            _, partitions = parse_dos_mbr(raw)
+        except GeometryError as error:
+            raise NoPicLoaderError(str(error)) from error
+        first, *others = partitions
+        require(first.type_byte in (0x0B, 0x0C) and first.status in (0, 0x80) and first.start_lba > 0
+                and first.sectors * SECTOR == REVIEW_FAT_BYTES
+                and not any(part.status or part.type_byte or part.start_lba or part.sectors for part in others),
+                "one bounded FAT32 review partition required in MBR slot 1")
+        layout, offset = "mbr_partition_1", first.start_lba * SECTOR
+    end = offset + REVIEW_FAT_BYTES
+    require(end <= len(raw), "declared FAT32 review partition overruns the image")
+    volume = raw[offset:end]
+    label = volume[71:82].decode("ascii").rstrip(" ")
+    files = read_flat_fat32(volume, label=label, limits=LIMITS, partition_bytes=REVIEW_FAT_BYTES)
+    report = inspect_bytes(files, expected_target=expected_target)
+    require(report["package"]["sha256"] == expected_package_sha256.lower(),
+            "loader package SHA-256 differs from the supplied pin")
+    return {**report, "status": "local_nopic_loader_media_readback_verified",
+            "media": reader.pin(raw), "layout": layout, "fat_offset_bytes": offset,
+            "fat_partition_bytes": REVIEW_FAT_BYTES, "package_pin_verified": True}
 
 
 def _fresh_output(output, inputs):

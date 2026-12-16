@@ -163,11 +163,34 @@ def test_a1b_s9_1_non_am1_untrusted_eeprom_still_blocks():
 def test_a1a2_stock_s9_boot_verify_budget_widened():
     from dcent_toolbox.core import stock_installer
 
-    src = inspect.getsource(stock_installer.install_stock_to_dcentos)
-    m = re.search(r"_verify_stock_dcentos_boot\(.*?attempts=(\d+)", src, re.S)
+    fresh_src = inspect.getsource(stock_installer.install_stock_to_dcentos)
+    resume_src = inspect.getsource(stock_installer.resume_stock_carrier_phase2)
+    assert "_execute_carrier_phase2(" in fresh_src, (
+        "install_stock_to_dcentos must delegate phase-2 verification to _execute_carrier_phase2 (A1a-2)."
+    )
+    assert "_execute_carrier_phase2(" in resume_src, (
+        "resume_stock_carrier_phase2 must delegate phase-2 verification to _execute_carrier_phase2 (A1a-2)."
+    )
+
+    exec_src = inspect.getsource(stock_installer._execute_carrier_phase2)
+    wait_m = re.search(r"asyncio\.sleep\((\d+)\)", exec_src)
+    assert wait_m and int(wait_m.group(1)) == 60, (
+        "S9 first-cold-boot verify must preserve the initial 60-second boot wait (A1a-2)."
+    )
+    m = re.search(
+        r"_verify_stock_dcentos_boot\(.*?attempts=(\d+).*?poll_interval_s=([\d.]+)",
+        exec_src,
+        re.S,
+    )
     assert m and int(m.group(1)) >= 8, (
         "S9 first-cold-boot verify budget must be >= 8 attempts so a slow boot "
         "is not false-negatived as a failed install (A1a-2)."
+    )
+    assert int(m.group(1)) == 12 and float(m.group(2)) == 20.0, (
+        "S9 first-cold-boot verify budget must pin the observed 12 attempts at 20.0s (A1a-2)."
+    )
+    assert wait_m.start() < m.start(), (
+        "Initial 60-second wait must precede _verify_stock_dcentos_boot polling (A1a-2)."
     )
 
 

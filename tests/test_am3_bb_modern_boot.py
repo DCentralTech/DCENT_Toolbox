@@ -91,3 +91,27 @@ def test_distinct_recovery_identity_prepares_then_restores_original_source(tmp_p
     assert result["state"] == "original_source_restored_boot_pending"
     assert {part: tx._file_sha(adapter.directory/f"mtd{part}") for part in range(12)} == adapter.initial
     assert set(adapter.writes) == {5, 11}
+
+
+def test_recovery_dtb_pin_matches_nonzero_nand_io_source_successor():
+    # A digest identity check, not evidence of physical boot or NAND operation.
+    assert profile.RECOVERY_DTB_SHA256 == "24bf6567e6b1f1f9a6055f763f992100a8765fce78d256d5b798ccd00702b92c"
+    profile.validate_recovery_pins(plan_changes())
+
+
+@pytest.mark.parametrize("dtb_sha256", [
+    "1376f849cd43b789b07f541030b1cc2435f135059de188b20a7439829604ba0d",
+    "0"*64,
+])
+def test_recovery_dtb_pin_rejects_stale_or_substituted_digest(dtb_sha256):
+    plan = plan_changes()
+    plan["sd_recovery_files"]["dcent-recovery/devicetree.dtb"] = dtb_sha256
+    with pytest.raises(ValueError, match="kernel/DTB differ"):
+        profile.validate_recovery_pins(plan)
+
+
+def test_recovery_dtb_pin_keeps_recovery_kernel_binding():
+    plan = plan_changes()
+    plan["sd_recovery_files"]["dcent-recovery/uImage"] = "0"*64
+    with pytest.raises(ValueError, match="kernel/DTB differ"):
+        profile.validate_recovery_pins(plan)

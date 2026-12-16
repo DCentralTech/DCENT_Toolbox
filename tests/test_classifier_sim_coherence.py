@@ -109,3 +109,29 @@ def test_s15_not_swallowed_by_s19_s21_tokens():
 
     s15 = default_profile("am1-s15")
     assert detect_board_target(_state(s15)) == "am1-s15"
+
+
+def test_vr05_s19j_pro_a_resolves_to_its_own_target_not_amlogic_s19j():
+    # VR-05 (round-5, 2026-11-05): the held VNish jpro-a fw-info strings must
+    # classify to am3-s19jproa — never the broad amlogic-s19j branch (the
+    # prior silent misclassification).
+    from dcent_toolbox.core.preflight import MinerState
+
+    for model, hwid in (
+        ("Antminer S19j Pro A", "amlctrl_bhb42603"),
+        ("s19jpro-a", ""),
+        ("", "s19jproa"),
+    ):
+        state = MinerState(
+            arch="aarch64",
+            model=model,
+            hwid=hwid,
+            soc="Amlogic AXG (A113D)",
+        )
+        assert detect_board_target(state) == "am3-s19jproa", (model, hwid)
+    # The plain S19j Pro on the same carrier still classifies to its own row.
+    plain = MinerState(
+        arch="aarch64", model="Antminer S19j Pro", hwid="amlctrl_bhb42601",
+        soc="Amlogic AXG (A113D)",
+    )
+    assert detect_board_target(plain) in {"amlogic-s19j", "am3-s19jpro-aml"}

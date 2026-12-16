@@ -103,12 +103,12 @@ def test_run_get_plan_does_not_contact_miners(capsys, monkeypatch):
     def _fail_detect(*_a, **_k):
         raise AssertionError("detect_firmware must not run on pools get --plan")
 
-    monkeypatch.setattr(pools, "get_targets", lambda args: [Miner(ip="10.0.0.20")])
+    monkeypatch.setattr(pools, "get_targets", lambda args: [Miner(ip="203.0.113.20")])
     monkeypatch.setattr(pools, "detect_firmware", _fail_detect)
     args = argparse.Namespace(
         output_format="json",
         pools_action="get",
-        targets=["10.0.0.20"],
+        targets=["203.0.113.20"],
         dry_run=True,
     )
     pools.run(args)

@@ -3,7 +3,7 @@
 
 """REL-03 privacy refactor: home-unit identity is config-driven, not baked in.
 
-The operator's private lab topology (IP ``10.0.0.25`` / MAC
+The operator's private lab topology (IP ``203.0.113.25`` / MAC
 ``aa:bb:cc:dd:ee:ff``) must NOT ship in the PyPI wheel. These tests prove:
 
   * the shipped default identity sets are EMPTY (nothing auto-identified);
@@ -24,7 +24,7 @@ from dcent_toolbox.cli.commands import fan
 from dcent_toolbox.core import home_units
 from dcent_toolbox.core.miner import FirmwareType, Miner
 
-_XIL25_IP = "10.0.0.25"
+_XIL25_IP = "203.0.113.25"
 _XIL25_MAC = "aa:bb:cc:dd:ee:ff"
 
 _HOME_UNIT_ENV_VARS = (
@@ -114,9 +114,9 @@ def test_25_miner_identified_by_ip_when_ip_configured(monkeypatch):
 
 def test_env_list_is_comma_split_stripped_and_mac_lowercased(monkeypatch):
     _clear_home_unit_env(monkeypatch)
-    monkeypatch.setenv("DCENT_HOME_UNIT_IPS", " 10.0.0.25 , 10.0.0.26 ")
+    monkeypatch.setenv("DCENT_HOME_UNIT_IPS", " 203.0.113.25 , 203.0.113.26 ")
     monkeypatch.setenv("DCENT_HOME_UNIT_MACS", "AA:BB:CC:DD:EE:FF, 11:22:33:44:55:66")
-    assert home_units.home_unit_ips() == frozenset({"10.0.0.25", "10.0.0.26"})
+    assert home_units.home_unit_ips() == frozenset({"203.0.113.25", "203.0.113.26"})
     assert home_units.home_unit_macs() == frozenset(
         {"aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66"}
     )

@@ -239,20 +239,12 @@ def test_identify_device_known_addresses():
 
 
 def test_scan_target_read_only_commands_via_mock_ssh():
-    """The scanner only issues `i2cdetect -y N` (and a `command -v` probe).
-
-    No `i2cset`, no `i2cdump -y -r`, no writes — verify the exact commands.
-    """
+    """Inventory sysfs directory names without invoking a bus tool."""
     issued: list[str] = []
 
     async def fake_ssh(ip, user, password, cmd, timeout):
         issued.append(cmd)
-        if "command -v i2cdetect" in cmd:
-            return "/usr/sbin/i2cdetect\n"
-        if "i2cdetect -y 0" in cmd:
-            return _I2CDETECT_FIXTURE
-        # other buses report missing
-        return "Error: Could not open file `/dev/i2c-1': No such file"
+        return "i2c-0\n0-0055\n0-0056\n0-0057\n"
 
     result = asyncio.run(
         i2c_scan.scan_target(
@@ -269,11 +261,13 @@ def test_scan_target_read_only_commands_via_mock_ssh():
         assert "i2cset" not in cmd
         assert "i2cdump" not in cmd
         assert "echo" not in cmd or "i2c" not in cmd  # no write tricks
-        # i2cdetect probes addresses harmlessly. The lib uses -y (no prompt)
-        assert ("i2cdetect" in cmd) or ("command -v" in cmd)
+        assert cmd == 'for entry in /sys/bus/i2c/devices/*; do [ -e "$entry" ] && printf "%s\\n" "${entry##*/}"; done'
+        assert "i2cdetect" not in cmd and "/dev/" not in cmd
+    assert len(issued) == 1
 
     assert result.target == "1.2.3.4"
-    assert result.raw_detect_path_check == "/usr/sbin/i2cdetect"
+    assert result.raw_detect_path_check is None
+    assert result.buses[0].addresses == [0x55, 0x56, 0x57]
     assert result.buses[0].error is None
     assert 0x55 in result.buses[0].addresses
     assert result.buses[1].error is not None
@@ -293,9 +287,7 @@ def test_scan_target_handles_ssh_failure():
 
 def test_scan_result_as_dict_shape():
     async def fake_ssh(ip, user, password, cmd, timeout):
-        if "i2cdetect" in cmd:
-            return _I2CDETECT_FIXTURE
-        return "/usr/sbin/i2cdetect\n"
+        return "i2c-0\n0-0055\n"
 
     result = asyncio.run(
         i2c_scan.scan_target("1.2.3.4", buses=[0], ssh=fake_ssh)

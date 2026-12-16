@@ -41,6 +41,7 @@ class FdtLimits:
     max_depth: int = 128
     max_name_bytes: int = 256
     max_path_bytes: int = 4096
+    max_structure_regions: int = 32768
 
 
 @dataclass(frozen=True)
@@ -81,10 +82,23 @@ class FdtNode:
 
 
 @dataclass(frozen=True)
+class FdtStructureRegion:
+    """A validated token's byte range in the original FDT snapshot."""
+
+    token: int
+    path: str
+    start: int
+    end: int
+    property_name: Optional[str] = None
+    property_name_offset: Optional[int] = None
+
+
+@dataclass(frozen=True)
 class FdtDocument:
     header: FdtHeader
     reservations: Tuple[FdtReservation, ...]
     nodes: Tuple[FdtNode, ...]
+    structure_regions: Tuple[FdtStructureRegion, ...] = ()
 
     @property
     def property_count(self) -> int:
@@ -151,7 +165,7 @@ def _bounded_ascii_name(raw: bytes, label: str) -> str:
     return name
 
 
-def parse_fdt(data: bytes, *, limits: FdtLimits = FdtLimits()) -> FdtDocument:
+def parse_fdt(data: bytes, *, limits: FdtLimits = FdtLimits(), record_structure: bool = False) -> FdtDocument:
     """Parse one exact FDT byte snapshot under explicit global bounds."""
 
     if not isinstance(data, bytes):
@@ -165,6 +179,7 @@ def parse_fdt(data: bytes, *, limits: FdtLimits = FdtLimits()) -> FdtDocument:
         limits.max_depth,
         limits.max_name_bytes,
         limits.max_path_bytes,
+        limits.max_structure_regions,
     )
     if any(
         isinstance(value, bool) or not isinstance(value, int) or value <= 0
@@ -191,7 +206,7 @@ def parse_fdt(data: bytes, *, limits: FdtLimits = FdtLimits()) -> FdtDocument:
         raise FdtFormatError("DTB magic/total-size mismatch")
     if version != 17 or not 16 <= last_compatible_version <= version:
         raise FdtFormatError("unsupported DTB version contract")
-    if structure_offset % 4 or strings_offset % 4 or reserve_offset % 8:
+    if structure_offset % 4 or reserve_offset % 8:
         raise FdtFormatError("DTB block alignment is invalid")
 
     def checked_range(offset: int, size: int, label: str) -> Tuple[int, int]:
@@ -252,11 +267,15 @@ def parse_fdt(data: bytes, *, limits: FdtLimits = FdtLimits()) -> FdtDocument:
     property_count = 0
     property_bytes = 0
     parents_with_children = set()
+    regions = []
+    path = ""
     saw_end = False
 
     while position <= structure_end - 4:
+        token_start = position
         token = struct.unpack_from(">I", data, position)[0]
         position += 4
+        name = name_offset = None
         if token == FDT_BEGIN_NODE:
             end = data.find(b"\x00", position, structure_end)
             if end < 0 or end - position > limits.max_name_bytes:
@@ -323,14 +342,21 @@ def parse_fdt(data: bytes, *, limits: FdtLimits = FdtLimits()) -> FdtDocument:
             property_count += 1
             property_bytes += length
         elif token == FDT_NOP:
-            continue
+            pass
         elif token == FDT_END:
             if stack:
                 raise FdtFormatError("DTB ended with open nodes")
             saw_end = True
-            break
         else:
             raise FdtFormatError(f"unknown DTB structure token {token}")
+        if record_structure:
+            if len(regions) >= limits.max_structure_regions:
+                raise FdtFormatError("DTB structure region count exceeds bounded policy")
+            regions.append(FdtStructureRegion(token, path, token_start, position, name, name_offset))
+        if token == FDT_END_NODE:
+            path = "/" + "/".join(stack[1:]) if stack else ""
+        if saw_end:
+            break
 
     if not saw_end or not node_order:
         raise FdtFormatError("DTB has no complete FDT_END token")
@@ -355,6 +381,7 @@ def parse_fdt(data: bytes, *, limits: FdtLimits = FdtLimits()) -> FdtDocument:
         header=header,
         reservations=tuple(reservations),
         nodes=nodes,
+        structure_regions=tuple(regions),
     )
 
 
@@ -365,6 +392,7 @@ __all__ = [
     "FdtHeader",
     "FdtLimits",
     "FdtNode",
+    "FdtStructureRegion",
     "FdtProperty",
     "FdtReservation",
     "parse_fdt",

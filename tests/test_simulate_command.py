@@ -36,7 +36,7 @@ def test_list_targets_json(capsys):
     targets = {t["target"] for t in out["targets"]}
     assert {
         "am1-s9", "amlogic-s21", "bitaxe-gamma",
-        "whatsminer-m60s", "avalon-q-k230",
+        "whatsminer-m60s", "avalon-q-k230", "avalon-mini3",
     } <= targets
     # every listed target carries a dialect + asic
     assert all(t["dialect"] in ("cgminer", "btminer", "axeos") and t["asic"] for t in out["targets"])
@@ -177,7 +177,7 @@ def test_mission_supported_matrix_has_sim_profiles():
         "bitaxe-hex-ultra", "bitaxe-hex-supra",
     }
     assert required_bitaxe <= targets, f"missing: {required_bitaxe - targets}"
-    required_research_preview = {"whatsminer-m60s", "avalon-q-k230", "avalon-nano3"}
+    required_research_preview = {"whatsminer-m60s", "avalon-q-k230", "avalon-nano3", "avalon-mini3"}
     assert required_research_preview <= targets, f"missing: {required_research_preview - targets}"
 
 

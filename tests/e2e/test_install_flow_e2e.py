@@ -85,6 +85,27 @@ def _recon_plan(monkeypatch, gather_output: str, ip: str, **plan_kwargs) -> Inst
     )
 
 
+def _confirm_stock_s9_origin(monkeypatch, plan: InstallPlan, miner: Miner) -> None:
+    """Bind WP-29 explicit origin confirmation + recorded re-read for am1-s9 stock."""
+    from dcent_toolbox.core import detector, preflight
+
+    state = preflight.parse_miner_state(stock_s9_gather())
+    plan.miner_state = state
+    plan.origin_observations = {"detector": miner.firmware.value, "gather": "stock", **state.origin_markers}
+    plan.assumed_origin = "stock"
+    plan.origin_risk_accepted = True
+    plan._origin_binding = installer._origin_binding(plan, miner)
+
+    async def _detect_same(target: Miner, password: str | None = None) -> Miner:
+        return Miner(ip=target.ip, firmware=miner.firmware, mac=miner.mac)
+
+    async def _gather_same(target: Miner, password: str | None = None):
+        return state
+
+    monkeypatch.setattr(detector, "detect_firmware", _detect_same)
+    monkeypatch.setattr(preflight, "gather_miner_state", _gather_same)
+
+
 # ===========================================================================
 # 1. Happy path — recon climbs, stage succeeds, verify reports Phase1/2 OK.
 # ===========================================================================
@@ -107,8 +128,9 @@ def test_install_flow_recon_climbs_then_stage_succeeds(monkeypatch):
 
     # --- execute: drive the REAL execute_install dispatch on a supported
     #     STOCK_PHASE1 plan, with the on-miner stage seam recorded ----------
+    exec_miner = Miner(ip="192.168.50.9")
     supported = InstallPlan(
-        miner=Miner(ip="192.168.50.9"),
+        miner=exec_miner,
         method=InstallMethod.STOCK_PHASE1,
         source_firmware="stock",
         board_family="am1",
@@ -116,6 +138,7 @@ def test_install_flow_recon_climbs_then_stage_succeeds(monkeypatch):
     )
     supported.planner_outcome = "supported"
     supported.available_capabilities = ["auth-ssh", "root-ssh", "persistent-install"]
+    _confirm_stock_s9_origin(monkeypatch, supported, exec_miner)
 
     captured: dict[str, object] = {}
 
@@ -172,8 +195,9 @@ def test_install_flow_recon_climbs_then_stage_succeeds(monkeypatch):
 
 
 def test_install_flow_fails_closed_on_midflow_stage_error(monkeypatch):
+    exec_miner = Miner(ip="192.168.50.9")
     supported = InstallPlan(
-        miner=Miner(ip="192.168.50.9"),
+        miner=exec_miner,
         method=InstallMethod.STOCK_PHASE1,
         source_firmware="stock",
         board_family="am1",
@@ -181,6 +205,7 @@ def test_install_flow_fails_closed_on_midflow_stage_error(monkeypatch):
     )
     supported.planner_outcome = "supported"
     supported.available_capabilities = ["auth-ssh", "root-ssh", "persistent-install"]
+    _confirm_stock_s9_origin(monkeypatch, supported, exec_miner)
 
     async def _fake_stage_fail(
         *, ip, password, dcentos_package, braiins_package_path, install_origin, on_progress
@@ -310,7 +335,7 @@ def test_install_flow_runtime_only_recon_for_am2_s19jpro_zynq(monkeypatch, tmp_p
     plan = _recon_plan(
         monkeypatch,
         braiinsos_s19jpro_zynq_gather(),
-        ip="10.0.0.109",
+        ip="203.0.113.109",
         runtime_binary_path=str(runtime_binary),
     )
 

@@ -17,7 +17,7 @@ REM    launch-tui.bat              opt-in, --scan defaults to .101.0/24
 REM    launch-tui.bat --auto-scan  scan on launch (old behavior)
 REM    launch-tui.bat --no-fx      pause animated FX and skip rainbow timer
 REM    launch-tui.bat --mock       offline deterministic demo
-REM    launch-tui.bat --targets 192.168.1.139,192.168.1.79
+REM    launch-tui.bat --targets 203.0.113.139,203.0.113.79
 REM    launch-tui.bat <any dcent-tui args...>   pass-through
 REM ============================================================
 setlocal
@@ -45,7 +45,7 @@ if not defined DCENT_PY (
 REM Default: point the (R-triggered) scan at the D-Central live fleet subnet.
 REM With explicit args, pass them straight through (set --scan yourself if needed).
 if "%~1"=="" (
-    %DCENT_PY% tui --scan 192.168.1.0/24
+    %DCENT_PY% tui --scan 203.0.113.0/24
 ) else (
     %DCENT_PY% tui %*
 )

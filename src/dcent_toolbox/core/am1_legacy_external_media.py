@@ -20,17 +20,26 @@ management-only runtime safety remain unwitnessed.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import re
 import stat
+import struct
 import tempfile
 from typing import Final
+from zipfile import BadZipFile, ZipFile
 
+from dcent_toolbox.core.capsule_rail import GeometryError, list_fat_root, parse_dos_mbr
 from dcent_toolbox.unlocks.sd_card_builder import (
     BACKEND_HANDROLLED,
+    FAT16_PARTITION_TYPE,
+    FAT32_PARTITION_TYPE,
+    PARTITION_START_SECTOR,
+    SECTOR_SIZE,
     SDCardImage,
     build_sd_image,
 )
@@ -64,6 +73,8 @@ class Am1LegacyTargetProfile:
     evidence_archive_sha256: str
     evidence_confidence: str
     runtime_ceiling: str
+    recovery_zip_boot_member: str | None = None
+    alternate_recovery_zips: tuple[tuple[str, str], ...] = ()
 
 
 AM1_LEGACY_TARGETS: dict[str, Am1LegacyTargetProfile] = {
@@ -92,6 +103,7 @@ AM1_LEGACY_TARGETS: dict[str, Am1LegacyTargetProfile] = {
         "1568d06ffd3357f715af9ce40caefefa15a9bbf0e3df629e14362cc16dd849c5",
         "medium",
         "artifact-generation only; S9D runtime topology and safe-idle policy are not proven",
+        recovery_zip_boot_member="BOOT.bin",
     ),
     "am1-t9plus": Am1LegacyTargetProfile(
         "am1-t9plus",
@@ -100,6 +112,12 @@ AM1_LEGACY_TARGETS: dict[str, Am1LegacyTargetProfile] = {
         "519b8fb1dc439965d22bce6a184d4465b3fb03ca4550dd9270ab3231a8fca545",
         "high",
         "capture-first management; nine-chain runtime, GPIO, and safe-idle policy unwitnessed",
+        recovery_zip_boot_member="BOOT.bin",
+        alternate_recovery_zips=(
+            # Held stock-layout t9+0-SD-20Tools.zip. Its inner bin/BOOT.bin
+            # is a separate installer role and is never read by this route.
+            ("1cca91724a31f52d4b8c039680182c00287353c1ccdfaf497a61ef82c46ae999", "t9+/BOOT.bin"),
+        ),
     ),
 }
 
@@ -130,6 +148,7 @@ class Am1LegacyExternalMediaAnalysis:
     artifacts: tuple[Am1LegacyArtifactSnapshot, ...]
     missing_or_invalid: tuple[str, ...]
     artifact_build_authorized: bool
+    recovery_archive: Am1LegacyArtifactSnapshot | None = None
     external_media_write_authorized: bool = False
     operator_boot_authorized: bool = False
     persistent_install_authorized: bool = False
@@ -139,7 +158,10 @@ class Am1LegacyExternalMediaAnalysis:
     proof_scope: str = "exact-held-bytes-host-artifact-only"
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        result = asdict(self)
+        if self.recovery_archive is None:
+            del result["recovery_archive"]
+        return result
 
 
 class Am1LegacyExternalMediaError(ValueError):
@@ -174,7 +196,10 @@ def _resolve_bundle(bundle_dir: Path) -> Path:
 def _artifact_path(root: Path, name: str) -> Path:
     path = root / name
     try:
-        if path.resolve(strict=False).parent != root:
+        # Contain the name lexically and resolve only the parent: a symlinked leaf must reach
+        # _snapshot_regular, which refuses it without following (lstat + O_NOFOLLOW) and
+        # records the refusal instead of aborting the analysis.
+        if Path(name).name != name or path.parent.resolve(strict=False) != root:
             raise Am1LegacyExternalMediaError(f"artifact escapes bundle: {name}")
     except OSError as exc:
         raise Am1LegacyExternalMediaError(f"cannot resolve artifact {name}: {exc}") from exc
@@ -195,18 +220,33 @@ def _snapshot_regular(
     if not 0 < before.st_size <= _MAX_ARTIFACT_BYTES:
         raise Am1LegacyExternalMediaError(f"{role} size is outside the bounded policy")
 
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     try:
         descriptor = os.open(path, flags)
         with os.fdopen(descriptor, "rb", closefd=True) as handle:
             opened = os.fstat(handle.fileno())
-            if not os.path.samestat(before, opened):
+            if (
+                not os.path.samestat(before, opened)
+                or not stat.S_ISREG(opened.st_mode)
+                or opened.st_nlink != 1
+                or opened.st_size != before.st_size
+            ):
                 raise Am1LegacyExternalMediaError(f"{role} identity changed while opening")
-            payload = handle.read(_MAX_ARTIFACT_BYTES + 1)
+            payload = handle.read(opened.st_size + 1)
             after = os.fstat(handle.fileno())
-            if not os.path.samestat(opened, after) or after.st_size != len(payload):
+            if (
+                len(payload) != opened.st_size
+                or not os.path.samestat(after, path.lstat())
+                or any(
+                    getattr(opened, key) != getattr(after, key)
+                    for key in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns", "st_nlink")
+                )
+            ):
                 raise Am1LegacyExternalMediaError(f"{role} identity changed while reading")
     except OSError as exc:
         raise Am1LegacyExternalMediaError(f"cannot safely read {role}: {exc}") from exc
@@ -244,6 +284,48 @@ def _locate_boot(root: Path) -> Path:
     return candidates[0]
 
 
+def _read_recovery_zip_boot(
+    profile: Am1LegacyTargetProfile, archive_path: Path
+) -> tuple[Am1LegacyArtifactSnapshot, Am1LegacyArtifactSnapshot, bytes]:
+    if profile.recovery_zip_boot_member is None:
+        raise Am1LegacyExternalMediaError(
+            f"the exact recovery ZIP route is unavailable for {profile.board_target}"
+        )
+    archive, encoded = _snapshot_regular("recovery archive", archive_path, "")
+    members_by_digest = dict((
+        (profile.evidence_archive_sha256, profile.recovery_zip_boot_member),
+        *profile.alternate_recovery_zips,
+    ))
+    model = profile.display_model.removeprefix("Antminer ")
+    member = members_by_digest.get(archive.sha256)
+    if member is None:
+        expected = ", ".join(members_by_digest)
+        raise Am1LegacyExternalMediaError(
+            f"{model} recovery archive SHA256 {archive.sha256} does not match {expected}"
+        )
+    archive = replace(
+        archive, expected_sha256=archive.sha256, integrity_state="verified"
+    )
+    try:
+        with ZipFile(io.BytesIO(encoded)) as package:
+            entries = [entry for entry in package.infolist() if entry.filename == member]
+            if len(entries) != 1 or not 0 < entries[0].file_size <= _MAX_ARTIFACT_BYTES:
+                raise Am1LegacyExternalMediaError(f"{model} recovery ZIP requires one bounded {member}")
+            payload = package.read(entries[0])
+    except (BadZipFile, NotImplementedError, RuntimeError) as exc:
+        raise Am1LegacyExternalMediaError(f"cannot read {model} recovery {member}: {exc}") from exc
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest != RECOVERY_BOOT_SHA256:
+        raise Am1LegacyExternalMediaError(f"{model} recovery {member} SHA256 does not match the pinned chain")
+    magic_problem = _validate_magic("BOOT.bin", payload)
+    if magic_problem:
+        raise Am1LegacyExternalMediaError(magic_problem)
+    boot = Am1LegacyArtifactSnapshot(
+        "boot_container", f"{archive.path}!{member}", len(payload), digest, RECOVERY_BOOT_SHA256, "verified"
+    )
+    return archive, boot, payload
+
+
 def _validate_magic(name: str, payload: bytes) -> str | None:
     if name in _BOOT_NAMES:
         if len(payload) < 0x28 or payload[0x20:0x28] != bytes.fromhex("665599aa584e4c58"):
@@ -275,20 +357,26 @@ def _validate_magic(name: str, payload: bytes) -> str | None:
 def analyze_am1_legacy_bundle(
     board_target: str,
     bundle_dir: Path,
+    *,
+    recovery_archive: Path | None = None,
 ) -> Am1LegacyExternalMediaAnalysis:
     """Hash one prospective sibling bundle without building or contacting devices."""
     profile = _profile(board_target)
     root = _resolve_bundle(bundle_dir)
     snapshots: list[Am1LegacyArtifactSnapshot] = []
     problems: list[str] = []
+    archive = None
 
-    sources: list[tuple[str, Path, str]] = [
-        ("boot_container", _locate_boot(root), RECOVERY_BOOT_SHA256),
-        *(
-            (name, _artifact_path(root, name), expected)
-            for name, expected in DCENT_S9_LEGACY_ARTIFACT_SHA256.items()
-        ),
+    sources = [
+        (name, _artifact_path(root, name), expected)
+        for name, expected in DCENT_S9_LEGACY_ARTIFACT_SHA256.items()
     ]
+    if recovery_archive is None:
+        sources.insert(0, ("boot_container", _locate_boot(root), RECOVERY_BOOT_SHA256))
+    else:
+        archive, boot, _ = _read_recovery_zip_boot(profile, recovery_archive)
+        snapshots.append(boot)
+
     for role, path, expected in sources:
         try:
             snapshot, payload = _snapshot_regular(role, path, expected)
@@ -324,6 +412,7 @@ def analyze_am1_legacy_bundle(
         artifacts=tuple(snapshots),
         missing_or_invalid=tuple(problems),
         artifact_build_authorized=complete,
+        recovery_archive=archive,
         external_media_write_authorized=experimental_media,
         operator_boot_authorized=experimental_media,
     )
@@ -446,16 +535,17 @@ def build_am1_legacy_external_media(
     output_path: Path,
     *,
     image_size_mb: int = 64,
+    recovery_archive: Path | None = None,
 ) -> dict[str, object]:
     """Build one Experimental image; the caller may pass it to the guarded writer."""
-    analysis = analyze_am1_legacy_bundle(board_target, bundle_dir)
+    analysis = analyze_am1_legacy_bundle(board_target, bundle_dir, recovery_archive=recovery_archive)
     if not analysis.artifact_build_authorized:
         raise Am1LegacyExternalMediaError(
             "AM1 legacy bundle refused: " + "; ".join(analysis.missing_or_invalid)
         )
 
     root = Path(bundle_dir).resolve(strict=True)
-    boot = _locate_boot(root)
+    boot = _locate_boot(root) if recovery_archive is None else recovery_archive
     sources = (boot,) + tuple(root / name for name in DCENT_S9_LEGACY_ARTIFACT_SHA256)
     output, manifest_path = _refuse_new_output(Path(output_path), sources)
 
@@ -464,12 +554,13 @@ def build_am1_legacy_external_media(
     # window without granting any raw-media authority.
     staged_payloads: dict[str, bytes] = {}
     staged_sources = [
-        ("boot_container", boot, RECOVERY_BOOT_SHA256, "BOOT.bin"),
-        *(
-            (name, root / name, expected, name)
-            for name, expected in DCENT_S9_LEGACY_ARTIFACT_SHA256.items()
-        ),
+        (name, root / name, expected, name)
+        for name, expected in DCENT_S9_LEGACY_ARTIFACT_SHA256.items()
     ]
+    if recovery_archive is None:
+        staged_sources.insert(0, ("boot_container", boot, RECOVERY_BOOT_SHA256, "BOOT.bin"))
+    else:
+        _, _, staged_payloads["BOOT.bin"] = _read_recovery_zip_boot(_profile(board_target), boot)
     for role, source, expected, output_name in staged_sources:
         snapshot, payload = _snapshot_regular(role, source, expected)
         if snapshot.integrity_state != "verified":
@@ -485,9 +576,8 @@ def build_am1_legacy_external_media(
         stage = Path(temporary)
         for name, payload in staged_payloads.items():
             (stage / name).write_bytes(payload)
-        # The existing builder independently validates the staged files and
-        # reads the produced FAT image back. The hand-rolled backend avoids
-        # subprocess or external-tool contact.
+        # The builder checks geometry and filenames. The exact archive route
+        # separately reads every emitted FAT member and checks its content.
         image: SDCardImage = build_sd_image(
             stage,
             stage / "dcent-am1-legacy.img",
@@ -524,6 +614,8 @@ def build_am1_legacy_external_media(
             "network_contact": "none",
             "proof_scope": "exact-held-bytes-host-artifact-only",
         }
+        if recovery_archive is not None:
+            document["fat_payload_sha256"] = _verify_am1_fat_payloads(image_payload)
         manifest_payload = (
             json.dumps(document, indent=2, sort_keys=True) + "\n"
         ).encode("utf-8")
@@ -541,6 +633,104 @@ def build_am1_legacy_external_media(
     }
 
 
+def _verify_am1_fat_payloads(image: bytes) -> dict[str, str]:
+    expected = {"BOOT.bin": RECOVERY_BOOT_SHA256, **DCENT_S9_LEGACY_ARTIFACT_SHA256}
+    try:
+        _, (partition, *unused) = parse_dos_mbr(image)
+        if (
+            partition.status != 0x80
+            or partition.type_byte not in (FAT16_PARTITION_TYPE, FAT32_PARTITION_TYPE)
+            or partition.start_lba != PARTITION_START_SECTOR
+            or (partition.start_lba + partition.sectors) * SECTOR_SIZE != len(image)
+            or any((entry.status, entry.type_byte, entry.start_lba, entry.sectors) != (0, 0, 0, 0) for entry in unused)
+        ):
+            raise Am1LegacyExternalMediaError("AM1 image requires one exact FAT partition")
+        volume = image[partition.start_lba * SECTOR_SIZE :]
+        reserved, copies = struct.unpack_from("<HB", volume, 14)
+        small_total, small_fat = struct.unpack_from("<HxH", volume, 19)
+        large_total, large_fat = struct.unpack_from("<II", volume, 32)
+        is_fat16 = partition.type_byte == FAT16_PARTITION_TYPE
+        fat_size = small_fat if is_fat16 else large_fat
+        marker_offset = 54 if is_fat16 else 82
+        fat_start = reserved * SECTOR_SIZE
+        fat_bytes = fat_size * SECTOR_SIZE
+        fat_end = fat_start + 2 * fat_bytes
+        if (
+            volume[510:512] != b"\x55\xaa"
+            or volume[marker_offset : marker_offset + 8] != (b"FAT16   " if is_fat16 else b"FAT32   ")
+            or bool(small_fat) != is_fat16
+            or struct.unpack_from("<I", volume, 28)[0] != partition.start_lba
+            or (small_total or large_total) != partition.sectors
+            or not 0 < fat_start < fat_end < len(volume)
+            or copies != 2
+            or volume[fat_start : fat_start + fat_bytes] != volume[fat_start + fat_bytes : fat_end]
+        ):
+            raise Am1LegacyExternalMediaError("AM1 FAT geometry or table copies differ")
+        if not is_fat16:
+            flags = struct.unpack_from("<H", volume, 40)[0]
+            backup = struct.unpack_from("<H", volume, 50)[0] * SECTOR_SIZE
+            if flags or not 0 < backup < fat_start or volume[backup : backup + SECTOR_SIZE] != volume[:SECTOR_SIZE]:
+                raise Am1LegacyExternalMediaError("AM1 FAT32 backup boot record differs")
+        files = list_fat_root(volume, what="AM1 legacy SD")
+    except (GeometryError, struct.error) as exc:
+        raise Am1LegacyExternalMediaError(f"cannot read AM1 FAT payloads: {exc}") from exc
+    readback = {member.name.casefold(): member for member in files}
+    if len(files) != len(expected) or set(readback) != {name.casefold() for name in expected}:
+        raise Am1LegacyExternalMediaError("AM1 FAT root does not contain the exact six boot files")
+    observed = {}
+    for name, digest in expected.items():
+        member = readback[name.casefold()]
+        actual = hashlib.sha256(member.data).hexdigest()
+        if len(member.data) != member.size or actual != digest:
+            raise Am1LegacyExternalMediaError(f"AM1 FAT {name} SHA256 does not match the pinned payload")
+        observed[name] = actual
+    return observed
+
+
+def verify_am1_legacy_external_media(
+    board_target: str, image_path: Path, *, recovery_archive: Path, expected_image_sha256: str
+) -> dict[str, object]:
+    """Reopen a transferred ordinary AM1 image under independent digest custody."""
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", expected_image_sha256):
+        raise Am1LegacyExternalMediaError("expected image SHA256 must be 64 hexadecimal characters")
+    profile = _profile(board_target)
+    archive, boot, _ = _read_recovery_zip_boot(profile, recovery_archive)
+    image, payload = _snapshot_regular("image", image_path, expected_image_sha256.lower())
+    if image.integrity_state != "verified":
+        model = profile.display_model.removeprefix("Antminer ")
+        raise Am1LegacyExternalMediaError(f"{model} image SHA256 {image.sha256} does not match the expected SHA256")
+    return {
+        "schema": "dcentos.am1_legacy_external_media_readback.v1",
+        "board_target": profile.board_target,
+        "display_model": profile.display_model,
+        "state": f"{profile.board_target.removeprefix('am1-')}-host-artifact-verified",
+        "image_path": image.path,
+        "image_size_bytes": image.size_bytes,
+        "image_sha256": image.sha256,
+        "recovery_archive": asdict(archive),
+        "boot_container": asdict(boot),
+        "fat_payload_sha256": _verify_am1_fat_payloads(payload),
+        "fat_readback_verified": True,
+        "artifact_build_authorized": False,
+        "cold_boot_witnessed": False,
+        "operator_boot_authorized": False,
+        "external_media_write_authorized": False,
+        "persistent_install_authorized": False,
+        "device_contact": "none",
+        "network_contact": "none",
+        "proof_scope": "exact-held-bytes-host-artifact-only",
+    }
+
+
+def verify_am1_s9d_external_media(
+    image_path: Path, *, recovery_archive: Path, expected_image_sha256: str
+) -> dict[str, object]:
+    return verify_am1_legacy_external_media(
+        "am1-s9d", image_path,
+        recovery_archive=recovery_archive, expected_image_sha256=expected_image_sha256,
+    )
+
+
 __all__ = [
     "AM1_LEGACY_TARGETS",
     "DCENT_S9_LEGACY_ARTIFACT_SHA256",
@@ -550,5 +740,7 @@ __all__ = [
     "Am1LegacyExternalMediaError",
     "Am1LegacyTargetProfile",
     "analyze_am1_legacy_bundle",
+    "verify_am1_legacy_external_media",
+    "verify_am1_s9d_external_media",
     "build_am1_legacy_external_media",
 ]

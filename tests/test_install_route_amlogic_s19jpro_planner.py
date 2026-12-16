@@ -18,8 +18,14 @@ with S21/L9). These tests prove:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import re
+
+import pytest
 
 from dcent_toolbox.cli.commands import install as install_command
+from dcent_toolbox.core.amlogic_window_geometry import ERASE_BYTES, SIX_MTD_ROWS
 from dcent_toolbox.core.install_package import InstallPackage, PackageManifest
 from dcent_toolbox.core import installer
 from dcent_toolbox.core.miner import FirmwareType, Miner
@@ -73,12 +79,18 @@ GATHER_DONE
 """
 
 
-def _stock_amlogic_gather_output_for_s21() -> str:
-    """Same shape but with model=S21 so the planner picks the legacy route."""
-    return _stock_amlogic_gather_output().replace(
+def _stock_amlogic_gather_output_for_s21(*, registered_map: bool = True) -> str:
+    output = _stock_amlogic_gather_output().replace(
         "MODEL=Antminer S19j Pro",
         "MODEL=Antminer S21",
     )
+    if not registered_map:
+        return output
+    rows = "\n".join(
+        f'MTD_LINE=mtd{i}: {size:08x} {ERASE_BYTES:08x} "{name}"'
+        for i, (name, size) in enumerate(SIX_MTD_ROWS)
+    )
+    return re.sub(r"MTD_COUNT=7\n(?:MTD_LINE=.*\n)+", f"MTD_COUNT=6\n{rows}\n", output)
 
 
 class _FakeStockAmlogicSession:
@@ -149,27 +161,32 @@ def _am3_t21_package() -> InstallPackage:
     )
 
 
-def _restore_verified_amlogic_artifacts(tmp_path):
+def _restore_verified_amlogic_artifacts(
+    tmp_path, *, model="Antminer S19j Pro", address="203.0.113.133", target="amlogic-s19j",
+):
     artifact_dir = tmp_path / "amlogic-artifacts"
     artifact_dir.mkdir()
-    (artifact_dir / "backup.uimage").write_bytes(b"\x27\x05\x19\x56backup")
+    backup = b"\x27\x05\x19\x56backup"
+    digest = hashlib.sha256(backup).hexdigest()
+    identity = {
+        "miner_ip": address,
+        "model": model,
+        "mac": "aa:bb:cc:dd:ee:ff",
+        "firmware": "stock",
+        "firmware_version": "Tue Jan 15 12:00:00 CST 2023",
+        "board_target": target,
+    }
+    (artifact_dir / "backup.uimage").write_bytes(backup)
+    (artifact_dir / "restore_readback.uimage").write_bytes(backup)
     (artifact_dir / "manifest.json").write_text(
-        """{
-  "miner_ip": "192.168.1.133",
-  "model": "Antminer S19j Pro",
-  "mac": "aa:bb:cc:dd:ee:ff",
-  "firmware": "stock",
-  "firmware_version": "Tue Jan 15 12:00:00 CST 2023",
-  "board_target": "amlogic-s19j",
-  "backup_sha256": "backup"
-}""",
+        json.dumps({**identity, "backup_sha256": digest}),
         encoding="utf-8",
     )
     (artifact_dir / "restore_manifest.json").write_text(
-        """{
-  "match": true,
-  "actual_sha256": "backup"
-}""",
+        json.dumps({
+            **identity, "match": True, "expected_sha256": digest,
+            "actual_sha256": digest, "size": len(backup),
+        }),
         encoding="utf-8",
     )
     return artifact_dir
@@ -193,7 +210,7 @@ def _plan_s19jpro_aml(monkeypatch, tmp_path, **kwargs):
 
     return asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.133"),
+            Miner(ip="203.0.113.133"),
             _am3_s19j_package(),
             artifact_dir=str(artifact_dir),
             accept_unsigned_package_lab_only=True,
@@ -261,40 +278,38 @@ def test_create_install_plan_amlogic_s19jpro_restore_verified_picks_s19jpro_rout
     assert "no reboot was sent" in stage["observed"]
 
 
-def test_create_install_plan_amlogic_s21_restore_verified_picks_s21_route(monkeypatch, tmp_path):
+@pytest.mark.parametrize("registered_map", [True, False])
+def test_create_install_plan_amlogic_s21_restore_verified_picks_s21_route(monkeypatch, tmp_path, registered_map):
     """S21 carrier resolves to its exact package-ready route_id."""
     async def _ssh_port_open(ip: str, timeout: float = 3.0):
         return True
 
     async def _connect(ip: str, password: str = ""):
-        return _FakeRootStockAmlogicSession(_stock_amlogic_gather_output_for_s21())
+        return _FakeRootStockAmlogicSession(_stock_amlogic_gather_output_for_s21(registered_map=registered_map))
 
     monkeypatch.setattr(installer, "_check_ssh_port", _ssh_port_open)
     monkeypatch.setattr(installer, "_try_ssh_connect", _connect)
-    artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
-    # S21-flavoured restore manifest (model + board_target set to S21).
-    (artifact_dir / "manifest.json").write_text(
-        """{
-  "miner_ip": "192.168.1.135",
-  "model": "Antminer S21",
-  "mac": "aa:bb:cc:dd:ee:ff",
-  "firmware": "stock",
-  "firmware_version": "Tue Jan 15 12:00:00 CST 2023",
-  "board_target": "amlogic-s21",
-  "backup_sha256": "backup"
-}""",
-        encoding="utf-8",
+    artifact_dir = _restore_verified_amlogic_artifacts(
+        tmp_path, model="Antminer S21", address="203.0.113.135", target="amlogic-s21",
     )
 
+    package = _am3_s21_package()
+    assert "current release digest" in installer._validate_amlogic_rootfs_window_payload(package)
+    monkeypatch.setattr(installer, "_CURRENT_S21_WINDOW_ARCHIVES", {package.source_archive_sha256})
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.135"),
-            _am3_s21_package(),
+            Miner(ip="203.0.113.135", model="Antminer S21"),
+            package,
             artifact_dir=str(artifact_dir),
             accept_unsigned_package_lab_only=True,
         )
     )
 
+    if not registered_map:
+        assert plan.method is None
+        assert any("six-partition NAND layout" in blocker for blocker in plan.blockers)
+        return
+    assert plan.board_target == "amlogic-s21"
     assert plan.method == installer.InstallMethod.AMLOGIC_ROOTFS_WINDOW
     assert plan.planner_outcome == "supported"
     assert plan.route_id == "amlogic-s21-stock-rootfs_window_lab"
@@ -336,7 +351,7 @@ def test_install_support_facts_register_s19jpro_amlogic_rootfs_window_lab():
 def test_accept_degraded_hardware_flag_scope_threads_through_amlogic_s19jpro_route():
     """The CLI argparse surface still exposes `--accept-degraded-hardware`,
     and `create_install_plan` accepts the flag as a keyword for the new
-    route. This pins the override flag scope for Wave 2B agent B4 so the
+    route. This pins the override flag scope for the planner so the
     next session knows the lab override is wired before live tests."""
     import argparse
 
@@ -366,6 +381,12 @@ def test_install_route_keys_distinct_for_s19j_vs_s21_with_same_method():
         "amlogic-s21-stock-rootfs_window_lab",
         "amlogic-s21pro-stock-rootfs_window_lab",
         "amlogic-vnish-rootfs_window_lab",
+        "braiinsos-amlogic-s19k-rootfs_window_lab",
+        "braiinsos-amlogic-s19xp-rootfs_window_lab",
+        "braiinsos-amlogic-s19jxp-rootfs_window_lab",
+        "braiinsos-amlogic-s21-rootfs_window_lab",
+        "braiinsos-amlogic-s21pro-rootfs_window_lab",
+        "braiinsos-amlogic-s21xp-rootfs_window_lab",
     }
     # Every surviving writer carries an exact product-family discriminator.
     by_route = {f.route_id: f for f in rootfs_window_facts}
@@ -399,7 +420,7 @@ def test_create_install_plan_t21_refuses_before_generic_rootfs_window(monkeypatc
     artifact_dir = _restore_verified_amlogic_artifacts(tmp_path)
     (artifact_dir / "manifest.json").write_text(
         """{
-  "miner_ip": "192.168.1.136",
+  "miner_ip": "203.0.113.136",
   "model": "Antminer T21",
   "mac": "aa:bb:cc:dd:ee:ff",
   "firmware": "stock",
@@ -412,7 +433,7 @@ def test_create_install_plan_t21_refuses_before_generic_rootfs_window(monkeypatc
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.136"),
+            Miner(ip="203.0.113.136"),
             _am3_t21_package(),
             artifact_dir=str(artifact_dir),
             accept_unsigned_package_lab_only=True,

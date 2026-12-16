@@ -255,13 +255,14 @@ What `--accept-risk` never waives:
 | **Zynq / XIL — S19 Pro / S19j Pro AM2** | SSH foothold depends on source firmware; stock single-slot is not silently flashed | Runtime routes plus guarded DCENT_OS-source self-update and exact target-bound external-media host/card preparation. The card path has volatile-root/PID1 containment but remains boot-unauthorized pending release provenance, resident-U-Boot safety proof, and hardware witness | **Self-update lab / Experimental media preparation** |
 | **Plain S19** | Not inferred from S19 Pro/S19j Pro | Exact target-unique Xilinx vendor recovery media can be verified/materialized; this is recovery, not a DCENT_OS install | **Vendor recovery only / install evidence gap** |
 | **BeagleBone / AM335x** (S19j / S19j Pro) | SSH is often present as non-root `miner`; 22322 escalation is fail-closed | Physical SD-first route; NAND install waits for SD recovery, NAND backup, and restore-to-stock promotion | **Hardware/manual route required** |
-| **Amlogic / A113D** (S19j Pro / S19k Pro / S19 XP / S21 / Pro / XP) | Assisted USB-OTG exists only for exact admitted model/media contracts; S19k is explicitly excluded until an AML recovery executor is proven | Exact packages plus no-contact selectors/backup-first transaction plans exist for admitted identities; S19k packaging is inspection-only and its persistent writer remains disabled | **Experimental per-model lab routes; S19k stock-access/persistent-install evidence gap** |
-| **T21 controller variants** | Controller identity must be resolved as AML, Zynq7007, or CV before any operation | The AML recipe is non-installable package evidence only; no T21 storage writer or stock-revert path is implemented. Held Xilinx media remains vendor recovery evidence, not a DCENT_OS installer | **Detection/package evidence; no customer write route** |
+| **Amlogic / A113D** (S19j Pro / S19k Pro / S19 XP / S21 / Pro / XP) | Assisted USB-OTG exists only for exact admitted model/media contracts; S19k is explicitly excluded until an AML recovery executor is proven | Exact packages plus no-contact selectors/backup-first transaction plans exist for admitted identities; eleven exact named AML host recovery input sets can be prepared and independently read back. Persistent writers remain disabled | **Experimental per-model lab routes; S19k stock-access/persistent-install evidence gap** |
+| **T21 controller variants** | Controller identity must be resolved as AML, Zynq7007, or CV before any operation | The exact named T21 AML source pair can be prepared as ordinary host files; no T21 storage writer or stock-revert path is implemented. Held Xilinx media remains vendor recovery evidence, not a DCENT_OS installer | **Detection/package evidence; no customer write route** |
 | **CVitek / CV1835** | NO stock-signing bypass — RSA+AES eFuse-locked FIP | Exact S19j Pro/AnthillOS runtime candidate staging, rollback, and external reinjection are implemented; no local boot hook, DCENT start, SD route, or OS-install authority | **Experimental runtime preparation / install denied** |
 
-**Bottom line:** "install DCENT_OS on any Antminer, software-only" is **not
-true**. Amlogic Sept-2025+ stock and CVitek's signed FIP still require a physical
-or already-open environment before the current offline work can proceed. DCENT_Toolbox now
+Universal Antminer installation is still under development. The current
+DCENT_OS routes for Amlogic Sept-2025+ stock and CVitek's signed FIP are not
+qualified for software-only first installation. Host preparation and research
+can proceed without contacting a miner. DCENT_Toolbox now
 keeps the unlock, route, artifact, and proof state separate: S9 is a public-gated
 route; S17/plain S19 have no customer write route; AM2 S19 Pro/S19j Pro has a
 DCENT_OS-source self-update lab route while vendor first install remains an evidence gap; BB,
@@ -347,7 +348,9 @@ Read the install lane through the per-board matrix above, not as a blanket
 The Zynq web-CGI cascade web-unlocks both generations; BeagleBone (SSH already
 on, non-root) gets the 22322 root-privesc with a fail-closed drop; Amlogic
 Mar-2024..Aug-2025 gets a brick-safe assisted USB-OTG downgrade. Amlogic
-Sept-2025+ and CVitek have no software path (external eMMC or board swap only).
+Sept-2025+ and CVitek do not yet have a qualified software-only DCENT_OS
+first-install route; consult the exact controller and firmware evidence before
+choosing a recovery method.
 
 No cloud tether. No DevFee. No license-server gating. The toolbox runs entirely
 from your laptop / lab bench — no remote account, no license activation, no
@@ -401,6 +404,54 @@ dcent install --list-routes
 dcent install <MINER_IP> --route <route-id> --dry-run --json
 dcent verify-mining <MINER_IP> --wait 180
 ```
+
+### Prepare exact AML recovery inputs on Linux
+
+Use the two complete, unmodified source ZIPs listed below. Filenames are
+examples; admission checks the exact archive sizes, hashes and members.
+
+| Source | Bytes | SHA-256 |
+|---|---:|---|
+| S19k AML v1.2.6 recovery package (`s19k.zip`) | 41,638,348 | `b4a8a6bb28d3f8ef50eb5d42a425af6982d0b70e168e9bd1195431b430464541` |
+| Stock AXG recovery package (`stock.zip`) | 25,534,852 | `1f15f0f586ec46d5957bc7b6e11b5d8038953e4995df4cf2322d3aaa54417bad` |
+
+```bash
+# Inspect the plan, then create a new directory on your computer
+dcent recovery amlogic-vendor --source ./stock.zip --vendor-source ./s19k.zip
+dcent recovery amlogic-vendor --source ./stock.zip --vendor-source ./s19k.zip --output ./s19k-inputs --execute
+
+# Independently verify the existing output against both original archives
+dcent recovery amlogic-vendor --source ./stock.zip --vendor-source ./s19k.zip --output ./s19k-inputs --readback
+```
+
+Preparation creates five payload files and a provenance manifest, resolving the
+package's loader pointer from the stock archive. The output directory must be
+fresh. These commands prepare and verify host files; card layout and custom
+firmware boot still need qualification before this becomes an installation path.
+
+The same commands also recognize ten additional exact v1.2.6 source archives by
+whole-file size and SHA-256, without a model flag or filename inference. Use the
+same stock ZIP above; only replace `--vendor-source` and the fresh output path.
+These labels describe archives, not a detected controller or install support.
+
+| Source archive label | Bytes | SHA-256 |
+|---|---:|---|
+| S19j Pro AML v1.2.6 | 41,639,809 | `7888c97c08fa34aa83bbc0c36b01b84940ef4897462f1ac7c5e30e77dd1bb252` |
+| S19j Pro A AML v1.2.6 | 41,627,124 | `2ca63deae40753aa952d490f708773a48b8b869f556f27431e8117f8e37d9c10` |
+| S19j Plus AML v1.2.6 | 41,642,124 | `93dd75a936a8a6b025703a1d4dd7a6dde035fb404ff8770c323c52d20bc8a3a6` |
+| S19j XP AML v1.2.6 | 41,631,786 | `7a3ba909ce99da3b8e057cf71dd0b842e871c691d25fdbbc8c99bddbd421e562` |
+| S19 XP AML v1.2.6 | 41,641,315 | `8b1a3a16c752deeb50e4fc03fea0bfe64fce84ea612e7b4f022656ad9cf8cf41` |
+| S21 AML v1.2.6 | 41,632,887 | `b24730482162990ac131f20969ea48c37da720770c7a82c9445ace53996ca59b` |
+| S21 Pro AML v1.2.6 | 41,646,528 | `95044b56fa46b4d94a3d5ac94cdf6138a3774ce458de39b7f7c6a97238a3865d` |
+| S21 Plus AML v1.2.6 | 41,646,870 | `a2ff5ec9963ff6ccdc81760c5691e6e6d14bf1f0187feb5c3efd1a24222fa001` |
+| S21 XP AML v1.2.6 | 41,641,244 | `8cbc6213dba13ca23dac86526320ed55dcbf52e70b6f663a8017a8fdbafe3fe1` |
+| T21 AML v1.2.6 | 41,652,471 | `a90c1c9bc85636edbd49f57639c94239a1302d8d5ef0e823eb46795a6f0887c3` |
+
+S19k retains its existing v1 provenance manifest. The other ten profiles use
+`dcent.amlogic-resolved-host-inputs/v2` with an explicit archive profile ID.
+Independent readback selects the expected profile from both supplied sources;
+it does not trust the manifest to choose a model. All outputs remain host files,
+with no custom-payload, physical-board, card or mining admission.
 
 The 4 vendor backends it drives (multi-vendor detection only sets
 `make=BITMAIN` on a positive Bitmain signal — Unknown gear routes to a
@@ -667,3 +718,11 @@ bench-proof material for hardware you own, not a redistributable artifact.
 - Contributing: [CONTRIBUTING.md](./CONTRIBUTING.md) · Responsible use & security: [SECURITY.md](./SECURITY.md)
 - Third-party attribution: [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
 - DCENT_OS companion firmware: <https://github.com/DCentralTech/DCENT_OS>
+
+Optional private native-SD entropy preparation and file-only delivery rehearsal are available through `dcent sdcard entropy`; see [the workflow and input contract](docs/NATIVE_SD_ENTROPY.md).
+
+BBCtrl S19j RAM-recovery images have a separate local workflow:
+`dcent bb-recovery-media keys|compose|inspect`. It uses recovery-only bundles,
+per-card transport keys and independent filesystem inspection. See
+[BBCtrl RAM recovery](docs/BBCtrl_RAM_RECOVERY.md) for Linux builder requirements,
+explicit unsigned signing preparation and the physical-proof limits.

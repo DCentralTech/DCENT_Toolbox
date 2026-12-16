@@ -40,6 +40,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import tarfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Optional
@@ -90,15 +91,38 @@ ROUTE_TIER_TEXT = {
     "pending_adjudication": (
         "lane route not yet adjudicated (blocked_reason on the train row)"
     ),
+    "stock_read": (
+        "read-only identification and diagnostics on stock firmware "
+        "(no DCENT_OS image)"
+    ),
+}
+
+_ROUTE_PRIORITY: dict[str, int] = {
+    "first_install_and_self_update": 0,
+    "self_update_only": 1,
+    "sd_trial_boot_only": 2,
+    "operator_staged": 3,
+    "pending_adjudication": 4,
+    "stock_read": 5,
+}
+
+_CHANNEL_TO_RING: dict[str, str] = {
+    "stable": "Stable",
+    "beta": "Beta",
+    "unsupported": "Unsupported",
+    "experimental": "Experimental",
+    "lab-preview": "Lab preview",
+    "stock-read": "Unsupported",
+    "management-only": "Unsupported",
 }
 
 CATALOG_CITATION = (
     "install-route catalog generated from "
-    "dcentos/scripts/release_train.py (export_install_route_catalog.py)"
+    "projects/dcentos/scripts/release_train.py (export_install_route_catalog.py)"
 )
 MATRIX_CITATION = (
     "hardware-enablement matrix generated from "
-    "dcentos/docs/architecture/install_matrix.tsv "
+    "projects/dcentos/docs/architecture/install_matrix.tsv "
     "(dcentos_install_matrix.py load_enablement_matrix)"
 )
 
@@ -108,6 +132,11 @@ MATRIX_CITATION = (
 BOARD_ALIASES = {
     "am2-s19jpro-zynq": "am2-s19j",
     "am1-s9-stock-nand": "am1-s9",
+    # Exact controller/product identities already joined by installer policy.
+    "amlogic-s21": "am3-s21",
+    "amlogic-s21pro": "am3-s21pro",
+    "am2-s17": "am2-s17p",
+    "amlogic-s19jproplus": "am3-s19jproplus",
 }
 
 #: Friendly model keys -> train target names. Presentation only: every
@@ -145,9 +174,24 @@ MODEL_KEYS = {
     "am2-t17plus": "t17plus",
     "s19k-pro": "am3-s19kpro",
     "s19kpro": "am3-s19kpro",
-    "am3-s19k": "am3-s19kpro",
+    "am3-s19k": "am3-s19k",
     "s19-pro": "am2-s19pro",
     "am2-s19pro": "am2-s19pro",
+    "s19": "am2-s19",
+    "am2-s19": "am2-s19",
+    "t19": "am2-t19",
+    "am2-t19": "am2-t19",
+    "s19-hydro": "am2-s19-hydro",
+    "am2-s19-hydro": "am2-s19-hydro",
+    "s21": "am3-s21",
+    "am3-s21": "am3-s21",
+    "s21-pro": "am3-s21pro",
+    "am3-s21pro": "am3-s21pro",
+    "s21-xp": "am3-s21xp",
+    "am3-s21xp": "am3-s21xp",
+    "s21-hydro": "am2-s21-hydro",
+    "am2-s21-hydro": "am2-s21-hydro",
+    "s19k": "am3-s19k",
     "s19xp": "am3-s19xp",
     "am3-s19xp": "am3-s19xp",
     "s19jxp": "am3-s19jxp",
@@ -187,41 +231,93 @@ def _catalog_path() -> Path:
 def _parse_route_row(raw: object) -> RouteRow:
     if not isinstance(raw, dict):
         raise RouteCatalogError("route catalog row is not an object")
-    text_fields = (
-        "train_name",
-        "display_name",
-        "board_target",
-        "canonical_board_target",
-        "install_route",
-        "admission_ring",
-        "channel",
-        "artifact_kind",
-        "blocked_reason",
-        "train_notes",
-        "guide",
-    )
-    values: dict[str, str] = {}
-    for name in text_fields:
-        value = raw.get(name)
-        if not isinstance(value, str):
+
+    def _req_str(name: str) -> str:
+        val = raw.get(name)
+        if not isinstance(val, str):
             raise RouteCatalogError(f"route row field {name!r} must be a string")
-        values[name] = value
-    route = values["install_route"]
+        return val
+
+    def _opt_str(name: str, default: str) -> str:
+        if name not in raw:
+            return default
+        val = raw.get(name)
+        if not isinstance(val, str):
+            raise RouteCatalogError(f"route row field {name!r} must be a string")
+        return val
+
+    board_target = _req_str("board_target")
+    channel = _req_str("channel")
+
+    # WP-60 CHANNELS.json rows emit ``route_kind`` (and enriched rows emit both
+    # ``install_route`` and ``route_kind``). Fail closed if neither is a string.
+    if "install_route" in raw:
+        route = _req_str("install_route")
+    elif "route_kind" in raw:
+        route = _req_str("route_kind")
+    else:
+        raise RouteCatalogError("route row field 'install_route' must be a string")
     if route not in ROUTE_TIER_TEXT:
         raise RouteCatalogError(f"unknown install_route {route!r} in catalog")
-    ring = values["admission_ring"]
-    channels = {"Stable": "stable", "Beta": "beta", "Unsupported": "unsupported"}
+
+    # Enforce strict admission_ring validation whenever present; derive from
+    # canonical WP-60 channel only when the optional key is absent.
+    channels = {
+        "Stable": "stable",
+        "Beta": "beta",
+        "Unsupported": "unsupported",
+        "Experimental": "experimental",
+        "Lab preview": "lab-preview",
+    }
+    if "admission_ring" in raw:
+        ring = _req_str("admission_ring")
+    elif channel in _CHANNEL_TO_RING:
+        ring = _CHANNEL_TO_RING[channel]
+    else:
+        raise RouteCatalogError(f"unknown channel {channel!r} in catalog")
     if ring not in channels:
         raise RouteCatalogError(f"unknown admission_ring {ring!r} in catalog")
-    if values["channel"] != channels[ring]:
+    expected_channels = {channels[ring]}
+    if ring == "Unsupported":
+        expected_channels |= {"stock-read", "management-only"}
+    if channel not in expected_channels:
         raise RouteCatalogError(f"channel does not match admission_ring {ring!r} in catalog")
+
+    train_name = _opt_str("train_name", str(raw.get("producer") or board_target))
+    display_name = _opt_str("display_name", train_name)
+    canonical_board_target = _opt_str(
+        "canonical_board_target", BOARD_ALIASES.get(board_target, board_target)
+    )
+    default_artifact_kind = (
+        "none"
+        if route == "stock_read"
+        else ("sd_boot_trial" if route == "sd_trial_boot_only" else "sysupgrade")
+    )
+    artifact_kind = _opt_str("artifact_kind", default_artifact_kind)
+    blocked_reason = _opt_str("blocked_reason", "")
+    train_notes = _opt_str("train_notes", "")
+    guide = _opt_str("guide", "")
+
     executable = raw.get("executable_lane")
     if not isinstance(executable, bool):
         raise RouteCatalogError("route row field 'executable_lane' must be a boolean")
-    return RouteRow(executable_lane=executable, **values)
+    return RouteRow(
+        train_name=train_name,
+        display_name=display_name,
+        board_target=board_target,
+        canonical_board_target=canonical_board_target,
+        install_route=route,
+        admission_ring=ring,
+        channel=channel,
+        artifact_kind=artifact_kind,
+        executable_lane=executable,
+        blocked_reason=blocked_reason,
+        train_notes=train_notes,
+        guide=guide,
+    )
 
 
-def load_route_catalog() -> tuple[tuple[str, str], tuple[RouteRow, ...]]:
+def load_route_catalog() -> tuple[str, tuple[RouteRow, ...]]:
     """Return ``(publish_state, rows)``; raises :class:`RouteCatalogError` closed."""
     path = _catalog_path()
     try:
@@ -244,7 +340,7 @@ def load_route_catalog() -> tuple[tuple[str, str], tuple[RouteRow, ...]]:
 
 
 def route_row_for_model(key: str) -> Optional[RouteRow]:
-    """Resolve a friendly model key (or raw train name) to a catalog row."""
+    """Resolve a friendly model key (or raw train/board name) to a catalog row."""
     token = (key or "").strip().lower()
     train_name = MODEL_KEYS.get(token)
     if train_name is None and re.fullmatch(r"[a-z0-9][a-z0-9-]*", token):
@@ -259,21 +355,34 @@ def route_row_for_model(key: str) -> Optional[RouteRow]:
     for row in rows:
         if row.train_name == train_name:
             return row
+    board_matches = [
+        row
+        for row in rows
+        if row.board_target in (token, train_name)
+        or row.canonical_board_target in (token, train_name)
+    ]
+    if board_matches:
+        board_matches.sort(
+            key=lambda r: (_ROUTE_PRIORITY.get(r.install_route, 99), r.train_name)
+        )
+        return board_matches[0]
     return None
 
 
 def route_rows_for_board(board_target: str) -> tuple[RouteRow, ...]:
-    """All catalog rows whose (canonical) board target matches."""
+    """All catalog rows whose (canonical) board target matches, primary route first."""
     token = (board_target or "").strip().lower()
     try:
         _, rows = load_route_catalog()
     except RouteCatalogError:
         return ()
-    return tuple(
+    matches = [
         row
         for row in rows
         if row.board_target == token or row.canonical_board_target == token
-    )
+    ]
+    matches.sort(key=lambda r: (_ROUTE_PRIORITY.get(r.install_route, 99), r.train_name))
+    return tuple(matches)
 
 
 # ── Compatibility gate ───────────────────────────────────────────────────────
@@ -475,6 +584,14 @@ def compat_verdict(
     matrix_row, matrix_error = _matrix_row_for(row)
     citations = (CATALOG_CITATION, MATRIX_CITATION)
 
+    if row.canonical_board_target == "avalon-nano3s" and not row.executable_lane:
+        return CompatVerdict(
+            model_key=model_key, route_row=row, matrix_row=matrix_row,
+            state="refused", route_tier_text=tier_text,
+            reasons=("This Nano 3S catalog entry has no executable install route.",),
+            citations=citations,
+            next_action="Inspect the starting firmware and recovery evidence for this route.",
+        )
     if matrix_error:
         return CompatVerdict(
             model_key=model_key,
@@ -504,21 +621,23 @@ def compat_verdict(
             next_action="watch the campaign ledger for this lane's adjudication",
         )
 
-    if row.admission_ring == "Unsupported":
-        return CompatVerdict(
-            model_key=model_key,
-            route_row=row,
-            matrix_row=matrix_row,
-            state="refused",
-            route_tier_text=tier_text,
-            reasons=(
-                f"board target {row.board_target!r} has release channel Unsupported; "
-                "the channel does not authorize installation or update media",
-            ),
-            citations=citations,
-            next_action="this model has no supported DCENT_OS release channel",
-        )
+    return _channel_verdict(row, matrix_row, model_key, source, tier_text, citations, accept_risk)
 
+
+def _channel_verdict(row, matrix_row, model_key, source, tier_text, citations, accept_risk):
+    verdict = _route_verdict(row, matrix_row, model_key, source, tier_text, citations, accept_risk)
+    if row.admission_ring in {"Unsupported", "Experimental", "Lab preview"} and (verdict.allowed or verdict.risk_warning):
+        return _risk_gated_verdict(
+            model_key=model_key, route_row=row, matrix_row=matrix_row, tier_text=tier_text,
+            reason=f"The {row.board_target} {row.install_route} route has {row.admission_ring} release maturity. "
+                   + " ".join(verdict.reasons),
+            citations=citations, acknowledged_state=verdict.acknowledged_state or verdict.state,
+            next_action=verdict.next_action, tier="lab_only", accept_risk=accept_risk,
+        )
+    return verdict
+
+
+def _route_verdict(row, matrix_row, model_key, source, tier_text, citations, accept_risk):
     if row.install_route == "first_install_and_self_update":
         if not (matrix_row.install_authorized and matrix_row.public_beta_install):
             return _risk_gated_verdict(
@@ -835,7 +954,8 @@ def resolve_image(spec: str) -> ImageResolution:
     if path.is_file():
         size = path.stat().st_size
         lower = path.name.lower()
-        if lower.endswith(_SD_MEDIA_SUFFIXES):
+        # Match the package loader: tar contents take precedence over an SD suffix.
+        if lower.endswith(_SD_MEDIA_SUFFIXES) and not tarfile.is_tarfile(path):
             return ImageResolution(
                 spec=token,
                 kind="local_sd_media",
@@ -1395,6 +1515,13 @@ def build_guided_plan(
             )
         )
         verify_command = verify_command or f"dcent verify {target_ip}"
+
+    if (source_firmware.strip().lower() != "dcentos" and route_row
+            and route_row.canonical_board_target in {
+                "am3-s21", "am3-s21pro", "am3-s19k", "am3-s19jpro-aml", "am3-s19jproplus",
+            } and image.kind != "local_sd_media"):
+        from dcent_toolbox.core.installer import amlogic_recovery_steps
+        notes.extend(step.replace("<ip>", target_ip) for step in amlogic_recovery_steps())
 
     if compat.risk_warning is not None:
         notes.extend(compat.risk_warning.render_lines())

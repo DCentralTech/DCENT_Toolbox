@@ -21,7 +21,7 @@ from dcent_toolbox.tui.widgets.fleet_onboarding_wizard import FleetOnboardingWiz
 
 ARP = """
 Interface: 10.0.0.5 --- 0x5
-  10.0.0.40             aa-bb-cc-dd-ee-ff     dynamic
+  203.0.113.40             aa-bb-cc-dd-ee-ff     dynamic
 """
 
 
@@ -62,7 +62,7 @@ def test_arp_neighbours_become_fleet_ips_without_cidr():
         arp_text=ARP,
         read_arp=True,
     )
-    assert "10.0.0.40" in found.ips
+    assert "203.0.113.40" in found.ips
     assert found.plan.mode == FLEET_MODE_NEIGHBOURS
     assert found.plan.six_port_cidr is False
     assert found.discovery.cidr_required is False
@@ -81,18 +81,18 @@ def test_empty_arp_without_presence_has_no_ips():
 
 def test_presence_hits_are_responders_only():
     found = candidate_ips_for_fleet(
-        range_spec="10.0.0.0/24",
+        range_spec="203.0.113.0/24",
         arp_text="",
         read_arp=False,
-        presence_hits=("10.0.0.40", "10.0.0.41"),
+        presence_hits=("203.0.113.40", "203.0.113.41"),
     )
-    assert found.ips == ("10.0.0.40", "10.0.0.41")
+    assert found.ips == ("203.0.113.40", "203.0.113.41")
     assert found.plan.mode == FLEET_MODE_PRESENCE
     assert found.plan.six_port_cidr is False
 
 
 def test_enrich_s19_model_stays_ambiguous():
-    row = enrich_fleet_row("10.0.0.40", model="Antminer S19", firmware="stock")
+    row = enrich_fleet_row("203.0.113.40", model="Antminer S19", firmware="stock")
     assert row["capability_status"] == "ambiguous"
     assert row["board_target"] == ""
     assert row["execution_allowed"] is False
@@ -100,7 +100,7 @@ def test_enrich_s19_model_stays_ambiguous():
 
 
 def test_enrich_s19k_is_not_s21():
-    row = enrich_fleet_row("10.0.0.78", model="S19k Pro", firmware="stock")
+    row = enrich_fleet_row("203.0.113.78", model="S19k Pro", firmware="stock")
     assert "s21" not in (row.get("board_target") or "").lower()
     assert row["execution_allowed"] is False
 
@@ -131,16 +131,16 @@ def test_discover_fleet_probes_only_presence_responders(monkeypatch):
     monkeypatch.setattr(fleet_cmd, "discover_device", fake_device)
     devices = asyncio.run(
         fleet_cmd.discover_fleet(
-            "10.0.0.0/24",
+            "203.0.113.0/24",
             arp_text="",
             read_arp=False,
-            presence_hits=("10.0.0.40",),
+            presence_hits=("203.0.113.40",),
             probe=False,
         )
     )
-    assert [d.ip for d in devices] == ["10.0.0.40"]
-    assert seen == ["10.0.0.40"]
-    assert "10.0.0.1" not in seen
+    assert [d.ip for d in devices] == ["203.0.113.40"]
+    assert seen == ["203.0.113.40"]
+    assert "203.0.113.1" not in seen
 
 
 def test_fleet_status_default_range_is_neighbour_first(monkeypatch, capsys):

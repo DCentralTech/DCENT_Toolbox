@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from dcent_toolbox.core import serial_discovery
 from dcent_toolbox.core.serial_discovery import (
     SerialPortInfo,
@@ -134,3 +136,34 @@ def test_pyserial_absent_returns_empty_not_crash(monkeypatch):
     assert "not installed" in result.summary().lower()
     # An actionable install hint, not a traceback.
     assert "pip install" in result.summary().lower()
+
+
+def test_wait_for_adapter_uses_initial_inventory_and_tracks_new_attach(monkeypatch):
+    clock = 0.0
+
+    def sleep(seconds):
+        nonlocal clock
+        clock += seconds
+
+    monkeypatch.setattr(serial_discovery, "monotonic", lambda: clock)
+    monkeypatch.setattr(serial_discovery, "sleep", sleep)
+    existing = _FakePort("COM5", vid=0x0403, pid=0x6001)
+    new = _FakePort("COM7", vid=0x10C4, pid=0xEA60)
+    non_adapter = _FakePort("COM1")
+    inventories = iter(([existing], [existing, non_adapter], [existing, non_adapter, new]))
+
+    attached = serial_discovery.wait_for_new_adapters(2, list_ports_fn=lambda: next(inventories))
+    assert [port.device for port in attached] == ["COM7"]
+    assert clock == 1.0
+
+    assert serial_discovery.wait_for_new_adapters(1, list_ports_fn=_ports(existing)) == ()
+    assert clock == 2.0
+
+
+def test_wait_for_adapter_requires_a_valid_initial_inventory(monkeypatch):
+    def fail():
+        raise OSError("enumeration failed")
+
+    monkeypatch.setattr(serial_discovery, "sleep", lambda _: pytest.fail("invalid baseline polled"))
+    with pytest.raises(RuntimeError, match="Could not enumerate serial ports"):
+        serial_discovery.wait_for_new_adapters(1, list_ports_fn=fail)

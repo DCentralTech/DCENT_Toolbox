@@ -64,6 +64,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "loud unverified-developer-image warning."
         ),
     )
+    from dcent_toolbox.core.esp_rail_risk import add_ds4432u_argument
+    add_ds4432u_argument(p)
     p.set_defaults(func=run)
 
 
@@ -74,6 +76,7 @@ def _gate_esp_flash(
     accept_unsigned: bool,
     accept_elf_dev: bool,
     yes: bool,
+    device: str = "", accept_ds4432u_risk=(), payload_digest=None,
 ) -> bool:
     """Fail-closed ESP signed-manifest / ELF gate for the build-flash dev loop.
 
@@ -116,7 +119,7 @@ def _gate_esp_flash(
     manifest_ok, manifest_detail, lab_override_used = _validate_usb_serial_dcentaxe_manifest(
         firmware_path,
         inspection,
-        accept_unsigned_esp_lab_only=accept_unsigned,
+        accept_unsigned_esp_lab_only=accept_unsigned, device=device, payload_digest=payload_digest, accept_ds4432u_risk=accept_ds4432u_risk,
     )
     if not manifest_ok:
         console.print(f"[red]{manifest_detail}[/red]")
@@ -198,11 +201,14 @@ def run(args: argparse.Namespace) -> None:
     # NO ELF gate, and NO override. Route it through the SAME shared validator the
     # USB flash path uses so a renamed/raw/ELF ESP image cannot flash unless an
     # explicit override is passed.
+    from dcent_toolbox.core.esp_rail_risk import image_digest
+    expected_digest = image_digest(firmware_path)
     if not _gate_esp_flash(
         console,
         firmware_path,
         accept_unsigned=getattr(args, "accept_unsigned_esp_lab_only", False),
         accept_elf_dev=getattr(args, "accept_elf_dev", False),
+        device=port, payload_digest=expected_digest, accept_ds4432u_risk=getattr(args, "accept_ds4432u_risk", ()),
         yes=yes,
     ):
         return
@@ -255,6 +261,10 @@ def run(args: argparse.Namespace) -> None:
 
         success, result_msg = asyncio.run(usb_flash(
             port, str(firmware_path),
+            expected_digest=expected_digest,
+            accept_ds4432u_risk=tuple(getattr(args, "accept_ds4432u_risk", ())),
+            accept_unsigned_esp_lab_only=getattr(args, "accept_unsigned_esp_lab_only", False),
+            accept_elf_dev=getattr(args, "accept_elf_dev", False),
             baud=args.flash_baud,
             erase_first=args.erase,
             on_progress=on_progress,

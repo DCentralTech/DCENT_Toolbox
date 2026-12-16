@@ -5,6 +5,8 @@ The archive is complete; software strings identify an S19-XP build. Neither a
 shared AXG controller nor that string proves every S19/S21 hashboard target.
 Output is the original vendor burn-tool input, never a claimed bootable .img,
 an authorized device write, or a replacement for signed DCENT native media.
+S19 XP card composition checks the physical model, revision and erase consent
+separately in amlogic_sd_burn_card.
 """
 from __future__ import annotations
 
@@ -71,12 +73,13 @@ def _regular(path: Path, maximum: int) -> bytes:
     return data
 
 
-def inspect_image_pack(data: bytes) -> dict:
+def inspect_image_pack(data: bytes, *, expected_alignment: int = 8) -> dict:
     """Decode the held v2 table; no decompression or vendor code execution."""
     if len(data) < 64:
         raise AmlogicStockSdError("truncated AmlImagePack")
     crc, version, magic, size, alignment, count = struct.unpack_from("<IIIQII", data)
-    if ((version, magic, size, alignment, count) != (2, 0x27B51956, len(data), 8, 19)
+    if (expected_alignment not in (4, 8)
+            or (version, magic, size, alignment, count) != (2, 0x27B51956, len(data), expected_alignment, 19)
             or crc != zlib.crc32(data[4:]) ^ 0xFFFFFFFF):
         raise AmlogicStockSdError("AmlImagePack v2 header/CRC differs")
     items = []
@@ -108,7 +111,11 @@ def inspect_image_pack(data: bytes) -> dict:
     return {"items": items, "payloads": payloads}
 
 
-def _admit(source: Path) -> tuple[dict, dict[str, bytes]]:
+def _admit(source: Path, *, target: str | None = None) -> tuple[dict, dict[str, bytes]]:
+    if target is not None and target != "am3-s19xp":
+        from dcent_toolbox.core.amlogic_stock_recovery_profiles import admit_stock_recovery
+
+        return admit_stock_recovery(source, target)
     profile = BITMAIN_AXG_RECOVERY
     raw = _regular(Path(source), profile.archive_size)
     if len(raw) != profile.archive_size or hashlib.sha256(raw).hexdigest() != profile.archive_sha256:
@@ -168,6 +175,15 @@ def _admit(source: Path) -> tuple[dict, dict[str, bytes]]:
 
 def analyze_amlogic_stock_sd(source: Path) -> dict:
     return _admit(source)[0]
+
+
+def read_verified_stock_loader(source: Path) -> bytes:
+    """Read the exact public loader object after existing full stock admission.
+
+    This does not qualify another model or grant boot/install authority.
+    """
+    _analysis, payloads = _admit(Path(source))
+    return payloads["aml_sdc_burn.UBOOT.ENC"]
 
 
 def materialize_amlogic_stock_sd(source: Path, output: Path, *, confirmed: bool = False) -> dict:

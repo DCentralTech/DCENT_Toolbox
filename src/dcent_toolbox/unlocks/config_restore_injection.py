@@ -32,7 +32,7 @@ on stock Amlogic/S21 targets. Keep it out of planner-backed claims until lab
 validation closes P0.
 
 Discovered during the D-Central Firmware RE Campaign (2026-04-12).
-6-agent swarm analysis of Bitmain CGI source code.
+Bitmain CGI source-code analysis.
 
 D-Central Technologies, 2026
 """

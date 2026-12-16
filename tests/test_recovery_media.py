@@ -140,6 +140,28 @@ def test_unmapped_family_refuses(tmp_path: Path, target: str, family: str) -> No
     assert not (tmp_path / "out.img").exists()  # nothing emitted
 
 
+@pytest.mark.parametrize("target", ["am3-s21", "amlogic-s21"])
+def test_exact_s21_points_to_signed_management_media_verification(tmp_path: Path, target: str) -> None:
+    output = tmp_path / "recovery.img"
+    result = produce_recovery_media(target, output)
+
+    assert result.board_target == "am3-s21"
+    assert result.outcome == RecoveryMediaOutcome.REFUSED_NOT_MAPPED.value
+    assert not result.supported
+    assert "pinned verbatim" in result.message
+    assert "dcent sdcard install --board-target am3-s21 --payload <image.img> --dry-run" in result.detail
+    assert ".img.sig" in result.detail
+    assert "Physical boot remains unqualified" in result.detail
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("target", ["am3-s21pro", "amlogic-s21xp", "am3-s19k", "s21-hydro-xil"])
+def test_s21_management_media_guidance_is_exact(tmp_path: Path, target: str) -> None:
+    result = produce_recovery_media(target, None, repo_root=tmp_path)
+
+    assert "sdcard install --board-target am3-s21" not in result.detail
+
+
 def test_unmapped_refusal_mutation_check_mapped_family_is_not_refused(
     tmp_path: Path,
 ) -> None:
@@ -153,11 +175,11 @@ def test_unmapped_refusal_mutation_check_mapped_family_is_not_refused(
 
 
 # ----------------------------------------------------------------------
-# 3. No-held-media Zynq refusal (am1-s9 / am2-s17p) — honest.
+# 3. Zynq targets with no exact held raw-image spec remain refused.
 # ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("target", ["am1-s9"])
+@pytest.mark.parametrize("target", ["am1-s9d"])
 def test_zynq_without_held_media_refuses(tmp_path: Path, target: str) -> None:
     res = produce_recovery_media(target, tmp_path / "out.img")
     assert res.outcome == RecoveryMediaOutcome.REFUSED_NO_HELD_MEDIA.value
@@ -381,7 +403,7 @@ def test_verify_roundtrips_produced_media(tmp_path: Path) -> None:
     _stage_donor(tmp_path)
     out = tmp_path / "recovery.img"
     produce_recovery_media("test-target", out, repo_root=tmp_path, specs=_test_specs())
-    v = verify_recovery_media(out)
+    v = verify_recovery_media(out, specs=_test_specs())
     assert v.outcome == VerifyOutcome.VERIFIED.value
     assert v.verified
 
@@ -391,7 +413,7 @@ def test_verify_detects_tampered_image(tmp_path: Path) -> None:
     out = tmp_path / "recovery.img"
     produce_recovery_media("test-target", out, repo_root=tmp_path, specs=_test_specs())
     out.write_bytes(b"TAMPERED")
-    v = verify_recovery_media(out)
+    v = verify_recovery_media(out, specs=_test_specs())
     assert v.outcome == VerifyOutcome.IMAGE_HASH_MISMATCH.value
     assert not v.verified
 
@@ -401,6 +423,88 @@ def test_verify_missing_manifest(tmp_path: Path) -> None:
     img.write_bytes(b"x")
     v = verify_recovery_media(img)
     assert v.outcome == VerifyOutcome.MANIFEST_MISSING.value
+
+
+@pytest.mark.parametrize("declared_pin", ["repinned", "missing"])
+def test_verify_cannot_repin_changed_image_in_its_own_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared_pin: str,
+) -> None:
+    _stage_donor(tmp_path)
+    out = tmp_path / "recovery.img"
+    specs = _test_specs()
+    produce_recovery_media("test-target", out, repo_root=tmp_path, specs=specs)
+    sidecar = out.with_name(out.name + rm.MANIFEST_SUFFIX)
+    manifest = json.loads(sidecar.read_text())
+    out.write_bytes(b"CHANGED FIRST-PARTY ORDINARY BYTES")
+    changed = _sha256(out.read_bytes())
+    manifest["image"]["sha256"] = changed
+    if declared_pin == "repinned":
+        manifest["image"]["sha256_pin"] = changed
+    else:
+        del manifest["image"]["sha256_pin"]
+    sidecar.write_text(json.dumps(manifest))
+    monkeypatch.setattr(rm, "RECOVERY_MEDIA_SPECS", specs)
+    checked = verify_recovery_media(out)
+    assert not checked.verified and checked.outcome == VerifyOutcome.PIN_MISMATCH.value
+    assert checked.pin_sha256 == _sha256(_DONOR_BODY) and checked.pin_sha256 != changed
+    assert "dcent recovery media test-target --output" in checked.message
+
+
+@pytest.mark.parametrize("target", ["not-registered", None])
+def test_verify_requires_target_in_independent_inventory(tmp_path: Path, target) -> None:
+    _stage_donor(tmp_path)
+    out = tmp_path / "recovery.img"
+    produce_recovery_media("test-target", out, repo_root=tmp_path, specs=_test_specs())
+    sidecar = out.with_name(out.name + rm.MANIFEST_SUFFIX)
+    manifest = json.loads(sidecar.read_text())
+    if target is None:
+        del manifest["board_target"]
+    else:
+        manifest["board_target"] = target
+    sidecar.write_text(json.dumps(manifest))
+    checked = verify_recovery_media(out)
+    assert not checked.verified and checked.outcome == VerifyOutcome.MANIFEST_INVALID.value
+
+
+def test_verify_uses_registered_inventory_and_preserves_optional_manifest_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stage_donor(tmp_path)
+    out = tmp_path / "recovery.img"
+    specs = _test_specs()
+    produce_recovery_media("test-target", out, repo_root=tmp_path, specs=specs)
+    sidecar = out.with_name(out.name + rm.MANIFEST_SUFFIX)
+    manifest = json.loads(sidecar.read_text())
+    del manifest["image"]["sha256_pin"]
+    sidecar.write_text(json.dumps(manifest))
+    monkeypatch.setattr(rm, "RECOVERY_MEDIA_SPECS", specs)
+    checked = verify_recovery_media(out)
+    assert checked.verified and checked.pin_sha256 == _sha256(_DONOR_BODY)
+    assert "canonical inventory pin" in checked.message
+
+
+def test_verify_custom_inventory_is_explicit_and_keeps_its_scope(tmp_path: Path) -> None:
+    _stage_donor(tmp_path)
+    out = tmp_path / "recovery.img"
+    specs = _test_specs()
+    produce_recovery_media("test-target", out, repo_root=tmp_path, specs=specs)
+    assert not verify_recovery_media(out).verified  # Manifest alone cannot register a target.
+    checked = verify_recovery_media(out, specs=specs)
+    assert checked.verified and "provided inventory pin" in checked.message
+    assert "canonical" not in checked.message
+
+
+def test_verify_refuses_conflicting_declared_pin_even_for_original_bytes(tmp_path: Path) -> None:
+    _stage_donor(tmp_path)
+    out = tmp_path / "recovery.img"
+    specs = _test_specs()
+    produce_recovery_media("test-target", out, repo_root=tmp_path, specs=specs)
+    sidecar = out.with_name(out.name + rm.MANIFEST_SUFFIX)
+    manifest = json.loads(sidecar.read_text())
+    manifest["image"]["sha256_pin"] = _sha256(b"OTHER AUTHORED FIXTURE")
+    sidecar.write_text(json.dumps(manifest))
+    checked = verify_recovery_media(out, specs=specs)
+    assert not checked.verified and checked.outcome == VerifyOutcome.PIN_MISMATCH.value
 
 
 # ----------------------------------------------------------------------
@@ -420,6 +524,7 @@ def test_extra_zynq_media_has_no_maturity_claim() -> None:
     # Held Zynq recovery media without enough evidence for a maturity flip:
     # either the board-target is unregistered, or no live boot is witnessed.
     assert set(EXTRA_ZYNQ_MEDIA_SPECS) == {
+        "am1-s9",
         "am2-s17p",
         "s21-hydro-xil",
         "t21-xil",
@@ -477,3 +582,373 @@ def test_repository_relative_source_is_hash_gated_without_vnish_namespace(
     assert res.outcome == RecoveryMediaOutcome.PLAN_VERIFIED.value
     assert res.source_rel_path == rel_path.as_posix()
     assert res.source_sha256_actual == _sha256(body)
+
+
+# Default inventory aliases use the existing same-board planner join. These
+# bodies are authored ordinary fixtures, never vendor images or devices.
+def _stage_default_s17_fixture(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    spec = replace(
+        rm.EXTRA_ZYNQ_MEDIA_SPECS["am2-s17p"],
+        image_sha256=_sha256(_DONOR_BODY),
+        image_size=len(_DONOR_BODY),
+    )
+    source = tmp_path / BRAIINS_AM2_S17_SD_REPO_REL_PATH
+    source.parent.mkdir(parents=True)
+    source.write_bytes(_DONOR_BODY)
+    monkeypatch.setitem(rm.EXTRA_ZYNQ_MEDIA_SPECS, "am2-s17p", spec)
+    return source, spec
+
+
+@pytest.mark.parametrize("alias", ["am2-s17", "am2-s17pro", "am2-s17pro-zynq", "am2-xil-s17"])
+def test_default_recovery_inventory_accepts_existing_exact_s17_aliases(tmp_path, monkeypatch, alias):
+    source, spec = _stage_default_s17_fixture(tmp_path, monkeypatch)
+    res = produce_recovery_media(alias, None, repo_root=tmp_path)
+    assert res.outcome == RecoveryMediaOutcome.PLAN_VERIFIED.value
+    assert res.board_target == "am2-s17p" and res.sku == spec.sku
+    assert res.source_rel_path == BRAIINS_AM2_S17_SD_REPO_REL_PATH
+    assert res.source_sha256_expected == res.source_sha256_actual == _sha256(source.read_bytes())
+    assert res.recovery_maturity_claim == "" and not res.output_image_path
+
+
+def test_default_alias_emits_canonical_manifest_and_keeps_reader_inventory_exact(tmp_path, monkeypatch):
+    source, _ = _stage_default_s17_fixture(tmp_path, monkeypatch)
+    output = tmp_path / "recovery.img"
+    res = produce_recovery_media("am2-s17", output, repo_root=tmp_path)
+    assert res.outcome == RecoveryMediaOutcome.PRODUCED.value
+    assert output.read_bytes() == source.read_bytes()
+    manifest_path = Path(res.manifest_path)
+    document = json.loads(manifest_path.read_text())
+    assert document["board_target"] == "am2-s17p"
+    assert verify_recovery_media(output).verified
+    document["board_target"] = "am2-s17"
+    manifest_path.write_text(json.dumps(document))
+    assert verify_recovery_media(output).outcome == VerifyOutcome.MANIFEST_INVALID.value
+
+
+@pytest.mark.parametrize("target", ["am2-s17e", "am2-s17plus", "am2-t17", "am2-s17pro-future", "cv1835-s17"])
+def test_default_s17_aliases_do_not_admit_other_models(tmp_path, monkeypatch, target):
+    _stage_default_s17_fixture(tmp_path, monkeypatch)
+    def forbidden_hash(_path):
+        raise AssertionError("unrelated target reached donor hashing")
+    monkeypatch.setattr(rm, "_sha256_file", forbidden_hash)
+    output = tmp_path / "refused.img"
+    res = produce_recovery_media(target, output, repo_root=tmp_path)
+    assert not res.supported
+    assert not output.exists() and not Path(str(output) + rm.MANIFEST_SUFFIX).exists()
+
+
+def test_explicit_recovery_specs_keep_literal_alias_key_and_no_default_fallback(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    _, spec = _stage_default_s17_fixture(tmp_path, monkeypatch)
+    custom = replace(spec, board_target="am2-s17")
+    output = tmp_path / "custom.img"
+    res = produce_recovery_media("am2-s17", output, repo_root=tmp_path, specs={"am2-s17": custom})
+    assert res.outcome == RecoveryMediaOutcome.PRODUCED.value and res.board_target == "am2-s17"
+    assert verify_recovery_media(output, specs={"am2-s17": custom}).verified
+    assert not verify_recovery_media(output).verified
+    empty = produce_recovery_media("am2-s17", None, repo_root=tmp_path, specs={})
+    assert not empty.supported and empty.outcome == RecoveryMediaOutcome.UNKNOWN_TARGET.value
+
+
+@pytest.mark.parametrize("target,profile_target,image_sha,boot_sha,slug", [
+    ("am2-s19j", "am2-xil-s19jpro",
+     "0d6442db1d490573492c160d331b3d64bc32f3d2d53cfc031bbe7062410b921e",
+     "e473b6857b2039d40a1407934fc5b7ee82ddb04f41f376b42ccedd38f888563e", "s19jpro"),
+    ("am2-s19pro", "am2-xil-s19pro",
+     "a6b7c268ea1a644b5ada9b0cd5f98a793fea8c6c021742c8ccdb6dfdc4e124a3",
+     "8b6d4f440bcc9bf694217c253997b4f9eecc9e57f429ba1a66d3fc768d399809", "s19pro"),
+])
+def test_registered_pro_recovery_specs_select_exact_model_profiles(target, profile_target, image_sha, boot_sha, slug):
+    from dcent_toolbox.core.am2_xilinx_recovery import AM2_XILINX_RECOVERY_PROFILES
+
+    spec = RECOVERY_MEDIA_SPECS[target]
+    profile = AM2_XILINX_RECOVERY_PROFILES[profile_target]
+    assert profile.dcent_build_target == target
+    assert spec.image_sha256 == image_sha == profile.image_sha256
+    assert spec.contained == (RecoveryComponent(name="boot.bin", sha256=boot_sha),)
+    assert spec.image_size == 52_429_312 and spec.sku == slug + "-xil"
+    assert spec.repository_rel_path == (
+        f"knowledge-base/extractions/vnish-farm/{slug}/awesome-1.2.6-xil-sd-install/"
+        f"awesome-{slug}-xil-sd-v1.2.6-install.img"
+    )
+
+
+@pytest.mark.parametrize("target", ["am2-s19j", "am2-s19pro"])
+def test_registered_pro_plan_and_emit_use_exact_repository_source(tmp_path, monkeypatch, target):
+    from dataclasses import replace
+
+    body = _DONOR_BODY + target.encode()
+    spec = replace(RECOVERY_MEDIA_SPECS[target], image_sha256=_sha256(body), image_size=len(body))
+    source = tmp_path / spec.repository_rel_path
+    source.parent.mkdir(parents=True)
+    source.write_bytes(body)
+    monkeypatch.setitem(rm.RECOVERY_MEDIA_SPECS, target, spec)
+    planned = produce_recovery_media(target, None, repo_root=tmp_path)
+    assert planned.outcome == RecoveryMediaOutcome.PLAN_VERIFIED.value
+    output = tmp_path / "pro-recovery.img"
+    made = produce_recovery_media(target, output, repo_root=tmp_path)
+    assert made.outcome == RecoveryMediaOutcome.PRODUCED.value and made.board_target == target
+    assert output.read_bytes() == body and made.source_rel_path == spec.repository_rel_path
+    assert json.loads(Path(made.manifest_path).read_text())["board_target"] == target
+    assert verify_recovery_media(output).verified
+
+
+@pytest.mark.parametrize("target", ["am2-s19j", "am2-s19pro"])
+def test_registered_pro_inventory_refuses_self_consistent_nonpro_record(tmp_path, monkeypatch, target):
+    from dataclasses import replace
+
+    pro_body, nonpro_body = _DONOR_BODY + b"-pro", _DONOR_BODY + b"-nonpro"
+    current = replace(RECOVERY_MEDIA_SPECS[target], image_sha256=_sha256(pro_body), image_size=len(pro_body))
+    old = replace(current, image_sha256=_sha256(nonpro_body), image_size=len(nonpro_body))
+    source = tmp_path / old.repository_rel_path
+    source.parent.mkdir(parents=True)
+    source.write_bytes(nonpro_body)
+    output = tmp_path / "old-nonpro.img"
+    # Explicit caller-supplied historical inventory remains caller-owned.
+    made = produce_recovery_media(target, output, repo_root=tmp_path, specs={target: old})
+    assert made.outcome == RecoveryMediaOutcome.PRODUCED.value
+    assert verify_recovery_media(output, specs={target: old}).verified
+    monkeypatch.setitem(rm.RECOVERY_MEDIA_SPECS, target, current)
+    assert verify_recovery_media(output).outcome == VerifyOutcome.PIN_MISMATCH.value
+    assert produce_recovery_media(target, None, repo_root=tmp_path).outcome == RecoveryMediaOutcome.SOURCE_HASH_MISMATCH.value
+
+
+@pytest.mark.parametrize("target,nonpro_profile", [("am2-s19j", "am2-xil-s19j"), ("am2-s19pro", "am2-xil-s19")])
+def test_registered_pro_factory_refuses_nonpro_profile_binding(target, nonpro_profile):
+    with pytest.raises(RuntimeError, match="not exact"):
+        rm._spec_from_exact_xil_profile(target, nonpro_profile, "authored/nonpro.img")
+
+
+_PRO_RECOVERY_ALIASES = [
+    ("am2-s19jpro-zynq", "am2-s19j"),
+    ("am2-s19jpro", "am2-s19j"),
+    ("am2-xil-s19jpro", "am2-s19j"),
+    ("am2-s19pro-zynq", "am2-s19pro"),
+    ("am2-xil-s19pro", "am2-s19pro"),
+]
+
+
+def _stage_pro_alias_fixture(tmp_path, monkeypatch, canonical):
+    from dataclasses import replace
+
+    body = _DONOR_BODY + canonical.encode()
+    spec = replace(RECOVERY_MEDIA_SPECS[canonical], image_sha256=_sha256(body), image_size=len(body))
+    source = tmp_path / spec.repository_rel_path
+    source.parent.mkdir(parents=True)
+    source.write_bytes(body)
+    monkeypatch.setitem(rm.RECOVERY_MEDIA_SPECS, canonical, spec)
+    return source, spec
+
+
+@pytest.mark.parametrize("alias,canonical", _PRO_RECOVERY_ALIASES)
+def test_default_recovery_pro_alias_plan_uses_exact_canonical_inventory(tmp_path, monkeypatch, alias, canonical):
+    source, spec = _stage_pro_alias_fixture(tmp_path, monkeypatch, canonical)
+    res = produce_recovery_media(alias, None, repo_root=tmp_path)
+    assert res.outcome == RecoveryMediaOutcome.PLAN_VERIFIED.value
+    assert res.board_target == canonical and res.sku == spec.sku
+    assert res.source_rel_path == spec.repository_rel_path
+    assert res.source_sha256_expected == res.source_sha256_actual == _sha256(source.read_bytes())
+    assert res.recovery_maturity_claim == spec.recovery_maturity_claim
+    assert not res.output_image_path and rm.resolve_spec(alias) is None
+
+
+@pytest.mark.parametrize("alias,canonical", [
+    ("am2-s19jpro-zynq", "am2-s19j"), ("am2-s19pro-zynq", "am2-s19pro"),
+])
+def test_default_pro_alias_roundtrip_keeps_manifest_inventory_exact(tmp_path, monkeypatch, alias, canonical):
+    source, _ = _stage_pro_alias_fixture(tmp_path, monkeypatch, canonical)
+    output = tmp_path / "exact-pro.img"
+    res = produce_recovery_media(alias, output, repo_root=tmp_path)
+    assert res.outcome == RecoveryMediaOutcome.PRODUCED.value and res.board_target == canonical
+    assert output.read_bytes() == source.read_bytes()
+    manifest = Path(res.manifest_path)
+    doc = json.loads(manifest.read_text())
+    assert doc["board_target"] == canonical and verify_recovery_media(output).verified
+    doc["board_target"] = alias
+    manifest.write_text(json.dumps(doc))
+    assert verify_recovery_media(output).outcome == VerifyOutcome.MANIFEST_INVALID.value
+
+
+@pytest.mark.parametrize("target", [
+    "am2-s19", "am2-xil-s19", "am2-xil-s19j", "s19pro", "am2-s19pro-hydro",
+    "am2-s19jpro-plus", "am2-s19jpro-zynq-future", "amlogic-s19jpro", "cv1835-s19jpro",
+])
+def test_pro_recovery_aliases_do_not_collapse_other_models_or_controllers(tmp_path, monkeypatch, target):
+    def forbidden_hash(_path):
+        raise AssertionError("unadmitted target reached donor hashing")
+    monkeypatch.setattr(rm, "_sha256_file", forbidden_hash)
+    output = tmp_path / "refused.img"
+    res = produce_recovery_media(target, output, repo_root=tmp_path)
+    assert not res.supported
+    assert not output.exists() and not Path(str(output) + rm.MANIFEST_SUFFIX).exists()
+
+
+@pytest.mark.parametrize("alias,canonical", [
+    ("am2-s19jpro-zynq", "am2-s19j"), ("am2-s19pro-zynq", "am2-s19pro"),
+])
+def test_explicit_pro_alias_inventory_keys_remain_literal(tmp_path, monkeypatch, alias, canonical):
+    from dataclasses import replace
+
+    _, selected = _stage_pro_alias_fixture(tmp_path, monkeypatch, canonical)
+    custom = replace(selected, board_target=alias)
+    output = tmp_path / "caller-inventory.img"
+    made = produce_recovery_media(alias, output, repo_root=tmp_path, specs={alias: custom})
+    assert made.outcome == RecoveryMediaOutcome.PRODUCED.value and made.board_target == alias
+    assert verify_recovery_media(output, specs={alias: custom}).verified
+    assert not verify_recovery_media(output).verified
+    # Caller-provided canonical keys cannot be inferred for a literal alias.
+    missed = produce_recovery_media(alias, None, repo_root=tmp_path, specs={canonical: selected})
+    assert not missed.supported
+    assert not produce_recovery_media(alias, None, repo_root=tmp_path, specs={}).supported
+
+
+
+def test_classic_s9_held_braiins_spec_is_exact_and_artifact_only():
+    spec = EXTRA_ZYNQ_MEDIA_SPECS["am1-s9"]
+    assert spec.repository_rel_path == rm.BRAIINS_AM1_S9_SD_REPO_REL_PATH == (
+        "research/firmware-archive/"
+        "braiins-os_am1-s9_sd_2022-09-27-0-26ba61b9-22.08.1-plus.img"
+    )
+    assert spec.image_sha256 == rm.BRAIINS_AM1_S9_SD_SHA256 == (
+        "b670463ab2976d3f09fe385f4bfd26330976c3f5bf0d5a22433c109222d7ff6f"
+    )
+    assert spec.image_size == rm.BRAIINS_AM1_S9_SD_SIZE == 112_197_632
+    assert spec.image_rel_path == Path(spec.repository_rel_path).name
+    assert spec.family == "zynq" and spec.sku == "braiins-am1-s9-sd"
+    assert not spec.rank38_followable and spec.recovery_maturity_claim == ""
+    components = {row.name: row.sha256 for row in spec.contained}
+    assert set(components) == {"boot.bin", "u-boot.img", "system.bit.gz", "fit.itb", "uEnv.txt"}
+    assert components["boot.bin"] == "950d19c6e5bfd9d8107def130b19fc9a5f64d824b26c0c493d5fdfe8503edac4"
+    assert components["uEnv.txt"] == hashlib.sha256(b"").hexdigest()
+
+
+def test_classic_s9_missing_repository_artifact_names_exact_pin(tmp_path):
+    result = produce_recovery_media("am1-s9", None, repo_root=tmp_path)
+    assert result.outcome == RecoveryMediaOutcome.SOURCE_MISSING.value and result.supported
+    assert result.source_rel_path == rm.BRAIINS_AM1_S9_SD_REPO_REL_PATH
+    assert result.source_sha256_expected == rm.BRAIINS_AM1_S9_SD_SHA256
+    assert not result.output_image_path and result.recovery_maturity_claim == ""
+
+
+def _stage_classic_s9_fixture(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    body = _DONOR_BODY + b"-authored-classic-s9"
+    spec = replace(EXTRA_ZYNQ_MEDIA_SPECS["am1-s9"], image_sha256=_sha256(body), image_size=len(body))
+    donor = tmp_path / spec.repository_rel_path
+    donor.parent.mkdir(parents=True)
+    donor.write_bytes(body)
+    # A wrong donor in the legacy namespace must not override repository_rel_path.
+    decoy = tmp_path / VNISH_BATCH_REL_ROOT / spec.image_rel_path
+    decoy.parent.mkdir(parents=True)
+    decoy.write_bytes(b"wrong-namespace-donor")
+    monkeypatch.setitem(rm.EXTRA_ZYNQ_MEDIA_SPECS, "am1-s9", spec)
+    return donor, body
+
+
+def test_classic_s9_repository_source_reaches_plan_produce_and_default_reader(tmp_path, monkeypatch):
+    donor, body = _stage_classic_s9_fixture(tmp_path, monkeypatch)
+    planned = produce_recovery_media("am1-s9", None, repo_root=tmp_path)
+    assert planned.outcome == RecoveryMediaOutcome.PLAN_VERIFIED.value
+    output = tmp_path / "classic-recovery.img"
+    made = produce_recovery_media("am1-s9", output, repo_root=tmp_path)
+    assert made.outcome == RecoveryMediaOutcome.PRODUCED.value and output.read_bytes() == donor.read_bytes() == body
+    doc = json.loads(Path(made.manifest_path).read_text())
+    assert doc["board_target"] == "am1-s9" and doc["source"]["rel_path"] == rm.BRAIINS_AM1_S9_SD_REPO_REL_PATH
+    assert not doc["rank38_followable"] and doc["recovery_maturity_claim"] == ""
+    assert verify_recovery_media(output).verified
+
+
+def test_classic_s9_wrong_repository_bytes_refuse_before_usable_output(tmp_path, monkeypatch):
+    donor, _ = _stage_classic_s9_fixture(tmp_path, monkeypatch)
+    donor.write_bytes(b"changed-selected-source")
+    assert produce_recovery_media("am1-s9", None, repo_root=tmp_path).outcome == RecoveryMediaOutcome.SOURCE_HASH_MISMATCH.value
+    output = tmp_path / "wrong.img"
+    result = produce_recovery_media("am1-s9", output, repo_root=tmp_path)
+    assert result.outcome == RecoveryMediaOutcome.SOURCE_HASH_MISMATCH.value
+    assert not output.exists() and not Path(str(output) + rm.MANIFEST_SUFFIX).exists()
+
+
+@pytest.mark.parametrize("target", [
+    "am1-s9se", "am1-s9k", "am1-s9d", "am1-t9plus",
+    "am1-s9i-future", "am1-s9j-c43",
+])
+def test_classic_s9_vendor_artifact_does_not_register_siblings(tmp_path, monkeypatch, target):
+    def forbidden_hash(_path):
+        raise AssertionError("sibling reached classic S9 donor")
+    monkeypatch.setattr(rm, "_sha256_file", forbidden_hash)
+    result = produce_recovery_media(target, tmp_path / "sibling.img", repo_root=tmp_path)
+    assert not result.supported and not (tmp_path / "sibling.img").exists()
+
+
+def test_classic_s9_empty_custom_inventory_does_not_use_default_held_spec(tmp_path, monkeypatch):
+    _stage_classic_s9_fixture(tmp_path, monkeypatch)
+    result = produce_recovery_media("am1-s9", None, repo_root=tmp_path, specs={})
+    assert result.outcome == RecoveryMediaOutcome.REFUSED_NO_HELD_MEDIA.value and not result.supported
+
+
+@pytest.mark.parametrize("alias", ["am1-s9i", "am1-s9j"])
+def test_classic_s9_documented_recovery_alias_plan_is_canonical(tmp_path, monkeypatch, alias):
+    _stage_classic_s9_fixture(tmp_path, monkeypatch)
+    result = produce_recovery_media(alias, None, repo_root=tmp_path)
+    assert result.outcome == RecoveryMediaOutcome.PLAN_VERIFIED.value
+    assert result.board_target == "am1-s9" and result.sku == "braiins-am1-s9-sd"
+    assert result.source_rel_path == rm.BRAIINS_AM1_S9_SD_REPO_REL_PATH
+    assert not result.rank38_followable and result.recovery_maturity_claim == ""
+    assert not result.output_image_path and rm.resolve_spec(alias) is None
+
+
+@pytest.mark.parametrize("alias", ["am1-s9i", "am1-s9j"])
+def test_classic_s9_alias_roundtrip_requires_canonical_manifest(tmp_path, monkeypatch, alias):
+    donor, body = _stage_classic_s9_fixture(tmp_path, monkeypatch)
+    output = tmp_path / "classic-alias.img"
+    made = produce_recovery_media(alias, output, repo_root=tmp_path)
+    assert made.outcome == RecoveryMediaOutcome.PRODUCED.value
+    assert made.board_target == "am1-s9" and output.read_bytes() == donor.read_bytes() == body
+    manifest_path = Path(made.manifest_path)
+    doc = json.loads(manifest_path.read_text())
+    assert doc["board_target"] == "am1-s9"
+    assert "Classic Zynq S9/S9i/S9j only" in doc["note"]
+    assert not doc["rank38_followable"] and doc["recovery_maturity_claim"] == ""
+    assert verify_recovery_media(output).verified
+    doc["board_target"] = alias
+    manifest_path.write_text(json.dumps(doc))
+    assert verify_recovery_media(output).outcome == VerifyOutcome.MANIFEST_INVALID.value
+
+
+@pytest.mark.parametrize("alias", ["am1-s9i", "am1-s9j"])
+def test_classic_s9_alias_keeps_donor_pin_failure(tmp_path, monkeypatch, alias):
+    donor, _ = _stage_classic_s9_fixture(tmp_path, monkeypatch)
+    donor.write_bytes(b"wrong-reviewed-classic-donor")
+    output = tmp_path / "wrong-alias.img"
+    result = produce_recovery_media(alias, output, repo_root=tmp_path)
+    assert result.outcome == RecoveryMediaOutcome.SOURCE_HASH_MISMATCH.value
+    assert not output.exists() and not Path(str(output) + rm.MANIFEST_SUFFIX).exists()
+
+
+@pytest.mark.parametrize("alias", ["am1-s9i", "am1-s9j"])
+def test_explicit_classic_recovery_inventory_does_not_infer_default_alias(tmp_path, monkeypatch, alias):
+    _stage_classic_s9_fixture(tmp_path, monkeypatch)
+    def forbidden_hash(_path):
+        raise AssertionError("custom inventory acquired default recovery alias")
+    monkeypatch.setattr(rm, "_sha256_file", forbidden_hash)
+    for specs in ({}, {"am1-s9": EXTRA_ZYNQ_MEDIA_SPECS["am1-s9"]}):
+        result = produce_recovery_media(alias, None, repo_root=tmp_path, specs=specs)
+        assert not result.supported and result.board_target == alias
+
+
+@pytest.mark.parametrize("alias", ["am1-s9i", "am1-s9j"])
+def test_explicit_classic_recovery_inventory_keeps_literal_key(tmp_path, monkeypatch, alias):
+    from dataclasses import replace
+
+    _, body = _stage_classic_s9_fixture(tmp_path, monkeypatch)
+    custom = replace(EXTRA_ZYNQ_MEDIA_SPECS["am1-s9"], board_target=alias)
+    output = tmp_path / "custom-classic.img"
+    result = produce_recovery_media(alias, output, repo_root=tmp_path, specs={alias: custom})
+    assert result.outcome == RecoveryMediaOutcome.PRODUCED.value
+    assert result.board_target == alias and output.read_bytes() == body
+    assert verify_recovery_media(output, specs={alias: custom}).verified
+    assert not verify_recovery_media(output).verified

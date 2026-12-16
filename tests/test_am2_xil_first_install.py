@@ -660,3 +660,53 @@ def test_plan_lists_alternative_lanes_without_authorizing_any():
     # listing an alternative never softens the plan's own honesty locks
     assert payload["authorizes_execution"] is False
     assert payload["persistent_write_authorized"] is False
+
+
+# --- lane C1 (2026-10-11): per-unit hardware-health admission is on the route ---
+
+
+@pytest.mark.parametrize(
+    "source",
+    sorted(afi.SOURCE_LAYOUTS),
+)
+def test_every_source_preflight_carries_unit_hardware_health_items(source):
+    """The lab unit-class degraded-hardware gates are per-UNIT admissions.
+
+    Lane C1 adjudication (internal development notes):
+    the EEPROM 0x50-0x52 preamble gate and the dsPIC degraded-fw refusal are
+    route-level health checks of the exact unit, never model properties, so
+    EVERY storage dialect's staged plan must surface them (preflight[0]
+    stays the source-specific capture item; health items are appended).
+    """
+    payload = afi.plan_am2_first_install("am2-s19jpro-zynq", source).to_dict()
+    preflight = payload["preflight"]
+    assert preflight, source
+    assert any(
+        "hashboard EEPROM health at 0x50-0x52" in item
+        and "never a model property" in item
+        for item in preflight
+    ), source
+    assert any(
+        "dsPIC voltage-controller health" in item
+        and "lab overrides are not part of this route" in item
+        for item in preflight
+    ), source
+    # the shared items never replace the source-specific dialect preflight
+    assert preflight[0] not in afi._UNIT_HARDWARE_HEALTH_PREFLIGHT
+
+
+def test_unit_hardware_health_adjudication_dossier_exists_and_pins_verdict():
+    """The C1 dossier is retained next to this lane and pins the verdict."""
+    dossier = (
+        Path(__file__).resolve().parents[1]
+        / "docs"
+        / "dev"
+        / "2026-10-11-c1-am2-xil-first-install"
+        / "README.md"
+    )
+    assert dossier.is_file(), dossier
+    text = dossier.read_text(encoding="utf-8")
+    assert "Verdict: the block is UNIT-level" in text
+    assert "first_install_supported` stays false" in text
+    assert "capsule_ready" in text
+    assert "XIL25_PROTECTED" in text

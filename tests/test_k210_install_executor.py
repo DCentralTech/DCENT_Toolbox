@@ -66,7 +66,7 @@ def _verified_admission(
     route: str = "native_aes0_flash",
 ):
     repo = tmp_path / "repo"
-    gauntlet = repo / "dcentos-avalon/scripts/k210_gauntlet.py"
+    gauntlet = repo / "projects/dcentos-avalon/scripts/k210_gauntlet.py"
     gauntlet.parent.mkdir(parents=True)
     gauntlet.write_text("# test verifier placeholder\n", encoding="utf-8")
     bundles = {}
@@ -155,7 +155,7 @@ def test_gauntlet_replay_uses_exact_eleven_bundle_set(tmp_path, monkeypatch):
     command = captured["command"]
     assert command[:3] == [
         executor.sys.executable,
-        str(repo / "dcentos-avalon/scripts/k210_gauntlet.py"),
+        str(repo / "projects/dcentos-avalon/scripts/k210_gauntlet.py"),
         "check",
     ]
     for kind, flag in executor.PREINSTALL_BUNDLE_FLAGS.items():

@@ -43,7 +43,7 @@ from typing import Optional
 
 # Known prefix of the SHA256 for the eFuse-burning blob from vnish.farm
 # 2024 unlock pack (`Amlogic_S21/SECURE_BOOT_SET`, exactly 1024 bytes).
-# records the first 16
+#  records the first 16
 # hex chars `c3b77476bfc640ed` as the canonical IOC needle. The full
 # digest has not been pinned to source yet; it goes in `_BLOCKLIST_FULL`
 # when captured. Either a full-hash or prefix match triggers unconditional
@@ -77,6 +77,14 @@ def _hash_matches_blocklist(sha_hex: str) -> bool:
         if sha_lower.startswith(prefix):
             return True
     return False
+
+
+def blocked_blob_digest(data: bytes) -> str | None:
+    """Match the reviewed content independently of the carrier and filename."""
+    if len(data) != SECURE_BOOT_SET_SIZE_BYTES:
+        return None
+    digest = hashlib.sha256(data).hexdigest()
+    return digest if _hash_matches_blocklist(digest) else None
 
 
 def detect_secure_boot_blob(tarball_path: str) -> Optional[str]:
@@ -141,8 +149,8 @@ def detect_secure_boot_blob(tarball_path: str) -> Optional[str]:
                 # Defensive — if for some reason the read returned a
                 # truncated payload, don't false-positive.
                 continue
-            sha = hashlib.sha256(data).hexdigest()
-            if _hash_matches_blocklist(sha):
+            sha = blocked_blob_digest(data)
+            if sha:
                 return (
                     f"{member.name} (sha256={sha}, "
                     f"size={member.size}B) — eFuse-burning blob match"

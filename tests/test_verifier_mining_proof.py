@@ -559,7 +559,7 @@ def test_verify_mining_argparse_has_target_and_flags():
     ns = parser.parse_args(
         [
             "verify-mining",
-            "10.0.0.109",
+            "203.0.113.109",
             "--wait",
             "120",
             "--chain-enum-budget-s",
@@ -574,7 +574,7 @@ def test_verify_mining_argparse_has_target_and_flags():
             "/tmp/fake-s99verify.json",
         ]
     )
-    assert ns.target == "10.0.0.109"
+    assert ns.target == "203.0.113.109"
     assert ns.wait == 120
     assert ns.chain_enum_budget_s == 60
     assert ns.first_nonce_budget_s == 120
@@ -600,14 +600,14 @@ def test_verify_mining_real_cli_accepts_trailing_json_alias():
     ns = parser.parse_args(
         [
             "verify-mining",
-            "10.0.0.109",
+            "203.0.113.109",
             "--wait",
             "180",
             "--json",
         ]
     )
     assert ns.command == "verify-mining"
-    assert ns.target == "10.0.0.109"
+    assert ns.target == "203.0.113.109"
     assert ns.wait == 180
     assert ns.output_format == "json"
 
@@ -634,7 +634,7 @@ def _vm_args(tmp_path, output_format):
     state_path.write_text(_load_fixture("zynq_cold_boot_ok.state.json"), encoding="utf-8")
     s99_path.write_text(_make_s99verify_json(all_passed=True), encoding="utf-8")
     return argparse.Namespace(
-        target="10.0.0.109",
+        target="203.0.113.109",
         wait=0,
         password=None,
         timeout=15.0,

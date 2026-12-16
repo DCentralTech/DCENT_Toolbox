@@ -21,7 +21,7 @@
 # dcentos/scripts/dcentrald_s19k_tmp_trial.sh.
 #
 # Usage (lab operator):
-#   DCENTRALD_BIN=./dcentrald TARGET=root@10.0.1.N \
+#   DCENTRALD_BIN=./dcentrald TARGET=root@203.0.113.N \
 #     ./scripts/dcentrald_s19k_tmp_trial.sh
 #
 set -euo pipefail

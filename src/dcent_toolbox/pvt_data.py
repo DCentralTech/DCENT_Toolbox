@@ -311,7 +311,7 @@ PVT_ENVELOPES: dict[str, PvtEnvelope] = {
     # --- Low-power salvage family ---
     # inverted_curve=True → freq↓ implies volt↑. Autotuner heuristics
     # MUST consult this flag before walking the freq/voltage table per
-    #.
+    # .
     "BHB42841": PvtEnvelope(
         name="BHB42841",
         freq_min=410,

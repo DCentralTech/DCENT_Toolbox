@@ -68,7 +68,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     selector.add_argument(
         "--board-target",
         metavar="TARGET",
-        help="Exact enablement-matrix board target (e.g. am3-s19k, am2-s19j, cv1835-s19jpro)",
+        help="Exact board target from the enablement matrix or stock boot inputs (e.g. am2-s21e-hydro)",
     )
     selector.add_argument(
         "--model",
@@ -155,13 +155,13 @@ def _print_model_rows(rows: list[dict[str, Any]]) -> None:
     table.add_column("DCENT_OS installable")
     table.add_column("Notes")
     for row in rows:
-        installable = _installable_text(row)
+        native_sd = row.get("signed_native_sd")
         table.add_row(
             row["model"],
             row["board_target"],
             row["family"],
-            row.get("install_tier_label", row["install_authorization"]),
-            installable,
+            "Signed development SD" if native_sd else row.get("install_tier_label", row["install_authorization"]),
+            "SD preview" if native_sd else _installable_text(row),
             row["notes"],
         )
     console = Console()
@@ -172,6 +172,57 @@ def _print_model_rows(rows: list[dict[str, Any]]) -> None:
             "name alone never picks a board: observe the family first with "
             "`dcent fingerprint <ip>`.[/yellow]"
         )
+    previews = [row["signed_native_sd"]["plan_command"] for row in rows if "signed_native_sd" in row]
+    if previews:
+        console.print("Confirm the exact controller target before using a signed SD preview.")
+        for command in previews:
+            console.print(command, markup=False)
+    for row in rows:
+        if stock_inputs := row.get("stock_boot_inputs"):
+            _print_stock_boot_inputs(console, stock_inputs)
+        if stock_recovery := row.get("stock_recovery"):
+            _print_stock_recovery(console, stock_recovery)
+        if management_model := row.get("signed_management_model"):
+            for key in ("verify_command", "prepare_command"):
+                if command := management_model.get(key):
+                    console.print(command, markup=False)
+        if model_media := row.get("signed_s23e_model") or row.get("signed_bbctrl_model"):
+            for command in model_media["commands"]:
+                console.print(command, markup=False)
+        if held_sd := row.get("held_vendor_sd"):
+            console.print(held_sd["analysis_command"], markup=False)
+
+
+def _print_stock_boot_inputs(console: Console, preview: Mapping[str, Any]) -> None:
+    console.print(f"Exact stock boot inputs for {preview['board_target']}", style="bold", markup=False)
+    if selectors := preview.get("stock_hashboard_selectors"):
+        console.print("Stock hashboard selectors  " + ", ".join(selectors), markup=False)
+    elif selector := preview.get("stock_hashboard_selector"):
+        console.print(f"Stock hashboard selector  {selector}", markup=False)
+    for source in preview["source_artifacts"]:
+        console.print(f"  {source}", markup=False)
+    for key in ("plan_command", "inspect_command", "export_command", "verify_command", "resume_command"):
+        if command := preview.get(key):
+            console.print(command, markup=False)
+    for command in preview.get("model_commands", ()):
+        console.print(command, markup=False)
+    console.print("This preview verifies ordinary files. Physical SD boot and persistent installation require separate qualification.")
+
+
+def _stock_recovery_commands(preview: Mapping[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        command
+        for release in preview.get("releases", (preview,))
+        for key in ("plan_command", "prepare_command", "resume_plan_command", "verify_command")
+        if (command := release.get(key))
+    )
+
+
+def _print_stock_recovery(console: Console, preview: Mapping[str, Any]) -> None:
+    console.print(f"Local stock recovery kit for {preview['board_target']}", style="bold", markup=False)
+    for command in _stock_recovery_commands(preview):
+        console.print(command, markup=False)
+    console.print(preview["scope"], markup=False)
 
 
 def _print_installer_parity(payload: Mapping[str, Any]) -> None:
@@ -250,7 +301,34 @@ def _print_playbook(playbook: Mapping[str, Any]) -> None:
     console = Console()
     console.rule(f"[bold]{playbook['label']}[/bold]")
     console.print("  device contact: none   plan-only: true   authorizes execution: false")
+    if management_model := playbook.get("signed_management_model"):
+        console.print(management_model["proof_ceiling"])
+        return
+    if held_sd := playbook.get("held_vendor_sd"):
+        console.print(held_sd["scope"], markup=False)
+        console.print(held_sd["archive_name"], markup=False)
+        console.print(f"SHA-256 {held_sd['archive_sha256']}")
+        return
+    if stock_recovery := playbook.get("stock_recovery"):
+        _print_stock_recovery(console, stock_recovery)
+        return
+    if model_media := playbook.get("signed_s23e_model"):
+        console.print("Signed S23e U2H QEMU model media", style="bold", markup=False)
+        for command in model_media["commands"]:
+            console.print(command, markup=False)
+    if stock_inputs := playbook.get("stock_boot_inputs"):
+        _print_stock_boot_inputs(console, stock_inputs)
+        if not (playbook["install_paths"] or playbook["ssh_access_ladder"]):
+            return
     console.print(f"  stock SSH state: {playbook['stock_ssh_state']}")
+    if native_sd := playbook.get("signed_native_sd"):
+        console.print("[bold]Signed native SD development image[/bold]")
+        console.print(native_sd["proof_ceiling"])
+        console.print(native_sd["plan_command"], markup=False)
+        console.print("Use the independently trusted release key for this image. Physical SD boot and stock OTA remain pending.")
+    if playbook.get("external_media_inspection_hint"):
+        console.print("[bold]Review the exact signed SD image locally:[/bold]")
+        console.print(playbook["external_media_inspection_hint"])
 
     ladder = Table(title="SSH / root access ladder (workarounds included)")
     ladder.add_column("#", justify="right")
@@ -345,6 +423,57 @@ def _print_playbook(playbook: Mapping[str, Any]) -> None:
 def _playbook_csv_rows(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for playbook in payload["families"]:
+        if stock_recovery := playbook.get("stock_recovery"):
+            for release in stock_recovery.get("releases", (stock_recovery,)):
+                detail = release.get("source_artifact", ", ".join(stock_recovery["source_artifacts"]))
+                for section, key in (
+                    ("stock_recovery_prepare_preview", "plan_command"),
+                    ("stock_recovery_prepare", "prepare_command"),
+                    ("stock_recovery_resume_preview", "resume_plan_command"),
+                    ("stock_recovery_verify", "verify_command"),
+                ):
+                    if command := release.get(key):
+                        rows.append({
+                            "section": section, "family": playbook["family"], "key": stock_recovery["board_target"],
+                            "plan_command": command, "state": "local_artifact_only", "detail": detail,
+                        })
+        if stock_inputs := playbook.get("stock_boot_inputs"):
+            rows.append({
+                "section": "stock_boot_input_preview", "family": playbook["family"],
+                "key": stock_inputs["board_target"], "plan_command": stock_inputs["plan_command"],
+                "state": "local_artifact_only", "detail": ", ".join(stock_inputs["source_artifacts"]),
+            })
+        if native_sd := playbook.get("signed_native_sd"):
+            rows.append({
+                "section": "signed_sd_inspection", "family": playbook["family"],
+                "key": playbook["board_target"], "plan_command": native_sd["plan_command"],
+                "state": "model_qualified", "detail": native_sd["proof_ceiling"],
+            })
+        if management_model := playbook.get("signed_management_model"):
+            rows.append({
+                "section": "signed_management_model", "family": playbook["family"],
+                "key": playbook["board_target"], "plan_command": management_model["verify_command"],
+                "state": "model_qualified", "detail": management_model["proof_ceiling"],
+            })
+        if model_media := playbook.get("signed_s23e_model"):
+            rows.extend({
+                "section": "signed_s23e_model", "family": playbook["family"], "key": playbook["board_target"],
+                "plan_command": command, "state": "model_qualified", "detail": model_media["proof_ceiling"],
+            } for command in model_media["commands"])
+        if held_sd := playbook.get("held_vendor_sd"):
+            rows.append({
+                "section": "held_vendor_sd", "family": playbook["family"],
+                "key": held_sd["archive_target"], "plan_command": held_sd["analysis_command"],
+                "state": "local_artifact_only", "detail": held_sd["archive_sha256"],
+            })
+        if playbook.get("external_media_inspection_hint"):
+            rows.append({
+                "section": "signed_sd_local_inspection" if native_sd else "signed_sd_inspection",
+                "family": playbook["family"],
+                "key": playbook["board_target"], "plan_command": "",
+                "state": "local_artifact_only",
+                "detail": playbook["external_media_inspection_hint"],
+            })
         for step in playbook["ssh_access_ladder"]:
             rows.append(
                 {
@@ -486,7 +615,19 @@ def run(args: argparse.Namespace) -> int:
                     extrasaction="ignore",
                 )
                 writer.writeheader()
-                writer.writerows(rows)
+                for row in rows:
+                    if preview := row.get("stock_boot_inputs"):
+                        row = {**row, "notes": f"{row['notes']} Local preview: {preview['plan_command']}"}
+                    if preview := row.get("stock_recovery"):
+                        plans = " / ".join(release["plan_command"] for release in preview.get("releases", (preview,)))
+                        row = {**row, "notes": f"{row['notes']} Local preview: {plans}"}
+                    if preview := row.get("signed_management_model"):
+                        row = {**row, "notes": f"{row['notes']}. Verify locally with {preview['verify_command']}"}
+                    if preview := row.get("signed_s23e_model") or row.get("signed_bbctrl_model"):
+                        row = {**row, "notes": f"{row['notes']}. {' / '.join(preview['commands'])}"}
+                    if preview := row.get("held_vendor_sd"):
+                        row = {**row, "notes": f"{row['notes']}. Verify locally with {preview['analysis_command']}"}
+                    writer.writerow(row)
                 sys.stdout.write(output.getvalue())
             else:
                 _print_model_rows(rows)
@@ -514,12 +655,17 @@ def run(args: argparse.Namespace) -> int:
         sys.stdout.write(_write_csv(payload))
     else:
         console = Console()
+        shown_stock_commands = set()
         for playbook in payload["families"]:
             _print_playbook(playbook)
-        console.print(
-            "\n[bold]Next steps:[/bold] "
-            + " · ".join(payload.get("next_steps", ()))
-        )
+            if stock_recovery := playbook.get("stock_recovery"):
+                shown_stock_commands.update(_stock_recovery_commands(stock_recovery))
+        next_steps = [step for step in payload.get("next_steps", ()) if step not in shown_stock_commands]
+        if next_steps:
+            console.print(
+                "\n[bold]Next steps:[/bold] "
+                + " · ".join(next_steps)
+            )
         console.print(
             "This advisor is offline and plan-only; it never authorizes execution. "
             "Support DCENT development: https://d-central.tech/fund/"

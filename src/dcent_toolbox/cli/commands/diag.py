@@ -9,7 +9,7 @@ operator's wallet, pool credentials, SSH bearers, public IPs, or LAN
 MAC addresses.
 
 This closes the "telemetry-by-support-ticket leaks wallets" gap (SEC
-Lead coverage gap #3 in the swarm review). Operators historically have
+Lead coverage gap #3 in the engineering review). Operators historically have
 copy-pasted raw `journalctl` output into GitHub issues, which leaks
 their full Bitcoin payout address — a privacy and security issue
 identical to leaking a credit-card number, since the address links
@@ -27,7 +27,7 @@ What `dcent diag bundle --redact <ip>` does:
      - /proc/cpuinfo
      - df -h
      - free -m
-     - i2cdetect -y 0  /  i2cdetect -y 1
+     - kernel I²C client inventory (sysfs directory names)
      - ip -4 addr  /  ip link       (no MAC raw bytes)
      - uptime
   3. Run a redaction pass on every text artifact.
@@ -78,6 +78,7 @@ from pathlib import Path
 
 from rich.console import Console
 
+from dcent_toolbox.core.hardware_probe import I2C_INVENTORY
 from dcent_toolbox.cli.common import get_targets
 from dcent_toolbox.transport.ssh import ssh_command
 
@@ -395,8 +396,7 @@ _ARTIFACTS: tuple[_Artifact, ...] = (
     _Artifact("cpuinfo.txt",    "cat /proc/cpuinfo 2>/dev/null"),
     _Artifact("df.txt",         "df -h 2>/dev/null"),
     _Artifact("free.txt",       "free -m 2>/dev/null"),
-    _Artifact("i2cdetect-0.txt","i2cdetect -y 0 2>/dev/null"),
-    _Artifact("i2cdetect-1.txt","i2cdetect -y 1 2>/dev/null"),
+    _Artifact("i2c-clients.txt", I2C_INVENTORY),
     _Artifact("ip-addr.txt",    "ip -4 addr 2>/dev/null"),
     _Artifact("ip-link.txt",    "ip link 2>/dev/null"),
     _Artifact("uptime.txt",     "uptime 2>/dev/null"),
@@ -461,6 +461,7 @@ def build_bundle(
     redact: bool,
     target_ip: str,
     hostname_hint: str | None,
+    support_backup_digests: tuple[str, ...] | None = None,
 ) -> Path:
     """Build the tarball. Returns the path written.
 
@@ -493,6 +494,24 @@ def build_bundle(
             name for name, body in artifacts.items() if body.strip()
         ),
     }
+
+    if support_backup_digests is not None:
+        try:
+            from dcent_toolbox.core.nano3s_install_warning import backup_digest
+        except ImportError:
+            def backup_digest(value: str) -> str:
+                if not re.fullmatch(r"[a-fA-F0-9]{64}", value):
+                    raise ValueError("expected a SHA-256 digest of a backup file")
+                return value.lower()
+        manifest["operator_backup_sha256"] = [backup_digest(value) for value in support_backup_digests]
+        manifest["target_ip_lan"] = "<redacted>"
+        manifest["hostname_hint"] = "<redacted>"
+        artifacts = dict(artifacts)
+        for name, content in artifacts.items():
+            for identity in (hostname_hint, target_ip):
+                if identity:
+                    content = content.replace(identity, "<redacted>")
+            artifacts[name] = content
 
     with tarfile.open(output_path, "w:gz") as tar:
         # Manifest first (human-readable order)
@@ -638,7 +657,7 @@ def run_bundle(args: argparse.Namespace) -> None:
                     "Bundle plan only; no SSH, no file fetch, no archive "
                     "written. On execute: pulls dcentrald.log + journalctl "
                     "+ dmesg + dcentrald.toml + uio names + cpuinfo + df + "
-                    "free + i2cdetect 0/1 + ip addr + ip link + uptime + "
+                    "free + kernel I2C inventory + ip addr + ip link + uptime + "
                     "hostname; redacts in-process; writes a single .tar.gz."
                 ),
             })
@@ -684,6 +703,8 @@ def run_bundle(args: argparse.Namespace) -> None:
                 redact=redact,
                 target_ip=miner.ip,
                 hostname_hint=host_hint,
+                support_backup_digests=(tuple(args.backup_sha256)
+                                       if getattr(args, "support_action", None) == "bundle" else None),
             )
             present = sum(1 for v in artifacts.values() if v.strip())
             rows.append({

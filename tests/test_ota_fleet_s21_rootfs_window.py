@@ -27,8 +27,11 @@ All tests inject fakes for the installer seams — NO live miner is contacted.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import argparse
 import asyncio
+import csv
 import json
 from typing import Any
 
@@ -79,10 +82,13 @@ class _FakeManifest:
 
 
 class _FakePackage:
-    def __init__(self, *, signature_status="signed", errors=None, manifest=None):
+    def __init__(
+        self, *, signature_status="signed", errors=None, manifest=None, self_update_denied=False
+    ):
         self._signature_status = signature_status
         self._errors = errors or []
         self.manifest = manifest or _FakeManifest()
+        self.self_update_denied = self_update_denied
 
     @property
     def signature_status(self):
@@ -95,7 +101,12 @@ class _FakePackage:
 def _patch_package(monkeypatch, package):
     import dcent_toolbox.core.install_package as ipkg
 
-    monkeypatch.setattr(ipkg.InstallPackage, "load", staticmethod(lambda path: package))
+    def load(path):
+        package.source_path = str(path)
+        package.source_archive_bytes = Path(path).read_bytes()
+        return package
+
+    monkeypatch.setattr(ipkg.InstallPackage, "load", staticmethod(load))
 
 
 def _ns(**kwargs):
@@ -235,8 +246,9 @@ def test_amlogic_readback_mismatch_reports_do_not_reboot():
 
 
 def test_amlogic_generic_failure_keeps_fail_closed_facts():
+    failure = _FakeResult(success=False, error="root SSH lost mid-write")
     async def _execute(miner, plan, package, password=""):
-        return _FakeResult(success=False, error="root SSH lost mid-write")
+        return failure
 
     results = _run_fleet(
         create_plan_fn=_plan_factory(method="amlogic_rootfs_window"),
@@ -247,6 +259,12 @@ def test_amlogic_generic_failure_keeps_fail_closed_facts():
     assert data["ota_state"] == ota.OTA_STATE_FAILED
     assert data["verification_state"] == "flash_failed"
     assert data["rollback_state"] == "not_rebooted_stock_backup_retained"
+    failure.write_outcome = "indeterminate"
+    uncertain, = _run_fleet(create_plan_fn=_plan_factory(method="amlogic_rootfs_window"),
+                            execute_install_fn=_execute)
+    assert uncertain.data["ota_state"] == ota.OTA_STATE_FAILED
+    assert uncertain.data["verification_state"] == "indeterminate_do_not_retry_or_reboot"
+    assert "Confirm the writer has stopped" in uncertain.data["detail"]
 
 
 # ----------------------------------------------------------------------
@@ -306,6 +324,10 @@ def test_ab_sysupgrade_success_still_climbs_to_expected_version_observed():
     async def _observe(miner):
         return {"version": "1.4.0", "board_target": "am2-s19j", "device_model": "S19j Pro"}
 
+    async def _ladder_present(miner):
+        # OTA-2 gate fake: the A/B target reports the auto-revert ladder.
+        return ota.LADDER_POSTURE_PRESENT
+
     package = _FakePackage(
         manifest=_FakeManifest(version="1.4.0", board_target="am2-s19j", model="S19j Pro")
     )
@@ -315,6 +337,7 @@ def test_ab_sysupgrade_success_still_climbs_to_expected_version_observed():
         create_plan_fn=_plan_factory(method="target_sysupgrade"),
         execute_install_fn=_execute,
         observe_fn=_observe,
+        ladder_probe_fn=_ladder_present,
     )
 
     data = results[0].data
@@ -396,7 +419,7 @@ def test_update_fleet_parser_accepts_vnish_flag(capsys):
 
 def test_fleet_dry_run_amlogic_copy_mentions_rootfs_window(tmp_path, monkeypatch, capsys):
     pkg_file = tmp_path / "dcentos-sysupgrade-am3-s21.tar"
-    pkg_file.write_bytes(b"x")
+    pkg_file.write_bytes(bytes(1024))  # two end-of-archive blocks
     manifest = _FakeManifest(version="1.0.0", board_target="am3-s21", model="S21")
     _patch_package(monkeypatch, _FakePackage(manifest=manifest))
     monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.21")])
@@ -415,6 +438,14 @@ def test_fleet_dry_run_amlogic_copy_mentions_rootfs_window(tmp_path, monkeypatch
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
     assert row["ota_state"] == ota.OTA_STATE_DRY_RUN_READY
+    assert row["rail"] == "dcentos_fleet_rootfs_window"
+    assert row["proof_scope"] == "future_rootfs_window_write_then_readback"
+    assert "restore_verified_unit_backup -> rootfs_window_write -> readback_verify" in (
+        row["verification_plan"]
+    )
+    assert "ab_sysupgrade_write" not in row["verification_plan"]
+    assert "env flip" not in row["detail"]
+    assert row["rollback_state"] == "not_attempted"
     assert "rootfs-window write" in row["detail"]
     assert "reboot" in row["detail"]
 
@@ -427,7 +458,7 @@ def test_policy_denied_amlogic_fleet_ota_stops_before_plan_or_contact(
     tmp_path, monkeypatch, capsys, board_target, model
 ):
     pkg_file = tmp_path / f"dcentos-sysupgrade-{board_target}.tar"
-    pkg_file.write_bytes(b"x")
+    pkg_file.write_bytes(bytes(1024))  # two end-of-archive blocks
     manifest = _FakeManifest(version="1.0.0", board_target=board_target, model=model)
     _patch_package(monkeypatch, _FakePackage(manifest=manifest))
     monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.21")])
@@ -441,7 +472,7 @@ def test_policy_denied_amlogic_fleet_ota_stops_before_plan_or_contact(
         accept_unsigned_package_lab_only=False,
         dry_run=True,
     )
-    ota.run_update_fleet(args)
+    assert ota.run_update_fleet(args) == 2
 
     payload = json.loads(capsys.readouterr().out)
     row = payload["results"][0]
@@ -451,11 +482,13 @@ def test_policy_denied_amlogic_fleet_ota_stops_before_plan_or_contact(
     )
     assert row["success"] is False
     assert "no SSH, plan, write, reboot, or verification" in row["detail"]
+    assert row["verification_plan"] == "local_package_validation"
+    assert row["rollback_state"] == "not_attempted"
 
 
 def test_fleet_confirmation_required_amlogic_copy_is_honest(tmp_path, monkeypatch, capsys):
     pkg_file = tmp_path / "dcentos-sysupgrade-am3-s21.tar"
-    pkg_file.write_bytes(b"x")
+    pkg_file.write_bytes(bytes(1024))  # two end-of-archive blocks
     manifest = _FakeManifest(version="1.0.0", board_target="am3-s21", model="S21")
     _patch_package(monkeypatch, _FakePackage(manifest=manifest))
     monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.21")])
@@ -477,6 +510,90 @@ def test_fleet_confirmation_required_amlogic_copy_is_honest(tmp_path, monkeypatc
     assert "rootfs-window" in row["detail"]
     assert "restore-verified" in row["detail"]
     assert "NO auto-reboot" in row["detail"] or "NOT sent" in row["detail"]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_first_install_package_is_refused_before_fleet_update(tmp_path, monkeypatch, capsys, dry_run):
+    package = tmp_path / "s9-first-install.tar"
+    package.write_bytes(bytes(1024))  # two end-of-archive blocks
+    _patch_package(
+        monkeypatch,
+        _FakePackage(
+            manifest=_FakeManifest(version="0.9.0", board_target="am1-s9", model="S9"),
+            self_update_denied=True,
+        ),
+    )
+    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="192.0.2.21")])
+    monkeypatch.setattr(
+        ota, "_run_fleet_ota", lambda *args, **kwargs: pytest.fail("unexpected fleet execution")
+    )
+
+    args = _ns(output_format="json", package=str(package), dry_run=dry_run, yes=True)
+    assert ota.run_update_fleet(args) == 2
+    row = json.loads(capsys.readouterr().out)["results"][0]
+    assert row["expected_board_target"] == "am1-s9"
+    assert row["signature_status"] == "signed"
+    assert row["ota_state"] == ota.OTA_STATE_BLOCKED
+    assert row["upload_state"] == ota.OTA_UPLOAD_NOT_STARTED
+    assert "first_install_only" in row["detail"]
+
+
+@pytest.mark.parametrize("output_format", ["json", "csv"])
+def test_local_missing_package_returns_a_structured_failure(
+    tmp_path, monkeypatch, capsys, output_format
+):
+    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="192.0.2.21")])
+    args = _ns(output_format=output_format, package=str(tmp_path / "missing.tar"))
+
+    assert ota.run_update_fleet(args) == 2
+    output = capsys.readouterr().out
+    if output_format == "json":
+        row = json.loads(output)["results"][0]
+    else:
+        [row] = list(csv.DictReader(output.splitlines()))
+    assert row["ota_state"] == ota.OTA_STATE_BLOCKED
+    assert row["verification_plan"] == "local_package_validation"
+    assert row["signature_status"] == "not_checked"
+    assert "Package not found" in row["detail"]
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_release_folder_without_selector_lists_filename_board_choices(tmp_path, monkeypatch, capsys, mixed):
+    (tmp_path / "DCENTOS_AML3_S21_beta20261002.tar").touch()
+    if mixed:
+        (tmp_path / "DCENTOS_AML3_S21Pro_beta20261002.tar").touch()
+    (tmp_path / "DCENTOS_BB3_S19jPro_beta20261002.tar").touch()
+    (tmp_path / "DCENTOS_AML3_S21XP_beta20261002.tar").mkdir()
+    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="192.0.2.21")])
+    monkeypatch.setattr(
+        ota, "_run_fleet_ota", lambda *args, **kwargs: pytest.fail("unexpected fleet execution")
+    )
+
+    args = _ns(output_format="json", package=str(tmp_path), dry_run=False, yes=True)
+    assert ota.run_update_fleet(args) == 2
+    row = json.loads(capsys.readouterr().out)["results"][0]
+    assert row["ota_state"] == ota.OTA_STATE_BLOCKED
+    assert row["upload_state"] == ota.OTA_UPLOAD_NOT_STARTED
+    assert row["signature_status"] == "not_checked"
+    assert "--release-board-target BOARD" in row["detail"]
+    boards = "am3-s21, am3-s21pro" if mixed else "am3-s21"
+    assert f"The archive filenames suggest {boards}." in row["detail"]
+    assert ".tar.sig" in row["detail"]
+
+
+def test_release_folder_duplicate_selection_names_the_exact_archives(tmp_path, monkeypatch, capsys):
+    archives = ("DCENTOS_AML3_S21_beta20261002.tar", "DCENTOS_AML3_S21_stable20261119.tar")
+    for name in (*reversed(archives), "DCENTOS_AML3_S21Pro_beta20261002.tar"):
+        (tmp_path / name).touch()
+    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="192.0.2.21")])
+
+    args = _ns(output_format="json", package=str(tmp_path), release_board_target="am3-s21", dry_run=True)
+    assert ota.run_update_fleet(args) == 2
+    row = json.loads(capsys.readouterr().out)["results"][0]
+    assert row["ota_state"] == ota.OTA_STATE_BLOCKED
+    assert row["signature_status"] == "not_checked"
+    assert ", ".join(archives) in row["detail"]
+    assert "S21Pro" not in row["detail"]
 
 
 def test_fleet_result_rows_carry_rail_and_honest_verification_plan():

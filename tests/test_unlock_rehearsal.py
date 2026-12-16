@@ -37,7 +37,7 @@ def _assert_safe(plan) -> None:
 def test_s9_pre_july_builds_cgi_payload_matching_shipped_builder():
     plan = plan_unlock_rehearsal_from_mapping(
         {
-            "ip": "10.0.0.36",
+            "ip": "203.0.113.36",
             "model": "Antminer S9",
             "firmware": "stock",
             "firmware_version": "Tue May 14 11:00:00 CST 2019",
@@ -58,7 +58,7 @@ def test_s9_pre_july_builds_cgi_payload_matching_shipped_builder():
 def test_s9_july31_builds_runme_payload_matching_shipped_builder():
     plan = plan_unlock_rehearsal_from_mapping(
         {
-            "ip": "10.0.0.36",
+            "ip": "203.0.113.36",
             "model": "Antminer S9",
             "firmware": "stock",
             "firmware_version": "Wed Jul 31 16:18:27 CST 2019",
@@ -77,7 +77,7 @@ def test_s9_july31_builds_runme_payload_matching_shipped_builder():
 def test_s9_aug_does_not_build_web_payload():
     plan = plan_unlock_rehearsal_from_mapping(
         {
-            "ip": "10.0.0.36",
+            "ip": "203.0.113.36",
             "model": "Antminer S9",
             "firmware": "stock",
             "firmware_version": "Thu Aug 15 10:00:00 CST 2019",
@@ -105,7 +105,7 @@ def test_s19j_model_only_skips_rehearsal():
 def test_s19k_does_not_build_zynq_archive():
     plan = plan_unlock_rehearsal_from_mapping(
         {
-            "ip": "192.168.1.78",
+            "ip": "203.0.113.78",
             "model": "S19k Pro",
             "board_family": "amlogic",
             "firmware": "stock",
@@ -127,7 +127,7 @@ def test_stock_s19_rehearsal_is_not_a_write():
     )
 
     facts = {
-        "ip": "10.0.0.40",
+        "ip": "203.0.113.40",
         "model": "Antminer S19",
         "board_target": "am2-s19",
         "board_family": "am2",
@@ -174,7 +174,7 @@ def test_unlock_from_facts_json_includes_rehearsal(tmp_path: Path, capsys):
     facts.write_text(
         json.dumps(
             {
-                "ip": "10.0.0.36",
+                "ip": "203.0.113.36",
                 "model": "Antminer S9",
                 "firmware": "stock",
                 "firmware_version": "Tue May 14 11:00:00 CST 2019",

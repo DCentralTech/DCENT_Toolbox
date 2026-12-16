@@ -202,19 +202,32 @@ def test_stock_phase1_stage1_readback_verifies_each_written_region():
     assert "nanddump not found - cannot readback-verify stock boot chain" in s
     assert "DCENT_STOCK_PHASE1_READBACK_OK" in s
     for token in (
-        'verify_mtd_readback boot-bin 0 0x0 "$STAGING/boot.bin"',
-        'verify_mtd_readback u-boot-img 0 0x80000 "$STAGING/u-boot.img"',
-        'verify_mtd_readback system-bit-gz 0 0x300000 "$STAGING/system.bit.gz"',
-        'verify_mtd_readback env-primary 0 0x700000 "$STAGING/uboot_env.bin"',
-        'verify_mtd_readback env-redundant 0 0x720000 "$STAGING/uboot_env.bin"',
-        'verify_mtd_readback fit-itb 2 0x0 "$STAGING/fit.itb"',
+        'verify_mtd_readback boot-bin 0 0x0 "$STAGING/boot.bin" fsbl',
+        'verify_mtd_readback u-boot-img 0 0x80000 "$STAGING/u-boot.img" uboot',
+        'verify_mtd_readback system-bit-gz 0 0x300000 "$STAGING/system.bit.gz" fpga1',
+        'verify_mtd_readback system-bit-gz-slot2 0 0x500000 "$STAGING/system.bit.gz" fpga2',
+        'verify_mtd_readback env-primary 0 0x700000 "$STAGING/uboot_env.bin" env1',
+        'verify_mtd_readback env-redundant 0 0x720000 "$STAGING/uboot_env.bin" env2',
+        'verify_mtd_readback fit-itb 2 0x0 "$STAGING/fit.itb" fit',
     ):
         assert token in s
 
-    last_write = s.index('nandwrite -p -s 0x720000 /dev/mtd0 "$STAGING/uboot_env.bin"')
+    first_erase = s.index("flash_erase /dev/mtd0 0 0")
+    for check_token in (
+        '"$S9_NAND_TOOL" stock3-boot-check fsbl "$STAGING/boot.bin"',
+        '"$S9_NAND_TOOL" stock3-boot-check uboot "$STAGING/u-boot.img"',
+        '"$S9_NAND_TOOL" check fpga1 "$STAGING/system.bit.gz"',
+        '"$S9_NAND_TOOL" check fpga2 "$STAGING/system.bit.gz"',
+        '"$S9_NAND_TOOL" stock3-boot-check fit "$STAGING/fit.itb"',
+        '"$S9_NAND_TOOL" stock3-boot-check env1 "$STAGING/uboot_env.bin"',
+        '"$S9_NAND_TOOL" stock3-boot-check env2 "$STAGING/uboot_env.bin"',
+    ):
+        assert s.index(check_token) < first_erase
+
+    last_write = s.index('"$S9_NAND_TOOL" stock3-boot-program env2 "$STAGING/uboot_env.bin"')
     readback = s.index('stage "verify_boot_chain_readback"')
     reboot_ready = s.index('progress 70 "Boot chain flashed')
-    assert last_write < readback < reboot_ready
+    assert first_erase < last_write < readback < reboot_ready
 
 
 def test_stock_phase1_stage1_readback_keeps_safety_validator_green():
@@ -223,6 +236,12 @@ def test_stock_phase1_stage1_readback_keeps_safety_validator_green():
 
 
 def _build_stock_phase2():
+    from dcent_toolbox.core.s9_carrier_staging import CarrierWorkspace
+    from dcent_toolbox.core.uboot_env import (
+        S9_FIRST_INSTALL_RECOVERY_FIT_SHA256,
+        S9_PARTITION_RECOVERY,
+    )
+
     return build_stage1(
         method=InstallMethod.STOCK_PHASE2,
         rootfs_sha256="a" * 64,
@@ -233,6 +252,21 @@ def _build_stock_phase2():
         has_uboot_env=True,
         has_install_intent=True,
         board_family="am1",
+        env_source={"fixture": "original"},
+        env_updates={
+            "dcent_s9_first_install_recovery": S9_PARTITION_RECOVERY,
+            "dcent_s9_recovery_fit_expected_sha256": S9_FIRST_INSTALL_RECOVERY_FIT_SHA256,
+        },
+        nand_tool_sha256="e" * 64,
+        carrier_workspace=CarrierWorkspace(
+            "a" * 32,
+            13,
+            100,
+            101,
+            102,
+            103,
+            "01234567-89ab-cdef-0123-456789abcdef",
+        ),
     )
 
 
@@ -241,16 +275,18 @@ def test_stock_phase2_stage1_readback_verifies_rootfs_kernel_and_env():
 
     assert "DCENT_STOCK_PHASE2_READBACK_OK label=rootfs" in s
     assert "DCENT_STOCK_PHASE2_READBACK_OK label=kernel" in s
-    assert "DCENT_STOCK_PHASE2_READBACK_OK label=uboot-env" in s
+    assert "DCENT_STOCK_PHASE2_READBACK_OK label=uboot-env inventory=complete writer=redundant-fw_setenv" in s
     assert "stock phase2 rootfs readback mismatch on ubi0_1" in s
     assert "stock phase2 kernel readback mismatch on ubi0_0" in s
-    assert "stock phase2 U-Boot env readback mismatch on mtd4" in s
+    assert "Final environment commit failed; full previous environment restored; evidence retained" in s
+    assert "Environment rollback readback failed; evidence retained; DO NOT reboot" in s
+    assert "nandwrite -p /dev/mtd4" not in s
 
     rootfs_write = s.index('ubiupdatevol /dev/ubi0_1 "$STAGING/rootfs.squashfs"')
     rootfs_readback = s.index("DCENT_STOCK_PHASE2_READBACK_OK label=rootfs")
     kernel_write = s.index('ubiupdatevol /dev/ubi0_0 "$STAGING/kernel.bin"')
     kernel_readback = s.index("DCENT_STOCK_PHASE2_READBACK_OK label=kernel")
-    env_write = s.index('nandwrite -p /dev/mtd4 "$STAGING/uboot_env.bin"')
+    env_write = s.index('fw_setenv -c "$ENV_TXN/fw_env.config" -s "$ENV_TXN/apply.script"')
     env_readback = s.index("DCENT_STOCK_PHASE2_READBACK_OK label=uboot-env")
     complete = s.index('stage "complete"')
     assert rootfs_write < rootfs_readback < env_write
@@ -259,6 +295,53 @@ def test_stock_phase2_stage1_readback_verifies_rootfs_kernel_and_env():
 
 
 def test_stock_phase2_stage1_readback_keeps_safety_validator_green():
+    s = _build_stock_phase2()
+    assert validate_stage1_safety(s, method=InstallMethod.STOCK_PHASE2) == []
+
+
+# ---------------------------------------------------------------------------
+# STOCK_PHASE2 exact partition-map gate (braiins-geom-s23 refusal hardening)
+#
+# The template used to count rows (`-lt 8`) while claiming 10 — a 12-row
+# Braiins 26.10 unit (mtd7='stock1', mtd8='antminer_configs') sailed
+# through into `ubiformat /dev/mtd7`. The gate is now a byte-exact
+# expected-map comparison pinned to nand_layout.S9_BRAIINS_EXPECTED_PARTITIONS.
+# ---------------------------------------------------------------------------
+
+
+def test_stock_phase2_stage1_gates_on_exact_map_before_any_ubiformat():
+    s = _build_stock_phase2()
+
+    # The exact-map comparison gate exists and runs BEFORE every recovery/UBI
+    # mutation (including mtd6 erase/program and mtd7 format/volumes/updates).
+    gate = s.index('if [ "$ACTUAL_MTD_MAP" != "$EXPECTED_MTD_MAP" ]; then')
+    mtd6_erase = s.index("mtd erase /dev/mtd6")
+    mtd6_write = s.index('nandwrite -p /dev/mtd6 "$RECOVERY_TXN/readback"')
+    first_ubiformat = s.index("ubiformat /dev/mtd7")
+    first_mkvol = s.index("ubimkvol /dev/ubi0")
+    first_ubiupdate = s.index('ubiupdatevol /dev/ubi0_1 "$STAGING/rootfs.squashfs"')
+    assert gate < mtd6_erase < mtd6_write < first_ubiformat < first_mkvol < first_ubiupdate
+    # The refusal names the protected Braiins 26.10 regions.
+    assert "stock1" in s
+    assert "antminer_configs" in s
+    # The old count-only gate is gone.
+    assert "-lt 8" not in s
+
+
+def test_stock_phase2_stage1_pins_the_exact_10_row_map():
+    from dcent_toolbox.core import nand_layout as nl
+
+    s = _build_stock_phase2()
+    for index, (name, size) in enumerate(nl.S9_BRAIINS_EXPECTED_PARTITIONS):
+        row = (
+            f'mtd{index}: {size:08x} {nl.S9_BRAIINS_EXPECTED_ERASESIZE:08x} "{name}"'
+        )
+        assert row in s, row
+    # And nothing beyond mtd9 is admitted by the pinned literal.
+    assert "mtd10" not in s.split("verify_layout", 1)[1].split('stage "format_ubi"', 1)[0]
+
+
+def test_stock_phase2_stage1_exact_map_gate_still_passes_safety_validator():
     s = _build_stock_phase2()
     assert validate_stage1_safety(s, method=InstallMethod.STOCK_PHASE2) == []
 
@@ -457,7 +540,7 @@ def _plan_braiinsos_s9(monkeypatch, active_slot="1", ubi_mtd_num=""):
 
     return asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.135"),
+            Miner(ip="203.0.113.135"),
             package=package,
             password="",
             accept_unsigned_package_lab_only=True,
@@ -527,7 +610,7 @@ def test_execute_install_refuses_bare_zimage_kernel(monkeypatch):
     )
 
     plan = InstallPlan(
-        miner=Miner(ip="192.168.1.138"),
+        miner=Miner(ip="203.0.113.138"),
         method=InstallMethod.UBI_CREATE_INACTIVE,
         source_firmware="braiinsos",
     )
@@ -580,7 +663,7 @@ def test_execute_install_refuses_bare_zimage_kernel(monkeypatch):
     monkeypatch.setattr(installer, "_try_ssh_connect", _conn)
 
     result = asyncio.run(
-        execute_install(Miner(ip="192.168.1.138"), plan, pkg, password="root")
+        execute_install(Miner(ip="203.0.113.138"), plan, pkg, password="root")
     )
     assert result.success is False
     assert "bootm-able" in result.error
@@ -602,7 +685,7 @@ def test_resume_committed_inactive_slot_verifies_only_never_re_drives(monkeypatc
     )
 
     plan = InstallPlan(
-        miner=Miner(ip="192.168.1.135"),
+        miner=Miner(ip="203.0.113.135"),
         method=InstallMethod.UBI_CREATE_INACTIVE,
         source_firmware="braiinsos",
     )

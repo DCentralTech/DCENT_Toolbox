@@ -9,6 +9,7 @@ import json
 
 from dcent_toolbox.core.config_migration import (
     migrate_config,
+    migrate_config_file,
     to_dcentos_config,
 )
 
@@ -79,6 +80,105 @@ def test_luxos_shaped_toml_reuses_the_same_parser():
     # LuxOS uses the same [[group.pool]] shape.
     r = migrate_config(_BRAIINS_TOML, "luxos")
     assert r.ok and r.source_format == "toml"
+
+
+def test_group_toml_preserves_native_string_escapes_and_skips_disabled_pools():
+    source = r'''[[group.pool]]
+url = "stratum+tcp://primary.example:3333"
+user = "operator.\U0001F680"
+password = 'x#literal'
+[[group.pool]]
+enabled = false
+url = "stratum+tcp://disabled.example:3333"
+[[group.pool]]
+url = "stratum+tcp://backup.example:3333"
+'''
+    for firmware in ("luxos", "braiinsos", ""):
+        result = migrate_config(source, firmware)
+        assert [(pool.url, pool.worker, pool.password) for pool in result.pools] == [
+            ("stratum+tcp://primary.example:3333", "operator.🚀", "x#literal"),
+            ("stratum+tcp://backup.example:3333", "", "x"),
+        ]
+        assert result.missing_password_slots == [2]
+
+
+def test_migration_reports_missing_and_redacted_passwords_by_imported_slot():
+    source = json.dumps({"pools": [
+        {"user": "discarded"},
+        {"url": "stratum+tcp://main.example:3333", "user": "primary", "pass": None},
+        {"url": "stratum+tcp://backup.example:3333", "user": "backup", "password": "***"},
+        {"url": "stratum+tcp://open.example:3333", "user": "open", "pass": ""},
+    ]})
+    result = migrate_config(source, "stock")
+    assert result.missing_password_slots == [1]
+    assert result.redacted_password_slots == [2]
+    assert to_dcentos_config(result)["provenance"]["warnings"] == result.pool_password_warnings
+    assert "primary" not in " ".join(result.warnings)
+    assert "backup.example" not in " ".join(result.warnings)
+
+
+def test_group_toml_invalid_active_pool_cannot_leave_a_partial_migration():
+    source = '''[[group.pool]]
+url = "stratum+tcp://valid.example:3333"
+[[group.pool]]
+url = "stratum+tcp://broken.example:3333"
+password = false
+'''
+    result = migrate_config(source, "luxos")
+    assert not result.pools
+    assert any("string URL, user and password" in warning for warning in result.warnings)
+
+
+def test_group_toml_invalid_utf8_is_reported_without_replacing_credentials(tmp_path):
+    from dcent_toolbox.core.config_migration import migrate_config_file
+
+    source = tmp_path / "groups.toml"
+    source.write_bytes(b'[[group.pool]]\nurl = "stratum+tcp://primary.example:3333"\nuser = "worker.\xff"\n')
+    for firmware in ("luxos", "braiinsos"):
+        result = migrate_config_file(str(source), firmware)
+        assert not result.pools and result.source_firmware == firmware
+        assert any("UTF-8" in warning for warning in result.warnings)
+
+
+_EPIC_TOML = """
+coin = "btc"
+unique_worker_id = true
+[[stratum_configs]]
+pool = "stratum+tcp://primary.example:3333"
+login = "operator.1"
+password = "x"
+[[stratum_configs]]
+pool = "stratum+tls://backup.example:443"
+login = "operator.2"
+password = "y"
+"""
+
+
+def test_epic_preserves_order_and_literal_logins():
+    result = migrate_config(_EPIC_TOML, "epic")
+    assert result.source_format == "toml"
+    assert [(pool.url, pool.worker, pool.password) for pool in result.pools] == [
+        ("stratum+tcp://primary.example:3333", "operator.1", "x"),
+        ("stratum+tls://backup.example:443", "operator.2", "y"),
+    ]
+    assert result.tuning == {}
+    assert result.warnings == ["Imported the base ePIC login without its device-derived suffix"]
+
+
+def test_epic_rejects_non_bitcoin_encrypted_and_partial_pool_inputs():
+    for source in (_EPIC_TOML.replace('"btc"', '"ltc"'),
+                   "encrypted_config = true\n" + _EPIC_TOML,
+                   _EPIC_TOML.replace('password = "y"', "password = false")):
+        result = migrate_config(source, "epic")
+        assert result.pools == [] and result.warnings
+
+
+def test_epic_file_requires_literal_utf8_credentials(tmp_path):
+    source = tmp_path / "config.toml"
+    source.write_bytes(_EPIC_TOML.encode().replace(b'password = "x"', b'password = "\xff"'))
+    result = migrate_config_file(str(source), "epic")
+    assert not result.ok
+    assert result.warnings == ["ePIC pool config needs valid UTF-8 credentials"]
 
 
 # ── format auto-detection ───────────────────────────────────────────────────

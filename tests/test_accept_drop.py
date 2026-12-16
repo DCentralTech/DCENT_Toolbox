@@ -1,10 +1,10 @@
 """THE DROP — accepted-share flash + kind-aware LogLine + wired pipeline.
 
-Vibe Wave V1 / Agent C1-DROP. Covers:
+Covers:
 
-* ``data.LogLine.render()`` is kind-aware Rich ``Text``; the accepted
+* ``data.LogLine.render`` is kind-aware Rich ``Text``; the accepted
   line carries the non-color ``▲`` status glyph (folded V1-D a11y);
-  ``render_plain()`` stays a glyph-free ``str`` for non-TUI callers;
+  ``render_plain`` stays a glyph-free ``str`` for non-TUI callers;
   existing ``info`` callers see no behaviour change.
 * ``fx.accept_flash.AcceptFlash`` is an event-driven **one-shot** (never
   always-on), is a complete **no-op under ``fx=False``** (``--no-fx``),

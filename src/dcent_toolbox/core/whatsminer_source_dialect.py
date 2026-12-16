@@ -270,7 +270,7 @@ _DIALECT_EVIDENCE: dict[str, tuple[str, ...]] = {
         "research/asicdip/ASICDIP_M2X_M6X_RE.md",
     ),
     DIALECT_CHIPSENIMA_SD: (
-        "dcentos-whatsminer/docs/SD_CARD_BUILD_PLAN.md (S14 tooling)",
+        "projects/dcentos-whatsminer/docs/SD_CARD_BUILD_PLAN.md (S14 tooling)",
         "research/whatsminer/SD_CARD_IMAGE_ANALYSIS.md",
     ),
     DIALECT_IMAGEWTY_SD: (
@@ -441,7 +441,7 @@ def classify_whatsminer_firmware(
 #: The 191-model spec CSV lives in the sibling firmware project; both
 #: projects share this repo, and the loader discovers the workspace
 #: root the same way ``whatsminer_asicdip_recovery`` does.
-CSV_RELATIVE = "dcentos-whatsminer/docs/model_specs.csv"
+CSV_RELATIVE = "projects/dcentos-whatsminer/docs/model_specs.csv"
 _CSV_COLUMNS = (
     "Model",
     "Chip_ID",
@@ -543,7 +543,7 @@ class WhatsminerModelPlaybookRow:
 def _workspace_root() -> Path:
     for candidate in (Path.cwd(), *Path(__file__).resolve().parents):
         if (candidate / "knowledge-base").is_dir() and (
-            candidate / "the toolbox"
+            candidate / "projects/dcent-toolbox"
         ).is_dir():
             return candidate
     raise WhatsminerDialectError("workspace root containing the model spec CSV was not found")
@@ -644,9 +644,9 @@ def build_whatsminer_model_playbook(
                 ota_state=ota_state_value,
                 plan_command="dcent whatsminer-avenues --board cb6-h616",
                 evidence=(
-                    "dcentos-whatsminer/docs/model_specs.csv",
-                    "dcentos-whatsminer/docs/ASIC_PROTOCOL_RE.md (K-series table)",
-                    "dcentos-whatsminer/docs/BINARY_RE.md (chip-id table)",
+                    "projects/dcentos-whatsminer/docs/model_specs.csv",
+                    "projects/dcentos-whatsminer/docs/ASIC_PROTOCOL_RE.md (K-series table)",
+                    "projects/dcentos-whatsminer/docs/BINARY_RE.md (chip-id table)",
                     "src/dcent_toolbox/core/whatsminer_install_avenues.py (lane join)",
                 ),
             )

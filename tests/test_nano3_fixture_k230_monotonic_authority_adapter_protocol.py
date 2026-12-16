@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import base64
 import hashlib
 import json
@@ -432,7 +434,8 @@ def test_constructor_inaccessible_claims_remain_false() -> None:
     assert all(getattr(profile, name) is False for name in guarded_profile)
     assert all(getattr(response, name) is False for name in guarded_response)
 
-    with pytest.raises(ValueError):
+    replace_error = TypeError if sys.version_info >= (3, 13) else ValueError
+    with pytest.raises(replace_error):
         replace(profile, hardware_counter_proven=True)
     private.public_key().verify(response.payload_signature, b"payload")
 

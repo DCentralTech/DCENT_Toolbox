@@ -15,6 +15,8 @@ Covers:
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -25,8 +27,10 @@ from unittest.mock import MagicMock
 
 from dcent_toolbox.tui.tools import list_tools, run_tool
 from dcent_toolbox.tui.widgets.sdcard_wizard import (
+    AMLOGIC_NOPIC_STOCK_MODEL,
     BOARD_BY_KEY,
     BOARDS,
+    C78_STOCK_MODEL,
     EVIDENCE_GAP_TARGETS,
     STEP_BOARD,
     STEP_BUILD,
@@ -113,7 +117,170 @@ def test_wizard_supports_legacy_and_exact_native_boards() -> None:
         "am3-bb-s19jpro-vnish-bootbin",
         "am1-s9i", "am1-s9j", "am1-s9se", "am1-s9k",
         "am1-s15", "am1-t15",
+        "am3-s19jpro-aml",
+        AMLOGIC_NOPIC_STOCK_MODEL,
+        C78_STOCK_MODEL,
     }
+
+
+@pytest.mark.asyncio
+async def test_amlogic_nopic_wizard_requires_separate_keys_and_prepares_local_image(tmp_path, monkeypatch):
+    from textual.app import App
+    from textual.widgets import Button, Input
+
+    from dcent_toolbox.cli.commands import controlboard_route
+    from dcent_toolbox.tui.widgets.arg_prompt import ArgPromptModal
+
+    fields = {"native_image": tmp_path / "card.img.gz", "stock_bmu": tmp_path / "stock.bmu",
+              "stock_evidence": tmp_path / "controller.json", "trusted_key": tmp_path / "fit-public.pem",
+              "raw_sha256": "a" * 64, "model_dir": tmp_path / "management",
+              "model_public_key": tmp_path / "management-public.pem", "model_output": tmp_path / "verified.img"}
+    output_path = fields["model_output"]
+
+    def verify(evidence, bmu, card, fit_key, digest, bundle, management_key, *, output):
+        assert (evidence, bmu, card, fit_key, digest, bundle, management_key, output) == (
+            fields["stock_evidence"], fields["stock_bmu"], fields["native_image"], fields["trusted_key"],
+            fields["raw_sha256"], fields["model_dir"], fields["model_public_key"], output_path,
+        )
+        output.write_bytes(b"verified image")
+        return {"hashboard": "BHB42651", "stock_lineage_verified": True,
+                "report": {"image_path": str(output), "image_sha256": digest, "full_output_readback": True,
+                           "proof_scope": "verified ordinary volatile model media", "boot_or_install_authority": False}}
+
+    async def refuse_raw_write(**_kwargs):
+        pytest.fail("Amlogic development model reached the raw writer")
+
+    monkeypatch.setattr(controlboard_route, "review_amlogic_nopic_stock_model", verify)
+    app = App()
+    screen = _make_wizard(repo_root=tmp_path, write_sdcard_hook=refuse_raw_write)
+    finished = []
+    async with app.run_test(size=(132, 36)) as pilot:
+        await app.push_screen(screen, finished.append)
+        await pilot.press("up", "up", "up", "enter", "enter")
+        await pilot.pause()
+        form = app.screen
+        assert isinstance(form, ArgPromptModal) and screen.state.board_key == AMLOGIC_NOPIC_STOCK_MODEL
+        for name, value in fields.items():
+            if name != "model_public_key":
+                form.query_one(f"#arg-{name}", Input).value = str(value)
+        form.query_one("#arg-prompt-submit", Button).press()
+        await pilot.pause()
+        assert app.screen is form and not output_path.exists()
+        form.query_one("#arg-model_public_key", Input).value = str(fields["model_public_key"])
+        form.query_one("#arg-prompt-submit", Button).press()
+        await pilot.pause()
+        assert not output_path.exists()
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        assert screen.state.build_result.ok and output_path.is_file()
+        assert "Verified Amlogic NoPIC BHB42651 model" in screen._render_body()
+        assert "Write to SD" not in screen._render_stepper()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert finished == [screen.state.build_result]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("hashboard", "mode"), [
+    ("BHB42621", "verify"), ("BHB42631", "prepare"), ("BHB42631", "readback_failed"),
+])
+async def test_c78_wizard_guides_joined_ordinary_file_preparation(tmp_path, monkeypatch, hashboard, mode):
+    from textual.app import App
+    from textual.widgets import Button, Input
+
+    from dcent_toolbox.core import am3_bb_merged_stock_boot_inputs as merged
+    from dcent_toolbox.core import am3_bb_reference_model as reference
+    from dcent_toolbox.core import am3_bb_volatile_model as cpu_model
+    from dcent_toolbox.core.current_sd_copy import CopyError
+    from dcent_toolbox.tui.widgets.arg_prompt import ArgPromptModal
+
+    evidence = tmp_path / "controller.json"
+    evidence.write_text(json.dumps({
+        "schema_version": 1,
+        "board_family_observations": ["am3-bb"],
+        "controller_observations": ["BBCtrl C78"],
+        "soc_observations": ["AM335x"],
+        "miner_model_observations": ["Antminer S19j Pro"],
+        "hashboard_observations": [hashboard] * 3,
+        "source_firmware_observations": ["Bitmain stock"],
+    }), encoding="utf-8")
+    pic = hashboard == "BHB42621"
+    target = cpu_model.S19J_PRO_PIC.target if pic else reference.S19J_PRO_NOPIC_TARGET
+    stock_path = tmp_path / "stock.bmu"
+    card = tmp_path / "card.img.gz"
+    key = tmp_path / "trusted.pem"
+    profile_path = tmp_path / "profile.json"
+    local_image = tmp_path / "verified.img"
+    digest = "a" * 64
+    receipt = {"source_bmu": {"sha256": "b" * 64}, "selected_inner_bmu": {"variant": "BBCtrl"},
+               "selected_inner_bmu_and_component_signatures_verified": True}
+
+    def verify_stock(selected, archive, action):
+        assert (selected, archive, action) == (target, stock_path, "inspect")
+        return {"receipt": receipt}
+
+    def check_model(selected, image, profile_input, trusted_key, image_digest, *, stock_receipt, output=None):
+        assert (selected, image, trusted_key, image_digest) == (target, card, key, digest)
+        assert profile_input == (stock_path if pic else profile_path)
+        assert stock_receipt is receipt
+        assert output == (local_image if mode != "verify" else None)
+        if mode == "readback_failed":
+            output.write_bytes(b"published before readback failure")
+            raise CopyError("model readback failed", {"output_created": True})
+        if output is not None:
+            output.write_bytes(b"verified image")
+        return {"image_path": str(output or image), "image_sha256": digest,
+                "proof_scope": "verified ordinary volatile model media", "model_only": True,
+                "boot_or_install_authority": False, "full_output_readback": output is not None}
+
+    def verify_reference(profile, *args, **kwargs):
+        assert profile.hashboard == hashboard
+        return check_model(profile.target, *args, **kwargs)
+
+    async def refuse_raw_write(**_kwargs):
+        pytest.fail("C78 development model reached the raw writer")
+
+    monkeypatch.setattr(merged, "process_stock_boot_inputs", verify_stock)
+    monkeypatch.setattr(cpu_model, "verify_local_model", check_model)
+    monkeypatch.setattr(reference, "verify_local_model", verify_reference)
+    app = App()
+    screen = _make_wizard(repo_root=tmp_path, write_sdcard_hook=refuse_raw_write)
+    finished = []
+    async with app.run_test(size=(132, 36)) as pilot:
+        await app.push_screen(screen, finished.append)
+        await pilot.press("up", "up", "enter", "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, ArgPromptModal) and screen.state.board_key == C78_STOCK_MODEL
+        fields = {"native_image": card, "stock_bmu": stock_path, "stock_evidence": evidence,
+                  "trusted_key": key, "raw_sha256": digest}
+        if not pic:
+            fields["profile_evidence"] = profile_path
+            fields["model_output"] = local_image
+        for name, value in fields.items():
+            app.screen.query_one(f"#arg-{name}", Input).value = str(value)
+        app.screen.query_one("#arg-prompt-submit", Button).press()
+        await pilot.pause()
+        assert not local_image.exists()
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        assert screen.step_key == STEP_BUILD and "Write to SD" not in screen._render_stepper()
+        result = screen.state.build_result
+        if mode == "readback_failed":
+            assert not result.ok and local_image.is_file()
+            assert result.rows == [{"image_path": str(local_image), "output_created": True,
+                                    "full_output_readback": False}]
+            assert "output file exists" in screen._render_body()
+            return
+        assert result.ok and hashboard in screen._render_body()
+        assert "Physical stock boot" in screen._render_body()
+        assert local_image.exists() is (mode == "prepare")
+        model = result.rows[0]
+        assert model["stock_preflight"]["controller_evidence_sha256"] == hashlib.sha256(evidence.read_bytes()).hexdigest()
+        assert model["report"]["boot_or_install_authority"] is False
+        assert model["report"]["full_output_readback"] is (mode == "prepare")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert finished == [result]
 
 
 def test_vnish_bootbin_board_locks_template(tmp_path: Path) -> None:
@@ -310,8 +477,9 @@ class _FakeWriteResult:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("full_readback", [False, True])
 async def test_write_worker_calls_write_sdcard_with_operator_args(
-    tmp_path: Path,
+    tmp_path: Path, full_readback: bool,
 ) -> None:
     """Wizard's write step must call the Phase S1.3 writer with the
     operator-supplied device + verify/yes/platform args."""
@@ -319,7 +487,12 @@ async def test_write_worker_calls_write_sdcard_with_operator_args(
 
     async def fake_write(**kwargs: Any) -> Any:
         captured.update(kwargs)
-        return _FakeWriteResult()
+        result = _FakeWriteResult()
+        if full_readback:
+            result.sha256_readback = "a" * 64
+            result.sha256_source = "a" * 64
+            result.verification_scope = "full_image_sha256"
+        return result
 
     w = SdCardWizard(repo_root=tmp_path, write_sdcard_hook=fake_write)
     w.state.output_img = str(tmp_path / "sd.img")
@@ -337,7 +510,8 @@ async def test_write_worker_calls_write_sdcard_with_operator_args(
     assert w.state.write_result is not None
     assert w.state.write_result.ok is True
     assert w.state.write_result.proof_scope == (
-        "block_device_write_and_readback_sample"
+        "block_device_write_and_full_image_readback" if full_readback
+        else "block_device_write_and_readback_sample"
     )
 
 
@@ -639,7 +813,7 @@ def test_skipped_write_step_does_not_open_confirm(tmp_path: Path) -> None:
 
 
 def test_evidence_gap_targets_constant_contains_78() -> None:
-    assert "192.168.1.78" in EVIDENCE_GAP_TARGETS
+    assert "203.0.113.78" in EVIDENCE_GAP_TARGETS
 
 
 def test_dot78_write_device_requires_double_y_before_confirm(
@@ -651,7 +825,7 @@ def test_dot78_write_device_requires_double_y_before_confirm(
     w = _make_wizard(repo_root=tmp_path)
     w._step_idx = STEP_ORDER.index(STEP_WRITE)
     w.state.write_skip = False
-    w.state.write_device = "192.168.1.78"
+    w.state.write_device = "203.0.113.78"
     assert w.has_evidence_gap_target is True
     w._open_confirm_for_step = MagicMock()  # type: ignore[method-assign]
 
@@ -704,7 +878,7 @@ def test_open_confirm_surfaces_dot78_as_modal_target(tmp_path: Path) -> None:
     w = _make_wizard(repo_root=tmp_path)
     w._step_idx = STEP_ORDER.index(STEP_WRITE)
     w.state.write_skip = False
-    w.state.write_device = "192.168.1.78"
+    w.state.write_device = "203.0.113.78"
     # _FakeConfirm captures spec/targets at construction (before
     # push_screen). push_screen has no App in this harness — the
     # wizard's try/except swallows that, which is the documented
@@ -716,5 +890,5 @@ def test_open_confirm_surfaces_dot78_as_modal_target(tmp_path: Path) -> None:
         w._open_confirm_for_step(STEP_WRITE)
     finally:
         confirm_mod.ProofLadderConfirm = monkey  # type: ignore[assignment]
-    assert captured.get("targets") == ["192.168.1.78"]
+    assert captured.get("targets") == ["203.0.113.78"]
     assert captured.get("risk") == "destructive"

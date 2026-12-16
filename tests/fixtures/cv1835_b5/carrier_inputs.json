@@ -1,0 +1,187 @@
+{
+  "provenance": "B5-01. Byte digests from the six named held tarballs. Only etc/fw-info identity fields, lengths and digests were retained. The k update pin is the cverify2 correction. No helper was executed.",
+  "carriers": {
+    "awesome-j": {
+      "path": "knowledge-base/firmware-archive/awesome-s19jpro-cv-nand-v1.2.6-install.tar.gz",
+      "sha256": "f469a49eedc43332eb8890326451224a0b197d5b5034150157c9c29f3f2d4387",
+      "role": "NAND install overlay",
+      "members": {
+        "overlay.tar.gz": {
+          "bytes": 9034161,
+          "sha256": "54af0a76d40e60c6fcef02ca8ed83b4a351f906499960ef053913b50b425e54d"
+        },
+        "overlay.tar.gz!etc/fw-info": {
+          "bytes": 273,
+          "sha256": "cd2ae52528a40892d5485483c11e2f99914d0b01495e3eb34ab32b5920870e6f",
+          "fields": {
+            "miner": "Antminer S19j Pro",
+            "model": "s19jpro",
+            "platform": "cv",
+            "install_type": "nand",
+            "fw_version": "1.2.6"
+          }
+        },
+        "scripts/boot": {
+          "bytes": 13064,
+          "sha256": "715f18b4aea1923f5ba76c18a37b76bf8428876c0d498b1e95d9d7fa21617576"
+        },
+        "scripts/bootos.sh": {
+          "bytes": 2509,
+          "sha256": "eeee7e91b9b8835705c1f1a61d726ce75dcd9a890eef66e00a56361dcf48035a"
+        },
+        "scripts/updateos.sh": {
+          "bytes": 435,
+          "sha256": "54b79373f645e19f251e25b4db6a912ba9c712b43aab538121627176d53f4934"
+        }
+      }
+    },
+    "awesome-k": {
+      "path": "knowledge-base/firmware-archive/awesome-s19kpro-cv-nand-v1.2.6-install.tar.gz",
+      "sha256": "eaf603c7c43e186e489cb68d71835acb46665d48bc0d1369530c277b8c627389",
+      "role": "NAND install overlay",
+      "members": {
+        "overlay.tar.gz": {
+          "bytes": 9032559,
+          "sha256": "68a433d971ec66c5866b597728e46a52724a65b7a9b76d3ccd888b8669180600"
+        },
+        "overlay.tar.gz!etc/fw-info": {
+          "bytes": 273,
+          "sha256": "24a5dee2ab0e186655cc7b92600fe114302263257dfa06d2a677650528a10438",
+          "fields": {
+            "miner": "Antminer S19k Pro",
+            "model": "s19kpro",
+            "platform": "cv",
+            "install_type": "nand",
+            "fw_version": "1.2.6"
+          }
+        },
+        "scripts/boot": {
+          "bytes": 13064,
+          "sha256": "715f18b4aea1923f5ba76c18a37b76bf8428876c0d498b1e95d9d7fa21617576"
+        },
+        "scripts/bootos.sh": {
+          "bytes": 2509,
+          "sha256": "eeee7e91b9b8835705c1f1a61d726ce75dcd9a890eef66e00a56361dcf48035a"
+        },
+        "scripts/updateos.sh": {
+          "bytes": 435,
+          "sha256": "54b79373f645e19f251e25b4db6a912ba9c712b43aab538121627176d53f4934"
+        }
+      }
+    },
+    "rc5-j": {
+      "path": "knowledge-base/firmware-archive/vnish-farm-2026-05-01/antminer/v1.2.6-rc5/s19jpro/vnishfarm-s19jpro-cv-nand-v1.2.6-rc5-install.tar.gz",
+      "sha256": "2d4409019cef533e77436213974f7a58c8ab955e5699e10bdf8ada79dff54789",
+      "role": "NAND install overlay",
+      "members": {
+        "overlay.tar.gz": {
+          "bytes": 9216514,
+          "sha256": "22f27f2adc0f6a5fbbb360e492e83c3c83f29f926e92f92f0ed17a5116511b7b"
+        },
+        "overlay.tar.gz!etc/fw-info": {
+          "bytes": 277,
+          "sha256": "380d142f989f113a934b514acc8a7bc0a36d73d2aff0d8c3ac19bd2dc0421f1b",
+          "fields": {
+            "miner": "Antminer S19J Pro",
+            "model": "s19jpro",
+            "platform": "cv",
+            "install_type": "nand",
+            "fw_version": "1.2.6-rc5"
+          }
+        },
+        "scripts/boot": {
+          "bytes": 13064,
+          "sha256": "715f18b4aea1923f5ba76c18a37b76bf8428876c0d498b1e95d9d7fa21617576"
+        },
+        "scripts/bootos.sh": {
+          "bytes": 2479,
+          "sha256": "89efcb62882d6d7c2a5f000fb982b6f57a01932da323a1ecf7619e0792d989a3"
+        },
+        "scripts/updateos.sh": {
+          "bytes": 376,
+          "sha256": "c082f5fd41d953958a5f0d0136cf0d039ec6910edac6f625cb7f3f89183463a6"
+        }
+      }
+    },
+    "rc5-j-update": {
+      "path": "knowledge-base/firmware-archive/vnish-farm-2026-05-01/antminer/v1.2.6-rc5/s19jpro/vnishfarm-s19jpro-cv-nand-v1.2.6-rc5-update.tar.gz",
+      "sha256": "a3b0758584f23dfa0c72de322b0a99e305acc25b43f39d240afb1b5965ffcf3f",
+      "role": "signed update comparator (signature presence only)",
+      "members": {
+        "fw.tar.gz": {
+          "bytes": 9222171,
+          "sha256": "86494d34b24bbfeb562fe0f68e58efc400ed84be265e08b012bfc57532b4fbc9"
+        },
+        "fw.tar.gz.sig": {
+          "bytes": 512,
+          "sha256": "2a75999751c2ba6ba75fb5e456de88b667dabab56a78cd62e20517371060a51d"
+        },
+        "runme.sh": {
+          "bytes": 1154,
+          "sha256": "c79ee754aa05613c74743a917444662aabf2545e60854a21fe2b21ab4ddb9985"
+        },
+        "runme.sh.sig": {
+          "bytes": 512,
+          "sha256": "38399633778eb9916748d8e10fe77302a02455969c6263c42f47274a45f3e8d0"
+        }
+      }
+    },
+    "rc5-k": {
+      "path": "knowledge-base/firmware-archive/vnish-farm-2026-05-01/antminer/v1.2.6-rc5/s19kpro/vnishfarm-s19kpro-cv-nand-v1.2.6-rc5-install.tar.gz",
+      "sha256": "ecf6e9da8b041fe969a6e2ea05ce2be8dbb65727b35e95b3f02b4d742acd0ace",
+      "role": "NAND install overlay",
+      "members": {
+        "overlay.tar.gz": {
+          "bytes": 9220102,
+          "sha256": "9b08d021e3159732aacca95b51aed8179d5b5bdfccb2e123a6ac3e6a08367e08"
+        },
+        "overlay.tar.gz!etc/fw-info": {
+          "bytes": 277,
+          "sha256": "88e3cf4fa71e3cdd14e3cabacfa44560647c5f54851e97d214d5467c004c0dd7",
+          "fields": {
+            "miner": "Antminer S19k Pro",
+            "model": "s19kpro",
+            "platform": "cv",
+            "install_type": "nand",
+            "fw_version": "1.2.6-rc5"
+          }
+        },
+        "scripts/boot": {
+          "bytes": 13064,
+          "sha256": "715f18b4aea1923f5ba76c18a37b76bf8428876c0d498b1e95d9d7fa21617576"
+        },
+        "scripts/bootos.sh": {
+          "bytes": 2479,
+          "sha256": "89efcb62882d6d7c2a5f000fb982b6f57a01932da323a1ecf7619e0792d989a3"
+        },
+        "scripts/updateos.sh": {
+          "bytes": 376,
+          "sha256": "c082f5fd41d953958a5f0d0136cf0d039ec6910edac6f625cb7f3f89183463a6"
+        }
+      }
+    },
+    "rc5-k-update": {
+      "path": "knowledge-base/firmware-archive/vnish-farm-2026-05-01/antminer/v1.2.6-rc5/s19kpro/vnishfarm-s19kpro-cv-nand-v1.2.6-rc5-update.tar.gz",
+      "sha256": "01d43b2ac06c1603c47fcc998233fb6ddd84d50ccff35d80254324d4275e023a",
+      "role": "signed update comparator (signature presence only)",
+      "members": {
+        "fw.tar.gz": {
+          "bytes": 9225467,
+          "sha256": "a767fd71f5410bcdcaff3c80d9fe99db01777de3a5a67e3bf75e877948272925"
+        },
+        "fw.tar.gz.sig": {
+          "bytes": 512,
+          "sha256": "5a0eb133a0235734fa5a6a7788a8ce7ab1901a131c025ebf76ce71bb2c7c01b7"
+        },
+        "runme.sh": {
+          "bytes": 1154,
+          "sha256": "c79ee754aa05613c74743a917444662aabf2545e60854a21fe2b21ab4ddb9985"
+        },
+        "runme.sh.sig": {
+          "bytes": 512,
+          "sha256": "38399633778eb9916748d8e10fe77302a02455969c6263c42f47274a45f3e8d0"
+        }
+      }
+    }
+  }
+}

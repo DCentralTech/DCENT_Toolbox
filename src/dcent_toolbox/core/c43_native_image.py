@@ -23,7 +23,18 @@ SCHEMA = "dcentos.c43_sd_image_manifest.v1"
 TARGETS = frozenset({"am1-s9se", "am1-s9k"})
 IMAGE_BYTES = 526336*512
 PARTITIONS = ((2048, 131072, 0x0c), (133120, 262144, 0x83), (395264, 131072, 0x83))
+# SD-ADV-M5 law: this inventory deliberately carries NO ramdisk file. The
+# stock C43 bootloader's SD fallback (nandboot_sd) fatloads kernel+dtb+
+# RAMDISK from mmc 0 (boot_rail_atlas.json, the xilinx-zynq-c43 evidence
+# row: kernel@0x2000000, dtb@0x1a00000, ramdisk@0x2800000); our card boots
+# its root from partition 2 instead (root=/dev/mmcblk0p2 ro rootwait
+# rootfstype=ext2; uenvcmd bootm 0x02000000 - 0x03000000), so that stock
+# fallback path is INTENTIONALLY DEAD on our media. Do not "complete" the
+# stock contract by inventing a ramdisk: the primary uEnv import is the
+# only supported boot path, and the validation result records this
+# divergence (stock_ramdisk_fallback) instead of hiding it.
 BOOT_NAMES = ("BOOT.BIN", "uImage", "devicetree.dtb", "c43-system.bin", "c43-fabric.itb", "uEnv.txt")
+STOCK_RAMDISK_FALLBACK = "intentionally_absent_root_is_mmcblk0p2"
 ARTIFACT_NAMES = frozenset((*BOOT_NAMES, "rootfs.ext2", "data.ext4"))
 OPERATOR_PUBLIC_KEY = "DCENT_SSH_KEY.pub"
 BITSTREAM_SHA256 = "1681558e124de9a3721bf4fe4b885ba9a122d2a9f2a4d7e0f560824d95cdd6cc"
@@ -90,6 +101,22 @@ SOURCE_HOOKS_CHECKPOINT18 = {
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
+def boot_fat_serial(raw: bytes) -> str:
+    """Return the boot FAT32 VBR serial as 0x-prefixed hex (SD-ADV-L2).
+
+    The serial is surfaced, not byte-pinned: measured held evidence carries
+    build-time-derived serials that DIFFER across checkpoints for the same
+    target (am1-s9se 0xb0ee4a39 checkpoint15 vs 0x8cbd06ce checkpoint18;
+    am1-s9k 0xb117ee77 vs 0x8ce653ce), so a per-target pin would invalidate
+    held media. New compositions pin it deterministically at mkfs time
+    (build_sd_c43.sh derives -i from the target's pinned data UUID) and any
+    manifest-claimed serial is bound to the inspected bytes.
+    """
+    if len(raw) < 512:
+        raise ValueError("C43 boot FAT volume boot sector required")
+    return f"0x{struct.unpack_from('<I', raw, 67)[0]:08x}"
+
+
 def fat32_files(raw: bytes, *, allow_operator_key=False) -> dict[str, bytes]:
     """Read the producer's flat FAT32 root, including checked long-name links."""
     if len(raw) != 67108864 or raw[510:512] != b"\x55\xaa":
@@ -102,6 +129,12 @@ def fat32_files(raw: bytes, *, allow_operator_key=False) -> dict[str, bytes]:
     if (bps != 512 or spc not in (1, 2, 4, 8) or reserved < 2 or fats != 2 or roots or short_sectors or small_fat or
             sectors*512 != len(raw) or not fat_sectors or flags or version or raw[71:82].rstrip() != b"DCENT_C43"):
         raise ValueError("C43 FAT32 geometry/label differs")
+    # SD-ADV-L4 (accepted divergence): every held vendor S9-family card is
+    # FAT16; this rail is FAT32, witnessed on the am1-s9 proven port only —
+    # the first C43 (XC7Z007S) cold boot is the first FAT32 witness on this
+    # silicon (physical_qualification stays pending for exactly that).
+    if boot_fat_serial(raw) == "0x00000000":
+        raise ValueError("C43 boot FAT volume carries no VBR serial")
     data_sector = reserved+fats*fat_sectors
     cluster_size = bps*spc
     clusters = (sectors-data_sector)//spc
@@ -509,6 +542,17 @@ def validate_native_c43_image(path: Path, target: str, *, current_snapshot=False
         raise ValueError("boot partition differs from manifest")
     boot_identity(files, target)
     identity = root_identity(parts[1], parts[2], target, current_snapshot=current_snapshot)
+    # SD-ADV-L1: the BM1391 twin's manifest-UUID law. Historical checkpoint
+    # manifests predate the fields, so an ABSENT claim stays admissible, but
+    # any UUID a manifest DOES claim must equal independent inspection.
+    # assemble() records both on every new composition.
+    if any(manifest.get(name) is not None and manifest[name] != identity[name]
+           for name in ("root_uuid", "data_uuid")):
+        raise ValueError("manifest filesystem UUID differs from independent inspection")
+    # SD-ADV-L2: same claim-check law for the boot FAT VBR serial.
+    observed_serial = boot_fat_serial(parts[0])
+    if manifest.get("boot_fat_serial") is not None and manifest["boot_fat_serial"] != observed_serial:
+        raise ValueError("manifest boot FAT serial differs from independent inspection")
     qualified = (identity["current_native_runtime_reviewed"] or current_snapshot) and identity["complete_root_artifact_reviewed"]
     return {**validated, **identity,
             "state": "current_native_sd_candidate_verified" if qualified else "structural_candidate_runtime_or_root_review_pending",
@@ -516,6 +560,8 @@ def validate_native_c43_image(path: Path, target: str, *, current_snapshot=False
             "qualified_full_candidate": qualified, "physical_qualification": "pending",
             "nand_writes": False, "device_contact": "none", "network_contact": "none",
             "operator_public_key_file_present": OPERATOR_PUBLIC_KEY in files,
+            "boot_fat_serial": observed_serial,
+            "stock_ramdisk_fallback": STOCK_RAMDISK_FALLBACK,
             "lifecycle": "SD must remain inserted; power off and remove it to return to original NAND firmware"}
 
 def prepare_c43_media(path: Path, target: str, *, output: Path | None = None,

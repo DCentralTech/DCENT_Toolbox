@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
+from rich.markup import escape
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -51,8 +52,13 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Static
 
-from ..tools import ToolResult
+from ...core.amlogic_native_sd import TARGET as CLASSIC_TARGET
+from ...core.current_sd_copy import CopyError
 from ...core.install_methods import NATIVE_AM1_SD_TARGETS
+from ...core.sdcard_devices import SdcardDevice, discover_sdcard_devices
+from ...core.sdcard_write_record import finish_write_record, start_write_record
+from ...core.sdcard_writer import detect_platform, full_image_readback_verified, write_sdcard
+from ..tools import ToolResult
 
 # Sentinel IP — flagged in the project docs as evidence-gap install target.
 # SINGLE SOURCE: imported from confirm (the canonical owner) rather than
@@ -71,6 +77,8 @@ STEP_PAYLOAD = "payload"
 STEP_BUILD = "build"
 STEP_WRITE = "write"
 STEP_SIGN = "sign"
+AMLOGIC_NOPIC_STOCK_MODEL = "amlogic-nopic-stock-model"
+C78_STOCK_MODEL = "c78-stock-model"
 
 STEP_ORDER: tuple[str, ...] = (
     STEP_BOARD,
@@ -171,6 +179,25 @@ BOARDS += tuple(BoardSpec(
     description="Select the complete native SD image and manifest; hardware qualification remains experimental.",
     default_template="native-image", template_locked=True,
 ) for target, model in (("am1-s9i", "S9i"), ("am1-s9j", "S9j"), ("am1-s9se", "S9 SE / C43"), ("am1-s9k", "S9k / C43"), ("am1-s15", "S15 / BM1391"), ("am1-t15", "T15 / BM1391")))
+BOARDS += (BoardSpec(
+    key=AMLOGIC_NOPIC_STOCK_MODEL,
+    label="S19j Pro Amlogic A113D stock (NoPIC development models)",
+    description="Verify the exact signed NoPIC development image and optionally prepare a local .img.",
+    default_template=AMLOGIC_NOPIC_STOCK_MODEL,
+    template_locked=True,
+), BoardSpec(
+    key=C78_STOCK_MODEL,
+    label="S19j Pro C78 / AM335x stock (development models)",
+    description="Verify a signed C78 model against stock Bitmain firmware and optionally prepare a local .img.",
+    default_template=C78_STOCK_MODEL,
+    template_locked=True,
+), BoardSpec(
+    key=CLASSIC_TARGET,
+    label="S19j Pro Classic (Amlogic A113D / BHB42601 PIC)",
+    description="Verify and write the signed Classic recovery SD ZIP.",
+    default_template="classic-zip",
+    template_locked=True,
+),)
 
 BOARD_BY_KEY: dict[str, BoardSpec] = {b.key: b for b in BOARDS}
 
@@ -194,28 +221,31 @@ class TemplateSpec:
 
 TEMPLATES: tuple[TemplateSpec, ...] = (
     TemplateSpec(key="native-image", label="Complete native beta image", script_relpath="", estimated_size_mb=257),
+    TemplateSpec(key="classic-zip", label="Signed Classic release ZIP", script_relpath="", estimated_size_mb=64),
+    TemplateSpec(key=AMLOGIC_NOPIC_STOCK_MODEL, label="Signed Amlogic NoPIC development image", script_relpath="", estimated_size_mb=128),
+    TemplateSpec(key=C78_STOCK_MODEL, label="Signed C78 development image", script_relpath="", estimated_size_mb=128),
     TemplateSpec(
         key="zynq-generic",
         label="Zynq generic SD (S9-family)",
-        script_relpath="dcentos/scripts/build_sd_image.sh",
+        script_relpath="projects/dcentos/scripts/build_sd_image.sh",
         estimated_size_mb=64,
     ),
     TemplateSpec(
         key="am2-s19jpro",
         label="AM2 S19j Pro SD lab",
-        script_relpath="dcentos/scripts/build_am2_s19jpro_sd_disk_image.sh",
+        script_relpath="projects/dcentos/scripts/build_am2_s19jpro_sd_disk_image.sh",
         estimated_size_mb=128,
     ),
     TemplateSpec(
         key="am3-bb-default",
         label="AM3 BB default (resident-U-Boot)",
-        script_relpath="dcentos/scripts/build_am3_bb_sd_disk_image.sh",
+        script_relpath="projects/dcentos/scripts/build_am3_bb_sd_disk_image.sh",
         estimated_size_mb=128,
     ),
     TemplateSpec(
         key="am3-bb-vnish-bootbin",
         label="AM3 BB VNish boot.bin",
-        script_relpath="dcentos/scripts/build_am3_bb_sd_vnish_bootbin_image.sh",
+        script_relpath="projects/dcentos/scripts/build_am3_bb_sd_vnish_bootbin_image.sh",
         estimated_size_mb=128,
     ),
     TemplateSpec(
@@ -234,6 +264,9 @@ TEMPLATE_BY_KEY: dict[str, TemplateSpec] = {t.key: t for t in TEMPLATES}
 # apply to the selected board (plus "custom" which is always available).
 TEMPLATES_BY_BOARD: dict[str, tuple[str, ...]] = {
     **{target: ("native-image",) for target in NATIVE_AM1_SD_TARGETS},
+    CLASSIC_TARGET: ("classic-zip",),
+    AMLOGIC_NOPIC_STOCK_MODEL: (AMLOGIC_NOPIC_STOCK_MODEL,),
+    C78_STOCK_MODEL: (C78_STOCK_MODEL,),
     "am1-s9": ("zynq-generic", "custom"),
     "am2-s19jpro": ("am2-s19jpro", "custom"),
     "am3-bb-s19jpro": ("am3-bb-default", "am3-bb-vnish-bootbin", "custom"),
@@ -251,7 +284,7 @@ TEMPLATES_BY_BOARD: dict[str, tuple[str, ...]] = {
 # section (the LIVE-20260514T214500Z capture). Operator can override at
 # the payload step.
 AM3_BB_LIVE_ARTIFACT_REL = (
-    "dcentos/output/am3-bb-s19jpro-79-boot-artifacts-LIVE-20260514T214500Z"
+    "projects/dcentos/output/am3-bb-s19jpro-79-boot-artifacts-LIVE-20260514T214500Z"
 )
 
 AM3_BB_DEFAULT_PAYLOAD = {
@@ -297,6 +330,12 @@ class WizardState:
     write_log: list[str] = field(default_factory=list)
     write_result: Optional[ToolResult] = None
     write_authorised: bool = False
+    classic_destination: SdcardDevice | None = None
+    classic_write_preview: dict | None = None
+    classic_write_record: Path | None = None
+    classic_write_record_error: str | None = None
+    destination_review_pending: bool = False
+    destination_reviewed: bool = False
 
     # Sign step.
     sign_skip: bool = True
@@ -312,7 +351,7 @@ class WizardState:
     cancel_pending: bool = False
 
     # lab unit evidence-gap double-Y counter. When the write device resolves
-    # to the 192.168.1.78 evidence-gap host (defence-in-depth — a
+    # to the 203.0.113.78 evidence-gap host (defence-in-depth — a
     # local block-device path should never BE an IP, but the operator
     # could fat-finger one in, and this wizard never bypasses the
     # the project docs evidence-gap policy), the destructive step requires a
@@ -505,8 +544,13 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
 
     def _render_stepper(self) -> str:
         parts: list[str] = []
-        for i, key in enumerate(STEP_ORDER):
+        steps = STEP_ORDER[:4] if self._stock_model_selected() else STEP_ORDER
+        for i, key in enumerate(steps):
             title = STEP_TITLES[key]
+            if self._native_image_selected():
+                title = {STEP_BUILD: "Verify release", STEP_SIGN: "Finish"}.get(key, title)
+            if key == STEP_BUILD and self._stock_model_selected():
+                title = "Verify model"
             if i == self._step_idx:
                 parts.append(f"[bold cyan][{i + 1} {title}][/bold cyan]")
             elif i < self._step_idx:
@@ -527,7 +571,7 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         host and a second Y is still owed before the confirm modal."""
         if self.has_evidence_gap_target and self.state.double_y_count == 1:
             return (
-                "  ·  [bold red]⚠ 192.168.1.78 evidence-gap — press Y "
+                "  ·  [bold red]⚠ 203.0.113.78 evidence-gap — press Y "
                 "again to confirm[/bold red]"
             )
         return ""
@@ -540,21 +584,39 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         if self.step_key == STEP_TEMPLATE:
             return "[dim]↑/↓ to pick · Enter to continue · Backspace to go back[/dim]"
         if self.step_key == STEP_PAYLOAD:
+            if self._stock_model_selected():
+                return "[dim]E to edit inputs · Enter to verify or prepare · Backspace to go back[/dim]"
             if self._native_image_selected():
-                return "[dim]E to select the native image · Enter to validate · Backspace to go back[/dim]"
+                return "[dim]E to select the release · Enter to validate · Backspace to go back[/dim]"
             return "[dim]Enter to continue with defaults · Backspace to go back[/dim]"
         if self.step_key == STEP_BUILD:
-            if self.state.build_result is not None:
+            if self._stock_model_selected():
+                if self.state.build_authorised:
+                    return "[dim]Checking the stock inputs and signed model…[/dim]"
+                if self.state.build_result and self.state.build_result.ok:
+                    return "[dim]Enter to finish · Backspace to edit inputs[/dim]"
+                return "[dim]Backspace to edit inputs[/dim]"
+            if self.state.build_result is not None and self.state.build_result.ok:
                 return "[dim]Enter to continue to Write step[/dim]"
             if self.state.build_authorised:
-                return "[dim]building... please wait[/dim]"
+                return "[dim]Checking the release…[/dim]" if self._native_image_selected() else "[dim]building... please wait[/dim]"
             if self._native_image_selected():
-                return "[dim]Y to validate the selected image again · Backspace to select another image[/dim]"
+                return "[dim]Y to verify again · Backspace to select another release[/dim]"
             return (
                 "[bold]Y[/bold] to confirm build · [bold]Esc[/bold] to cancel"
                 + self._gap_hint_suffix()
             )
         if self.step_key == STEP_WRITE:
+            if self._classic_selected():
+                if self.state.write_skip:
+                    return "[dim]↓ to choose write · Enter to finish with verification only[/dim]"
+                if self.state.destination_review_pending:
+                    return "[dim]Checking the selected files and destination…[/dim]"
+                if self.state.write_authorised:
+                    return "[dim]Writing and reading back the complete image…[/dim]"
+                if self.state.write_result is not None and self.state.write_result.ok:
+                    return "[dim]Enter for recovery-entry guidance[/dim]"
+                return "[dim]E to choose an SD card · Y to review the write[/dim]"
             if self.state.write_skip:
                 return "[dim]↑/↓ to toggle · Enter or S to skip and continue[/dim]"
             if self.state.write_result is not None:
@@ -603,6 +665,9 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         if step == STEP_BUILD:
             if self.state.build_result is None:
                 return
+            if self._stock_model_selected():
+                self._dismiss_final()
+                return
         if step == STEP_WRITE:
             if not self.state.write_skip and self.state.write_result is None:
                 return
@@ -627,6 +692,8 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
             return
         if self.state.write_authorised and self.state.write_result is None:
             return
+        if self.state.destination_review_pending:
+            return
         if self.state.sign_authorised and self.state.sign_result is None:
             return
         self._step_idx -= 1
@@ -644,6 +711,8 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         self._refresh()
 
     def _can_advance(self) -> bool:
+        if self.state.destination_review_pending:
+            return False
         step = self.step_key
         if step == STEP_BOARD:
             return self.state.board_key is not None
@@ -695,6 +764,8 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
             self._template_cursor = (self._template_cursor + delta) % n
             self.state.template_key = visible[self._template_cursor]
         elif step == STEP_WRITE:
+            if self._classic_selected() and (self.state.destination_review_pending or self.state.write_authorised):
+                return
             self._write_cursor = (self._write_cursor + delta) % 2
             self.state.write_skip = self._write_cursor == 0
         elif step == STEP_SIGN:
@@ -708,6 +779,8 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         """``S`` shortcut on Write / Sign — flip to skip and advance."""
         step = self.step_key
         if step == STEP_WRITE:
+            if self._classic_selected() and (self.state.destination_review_pending or self.state.write_authorised):
+                return
             self.state.write_skip = True
             self._write_cursor = 0
             self.action_advance()
@@ -716,10 +789,60 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
             self._sign_cursor = 0
             self.action_advance()
 
+    def _classic_selected(self) -> bool:
+        return self.state.board_key == CLASSIC_TARGET
+
+    def _stock_model_selected(self) -> bool:
+        return self.state.board_key in (AMLOGIC_NOPIC_STOCK_MODEL, C78_STOCK_MODEL)
+
+    def _stock_model_label(self) -> str:
+        return "Amlogic NoPIC" if self.state.board_key == AMLOGIC_NOPIC_STOCK_MODEL else "C78"
+
     def _native_image_selected(self) -> bool:
-        return self.state.board_key in NATIVE_AM1_SD_TARGETS
+        return self.state.board_key in NATIVE_AM1_SD_TARGETS or self._classic_selected() or self._stock_model_selected()
+
+    def _classic_stock_preflight(self) -> dict | None:
+        evidence = self.state.payload.get("stock_evidence")
+        bmu = self.state.payload.get("stock_bmu")
+        if not evidence and not bmu:
+            return None
+        if not evidence or not bmu:
+            raise ValueError("Supply the saved controller observations and the original Bitmain BMU together.")
+        from ...cli.commands.controlboard_route import review_classic_stock_source
+
+        return review_classic_stock_source(Path(evidence).expanduser(), Path(bmu).expanduser())
 
     def _validate_native_image(self) -> dict:
+        if self._stock_model_selected():
+            from ...cli.commands.controlboard_route import review_amlogic_nopic_stock_model, review_c78_stock_model
+
+            inputs = self.state.payload
+            common = (Path(inputs["stock_evidence"]), Path(inputs["stock_bmu"]),
+                      Path(inputs["native_image"]).expanduser(), Path(inputs["trusted_key"]).expanduser(),
+                      inputs["raw_sha256"])
+            output = Path(inputs["model_output"]).expanduser() if inputs.get("model_output") else None
+            if self.state.board_key == AMLOGIC_NOPIC_STOCK_MODEL:
+                return review_amlogic_nopic_stock_model(
+                    *common, Path(inputs["model_dir"]).expanduser(), Path(inputs["model_public_key"]).expanduser(),
+                    output=output,
+                )
+            profile = inputs.get("profile_evidence")
+            return review_c78_stock_model(
+                *common, profile_evidence=Path(profile) if profile else None, output=output,
+            )
+        if self._classic_selected():
+            from ...core.amlogic_native_sd import inspect_native_card
+
+            path = Path(self.state.payload.get("native_image", "")).expanduser()
+            if path.suffix.lower() != ".zip":
+                raise ValueError("Select the original signed Classic release ZIP.")
+            stock = self._classic_stock_preflight()
+            media = inspect_native_card(path)
+            if "source_archive" not in media:
+                raise ValueError("Select the original signed Classic release ZIP.")
+            if stock is not None:
+                media["stock_preflight"] = stock
+            return media
         from ...core.sd_first_install import plan_sd_first_install
         result = plan_sd_first_install(
             self.state.board_key or "", self.state.payload.get("native_image"),
@@ -733,10 +856,52 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         """Use the existing editable path form; no build or device action."""
         from ..tools import ArgSpec
         from .arg_prompt import ArgPromptModal
+        additional_fields = ()
         if self.step_key == STEP_PAYLOAD and self._native_image_selected():
-            name, title, initial = "native_image", "Choose native SD image or build directory", self.state.payload.get("native_image", "")
+            name = "native_image"
+            title = "Choose signed Classic release ZIP" if self._classic_selected() else "Choose native SD image or build directory"
+            initial = self.state.payload.get(name, "")
+            description = ("Path to the signed native-sd.img.zip from the release publisher." if self._classic_selected()
+                           else "Published .img with its .img.sig, or a complete native bundle.")
+            if self._stock_model_selected():
+                title = f"Choose the signed {self._stock_model_label()} development image and stock inputs"
+                description = "Signed model .img or .img.gz."
+                if self.state.board_key == AMLOGIC_NOPIC_STOCK_MODEL:
+                    key_description = "Independently trusted RSA FIT public key PEM."
+                    model_fields = (
+                        ("model_dir", "path", True, "Signed management bundle directory."),
+                        ("model_public_key", "path", True, "Independently trusted Ed25519 management public key PEM."),
+                    )
+                else:
+                    key_description = "Independently trusted development public key PEM."
+                    model_fields = (("profile_evidence", "path", False, "Required for NoPIC. Leave empty for BHB42621 PIC."),)
+                requirements = (
+                    ("stock_evidence", "path", True, "Saved controller and hashboard observations JSON."),
+                    ("stock_bmu", "path", True, "Original Bitmain S19j Pro stock BMU."),
+                    ("trusted_key", "path", True, key_description),
+                    ("raw_sha256", "str", True, "Independently recorded SHA-256 of the raw model image."),
+                    *model_fields,
+                    ("model_output", "path", False, "New local .img path. Leave empty to verify only."),
+                )
+                additional_fields = tuple(
+                    ArgSpec(field, kind, required=required, description=help_text,
+                            default=self.state.payload.get(field, ""))
+                    for field, kind, required, help_text in requirements
+                )
+            elif self._classic_selected():
+                additional_fields = (
+                    ArgSpec("stock_evidence", "path", default=self.state.payload.get("stock_evidence", ""),
+                            description="Saved controller observations JSON for stock Bitmain preflight."),
+                    ArgSpec("stock_bmu", "path", default=self.state.payload.get("stock_bmu", ""),
+                            description="Original Bitmain firmware BMU. Enter both stock paths to check them."),
+                )
         elif self.step_key == STEP_WRITE and not self.state.write_authorised:
+            if self._classic_selected():
+                if not self.state.write_skip and not self.state.destination_review_pending:
+                    self._choose_classic_destination()
+                return
             name, title, initial = "device", "Choose the physical SD device", self.state.write_device
+            description = "Find the raw device with dcent sdcard devices --wait-for-card 30."
         else:
             return
         def selected(result):
@@ -745,17 +910,58 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
             value = str(result.get(name, "")).strip()
             if name == "native_image":
                 self.state.payload[name] = value
+                for field in additional_fields:
+                    self.state.payload[field.name] = (result.get(field.name) or "").strip()
                 self.state.native_media.clear()
                 self.state.build_result = None
                 self.state.build_authorised = False
+                self.state.classic_destination = None
+                self.state.destination_reviewed = False
+                self.state.write_result = None
             else:
                 self.state.write_device = value
                 self.state.write_result = None
             self._refresh()
         self.app.push_screen(ArgPromptModal(title, (
-            ArgSpec(name, "path", required=True, default=initial,
-                    description="Complete .img with its sibling manifest, or the containing directory." if name == "native_image" else "The removable SD device, such as /dev/sdX or \\\\.\\PhysicalDriveN."),
+            ArgSpec(name, "path", required=True, default=initial, description=description),
+            *additional_fields,
+        ), preserve_optional_defaults=not additional_fields), selected)
+
+    @work(exclusive=True, group="classic-destination")
+    async def _choose_classic_destination(self) -> None:
+        from ..tools import ArgSpec
+        from .arg_prompt import ArgPromptModal
+
+        try:
+            cards = await asyncio.to_thread(discover_sdcard_devices, detect_platform())
+            if not cards:
+                raise ValueError("No writable SD or USB device found. Insert the card and press E again.")
+        except (RuntimeError, ValueError) as error:
+            self._write_refused(str(error))
+            self._refresh()
+            return
+        if self.step_key != STEP_WRITE or self.state.write_skip or not self.is_current:
+            return
+
+        choices = {self._card_label(card): card for card in cards}
+
+        def selected(result):
+            if result is not None:
+                card = choices[result["card"]]
+                self.state.classic_destination = card
+                self.state.write_device = card.device
+                self.state.write_result = None
+                self.state.destination_reviewed = False
+                self._refresh()
+
+        self.app.push_screen(ArgPromptModal("Choose the inserted SD card", (
+            ArgSpec("card", "choice", required=True, choices=tuple(choices),
+                    description="Match the device path, capacity and model to the card you inserted."),
         )), selected)
+
+    @staticmethod
+    def _card_label(card: SdcardDevice) -> str:
+        return f"{card.device} · {card.size_bytes:,} bytes · {card.transport} · {card.model or 'model unavailable'}"
     # ------------------------------------------------------------------
     # Destructive-step authorisation — canonical ProofLadderConfirm path
     # ------------------------------------------------------------------
@@ -771,6 +977,66 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         ever types that IP in.
         """
         return (self.state.write_device or "").strip()
+
+    def _classic_write_options(self) -> dict:
+        destination = self.state.classic_destination
+        if destination is None or destination.device != self._write_target():
+            raise ValueError("Choose the inserted SD card with E.")
+        media = self.state.native_media
+        if not media or media["source_archive"]["path"] != self.state.output_img:
+            raise ValueError("Verify the signed Classic release before selecting a destination.")
+        return {"expected_sha256": media["image_sha256"],
+                "expected_release_archive_sha256": media["source_archive"]["sha256"],
+                "expected_device": destination}
+
+    async def _recheck_classic_stock_source(self) -> dict | None:
+        stock = await asyncio.to_thread(self._classic_stock_preflight)
+        if stock != self.state.native_media.get("stock_preflight"):
+            raise ValueError("Stock controller observations or the Bitmain BMU changed since verification. Verify the inputs again.")
+        return stock
+
+    def _write_refused(self, message: str) -> None:
+        self.state.write_result = ToolResult(
+            ok=False, proof_ladder_state="failed", proof_scope="local_artifact_unreadable",
+            summary=message, error=message, targets=[],
+        )
+        self.state.final_result = self.state.write_result
+
+    def _classic_record_text(self) -> str:
+        lines = []
+        if record := self.state.classic_write_record:
+            lines.append(f"SD write record  {escape(str(record))}")
+        if error := self.state.classic_write_record_error:
+            lines.append(f"[yellow]{escape(error)}[/yellow]")
+        return "\n".join(lines)
+
+    @work(exclusive=True, group="classic-destination")
+    async def _review_classic_destination(self) -> None:
+        self.state.classic_write_preview = None
+        self.state.classic_write_record = None
+        self.state.classic_write_record_error = None
+        try:
+            options = self._classic_write_options()
+            stock = await self._recheck_classic_stock_source()
+            writer = self._write_sdcard_hook or write_sdcard
+            preview = await writer(
+                img_path=Path(self.state.output_img), device=self._write_target(),
+                verify=True, yes=self.state.write_yes, dry_run=True, **options,
+            )
+            if not preview.success:
+                raise ValueError(preview.errors[0] if preview.errors else "The destination review failed.")
+            if stock is not None:
+                preview.stock_preflight = stock
+        except (OSError, ValueError, RuntimeError) as error:
+            self._write_refused(str(error))
+        else:
+            self.state.classic_write_preview = preview.manifest
+            self.state.destination_reviewed = True
+            self.state.write_result = None
+            self._open_confirm_for_step(STEP_WRITE)
+        finally:
+            self.state.destination_review_pending = False
+            self._refresh()
 
     @property
     def has_evidence_gap_target(self) -> bool:
@@ -789,7 +1055,7 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         chains its existing ``@work`` runner on the modal's positive
         dismiss.
 
-        lab unit gate: when the write device resolves to the 192.168.1.78
+        lab unit gate: when the write device resolves to the 203.0.113.78
         evidence-gap host, an extra explicit Y is required before the
         ProofLadderConfirm even opens (double-Y, mirrors the inline
         ssh_enabler_wizard idiom). The protection is not bypassable.
@@ -798,13 +1064,22 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         # Only Build / (non-skipped) Write / (non-skipped) Sign are
         # destructive steps.
         if step == STEP_BUILD and self._native_image_selected():
-            self._run_build()
+            if not self._stock_model_selected() and not self.state.build_authorised:
+                self._run_build()
             return
         if step == STEP_BUILD:
             if self.state.build_authorised or self.state.build_result is not None:
                 return
         elif step == STEP_WRITE:
             if self.state.write_skip or self.state.write_authorised:
+                return
+            if self._classic_selected():
+                if self.state.destination_review_pending or (self.state.write_result and self.state.write_result.ok):
+                    return
+                self.state.destination_review_pending = True
+                self.state.destination_reviewed = False
+                self._review_classic_destination()
+                self._refresh()
                 return
         elif step == STEP_SIGN:
             if self.state.sign_skip or self.state.sign_authorised:
@@ -836,6 +1111,7 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         from ..tools import ToolSpec
         from .confirm import ProofLadderConfirm
 
+        approval_details = None
         if step == STEP_BUILD:
             tpl = TEMPLATE_BY_KEY.get(self.state.template_key or "")
             spec = ToolSpec(
@@ -855,22 +1131,39 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
                 applies_to_firmware=(),
             )
         elif step == STEP_WRITE:
+            description = (
+                "Raw block-device write. The sdcard writer safety gates "
+                "(OS-disk refusal + oversized refusal) are enforced."
+            )
+            if self._classic_selected():
+                destination = self.state.classic_destination
+                if destination is None or not self.state.destination_reviewed:
+                    return
+                media = self.state.native_media
+                stock = media.get("stock_preflight")
+                source = (
+                    f"Bitmain stock firmware {escape(stock['selected_inner_bmu']['variant'])} verified.\n"
+                    if stock else ""
+                )
+                approval_details = (
+                    f"Classic release {escape(media['version'])}.\n"
+                    f"{source}"
+                    f"Destination {escape(self._card_label(destination))}.\n"
+                    "Existing data on the selected card will be overwritten. "
+                    "Toolbox rechecks the release and destination, reads back the full image and saves a local write record."
+                )
             spec = ToolSpec(
                 name="sdcard-wizard-write",
                 title=(
-                    f"Write {self.state.output_img} → "
-                    f"{self.state.write_device or '(device)'}"
+                    f"Write {escape(self.state.output_img)} → "
+                    f"{escape(self.state.write_device or '(device)')}"
                 ),
                 risk="destructive",
                 requires_target=False,
                 supports_bulk=False,
                 has_plan_mode=False,
                 args=(),
-                description=(
-                    "Raw block-device write. The sdcard writer "
-                    "safety gates (OS-disk refusal + oversized refusal) "
-                    "are enforced and NOT relaxed by this wizard."
-                ),
+                description=description,
                 category="firmware",
                 applies_to_firmware=(),
             )
@@ -895,7 +1188,8 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         # own lab unit evidence-gap warning line fires too (defence in depth).
         target = self._write_target()
         targets = [target] if (step == STEP_WRITE and target) else []
-        confirm = ProofLadderConfirm(spec, targets, {})
+        confirm = (ProofLadderConfirm(spec, targets, {}, approval_details=approval_details)
+                   if approval_details is not None else ProofLadderConfirm(spec, targets, {}))
 
         def _after_confirm(result: Optional[ToolResult]) -> None:
             self._after_step_confirm(step, result)
@@ -920,6 +1214,9 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         result means the operator cancelled — do nothing.
         """
         if result is None:
+            if step == STEP_WRITE and self._classic_selected():
+                self.state.destination_reviewed = False
+                self.state.classic_write_preview = None
             self._refresh()
             return
         if step == STEP_BUILD and not self.state.build_authorised:
@@ -929,6 +1226,7 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
             step == STEP_WRITE
             and not self.state.write_skip
             and not self.state.write_authorised
+            and (not self._classic_selected() or (self.state.destination_reviewed and result.ok))
         ):
             self.state.write_authorised = True
             self._run_write()
@@ -942,6 +1240,8 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         self._refresh()
 
     def action_cancel(self) -> None:
+        if self._stock_model_selected() and self.state.build_authorised:
+            return
         # Past the build step, require a second Esc so a stray keypress
         # doesn't abandon a long-running build/write/sign window.
         if self._step_idx >= STEP_ORDER.index(STEP_BUILD) and not self.state.cancel_pending:
@@ -967,6 +1267,7 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         if self.step_key == STEP_WRITE:
             self.state.write_skip = True
             self._write_cursor = 0
+            self.state.destination_reviewed = False
         if self.step_key == STEP_SIGN:
             self.state.sign_skip = True
             self._sign_cursor = 0
@@ -996,6 +1297,9 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         """Pre-fill payload paths from canonical capture dir for am3-bb."""
         board_key = self.state.board_key or ""
         self.state.native_media.clear()
+        self.state.classic_destination = None
+        self.state.destination_reviewed = False
+        self.state.write_result = None
         if self._native_image_selected():
             self.state.payload = {"native_image": ""}
             self.state.output_img = ""
@@ -1056,6 +1360,16 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
         return cmd
 
     def _build_plan_text(self) -> str:
+        if self._stock_model_selected():
+            inputs = self.state.payload
+            lines = [f"Model image  {escape(inputs['native_image'])}",
+                     f"Bitmain BMU  {escape(inputs['stock_bmu'])}"]
+            if output := inputs.get("model_output"):
+                lines.append(f"New local image  {escape(output)}")
+            return "\n".join(lines)
+        if self._classic_selected():
+            path = escape(self.state.payload.get("native_image") or "(choose the ZIP)")
+            return f"{path}\nToolbox checks the publisher signature and the complete Classic image."
         if self._native_image_selected():
             return (f"Verify the complete {self.state.board_key} image and its manifest:\n"
                     f"  {self.state.payload.get('native_image', '(choose an image)')}\n"
@@ -1077,16 +1391,46 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
     @work(exclusive=True)
     async def _run_build(self) -> None:
         if self._native_image_selected():
+            self.state.build_authorised = True
+            self.state.build_result = None
+            self._refresh()
             try:
                 media = await asyncio.to_thread(self._validate_native_image)
                 self.state.native_media = media
-                self.state.output_img = media["image_path"]
+                rows = []
+                if self._stock_model_selected():
+                    report = media["report"]
+                    self.state.output_img = report["image_path"]
+                    summary = (f"Verified {self._stock_model_label()} {media['hashboard']} model. "
+                               f"Image SHA-256 {report['image_sha256']}.")
+                    if report.get("full_output_readback"):
+                        summary += " Complete local image readback matched."
+                    proof_scope = report["proof_scope"]
+                    rows = [media]
+                elif self._classic_selected():
+                    self.state.output_img = media["source_archive"]["path"]
+                    summary = f"Classic release {media['version']} verified. Image SHA-256 {media['image_sha256']}."
+                    if media.get("stock_preflight"):
+                        summary += " Stock BHB42601 observations and Bitmain firmware verified."
+                        rows = [media["stock_preflight"]]
+                    proof_scope = media["proof_scope"]
+                else:
+                    self.state.output_img = media["image_path"]
+                    summary = "Exact native image, manifest and SD policy verified."
+                    proof_scope = media["proof_scope"]
                 result = ToolResult(ok=True, proof_ladder_state="local_artifact_only",
-                                    proof_scope=media["proof_scope"], summary="Exact native image, manifest and SD policy verified.", targets=[])
+                                    proof_scope=proof_scope, summary=summary, targets=[], rows=rows)
             except Exception as exc:  # noqa: BLE001
                 self.state.native_media.clear()
+                self.state.output_img = ""
+                rows = []
+                if self._stock_model_selected() and isinstance(exc, CopyError) and exc.outcome.get("output_created"):
+                    rows = [{"image_path": self.state.payload["model_output"],
+                             "output_created": True, "full_output_readback": False}]
                 result = ToolResult(ok=False, proof_ladder_state="failed", proof_scope="local_artifact_unreadable",
-                                    summary=f"Native image validation failed: {exc}", error=str(exc), targets=[])
+                                    summary=f"Native image validation failed: {exc}", error=str(exc), targets=[], rows=rows)
+            finally:
+                self.state.build_authorised = False
             self.state.build_result = result
             self.state.final_result = result
             self._refresh()
@@ -1151,26 +1495,22 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
             self._refresh()
             return
 
-        writer = self._write_sdcard_hook
-        if writer is None:
-            try:
-                from ...core.sdcard_writer import write_sdcard as _writer
-                writer = _writer
-            except Exception as exc:  # noqa: BLE001
-                self.state.write_result = ToolResult(
-                    ok=False,
-                    proof_ladder_state="failed",
-                    proof_scope="local_artifact_unreadable",
-                    summary=f"writer unavailable: {exc}",
-                    error=str(exc),
-                    targets=[],
-                )
-                self._refresh()
-                return
-
+        writer = self._write_sdcard_hook or write_sdcard
+        classic = self._classic_selected()
         try:
             native_args = {}
-            if self._native_image_selected():
+            stock = None
+            if classic:
+                preview = self.state.classic_write_preview
+                if preview is None or not self.state.destination_reviewed or not self.state.write_authorised:
+                    raise ValueError("Review the signed release and destination before writing.")
+                native_args = self._classic_write_options()
+                stock = await self._recheck_classic_stock_source()
+                try:
+                    self.state.classic_write_record = await asyncio.to_thread(start_write_record, preview)
+                except (OSError, RuntimeError) as exc:
+                    self.state.classic_write_record_error = f"Could not save the SD write plan. {exc}"
+            elif self._native_image_selected():
                 # Recheck both target policy and current image immediately before
                 # the writer, and bind its byte digest to the operator's selection.
                 selected = self.state.native_media.get("image_sha256")
@@ -1186,7 +1526,18 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
                 platform="auto",
                 **native_args,
             )
+            if stock is not None:
+                res.stock_preflight = stock
+            if classic and self.state.classic_write_record is not None:
+                try:
+                    await asyncio.to_thread(finish_write_record, self.state.classic_write_record, res.manifest)
+                except OSError as exc:
+                    self.state.classic_write_record_error = f"Could not save the SD write result. {exc}"
         except Exception as exc:  # noqa: BLE001
+            if classic:
+                self._write_refused(str(exc))
+                self._refresh()
+                return
             self.state.write_result = ToolResult(
                 ok=False,
                 proof_ladder_state="failed",
@@ -1197,17 +1548,29 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
             )
             self._refresh()
             return
+        finally:
+            if classic:
+                self.state.classic_write_preview = None
+                self.state.destination_reviewed = False
+                self.state.write_authorised = False
 
-        ok = bool(getattr(res, "success", False))
+        verified = full_image_readback_verified(res)
+        ok = bool(getattr(res, "success", False)) and (not classic or verified)
         bytes_written = int(getattr(res, "bytes_written", 0))
         sha_match = getattr(res, "sha256_match", None)
         if ok and sha_match is True:
-            proof = "block_device_write_and_readback_sample"
+            proof = (
+                "block_device_write_and_full_image_readback"
+                if verified
+                else "block_device_write_and_readback_sample"
+            )
         elif ok:
             proof = "block_device_write_no_verify"
         else:
             proof = "local_artifact_unreadable"
         err_list = list(getattr(res, "errors", []) or [])
+        if classic and not ok and not err_list:
+            err_list.append("The complete Classic image readback was not verified.")
         self.state.write_result = ToolResult(
             ok=ok,
             proof_ladder_state="completed" if ok else "failed",
@@ -1217,7 +1580,7 @@ class SdCardWizard(ModalScreen[Optional[ToolResult]]):
                 if ok
                 else f"write failed: {'; '.join(err_list)[:200]}"
             ),
-            rows=[],
+            rows=[res.manifest] if classic else [],
             raw_output="\n".join(self.state.write_log),
             error=None if ok else "; ".join(err_list),
             targets=[],
@@ -1325,10 +1688,11 @@ def _render_template_step(wiz: SdCardWizard) -> str:
             "[yellow]Template auto-locked to "
             f"{tpl.label if tpl else board.default_template}[/yellow]"
         )
-        lines.append(
-            "[dim]VNish boot.bin board uses the verbatim VNish flow — "
-            "no other template is valid here.[/dim]"
-        )
+        if board.key == "am3-bb-s19jpro-vnish-bootbin":
+            lines.append(
+                "[dim]VNish boot.bin board uses the verbatim VNish flow — "
+                "no other template is valid here.[/dim]"
+            )
         return "\n".join(lines)
     visible = wiz._visible_template_keys()
     for i, key in enumerate(visible):
@@ -1344,10 +1708,37 @@ def _render_template_step(wiz: SdCardWizard) -> str:
 def _render_payload_step(wiz: SdCardWizard) -> str:
     lines: list[str] = ["[bold]Step 3: payload artifacts[/bold]\n"]
     board_key = wiz.state.board_key or ""
+    if wiz._stock_model_selected():
+        inputs = wiz.state.payload
+        fields = (
+            ("Model image", "native_image"), ("Controller observations", "stock_evidence"),
+            ("Bitmain BMU", "stock_bmu"), ("Trusted public key", "trusted_key"),
+            ("Raw image SHA-256", "raw_sha256"), ("NoPIC profile evidence", "profile_evidence"),
+            ("Management bundle", "model_dir"), ("Management public key", "model_public_key"),
+        )
+        lines.extend(f"  {label}  {escape(inputs[key])}" for label, key in fields if inputs.get(key))
+        if output := inputs.get("model_output"):
+            lines.append(f"\nEnter verifies the model and creates {escape(output)}.")
+        else:
+            lines.append("\nEnter verifies the signed development image.")
+        lines.append("Scope: development model verification and local file preparation.")
+        return "\n".join(lines)
+    if wiz._classic_selected():
+        payload = wiz.state.payload
+        path = escape(payload.get("native_image") or "(choose the ZIP)")
+        evidence = escape(payload.get("stock_evidence") or "(optional)")
+        bmu = escape(payload.get("stock_bmu") or "(optional)")
+        return (
+            f"[bold]Signed Classic release ZIP[/bold]\n{path}\n\n"
+            f"[bold]Saved controller observations[/bold]\n{evidence}\n\n"
+            f"[bold]Original Bitmain firmware BMU[/bold]\n{bmu}\n\n"
+            "For stock preflight, supply both stock files. Enter verifies the selected files."
+        )
     if wiz._native_image_selected():
         return ("[bold]Step 3: select the complete native beta image[/bold]\n\n"
                 f"Target: {board_key}\nImage or directory: {wiz.state.payload.get('native_image') or '(not selected)'}\n\n"
-                "Press E to enter the .img path or containing directory. Keep its .manifest.json beside the image.\n"
+                "Press E to enter the published .img path or the path to a complete native bundle. "
+                "Keep the .img.sig beside a published image or keep the bundle's files together.\n"
                 "Enter validates the whole image and exact model before the write step.")
     if board_key.startswith("am3-bb"):
         lines.append("[dim]Defaults pulled from the live lab unit capture dir.[/dim]\n")
@@ -1374,8 +1765,13 @@ def _render_payload_step(wiz: SdCardWizard) -> str:
 
 
 def _render_build_step(wiz: SdCardWizard) -> str:
-    lines: list[str] = ["[bold]Step 4: validate native image[/bold]\n" if wiz._native_image_selected()
-                        else "[bold]Step 4: build .img[/bold]\n"]
+    if wiz._stock_model_selected():
+        title = f"Verify {wiz._stock_model_label()} development model"
+    elif wiz._native_image_selected():
+        title = "validate native image"
+    else:
+        title = "build .img"
+    lines = [f"[bold]Step 4: {title}[/bold]\n"]
     lines.append(wiz.state.build_plan_text or wiz._build_plan_text())
     if wiz.state.build_log:
         lines.append("\n[dim]Build log (last 20 lines):[/dim]")
@@ -1385,8 +1781,13 @@ def _render_build_step(wiz: SdCardWizard) -> str:
         r = wiz.state.build_result
         color = "green" if r.ok else "red"
         lines.append(
-            f"\n[bold {color}]{r.proof_ladder_state}[/bold {color}] · {r.summary}"
+            f"\n[bold {color}]{r.proof_ladder_state}[/bold {color}] · {escape(r.summary)}"
         )
+        if wiz._stock_model_selected():
+            if r.ok:
+                lines.append("Physical stock boot and installation qualification remain pending.")
+            elif r.rows and r.rows[0].get("output_created"):
+                lines.append("The output file exists and its readback is unverified. Choose a new path to retry.")
     return "\n".join(lines)
 
 
@@ -1394,26 +1795,33 @@ def _render_write_step(wiz: SdCardWizard) -> str:
     lines: list[str] = ["[bold]Step 5: optional write to physical SD[/bold]\n"]
     skip_marker = "[bold cyan]●[/bold cyan]" if wiz._write_cursor == 0 else "○"
     write_marker = "[bold cyan]●[/bold cyan]" if wiz._write_cursor == 1 else "○"
-    lines.append(f"  {skip_marker} Skip (continue with .img only)")
+    skip_label = "Finish after verification" if wiz._classic_selected() else "Skip (continue with .img only)"
+    lines.append(f"  {skip_marker} {skip_label}")
     lines.append(f"  {write_marker} Write to device")
     if wiz._write_cursor == 1:
-        lines.append(
-            f"\n[bold]Device:[/bold] {wiz.state.write_device or '(not set — type in)'}"
-        )
-        lines.append(
-            f"[bold]Image:[/bold] {wiz.state.output_img}"
-        )
-        lines.append(
-            f"[bold]Verify (SHA256 readback sample):[/bold] {wiz.state.write_verify}"
-        )
-        lines.append(
-            f"[bold]Allow >256 GB device:[/bold] {wiz.state.write_yes}"
-        )
-        lines.append(
-            "\n[red]OS-disk writes are refused outright. >256 GB devices "
-            "require --yes (the writer's safety gates are not relaxed by "
-            "this wizard).[/red]"
-        )
+        if wiz._classic_selected():
+            card = wiz.state.classic_destination
+            detail = wiz._card_label(card) if card else "Insert your SD card and press E."
+            lines.append(f"\n{escape(detail)}")
+            lines.append("The writer verifies every image byte after writing the card.")
+        else:
+            lines.append(
+                f"\n[bold]Device:[/bold] {wiz.state.write_device or '(not set — type in)'}"
+            )
+            lines.append(
+                f"[bold]Image:[/bold] {wiz.state.output_img}"
+            )
+            lines.append(
+                f"[bold]Verify (full-image SHA256 readback):[/bold] {wiz.state.write_verify}"
+            )
+            lines.append(
+                f"[bold]Allow >256 GB device:[/bold] {wiz.state.write_yes}"
+            )
+            lines.append(
+                "\n[red]OS-disk writes are refused outright. >256 GB devices "
+                "require --yes (the writer's safety gates are not relaxed by "
+                "this wizard).[/red]"
+            )
     if wiz.state.write_log:
         lines.append("\n[dim]Write log (last 20 lines):[/dim]")
         for ln in wiz.state.write_log[-20:]:
@@ -1422,12 +1830,27 @@ def _render_write_step(wiz: SdCardWizard) -> str:
         r = wiz.state.write_result
         color = "green" if r.ok else "red"
         lines.append(
-            f"\n[bold {color}]{r.proof_ladder_state}[/bold {color}] · {r.summary}"
+            f"\n[bold {color}]{r.proof_ladder_state}[/bold {color}] · {escape(r.summary)}"
         )
+        if wiz._classic_selected() and (record_text := wiz._classic_record_text()):
+            lines.append(record_text)
     return "\n".join(lines)
 
 
 def _render_sign_step(wiz: SdCardWizard) -> str:
+    if wiz._classic_selected():
+        if wiz.state.write_skip:
+            checked = "Release and stock inputs verified" if wiz.state.native_media.get("stock_preflight") else "Release verified"
+            return f"[bold]{checked}[/bold]\n\nTo prepare the SD card, return to the Write step."
+        lines = ["[bold]Classic SD image written and read back[/bold]"]
+        if record_text := wiz._classic_record_text():
+            lines.append(record_text)
+        lines.append(
+            "Use the exact resident loader's recovery/update SD entry. "
+            "Consult the Classic recovery-entry guide for the entry contract.\n\n"
+            "Physical boot and stock rollback qualification remain pending."
+        )
+        return "\n\n".join(lines)
     if wiz._native_image_selected():
         from ...core.install_ux import sd_card_instructions
         return "[bold]Finish: boot and configure your miner[/bold]\n\n" + "\n\n".join(sd_card_instructions(wiz.state.board_key or ""))

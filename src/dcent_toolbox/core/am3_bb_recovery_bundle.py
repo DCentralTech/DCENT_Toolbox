@@ -127,8 +127,24 @@ def load_bundle(path: Path, *, signing_preparation: bool = False) -> dict:
         error = verify_detached_release_signature(manifest_bytes=files["manifest.json"], signature=signature, embedded_pubkey=None)
         if error:
             raise ValueError(error)
-        public = _load_release_pubkey_bytes()
-        signature_state = ("verified_baked_release_pin" if public.hex() == get_pinned_release_pubkey_hex()
+        # Attribute signer to the exact candidate that verified the signature
+        # (never blindly report candidates[0] when a historical key verified).
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        from dcent_toolbox.core.install_package import (
+            _load_release_pubkey_bytes_list,
+            get_pinned_release_pubkey_hexes,
+        )
+        public = None
+        for candidate in _load_release_pubkey_bytes_list() or []:
+            try:
+                Ed25519PublicKey.from_public_bytes(candidate).verify(signature, files["manifest.json"])
+                public = candidate
+                break
+            except Exception:
+                continue
+        if public is None:
+            public = _load_release_pubkey_bytes()
+        signature_state = ("verified_baked_release_pin" if public.hex() in get_pinned_release_pubkey_hexes()
                            else "verified_explicit_test_or_override_pin")
     manifest = json.loads(files["manifest.json"], object_pairs_hook=unique_object)
     if not isinstance(manifest, dict):

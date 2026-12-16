@@ -48,7 +48,13 @@ LOAD-BEARING RULES (do not regress):
   and no CV runtime/storage admission exists (R16 keeps the constructor
   fail-closed).  :func:`mint_cv_install_authority` therefore refuses to mint
   an authority from the CURRENT matrix, and every transaction entry refuses
-  before ANY contact without a minted authority.  This module can be
+  before ANY contact without a minted authority.  Authority is minted ONLY
+  through the canonical reader (``load_enablement_matrix``/``policy_for``;
+  vocabulary ``denied|lab_only|public_beta|production``) with the derived
+  typed facets, and the bound row snapshot is digest-validated at every
+  transaction entry — the stale ``"authorized"`` literal of the round-4
+  REVIEW_BOOTSTRAP defect is gone and unsatisfiable-by-construction minting
+  with it.  This module can be
   desk-complete and still refuse at runtime authority — promoting the matrix
   row is a deliberate, evidence-backed operator decision, never an edit made
   inside this lane.
@@ -89,11 +95,22 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
+import stat
+import struct
 from typing import Mapping, Protocol, Sequence, runtime_checkable
 import uuid
 import zlib
+
+from dcent_toolbox.core.cv1835_service_lifecycle import EXACT_M1_SELECTORS
+from dcent_toolbox.core.cv1835_service_products import PRODUCT_ORIGINS
+from dcent_toolbox.core.dcentos_install_matrix import (
+    EnablementMatrixError,
+    HardwareEnablementRow,
+    load_enablement_matrix,
+    policy_for,
+)
 
 # --------------------------------------------------------------------------
 # Constants
@@ -104,6 +121,7 @@ ARTIFACT_SCHEMA = "dcent-toolbox.cv1835-install-artifact/v1"
 AUTHORITY_SCHEMA = "dcent-toolbox.cv-install-authority/v1"
 
 SECTOR = 512  # GPT logical block size of the held topology
+_CIMG_HEADER_BYTES = 128
 EMMC_SIZE_KIB = 3_700_000  # held partition_emmc_miner.xml size_in_kb
 EMMC_SIZE_BYTES = EMMC_SIZE_KIB * 1024
 EMMC_TOTAL_LBAS = EMMC_SIZE_BYTES // SECTOR  # 7,400,000
@@ -154,6 +172,12 @@ def _json(data: object) -> bytes:
 # LBA-granular sparse image (erased sectors implicit)
 # --------------------------------------------------------------------------
 
+_SPARSE_V1 = "lba-sparse-image/v1"
+_SPARSE_V2 = "lba-sparse-image/v2"
+_SPARSE_RECORD = struct.Struct(f"<I{SECTOR}s")
+_MAX_WINDOW_LBAS = (1 << 30) // SECTOR  # nvdata is the largest captive window.
+_MAX_LEGACY_INDEX = _MAX_WINDOW_LBAS * (len(str(_MAX_WINDOW_LBAS)) + 1) + 4096
+
 
 @dataclass
 class LbaSparseImage:
@@ -177,11 +201,11 @@ class LbaSparseImage:
             raise CvEmmcTransactionError("sparse image must span positive LBAs")
         if self.fill not in ERASED_FILL_TOKENS:
             raise CvEmmcTransactionError("erased fill token must be 0x00 or 0xff")
-        fill_byte = int(self.fill, 16)
+        fill = bytes([int(self.fill, 16)]) * SECTOR
         for index, data in self.sectors.items():
             if not isinstance(data, bytes) or len(data) != SECTOR:
                 raise CvEmmcTransactionError("sparse sector length differs")
-            if data == bytes([fill_byte]) * SECTOR:
+            if data == fill:
                 raise CvEmmcTransactionError(
                     "fill sectors must stay implicit (erased)"
                 )
@@ -208,42 +232,140 @@ class LbaSparseImage:
         )
 
     def logical_sha256(self) -> str:
+        """Hash every logical byte, batching sparse constant-fill runs only."""
         digest = hashlib.sha256()
         fill = bytes([int(self.fill, 16)]) * SECTOR
-        for index in range(self.size_lbas):
-            digest.update(self.sectors.get(index, fill))
+        # Preserve legacy lookup behavior for dense images and unusual keys
+        # accepted by the old constructor. No digest is cached or elided.
+        if (type(self.sectors) is not dict
+                or type(self.size_lbas) is not int or self.size_lbas <= 0
+                or len(self.sectors) > self.size_lbas // 8
+                or any(type(index) is not int for index in self.sectors)):
+            for index in range(self.size_lbas):
+                digest.update(self.sectors.get(index, fill))
+            return digest.hexdigest()
+        block_lbas = 2048  # one MiB; geometry and sector size are unchanged
+        fill_block = fill * block_lbas
+        indices = sorted(index for index in self.sectors if 0 <= index < self.size_lbas)
+        position = 0
+        for index in indices + [self.size_lbas]:
+            remaining = index - position
+            while remaining > 0:
+                count = min(remaining, block_lbas)
+                digest.update(fill_block[:count * SECTOR])
+                remaining -= count
+            if index < self.size_lbas:
+                digest.update(self.sectors[index])
+                position = index + 1
         return digest.hexdigest()
 
     def equals(self, other: "LbaSparseImage") -> bool:
         return (self.size_lbas == other.size_lbas and self.sector == other.sector
                 and self.fill == other.fill and self.sectors == other.sectors)
 
-    # --- durable sparse on-disk form (index + one file per written sector) --
-
-    def store(self, directory: Path) -> None:
+    def store(self, directory: Path) -> str:
+        """Publish the packed records, then commit them with the index."""
+        if self.size_lbas > _MAX_WINDOW_LBAS:
+            raise CvEmmcTransactionError("sparse image exceeds the largest Cvitek window")
         directory.mkdir(mode=0o700)
-        index = {"schema": "lba-sparse-image/v1", "size_lbas": self.size_lbas,
-                 "sector": self.sector, "fill": self.fill,
-                 "sha256": self.logical_sha256(), "sectors": sorted(self.sectors)}
-        _create(directory / "index.json", _json(index))
-        for sector_number, data in sorted(self.sectors.items()):
-            _create(directory / f"s{sector_number:09d}.bin", data)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        descriptor = os.open(directory / "sectors.bin", flags, 0o600)
+        with os.fdopen(descriptor, "wb", buffering=1 << 20) as stream:
+            for index in sorted(self.sectors):
+                stream.write(_SPARSE_RECORD.pack(index, self.sectors[index]))
+            stream.flush()
+            os.fsync(stream.fileno())
+        digest = self.logical_sha256()
+        _create(directory / "index.json", _json({
+            "schema": _SPARSE_V2, "size_lbas": self.size_lbas, "sector": self.sector,
+            "fill": self.fill, "sha256": digest, "record_count": len(self.sectors),
+        }))
+        _sync_directory(directory.parent)
+        return digest
 
     @classmethod
-    def load(cls, directory: Path) -> "LbaSparseImage":
-        index = json.loads(_read_file(directory / "index.json", 1 << 20).decode())
-        if index.get("schema") != "lba-sparse-image/v1":
-            raise CvEmmcTransactionError("sparse image index schema differs")
-        sectors: dict[int, bytes] = {}
-        for sector_number in index["sectors"]:
-            sectors[int(sector_number)] = _read_file(
-                directory / f"s{sector_number:09d}.bin", 4 << 20
-            )
-        image = cls(size_lbas=int(index["size_lbas"]), sector=int(index["sector"]),
-                    sectors=sectors, fill=str(index["fill"]))
-        if image.logical_sha256() != index["sha256"]:
-            raise CvEmmcTransactionError("retained sparse image digest differs")
-        return image
+    def load(cls, directory: Path, *, expected_sha256: str | None = None,
+             max_lbas: int = _MAX_WINDOW_LBAS) -> "LbaSparseImage":
+        index, sectors = _read_sparse_image(directory, materialize=True, max_lbas=max_lbas)
+        if expected_sha256 is not None and index["sha256"] != expected_sha256:
+            raise CvEmmcTransactionError(f"retained sparse image differs from prepared digest: {directory.name}")
+        return cls(index["size_lbas"], SECTOR, sectors, index["fill"])
+
+    @staticmethod
+    def verified_digest(directory: Path) -> str:
+        """Check the complete logical image without retaining its sectors."""
+        index, _ = _read_sparse_image(directory, materialize=False)
+        return index["sha256"]
+
+
+def _sparse_records(directory: Path, index: dict):
+    if index["schema"] == _SPARSE_V1:
+        for number in index["sectors"]:
+            if not isinstance(number, int) or not 0 <= number < index["size_lbas"]:
+                raise CvEmmcTransactionError("sparse image sector index out of window")
+            yield number, _read_file(directory / f"s{number:09d}.bin", SECTOR)
+        return
+
+    path = directory / "sectors.bin"
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    if path.is_symlink():
+        raise CvEmmcTransactionError("regular file required: sectors.bin")
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        metadata = os.fstat(stream.fileno())
+        remaining = index["record_count"] * _SPARSE_RECORD.size
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != remaining:
+            raise CvEmmcTransactionError("sparse image packed file size differs")
+        while remaining:
+            size = min(remaining, _SPARSE_RECORD.size * 2048)
+            block = stream.read(size)
+            if len(block) != size:
+                raise CvEmmcTransactionError("sparse image packed file ended early")
+            yield from _SPARSE_RECORD.iter_unpack(block)
+            remaining -= size
+        if stream.read(1):
+            raise CvEmmcTransactionError("sparse image packed file grew during verification")
+
+
+def _read_sparse_image(directory: Path, *, materialize: bool,
+                       max_lbas: int = _MAX_WINDOW_LBAS) -> tuple[dict, dict[int, bytes]]:
+    index = json.loads(_read_file(directory / "index.json", _MAX_LEGACY_INDEX))
+    if type(index) is not dict or index.get("schema") not in (_SPARSE_V1, _SPARSE_V2):
+        raise CvEmmcTransactionError("sparse image index schema differs")
+    size_lbas = index.get("size_lbas")
+    if (type(size_lbas) is not int or not 0 < size_lbas <= min(max_lbas, _MAX_WINDOW_LBAS)
+            or index.get("sector") != SECTOR or index.get("fill") not in ERASED_FILL_TOKENS):
+        raise CvEmmcTransactionError("sparse image index geometry differs")
+    if index["schema"] == _SPARSE_V1:
+        if not isinstance(index.get("sectors"), list) or len(index["sectors"]) > size_lbas:
+            raise CvEmmcTransactionError("sparse image sector list differs")
+    elif type(index.get("record_count")) is not int or not 0 <= index["record_count"] <= size_lbas:
+        raise CvEmmcTransactionError("sparse image record count differs")
+
+    fill = bytes([int(index["fill"], 16)]) * SECTOR
+    fill_block = fill * 2048
+    digest = hashlib.sha256()
+    position = 0
+    sectors: dict[int, bytes] = {}
+    for number, data in _sparse_records(directory, index):
+        if not position <= number < size_lbas or len(data) != SECTOR or data == fill:
+            raise CvEmmcTransactionError("sparse image record order or data differs")
+        _update_fill(digest, fill_block, (number - position) * SECTOR)
+        digest.update(data)
+        if materialize:
+            sectors[number] = data
+        position = number + 1
+    _update_fill(digest, fill_block, (size_lbas - position) * SECTOR)
+    if digest.hexdigest() != index.get("sha256"):
+        raise CvEmmcTransactionError("retained sparse image digest differs")
+    return index, sectors
+
+
+def _update_fill(digest, fill_block: bytes, byte_count: int) -> None:
+    while byte_count >= len(fill_block):
+        digest.update(fill_block)
+        byte_count -= len(fill_block)
+    if byte_count:
+        digest.update(fill_block[:byte_count])
 
 
 # --------------------------------------------------------------------------
@@ -309,7 +431,7 @@ CV1835_EMMC_WINDOWS: tuple = (
     CvEmmcWindow(
         "p5", "config", 112640, 17824, "preserved", "config.emmc",
         _GPT_CITATION + "; ext4 mountpoint /config (factory_kernel.bin "
-        "bootcount>3 recovery territory)",
+        "bootcount>3 recovery territory per feedback_cv1835_no_a_b_fallback)",
     ),
     CvEmmcWindow(
         "p6", "miner", 130464, 17824, "preserved", "miner.emmc",
@@ -329,10 +451,25 @@ PRESERVED_WINDOWS = tuple(w for w in CV1835_EMMC_WINDOWS if w.role == "preserved
 # LBAs before the first partition.  gpt.img's destination (LBA 0) lives here.
 GPT_REGION_END_LBA = 8192  # first byte of kernel
 
+M1_SELECTOR_BOARD_TARGETS = frozenset(PRODUCT_ORIGINS)
+
+# Layer B reversible overlay lane: writes ONLY p3 (minerfs @ LBA 43008, 32 MiB)
+# after full 7-window backup. Boot chain (fip.bin, gpt.img, RSA-locked p1
+# boot.emmc FIT, p4 sig.bin, ramboot.itb) and preserved partitions (p2/p5/p6/p7)
+# are structurally unwritable on the reversible p3 overlay lane.
+REVERSIBLE_P3_OVERLAY_WRITABLE_WINDOWS = frozenset({"minerfs"})
+REVERSIBLE_P3_OVERLAY_FORBIDDEN_WINDOWS = frozenset(
+    {"kernel", "marker", "sig", "config", "miner", "nvdata"}
+)
+REVERSIBLE_P3_OVERLAY_FORBIDDEN_ARTIFACTS = frozenset(
+    {"fip.bin", "gpt.img", "boot.emmc", "ramboot.itb", "mmcblk0p1", "mmcblk0boot0", "mmcblk0boot1"}
+)
+
 BOARD_TARGETS = frozenset({
-    "cv1835-s19jpro", "cv1835-s19kpro", "cv1835-s19xp", "cv1835-s19i",
-    "cv1835-t19", "cv1835-t21", "cv1835-s21",
-})
+    "cv1835-s19jpro", "cv1835-s19kpro", "cv1835-s19xp", "cv1835-s19jxp",
+    "cv1835-s19pro", "cv1835-s19i",
+    "cv1835-t19", "cv1835-t21", "cv1835-s21", "cv1835-s21plus-hydro",
+}) | M1_SELECTOR_BOARD_TARGETS
 
 # Held recovery-bundle evidence ids whose model_key maps to board targets.
 HELD_BUNDLE_MODEL_KEYS = {
@@ -464,7 +601,7 @@ def verify_cimg_framing(payload: bytes, *, member: str) -> dict:
     CRC32 of the inner payload), zero reserved bytes 0x50:0x80, payload at
     0x80.  gpt.img is recognized ONLY to refuse it.
     """
-    if len(payload) < 128 or payload[:4] != b"CIMG":
+    if len(payload) < _CIMG_HEADER_BYTES or payload[:4] != b"CIMG":
         raise CvEmmcTransactionError(f"{member} is not a CIMG v1 image")
     version, header_size, image_count, container_size = _unpack_le4(payload, 4)
     if (version, header_size, image_count) != (1, 64, 1):
@@ -479,11 +616,12 @@ def verify_cimg_framing(payload: bytes, *, member: str) -> dict:
     entry_type, payload_size, destination_lba, expected_crc = _unpack_le4(payload, 0x40)
     if entry_type != 1:
         raise CvEmmcTransactionError(f"{member} CIMG entry type differs")
-    if payload_size != len(payload) - 128:
+    if payload_size != len(payload) - _CIMG_HEADER_BYTES:
         raise CvEmmcTransactionError(f"{member} CIMG payload length differs")
     if any(payload[0x50:0x80]):
         raise CvEmmcTransactionError(f"{member} CIMG reserved bytes are not zero")
-    observed_crc = zlib.crc32(payload[0x80:]) & 0xFFFFFFFF
+    inner = memoryview(payload)[_CIMG_HEADER_BYTES:]
+    observed_crc = zlib.crc32(inner) & 0xFFFFFFFF
     if observed_crc != expected_crc:
         raise CvEmmcTransactionError(f"{member} CIMG CRC32 differs")
     if image_name == "gpt":
@@ -497,7 +635,7 @@ def verify_cimg_framing(payload: bytes, *, member: str) -> dict:
         "destination_lba": destination_lba,
         "payload_size": payload_size,
         "crc32": f"{expected_crc:08x}",
-        "inner_sha256": _sha(payload[0x80:]),
+        "inner_sha256": hashlib.sha256(inner).hexdigest(),
     }
     expected_lba = {"kernel": 8192, "minerfs": 43008, "sig": 108544}.get(image_name)
     if expected_lba is None:
@@ -513,9 +651,33 @@ def verify_cimg_framing(payload: bytes, *, member: str) -> dict:
 
 
 def _unpack_le4(payload: bytes, offset: int) -> tuple:
-    import struct
-
     return struct.unpack_from("<IIII", payload, offset)
+
+
+def _partition_payload(window: CvEmmcWindow, source: bytes) -> bytes:
+    wrapped = source.startswith(b"CIMG")
+    payload_size = len(source) - (_CIMG_HEADER_BYTES if wrapped else 0)
+    if payload_size > window.size_bytes:
+        raise CvEmmcTransactionError(
+            f"payload for {window.name} is {payload_size} bytes but window "
+            f"{window.part} is {window.size_bytes} bytes"
+        )
+    if wrapped:
+        declared = verify_cimg_framing(source, member=window.name)
+        if declared["image_name"] != window.name:
+            raise CvEmmcTransactionError(
+                f"CIMG image role {declared['image_name']!r} differs from artifact window {window.name!r}"
+            )
+        source = source[_CIMG_HEADER_BYTES:]
+    elif payload_size % SECTOR:
+        raise CvEmmcTransactionError(f"payload for {window.name} is not 512-byte sector aligned")
+    if not source:
+        raise CvEmmcTransactionError(f"payload for {window.name} is empty")
+    return source
+
+
+def _sector_pad(data: bytes, fill: str) -> bytes:
+    return data + bytes([int(fill, 16)]) * (-len(data) % SECTOR)
 
 
 # --------------------------------------------------------------------------
@@ -528,7 +690,8 @@ class CvInstallArtifact:
     """A DCENT_OS install/recovery artifact bound to the CV1835 eMMC windows.
 
     Payloads map 1:1 onto WRITABLE windows only.  A payload may be raw
-    (manifest-bound) or CIMG v1 framed (framing re-verified at load).
+    (manifest-bound) or CIMG v1 framed. The artifact binds the supplied bytes;
+    a CIMG write uses only the verified inner payload.
     """
 
     model_key: str
@@ -582,18 +745,7 @@ class CvInstallArtifact:
         if not self.subtype:
             raise CvEmmcTransactionError("artifact must bind the unit subtype")
         for name, data in self.payloads.items():
-            window = window_by_name(name)
-            if len(data) > window.size_bytes:
-                raise CvEmmcTransactionError(
-                    f"payload for {name} is {len(data)} bytes but window "
-                    f"{window.part} is {window.size_bytes} bytes"
-                )
-            if len(data) % SECTOR:
-                raise CvEmmcTransactionError(
-                    f"payload for {name} is not 512-byte sector aligned"
-                )
-            if data[:4] == b"CIMG":
-                verify_cimg_framing(data, member=name)
+            _partition_payload(window_by_name(name), data)
         return self
 
 
@@ -619,22 +771,184 @@ def build_cv_install_artifact(
     )
 
 
+def build_cv_minerfs_startup_install_artifact(
+    startup_payload: object,
+    *, original_minerfs: bytes, original_minerfs_sha256: str,
+    admitted_capacity_bytes: int, model_key: str, board_target: str,
+    subtype: str, expected_dcent_fingerprint: str,
+    expected_staged_entry_sha256: str | None = None,
+) -> tuple[CvInstallArtifact, dict]:
+    """Bridge original startup bytes to one minerfs transaction payload only.
+
+    The caller supplies an independently admitted full p3 before-image and its
+    digest/capacity. This pure byte binding neither admits a device/model nor
+    proves the stock unpacker or installed runtime. The returned receipt must
+    accompany the artifact; a future transport must rejoin its source digest
+    to the transaction's independently captured p3 before-image before writing.
+    """
+    from dcent_toolbox.core.cv_overlay_package import (
+        CvMinerfsStartupPayload, PayloadContractError,
+        build_cv_minerfs_startup_payload,
+    )
+
+    window = window_by_name("minerfs")
+    if (type(admitted_capacity_bytes) is not int
+            or admitted_capacity_bytes != window.size_bytes):
+        raise CvEmmcTransactionError("admitted p3 capacity differs from the registered transaction window")
+    if type(original_minerfs) is not bytes or len(original_minerfs) != admitted_capacity_bytes:
+        raise CvEmmcTransactionError("exact complete admitted p3 source bytes required")
+    if (not isinstance(original_minerfs_sha256, str)
+            or len(original_minerfs_sha256) != 64
+            or any(c not in "0123456789abcdef" for c in original_minerfs_sha256)
+            or _sha(original_minerfs) != original_minerfs_sha256):
+        raise CvEmmcTransactionError("admitted p3 source digest differs")
+    if (not isinstance(startup_payload, CvMinerfsStartupPayload)
+            or type(startup_payload.image) is not bytes
+            or type(startup_payload.manifest) is not dict):
+        raise CvEmmcTransactionError("original startup payload and manifest required")
+    manifest = dict(startup_payload.manifest)
+    if (manifest.get("input_sha256") != original_minerfs_sha256
+            or manifest.get("capacity_bytes") != admitted_capacity_bytes
+            or manifest.get("board_target") != board_target):
+        raise CvEmmcTransactionError("startup payload differs from the admitted p3 source/capacity/target binding")
+    replacement = manifest.get("nonpadding_suffix_replaced_explicitly")
+    if type(replacement) is not bool:
+        raise CvEmmcTransactionError("startup suffix intent must remain explicit")
+    try:
+        canonical = build_cv_minerfs_startup_payload(
+            original_minerfs, capacity_bytes=admitted_capacity_bytes,
+            board_target=board_target, replace_existing_tail=replacement,
+            expected_staged_entry_sha256=expected_staged_entry_sha256,
+        )
+    except PayloadContractError as error:
+        raise CvEmmcTransactionError("admitted p3 startup payload cannot be reproduced") from error
+    if startup_payload.image != canonical.image or manifest != canonical.manifest:
+        raise CvEmmcTransactionError("startup image or manifest differs from the original source-derived candidate")
+    padding = (-len(canonical.image)) % SECTOR
+    padded = canonical.image + b"\xff" * padding
+    if len(padded) > admitted_capacity_bytes:
+        raise CvEmmcTransactionError("sector-aligned startup payload exceeds admitted p3 capacity")
+    artifact = build_cv_install_artifact(
+        model_key=model_key, board_targets=(board_target,), subtype=subtype,
+        payloads={"minerfs": padded},
+        expected_dcent_fingerprint=expected_dcent_fingerprint,
+    ).verified()
+    receipt = {
+        "schema": "dcentos.cv-minerfs-startup-install-bridge.v1",
+        "board_target": board_target,
+        "source_minerfs_sha256": original_minerfs_sha256,
+        "source_minerfs_bytes": len(original_minerfs),
+        "admitted_capacity_bytes": admitted_capacity_bytes,
+        "compact_startup_sha256": _sha(canonical.image),
+        "compact_startup_bytes": len(canonical.image),
+        "sector_padding_bytes": padding,
+        "sector_padding_hex": "ff",
+        "transaction_payload_sha256": _sha(padded),
+        "transaction_payload_bytes": len(padded),
+        "transaction_artifact_manifest_sha256": artifact.manifest_sha256,
+        "startup_manifest": dict(canonical.manifest),
+        "authorizes_execution": False,
+        "authorizes_native_installation": False,
+        "device_write_performed": False,
+        "stock_startup_unpacking_qualified": False,
+        "hardware_boot_or_mining_qualified": False,
+        "remaining_integration": "first-party runtime staging, exact admitted storage transport and before-image rejoin, release package authentication, startup/boot observation",
+    }
+    return artifact, receipt
+
+
 # --------------------------------------------------------------------------
 # Install authority (EvidenceOnly posture; fail-closed against the matrix)
 # --------------------------------------------------------------------------
+
+#: Canonical ``install_authorization`` values that can mint a CV install
+#: authority — the same admission set the install facts use
+#: (``installer.py``) and ``install_risk.ADMITTED_TIERS``.  The canonical
+#: vocabulary is exactly ``denied|lab_only|public_beta|production``;
+#: ``lab_only`` and ``denied`` never authorize a persistent eMMC writer.
+#: The literal ``"authorized"`` expected here before round 4 was never a
+#: legal matrix value (REVIEW_BOOTSTRAP defect, closed): it made minting
+#: unsatisfiable-by-construction and bypassable only by hand-built objects.
+CV_ADMITTED_INSTALL_AUTHORIZATIONS = frozenset({"public_beta", "production"})
+
+#: The canonical typed row field set (derived from the reader's own
+#: dataclass so this module never duplicates the matrix schema).
+_CV_ROW_FIELDS = frozenset(field.name for field in fields(HardwareEnablementRow))
 
 
 class CvInstallAuthorityRefused(ValueError):
     """Raised when the enablement matrix does not authorize a CV install."""
 
 
+def _validate_authority_binding(
+    board_target: str, matrix_row_snapshot: Mapping, matrix_row_sha256: str
+) -> None:
+    """Fail-closed validation of one authority's bound policy row.
+
+    The snapshot must be EXACTLY one canonical enablement-matrix row (the
+    typed ``HardwareEnablementRow`` field set, all facets present), the
+    digest must bind it byte-for-byte, and the promotion facets must hold:
+    cvitek family, an admitted ``install_authorization`` tier, and the
+    derived ``persistent_update_allowed`` writer facet.  A stale literal
+    (``"authorized"``), a truncated hand-made row, a foreign-family row, or
+    a tampered digest all refuse — a journal can only ever record a policy
+    the canonical reader itself could have emitted.
+    """
+    if not isinstance(matrix_row_snapshot, Mapping):
+        raise CvInstallAuthorityRefused(
+            "authority matrix row snapshot must be a mapping"
+        )
+    observed_fields = frozenset(str(key) for key in matrix_row_snapshot)
+    if observed_fields != _CV_ROW_FIELDS:
+        missing = sorted(_CV_ROW_FIELDS - observed_fields)
+        unknown = sorted(observed_fields - _CV_ROW_FIELDS)
+        raise CvInstallAuthorityRefused(
+            "authority snapshot is not a canonical enablement-matrix row "
+            f"(missing={missing}, unknown={unknown})"
+        )
+    if matrix_row_snapshot["board_target"] != board_target:
+        raise CvInstallAuthorityRefused(
+            "authority board_target differs from its matrix row snapshot: "
+            f"{matrix_row_snapshot['board_target']!r} != {board_target!r}"
+        )
+    if matrix_row_snapshot["family"] != "cvitek":
+        raise CvInstallAuthorityRefused(
+            "authority matrix row family is not cvitek: "
+            f"{matrix_row_snapshot['family']!r}"
+        )
+    tier = matrix_row_snapshot["install_authorization"]
+    if tier not in CV_ADMITTED_INSTALL_AUTHORIZATIONS:
+        raise CvInstallAuthorityRefused(
+            f"authority matrix row install_authorization={tier!r} is not an "
+            f"admitted tier {sorted(CV_ADMITTED_INSTALL_AUTHORIZATIONS)}; "
+            "CV remains EvidenceOnly under denied/lab_only policy"
+        )
+    if matrix_row_snapshot["persistent_update_allowed"] is not True:
+        raise CvInstallAuthorityRefused(
+            "authority matrix row lacks the derived persistent_update_allowed "
+            "writer facet; an admitted tier alone never authorizes a "
+            "persistent eMMC write"
+        )
+    if not isinstance(matrix_row_sha256, str) or matrix_row_sha256 != _sha(
+        _json(dict(matrix_row_snapshot))
+    ):
+        raise CvInstallAuthorityRefused(
+            "authority digest does not bind its matrix row snapshot"
+        )
+
+
 @dataclass(frozen=True)
 class CvInstallAuthority:
     """Operator-minted admission for ONE CV1835 install transaction.
 
-    Minted ONLY from a promoted enablement-matrix row.  At HEAD every
-    ``cv1835-*`` row carries ``install_authorization: "denied"``, so minting
-    refuses and the whole lane stays EvidenceOnly.
+    Minted ONLY by :func:`mint_cv_install_authority` from a promoted row of
+    a canonical enablement matrix.  At HEAD every registered ``cv1835-*``
+    row carries ``install_authorization: "denied"``, so minting refuses and
+    the whole lane stays EvidenceOnly.  The binding invariant (full typed
+    row snapshot + digest + admitted facets) is enforced by the constructor
+    AND re-checked at every transaction entry via
+    :meth:`validate_binding`, so no hand-built, stale-vocabulary or
+    tampered authority object can reach a mutation.
     """
 
     board_target: str
@@ -643,49 +957,77 @@ class CvInstallAuthority:
     evidence_ids: tuple
     schema: str = AUTHORITY_SCHEMA
 
+    def __post_init__(self) -> None:
+        _validate_authority_binding(
+            self.board_target, self.matrix_row_snapshot, self.matrix_row_sha256
+        )
+
+    def validate_binding(self) -> None:
+        """Re-validate the bound row at a use site (gate-time re-check).
+
+        Constructor-equivalent: recomputes the snapshot digest and re-derives
+        the promotion facets, so an authority mutated after minting (frozen-
+        dataclass bypass, journal tamper, foreign deepcopy) refuses exactly
+        like a hand-built one.
+        """
+        _validate_authority_binding(
+            self.board_target, self.matrix_row_snapshot, self.matrix_row_sha256
+        )
+
 
 def mint_cv_install_authority(
     matrix_path: Path, board_target: str, *, evidence_ids: Sequence[str] = ()
 ) -> CvInstallAuthority:
-    """Mint an install authority from a PROMOTED enablement-matrix row.
+    """Mint an install authority from a PROMOTED canonical matrix row.
 
-    Refuses (fail-closed) while the row's ``install_authorization`` is not
-    ``"authorized"``, the family is not cvitek, or public beta install is
-    not enabled.  The row snapshot is digested into the authority so the
+    The matrix is read ONLY through the canonical strict reader
+    (:func:`dcentos_install_matrix.load_enablement_matrix` +
+    :func:`policy_for`); an unreadable, malformed or schema-drifted matrix
+    refuses fail-closed instead of being hand-parsed here.  The row must
+    carry the canonical typed facets:
+
+    * ``family == "cvitek"``;
+    * ``install_authorization`` in ``{public_beta, production}``
+      (``lab_only``/``denied`` never authorize a persistent eMMC writer);
+    * the derived ``persistent_update_allowed`` writer facet — which the
+      canonical reader itself cross-checks against ``update_maturity``,
+      ``artifact_kind == "sysupgrade"`` and a sysupgrade
+      ``update_mechanism``, so a row that merely relabels its tier cannot
+      satisfy it.
+
+    The full typed row snapshot is digested into the authority so the
     transaction journal records exactly which policy granted the run.
     """
     if board_target not in BOARD_TARGETS:
         raise CvInstallAuthorityRefused(
             f"board_target {board_target!r} is not a CV1835 target"
         )
-    raw = Path(matrix_path).read_bytes()
     try:
-        matrix = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise CvInstallAuthorityRefused(f"enablement matrix unreadable: {exc}") from exc
-    if matrix.get("schema") != 4 or not isinstance(matrix.get("targets"), list):
-        raise CvInstallAuthorityRefused("enablement matrix schema differs")
-    rows = [row for row in matrix["targets"]
-            if row.get("board_target") == board_target]
-    if len(rows) != 1:
+        rows = load_enablement_matrix(Path(matrix_path))
+    except EnablementMatrixError as exc:
         raise CvInstallAuthorityRefused(
-            f"enablement matrix holds {len(rows)} rows for {board_target}"
+            f"enablement matrix unusable (fail-closed): {exc}"
+        ) from exc
+    row = policy_for(board_target, rows)
+    if row is None:
+        raise CvInstallAuthorityRefused(
+            f"enablement matrix holds 0 rows for {board_target}"
         )
-    row = rows[0]
-    if (row.get("family") != "cvitek"
-            or row.get("install_authorization") != "authorized"
-            or row.get("public_beta_install") is not True
-            or row.get("persistent_update_allowed") is not True):
+    if (row.family != "cvitek"
+            or row.install_authorization not in CV_ADMITTED_INSTALL_AUTHORIZATIONS
+            or row.persistent_update_allowed is not True):
         raise CvInstallAuthorityRefused(
             f"enablement matrix row for {board_target} is not promoted for "
-            f"install (install_authorization="
-            f"{row.get('install_authorization')!r}, family="
-            f"{row.get('family')!r}); CV remains EvidenceOnly at HEAD"
+            f"install (install_authorization={row.install_authorization!r}, "
+            f"family={row.family!r}, persistent_update_allowed="
+            f"{row.persistent_update_allowed!r}); CV remains EvidenceOnly "
+            "under denied/lab_only policy"
         )
+    snapshot = {field.name: getattr(row, field.name) for field in fields(row)}
     return CvInstallAuthority(
         board_target=board_target,
-        matrix_row_snapshot=dict(row),
-        matrix_row_sha256=_sha(_json(dict(row))),
+        matrix_row_snapshot=snapshot,
+        matrix_row_sha256=_sha(_json(dict(snapshot))),
         evidence_ids=tuple(evidence_ids),
     )
 
@@ -734,7 +1076,8 @@ class CvEmmcAdapter(Protocol):
 def _read_file(path: Path, maximum: int) -> bytes:
     if path.is_symlink() or not path.is_file():
         raise CvEmmcTransactionError(f"regular file required: {path.name}")
-    data = path.read_bytes()
+    with path.open("rb") as stream:
+        data = stream.read(maximum + 1)
     if not 0 < len(data) <= maximum:
         raise CvEmmcTransactionError(f"file out of bounds: {path.name}")
     return data
@@ -812,15 +1155,22 @@ def _load_prepared(workspace: Path) -> dict:
         "before", "gpt_rows", "host_key", "expected_dcent_fingerprint",
         "subtype", "board_target",
     }
-    if set(prepared) != required:
+    if set(prepared) - {"source_lengths"} != required:
         raise CvEmmcTransactionError("prepared transaction fields differ")
+    lengths = prepared.get("source_lengths", {})
+    if type(lengths) is not dict or not set(lengths) <= set(prepared["payloads"]):
+        raise CvEmmcTransactionError("prepared CIMG source lengths differ")
     for name in prepared["payloads"]:
-        part = window_by_name(name).part
-        image = LbaSparseImage.load(workspace / "source" / name)
-        before = LbaSparseImage.load(workspace / "before" / part)
-        if image.logical_sha256() != prepared["payloads"][str(name)]:
-            raise CvEmmcTransactionError(f"retained payload changed: {name}")
-        if before.logical_sha256() != prepared["before"][part]:
+        window = window_by_name(name)
+        if name in lengths:
+            length = lengths[name]
+            if type(length) is not int or not _CIMG_HEADER_BYTES < length <= window.size_bytes + _CIMG_HEADER_BYTES:
+                raise CvEmmcTransactionError(f"prepared CIMG source length differs: {name}")
+        _load_payload(prepared, workspace, window)
+    if set(prepared["before"]) != {window.part for window in CV1835_EMMC_WINDOWS}:
+        raise CvEmmcTransactionError("prepared backup roster differs")
+    for part, digest in prepared["before"].items():
+        if LbaSparseImage.verified_digest(workspace / "before" / part) != digest:
             raise CvEmmcTransactionError(f"retained before-image changed: {part}")
     return prepared
 
@@ -906,6 +1256,10 @@ def _authority_gate(authority: CvInstallAuthority | None,
             "denied at HEAD and no CV runtime/storage admission exists; "
             "refusing before any contact or mutation"
         )
+    # Gate-time re-validation of the bound policy row (digest + facets): a
+    # hand-built, stale-vocabulary or post-mint tampered authority refuses
+    # here exactly like it would at the constructor.
+    authority.validate_binding()
     target = authority.board_target
     if prepared_board_target is not None and target != prepared_board_target:
         raise CvEmmcTransactionError(
@@ -961,13 +1315,13 @@ def prepare_install_transaction(adapter: CvEmmcAdapter, artifact: CvInstallArtif
             raise CvEmmcTransactionError(
                 f"captured {window.part} geometry differs from the pinned window"
             )
-        image.store(workspace / "before" / window.part)
-        before[window.part] = image.logical_sha256()
-    payloads = {}
+        before[window.part] = image.store(workspace / "before" / window.part)
+    payloads, source_lengths = {}, {}
     for name, data in artifact.payloads.items():
-        image = LbaSparseImage.from_bytes(data, fill="0xff")
-        image.store(workspace / "source" / name)
-        payloads[name] = image.logical_sha256()
+        if data.startswith(b"CIMG"):
+            source_lengths[name] = len(data)
+        image = LbaSparseImage.from_bytes(_sector_pad(data, "0xff"), fill="0xff")
+        payloads[name] = image.store(workspace / "source" / name)
 
     prepared = {
         "schema": TRANSACTION_SCHEMA,
@@ -981,11 +1335,17 @@ def prepare_install_transaction(adapter: CvEmmcAdapter, artifact: CvInstallArtif
         "subtype": artifact.subtype,
         "board_target": observed["board_target"],
     }
+    if source_lengths:
+        prepared["source_lengths"] = source_lengths
     _create(workspace / "prepared.json", _json(prepared))
     journal.append("prepared", {
         "board_target": observed["board_target"],
         "payloads": sorted(payloads),
         "authority_row_sha256": (authority.matrix_row_sha256 if authority else ""),
+        "authority_install_authorization": (
+            authority.matrix_row_snapshot.get("install_authorization")
+            if authority else ""
+        ),
         "sig_payload": "sig" in payloads,
     })
     return {
@@ -1012,7 +1372,7 @@ def _read_window_state(adapter: CvEmmcAdapter, prepared: dict,
 
 
 def _verify_destinations(adapter: CvEmmcAdapter, prepared: dict,
-                         journal: Journal) -> set:
+                         journal: Journal, *, mode: str) -> set:
     """Recheck every window against the state the journal says it is in.
 
     Preserved windows must always match their before-images (any change is
@@ -1020,7 +1380,8 @@ def _verify_destinations(adapter: CvEmmcAdapter, prepared: dict,
     their latest journal phase committed (pending -> before-image,
     restore-verified -> before-image, install-verified -> staged payload);
     torn windows are the legitimate mid-interruption state and are returned
-    for re-driving.
+    for re-driving. Restore includes only attempted writes and skips extents
+    that already returned to their verified before-images.
     """
     phases = _window_phases(journal.history())
     payload_names = set(prepared["payloads"])  # keyed by window NAME
@@ -1028,10 +1389,15 @@ def _verify_destinations(adapter: CvEmmcAdapter, prepared: dict,
     pending: set = set()
     for window in CV1835_EMMC_WINDOWS:
         current = _read_window_state(adapter, prepared, window)
+        window_mode, phase, fill, partition_payload = phases.get(window.part, ("install", "pending", None, False))
         if window.name not in payload_names:
+            # Older versions rewrote unstaged writable windows during restore.
+            # Finish a logged, torn legacy restore from its saved before-image.
+            if mode == "restore" and window.role == "writable" and (window_mode, phase) == ("restore", "torn"):
+                pending.add(window.part)
+                continue
             # Preserved windows must ALWAYS equal their before-images.  A
-            # writable window with no staged payload is held to the same
-            # invariant (this transaction never touches it).
+            # writable window with no attempted write has the same invariant.
             if current.logical_sha256() != prepared["before"][window.part]:
                 if window.part in preserved:
                     raise CvEmmcTransactionError(
@@ -1043,28 +1409,28 @@ def _verify_destinations(adapter: CvEmmcAdapter, prepared: dict,
                     "but changed since preparation; refusing"
                 )
             continue
-        mode, phase, fill = phases.get(window.part, ("install", "pending", None))
         if phase == "torn":
             pending.add(window.part)  # expected mid-interruption state
             continue
-        if mode == "restore" or phase == "pending":
+        if window_mode == "restore" or phase == "pending":
             if current.logical_sha256() != prepared["before"][window.part]:
                 raise CvEmmcTransactionError(
-                    f"window {window.part} does not match its {mode} {phase} "
+                    f"window {window.part} does not match its {window_mode} {phase} "
                     "state; refusing before any further mutation"
                 )
         else:  # write-verified in its mode: compare the exact window state
-            payload = _load_payload(prepared, journal, window.name)
-            if not current.equals(
-                    _expected_readback(payload, fill or "0xff", window)):
+            source, payload = _load_payload(prepared, journal.directory, window)
+            legacy_wrapper = not partition_payload and source.startswith(b"CIMG")
+            verified_bytes = source if legacy_wrapper else payload
+            if not current.equals(_expected_readback(verified_bytes, fill or "0xff", window)):
                 raise CvEmmcTransactionError(
-                    f"window {window.part} does not match its {mode} {phase} "
+                    f"window {window.part} does not match its {window_mode} {phase} "
                     "state; refusing before any further mutation"
                 )
-        if (mode, phase) == ("install", "verified") or (
-                mode, phase) == ("restore", "verified"):
-            pass  # already committed in its own mode; nothing to rewrite
-        else:
+            if legacy_wrapper:
+                pending.add(window.part)
+        next_phase = "verified" if mode == "restore" else "pending"
+        if window_mode == "install" and phase == next_phase:
             pending.add(window.part)
     journal.append("destination_recheck_passed",
                    {"windows_to_write": sorted(pending)})
@@ -1078,8 +1444,8 @@ def _window_phases(events: list) -> dict:
     writes ``restore_<part>_*`` events.  The LATEST event for a window
     decides its phase, so an interrupted restore is resumable as a restore
     and never misread by install-phase checks (and vice versa).  The
-    discard-observed erased fill recorded at write verification is kept so
-    the recheck never assumes a fill the unit did not report.
+    discard-observed fill and partition-payload marker identify the bytes
+    that completed readback, including historical writes of CIMG wrappers.
     """
     phases: dict = {}
     for event in events:
@@ -1088,10 +1454,10 @@ def _window_phases(events: list) -> dict:
         for prefix, mode in (("window_", "install"), ("restore_", "restore")):
             if state.startswith(prefix) and state.endswith("_write_started"):
                 phases[state[len(prefix):-len("_write_started")]] = (
-                    mode, "torn", None)
+                    mode, "torn", None, False)
             elif state.startswith(prefix) and state.endswith("_write_verified"):
                 phases[state[len(prefix):-len("_write_verified")]] = (
-                    mode, "verified", detail.get("fill", "0xff"))
+                    mode, "verified", detail.get("fill", "0xff"), detail.get("partition_payload") is True)
     return phases
 
 
@@ -1099,7 +1465,7 @@ def _expected_readback(payload: bytes, fill: str, window: CvEmmcWindow) -> LbaSp
     """The exact image a correct write must read back: the payload prefix
     plus the erased tail at the discard-observed fill (stock blkdiscard+dd
     semantics; the tail is NEVER assumed to be any particular value)."""
-    written = LbaSparseImage.from_bytes(payload, fill=fill)
+    written = LbaSparseImage.from_bytes(_sector_pad(payload, fill), fill=fill)
     if written.size_lbas == window.size_lbas:
         return written
     return LbaSparseImage(size_lbas=window.size_lbas, sector=SECTOR,
@@ -1132,22 +1498,41 @@ def _write_window(adapter: CvEmmcAdapter, journal: Journal, window: CvEmmcWindow
             f"independent readback of {window.part} differs from the "
             "written payload (prefix or erased tail)"
         )
-    journal.append(f"{prefix}_{window.part}_write_verified",
-                   {"window": window.name, "fill": fill})
+    detail = {"window": window.name, "fill": fill}
+    if prefix == "window":
+        detail["partition_payload"] = True
+    journal.append(f"{prefix}_{window.part}_write_verified", detail)
 
 
-def _load_payload(prepared: dict, journal: Journal, part: str) -> bytes:
-    image = LbaSparseImage.load(journal.directory / "source" / part)
-    if image.logical_sha256() != prepared["payloads"][part]:
-        raise CvEmmcTransactionError(f"staged payload changed: {part}")
-    return image.read()
+def _load_payload(prepared: dict, workspace: Path, window: CvEmmcWindow) -> tuple[bytes, bytes]:
+    image = LbaSparseImage.load(workspace / "source" / window.name,
+                                expected_sha256=prepared["payloads"][window.name],
+                                max_lbas=window.size_lbas + 1)
+    stored = image.read()
+    length = prepared.get("source_lengths", {}).get(window.name)
+    source = stored
+    if length is not None:
+        source = stored[:length]
+        if (len(source) != length or not source.startswith(b"CIMG")
+                or _sector_pad(source, "0xff") != stored):
+            raise CvEmmcTransactionError(f"retained CIMG source length or padding differs: {window.name}")
+    return source, _partition_payload(window, source)
+
+
+def _legacy_cimg_written(prepared: dict, workspace: Path, history: list) -> bool:
+    phases = _window_phases(history)
+    for window in WRITABLE_WINDOWS:
+        mode, phase, _, partition_payload = phases.get(window.part, (None, None, None, False))
+        if window.name in prepared["payloads"] and (mode, phase) == ("install", "verified") and not partition_payload:
+            source, _ = _load_payload(prepared, workspace, window)
+            if source.startswith(b"CIMG"):
+                return True
+    return False
 
 
 def _load_before(prepared: dict, journal: Journal, part: str) -> LbaSparseImage:
-    image = LbaSparseImage.load(journal.directory / "before" / part)
-    if image.logical_sha256() != prepared["before"][part]:
-        raise CvEmmcTransactionError(f"before-image changed: {part}")
-    return image
+    return LbaSparseImage.load(journal.directory / "before" / part,
+                               expected_sha256=prepared["before"][part])
 
 
 def _drive_install_or_restore(adapter: CvEmmcAdapter, prepared: dict,
@@ -1156,47 +1541,51 @@ def _drive_install_or_restore(adapter: CvEmmcAdapter, prepared: dict,
 
     ``mode="install"`` applies the staged payloads to the writable windows
     that still need them; ``mode="restore"`` writes the prepared
-    before-images back into every writable window (rollback).  Both verify
+    before-images back into the affected windows (rollback). Both verify
     every write by independent readback.  Preserved windows are never
     written; there is deliberately NO env-flip phase (CV1835 single-slot
     eMMC has no held fw_setenv-style seam).
     """
     # PRE-WRITE refusal: a foreign change to any preserved window (or a
     # writable window whose committed state drifted) stops the attempt hard.
-    pending = _verify_destinations(adapter, prepared, journal)
+    pending = _verify_destinations(adapter, prepared, journal, mode=mode)
+    # Count completed writes with independent readback in this invocation.
+    verified_window_mutations = 0
     try:
         if mode == "restore":
-            prefix = "restore"
             for window in WRITABLE_WINDOWS:
+                if window.part not in pending:
+                    continue
                 before = _load_before(prepared, journal, window.part)
                 _write_window(adapter, journal, window, before.read(),
-                              prefix=prefix)
+                              prefix="restore")
+                verified_window_mutations += 1
             journal.append("restored_factory_state_after_fault",
                            {"board_target": prepared["board_target"]})
             return {
                 "state": "restored_factory_state_after_fault",
                 "proof_ladder_state": PROOF_RESTORED_AFTER_FAULT,
                 "board_target": prepared["board_target"],
-                "mutations_performed": len(WRITABLE_WINDOWS),
+                "mutations_performed": verified_window_mutations,
                 "reboot_performed": False,
                 "note": (
                     "factory windows restored and verified after a fault; "
                     "the failed install stays explicit"
                 ),
             }
-        prefix = "window"
         for window in WRITABLE_WINDOWS:
             if window.part not in pending:
                 continue  # already write-verified; rewriting adds nothing
-            payload = _load_payload(prepared, journal, window.name)
-            _write_window(adapter, journal, window, payload, prefix=prefix)
+            _, payload = _load_payload(prepared, journal.directory, window)
+            _write_window(adapter, journal, window, payload, prefix="window")
+            verified_window_mutations += 1
         journal.append("dcent_installed_boot_pending",
                        {"board_target": prepared["board_target"]})
         return {
             "state": "dcent_installed_boot_pending",
             "proof_ladder_state": PROOF_BOOT_PENDING,
             "board_target": prepared["board_target"],
-            "mutations_performed": len(WRITABLE_WINDOWS),
+            "mutations_performed": verified_window_mutations,
             "reboot_performed": False,
             "note": (
                 "writable windows write-verified against the artifact; "
@@ -1212,16 +1601,15 @@ def _drive_install_or_restore(adapter: CvEmmcAdapter, prepared: dict,
                 "state": "recovery_required",
                 "proof_ladder_state": PROOF_RECOVERY_REQUIRED,
                 "error": str(error),
-                "mutations_performed": 0,
+                "mutations_performed": verified_window_mutations,
                 "reboot_performed": False,
             }
         restored = _drive_install_or_restore(adapter, prepared, journal,
                                              mode="restore")
-        restored["error"] = str(error)
-        restored["note"] = (
-            f"install attempt failed ({error}); factory state was restored "
-            "and verified; the failure stays explicit"
-        )
+        if restored["state"] == "restored_factory_state_after_fault":
+            restored["error"] = str(error)
+        else:
+            restored["install_error"] = str(error)
         return restored
     # PowerLossInterrupt and transport exceptions deliberately propagate:
     # recovery belongs to resume_install_transaction against the journal.
@@ -1274,20 +1662,21 @@ def resume_install_transaction(adapter: CvEmmcAdapter, workspace: Path,
     """Recovery entry after ANY interruption (power loss, transport drop,
     torn window).  Re-observes identity, then finishes deterministically: a
     torn window is re-written from the staged payload, a verified window is
-    NOT rewritten, and a settled transaction is a no-op."""
+    left in place. A pending historical CIMG write can be corrected after
+    checking its exact old bytes and obtaining confirmation."""
     prepared = _load_prepared(workspace)
     journal = Journal(workspace)
     _authority_gate(authority, prepared["board_target"])
     _identity_gate(adapter, _bound_artifact(prepared))
     _gpt_gate(adapter)
     _check_reboot_boundary_host_key(prepared, adapter, journal)
-    states = journal.states()
+    history = journal.history()
+    states = [event["state"] for event in history]
     if not states:
         raise CvEmmcTransactionError("no transaction journal to resume")
-    if states[-1] in ("dcent_installed_boot_pending",
-                      "dcent_boot_not_confirmed",
-                      "restored_factory_state_after_fault", "recovery_required",
-                      "dcent_boot_observed"):
+    pending_boot = states[-1] in ("dcent_installed_boot_pending", "dcent_boot_not_confirmed")
+    settled = states[-1] in ("restored_factory_state_after_fault", "recovery_required", "dcent_boot_observed")
+    if settled or (pending_boot and not _legacy_cimg_written(prepared, workspace, history)):
         return {
             "state": states[-1],
             "proof_ladder_state": _proof_for_state(states[-1]),
@@ -1303,9 +1692,12 @@ def resume_install_transaction(adapter: CvEmmcAdapter, workspace: Path,
             "mutations_performed": 0,
             "reboot_performed": False,
         }
-    mode = ("restore" if any(state.startswith("restore_")
-                             or state == "restore_started"
-                             for state in states) else "install")
+    restore_required = any(
+        event["state"].startswith("restore_")
+        or (event["state"] == "attempt_failed" and event["detail"].get("mode") == "install")
+        for event in history
+    )
+    mode = "restore" if restore_required else "install"
     journal.append("resume_started", {"from": states[-1], "mode": mode})
     return _drive_install_or_restore(adapter, prepared, journal, mode=mode)
 
@@ -1345,13 +1737,14 @@ def restore_factory_state(adapter: CvEmmcAdapter, workspace: Path,
                           authority: CvInstallAuthority) -> dict:
     """Drive the restore path on demand (operator or automation choice).
 
-    Writes the verified before-images back into the writable windows;
-    preserved windows were never touched.
+    Writes the verified before-images back into windows affected by the
+    transaction and resumes any earlier interrupted restore.
     """
     prepared = _load_prepared(workspace)
     journal = Journal(workspace)
     _authority_gate(authority, prepared["board_target"])
     _identity_gate(adapter, _bound_artifact(prepared))
+    _gpt_gate(adapter)
     _check_reboot_boundary_host_key(prepared, adapter, journal)
     journal.append("restore_started", {})
     return _drive_install_or_restore(adapter, prepared, journal, mode="restore")
@@ -1367,12 +1760,15 @@ def confirm_dcent_boot(adapter: CvEmmcAdapter, workspace: Path, *,
     """
     prepared = _load_prepared(workspace)
     journal = Journal(workspace)
-    states = journal.states()
+    history = journal.history()
+    states = [event["state"] for event in history]
     if states[-1] not in ("dcent_installed_boot_pending",
                           "dcent_boot_not_confirmed"):
         raise CvEmmcTransactionError(
             "boot can only be confirmed after dcent_installed_boot_pending"
         )
+    if _legacy_cimg_written(prepared, workspace, history):
+        raise CvEmmcTransactionError("historical CIMG wrapper write requires confirmed resume or factory restore")
     current = adapter.observed_host_key()
     if current != prepared["host_key"]:
         journal.append("host_key_repinned_after_recorded_reboot", {})
@@ -1458,3 +1854,126 @@ def execute_cv_install(
                                 authority=authority)
     return execute_install_transaction(adapter, artifact, workspace, authority,
                                        confirmed=confirmed)
+
+
+# --------------------------------------------------------------------------
+# Layer B: Reversible backup-first p3-only overlay lane (all 12 M1 selectors)
+# --------------------------------------------------------------------------
+
+
+def validate_reversible_p3_artifact(artifact: CvInstallArtifact) -> CvInstallArtifact:
+    """Enforce the Layer B reversible p3-only overlay contract before any contact.
+
+    Permits ONLY ``minerfs`` (``/dev/mmcblk0p3``, LBA 43008, 32 MiB) on an
+    exact M1 selector target.  Strictly refuses ``kernel`` (RSA-locked
+    ``mmcblk0p1`` / ``boot.emmc`` FIT), ``sig`` (``p4``), preserved windows
+    (``p2``/``p5``/``p6``/``p7``), ``fip.bin``, ``gpt.img``, ``ramboot.itb``,
+    and legacy collapsed board targets.
+    """
+    verified = artifact.verified()
+    if not verified.board_targets <= M1_SELECTOR_BOARD_TARGETS:
+        invalid = sorted(verified.board_targets - M1_SELECTOR_BOARD_TARGETS)
+        raise CvEmmcTransactionError(
+            "reversible p3 overlay requires exact M1 selector targets "
+            f"(refusing legacy/non-M1 targets {invalid})"
+        )
+    payload_windows = set(verified.payloads)
+    forbidden = payload_windows - set(REVERSIBLE_P3_OVERLAY_WRITABLE_WINDOWS)
+    if forbidden or payload_windows != set(REVERSIBLE_P3_OVERLAY_WRITABLE_WINDOWS):
+        raise CvEmmcTransactionError(
+            "reversible p3 overlay permits ONLY p3/minerfs; refusing mutation of "
+            f"boot-chain or non-p3 windows {sorted(forbidden)} "
+            "(fip.bin, gpt.img, boot.emmc/mmcblk0p1, sig/p4, and preserved "
+            "windows remain strictly untouched)"
+        )
+    for selector_target in sorted(verified.board_targets):
+        expected_controller = EXACT_M1_SELECTORS[selector_target].controller
+        if verified.subtype != expected_controller:
+            raise CvEmmcTransactionError(
+                f"reversible p3 overlay subtype {verified.subtype!r} differs from "
+                f"controller {expected_controller!r} for {selector_target}"
+            )
+    return verified
+
+
+def build_reversible_p3_overlay_artifact(
+    *,
+    selector_target: str,
+    model_key: str,
+    minerfs_payload: bytes,
+    expected_dcent_fingerprint: str,
+    subtype: str | None = None,
+) -> CvInstallArtifact:
+    """Build and verify a Layer B p3-only overlay artifact for an M1 selector."""
+    if selector_target not in M1_SELECTOR_BOARD_TARGETS:
+        raise CvEmmcTransactionError(
+            f"reversible p3 overlay requires an exact M1 selector target, got {selector_target!r}"
+        )
+    expected_controller = EXACT_M1_SELECTORS[selector_target].controller
+    bound_subtype = expected_controller if subtype is None else subtype
+    if bound_subtype != expected_controller:
+        raise CvEmmcTransactionError(
+            f"subtype {bound_subtype!r} does not match controller {expected_controller!r} "
+            f"for {selector_target}"
+        )
+    artifact = build_cv_install_artifact(
+        model_key=model_key,
+        board_targets=(selector_target,),
+        subtype=bound_subtype,
+        payloads={"minerfs": minerfs_payload},
+        expected_dcent_fingerprint=expected_dcent_fingerprint,
+    )
+    return validate_reversible_p3_artifact(artifact)
+
+
+def prepare_reversible_p3_overlay_transaction(
+    adapter: CvEmmcAdapter,
+    artifact: CvInstallArtifact,
+    workspace: Path,
+    authority: CvInstallAuthority | None = None,
+) -> dict:
+    """Backup-first preparation for a Layer B reversible p3-only overlay.
+
+    Captures sparse before-images of all seven GPT windows BEFORE any write and
+    enforces that only ``minerfs`` (``p3``) is staged — never ``fip.bin``,
+    ``gpt.img``, ``mmcblk0p1`` (``boot.emmc``), or ``mmcblk0p4`` (``sig``).
+    """
+    verified = validate_reversible_p3_artifact(artifact)
+    result = prepare_install_transaction(adapter, verified, workspace, authority=authority)
+    result["lane"] = "reversible_p3_overlay"
+    result["boot_chain_untouched"] = True
+    result["p1_kernel_untouched"] = True
+    result["p4_sig_untouched"] = True
+    result["fip_and_gpt_forbidden"] = True
+    return result
+
+
+def execute_reversible_p3_overlay_transaction(
+    adapter: CvEmmcAdapter,
+    artifact: CvInstallArtifact,
+    workspace: Path,
+    authority: CvInstallAuthority,
+    *,
+    confirmed: bool = False,
+) -> dict:
+    """Execute a prepared Layer B p3-only overlay with full readback & rollback.
+
+    Re-checks both the artifact and the prepared workspace so neither caller
+    nor tampered disk state can ever touch ``p1`` (``boot.emmc``), ``p4``,
+    ``gpt.img``, ``fip.bin``, or preserved windows.  Full factory rollback is
+    always available via :func:`restore_factory_state`.
+    """
+    verified = validate_reversible_p3_artifact(artifact)
+    prepared = _load_prepared(workspace)
+    if set(prepared["payloads"]) != set(REVERSIBLE_P3_OVERLAY_WRITABLE_WINDOWS):
+        raise CvEmmcTransactionError(
+            "prepared workspace is not p3-only; refusing to touch boot-chain or non-p3 windows"
+        )
+    result = execute_install_transaction(
+        adapter, verified, workspace, authority, confirmed=confirmed
+    )
+    result["lane"] = "reversible_p3_overlay"
+    result["boot_chain_untouched"] = True
+    result["p1_kernel_untouched"] = True
+    result["p4_sig_untouched"] = True
+    return result

@@ -136,7 +136,7 @@ def _detector_no_op():
 def _live_source(ip: str, backend: StepBackend) -> LiveMinerDataSource:
     miner = _make_core_miner(ip)
     return LiveMinerDataSource(
-        scan_range="192.168.1.0/24",
+        scan_range="203.0.113.0/24",
         scanner=_scanner_returning(miner),
         detector=_detector_no_op(),
         backend_factory=lambda m: backend,
@@ -164,7 +164,7 @@ async def test_baseline_poll_does_not_false_fire():
     A fleet that's been mining for hours has a large standing accepted
     count; the first observation must NOT fire THE DROP.
     """
-    ip = "192.168.1.139"
+    ip = "203.0.113.139"
     backend = StepBackend(accepted=4823, rejected=14)
     ds = _live_source(ip, backend)
 
@@ -190,7 +190,7 @@ async def test_accepted_count_rise_emits_kind_accepted_line():
     the canonical signal both DROP triggers consume. FAILS on pre-fix
     master (the live source never emitted an accepted line at all).
     """
-    ip = "192.168.1.139"
+    ip = "203.0.113.139"
     backend = StepBackend(accepted=50, rejected=1)
     ds = _live_source(ip, backend)
 
@@ -223,7 +223,7 @@ async def test_accepted_count_rise_emits_kind_accepted_line():
 @pytest.mark.asyncio
 async def test_accepted_multi_delta_reports_count_and_does_not_repeat():
     """A jump of >1 still emits one line and notes the delta."""
-    ip = "10.0.0.109"
+    ip = "203.0.113.109"
     backend = StepBackend(accepted=200, rejected=0)
     ds = _live_source(ip, backend)
 
@@ -246,7 +246,7 @@ async def test_counter_reset_rebaselines_not_fires():
 
     It must NOT fire a bogus accepted line (negative "rise").
     """
-    ip = "192.168.1.79"
+    ip = "203.0.113.79"
     backend = StepBackend(accepted=900, rejected=3)
     ds = _live_source(ip, backend)
 
@@ -284,7 +284,7 @@ async def test_rejected_only_rise_emits_kind_rejected_line_no_sting_no_flash(
         ever routes it to a flash or sting),
       * never reach the audio sting helper.
     """
-    ip = "192.168.1.139"
+    ip = "203.0.113.139"
     backend = StepBackend(accepted=50, rejected=1)
     ds = _live_source(ip, backend)
 
@@ -340,7 +340,7 @@ async def test_accepted_and_rejected_both_rise_only_accepted_line():
     The accepted event is the celebratory one; suppressing the
     redundant rejected line keeps the buffer (and THE DROP) clean.
     """
-    ip = "10.0.0.109"
+    ip = "203.0.113.109"
     backend = StepBackend(accepted=10, rejected=2)
     ds = _live_source(ip, backend)
 
@@ -360,7 +360,7 @@ async def test_accepted_and_rejected_both_rise_only_accepted_line():
 async def test_rejected_render_glyph_and_is_not_accepted():
     """The emitted rejected line renders the distinct ✕ glyph (non-color
     a11y signal) and never the accepted ▲."""
-    ip = "192.168.1.79"
+    ip = "203.0.113.79"
     backend = StepBackend(accepted=0, rejected=0)
     ds = _live_source(ip, backend)
 
@@ -387,7 +387,7 @@ async def test_rejected_render_glyph_and_is_not_accepted():
 async def test_hashrate_and_pool_lines_still_emitted():
     """V2-A is additive — the pre-existing hashrate / pool log lines
     must still be pushed by a successful poll."""
-    ip = "192.168.1.139"
+    ip = "203.0.113.139"
     backend = StepBackend(accepted=50, rejected=1)
     ds = _live_source(ip, backend)
 

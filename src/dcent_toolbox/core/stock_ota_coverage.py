@@ -36,8 +36,16 @@ from dcent_toolbox.core.dcentos_install_matrix import (
     HardwareEnablementRow,
     load_enablement_matrix,
 )
-from dcent_toolbox.core.flash_readiness import FlashReadinessRow, build_flash_readiness
+from dcent_toolbox.core.flash_readiness import (
+    S19_AMLOGIC_MANAGEMENT_MODELS,
+    S19_CLASSIC_MANAGEMENT_TARGET,
+    S19_PRO_AMLOGIC_MANAGEMENT_TARGET,
+    FlashReadinessRow,
+    SDCARD_STATE_NATIVE_MODEL_QUALIFIED,
+    build_flash_readiness,
+)
 from dcent_toolbox.core.route_registry import RouteInfo, list_routes
+from dcent_toolbox.core.s23_hydro_model_media import S19J_PRO_NOPIC_MODELS
 
 
 OTA_SCHEMA_VERSION = 1
@@ -54,6 +62,7 @@ _ROW_FAMILY_TO_ADVISOR = {
 # flash-readiness board_target → hardware-enablement matrix board_target.
 # Only targets whose vocabularies differ need an entry; the consistency
 # test refuses unmapped non-identical joins so this table cannot rot.
+_S19J_PRO_NOPIC_QEMU_TARGETS = frozenset(profile.target for profile in S19J_PRO_NOPIC_MODELS)
 _MATRIX_ALIASES: dict[str, str] = {
     "am1-s9": "am1-s9",
     "am2-s19jpro-zynq": "am2-s19j",
@@ -61,6 +70,9 @@ _MATRIX_ALIASES: dict[str, str] = {
     "am2-s17p": "am2-s17p",
     "am3-bb": "am3-bb",
     "am3-bb-s19jpro": "am3-bb-s19jpro",
+    **{target: target for target in S19_AMLOGIC_MANAGEMENT_MODELS
+       if target not in (S19_PRO_AMLOGIC_MANAGEMENT_TARGET, S19_CLASSIC_MANAGEMENT_TARGET)
+       and target not in _S19J_PRO_NOPIC_QEMU_TARGETS},
     "amlogic-s19j": "am3-s19jpro-aml",
     "amlogic-s19xp": "am3-s19xp",
     "amlogic-s19jxp": "am3-s19jxp",
@@ -78,6 +90,7 @@ OTA_EXECUTABLE = "ota_executable"
 OTA_AFTER_UNLOCK_LAB = "ota_after_unlock_lab"
 FIRST_INSTALL_CAPSULE_MISSING = "first_install_capsule_missing"
 SD_FIRST_ONLY = "sd_first_only"
+NATIVE_SD_ONLY = "native_sd_only"
 NOT_SUPPORTED = "not_supported_policy_denied"
 NO_BUILD_TARGET = "no_dcentos_build_target"
 DCENT_DENIED_CV1835 = "dcent_denied_cv1835_swap_or_sd_downgrade"
@@ -87,6 +100,7 @@ _CLASS_ORDER = (
     OTA_AFTER_UNLOCK_LAB,
     FIRST_INSTALL_CAPSULE_MISSING,
     SD_FIRST_ONLY,
+    NATIVE_SD_ONLY,
     NOT_SUPPORTED,
     NO_BUILD_TARGET,
     DCENT_DENIED_CV1835,
@@ -97,6 +111,7 @@ _CLASS_LABELS = {
     OTA_AFTER_UNLOCK_LAB: "Network writer ready (lab) — stock needs the unlock ladder first",
     FIRST_INSTALL_CAPSULE_MISSING: "Missing: authenticated first-install capsule + writer",
     SD_FIRST_ONLY: "SD-first only — NAND OTA lane typed, gated on cold-boot witness",
+    NATIVE_SD_ONLY: "Signed native SD development path; stock OTA pending",
     NOT_SUPPORTED: (
         "Developer/Lab preview tier — not a public-beta OTA target "
         "(warn + --accept-risk where a writer and artifact exist)"
@@ -149,6 +164,10 @@ _CLASS_MISSING = {
         "network with the mtd8 factory recovery preserved). The NAND "
         "writer stays blocked until the SD cold-boot witness, full backup "
         "+ restore proof, the signed capsule, and the policy flip land."
+    ),
+    NATIVE_SD_ONLY: (
+        "Stock OTA needs an authenticated exact-board entry, writer and restore proof. "
+        "An exact signed development SD image already supports local preparation and rollback."
     ),
     NOT_SUPPORTED: (
         "The hardware-enablement matrix has not promoted this target to the "
@@ -271,15 +290,15 @@ def validate_matrix_aliases(
 def _stock_routes_for(
     row: FlashReadinessRow, routes: Iterable[RouteInfo]
 ) -> list[RouteInfo]:
+    if row.board_target in S19_AMLOGIC_MANAGEMENT_MODELS:
+        return []
     matched: list[RouteInfo] = []
     for route in routes:
         if route.source_firmware != "stock":
             continue
         if route.board_target == row.board_target:
             matched.append(route)
-        elif (
-            row.board_family == "amlogic" and route.board_target == "amlogic-stock"
-        ):
+        elif row.board_family == "amlogic" and route.board_target == "amlogic-stock":
             matched.append(route)
     return matched
 
@@ -289,6 +308,8 @@ def _classify(
     stock_routes: list[RouteInfo],
     matrix_row: HardwareEnablementRow | None,
 ) -> str:
+    if row.board_target in S19_AMLOGIC_MANAGEMENT_MODELS:
+        return NOT_SUPPORTED
     family = row.board_family
     if family == "cv1835":
         return DCENT_DENIED_CV1835
@@ -314,6 +335,12 @@ def _classify(
     if family in ("am1", "am2"):
         if matrix_row is None:
             return NO_BUILD_TARGET
+        if (
+            row.sdcard_state == SDCARD_STATE_NATIVE_MODEL_QUALIFIED
+            and matrix_row.external_media_write_allowed
+            and not matrix_row.persistent_update_allowed
+        ):
+            return NATIVE_SD_ONLY
         if not matrix_row.install_authorized:
             return NOT_SUPPORTED
         has_xil_writer = any(
@@ -348,7 +375,11 @@ def build_stock_ota_coverage() -> dict[str, Any]:
     for readiness in build_flash_readiness():
         if not readiness.model.lower().startswith("antminer"):
             continue
-        matrix_target = _MATRIX_ALIASES.get(readiness.board_target, "")
+        matrix_target = (
+            readiness.board_target
+            if readiness.sdcard_state == SDCARD_STATE_NATIVE_MODEL_QUALIFIED
+            else _MATRIX_ALIASES.get(readiness.board_target, "")
+        )
         matrix_row = matrix_by_target.get(matrix_target) if matrix_target else None
         stock_routes = _stock_routes_for(readiness, routes)
         ota_class = _classify(readiness, stock_routes, matrix_row)
@@ -365,7 +396,11 @@ def build_stock_ota_coverage() -> dict[str, Any]:
                 ),
                 readiness_verdict=readiness.verdict,
                 stock_route_ids=tuple(route.route_id for route in stock_routes),
-                plan_command=_CLASS_PLAN_COMMAND[ota_class],
+                plan_command=(
+                    readiness.sdcard_commands[0]
+                    if ota_class == NATIVE_SD_ONLY
+                    else _CLASS_PLAN_COMMAND[ota_class]
+                ),
             )
         )
     rows.sort(key=lambda r: (_CLASS_ORDER.index(r.ota_class), r.model, r.board_target))

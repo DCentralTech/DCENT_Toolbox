@@ -66,7 +66,7 @@ def local_default_cidr(prefix: int = 24, fallback: str = FALLBACK_CIDR) -> str:
     """Autodetect the local /24 the operator's fleet most likely lives on.
 
     Resolves the default-route interface IPv4 and returns its ``/24``
-    network (e.g. ``10.0.0.0/24``). Falls back to *fallback* when no
+    network (e.g. ``203.0.113.0/24``). Falls back to *fallback* when no
     routable interface is found — so the TUI / scanner default is the
     operator's actual subnet instead of the hard-coded ``192.168.1.0/24``
     that can never reach a fleet on a different subnet (TUI-6 / INST-6).

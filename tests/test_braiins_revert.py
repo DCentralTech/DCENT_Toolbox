@@ -134,7 +134,7 @@ def test_plan_nand_backup_is_executable_ssh():
 
 def test_plan_modern_model_with_backup_carries_live_validation_note():
     plan = plan_revert_to_stock(
-        ip="192.168.1.79",
+        ip="203.0.113.79",
         model="Antminer S19j Pro",
         has_nand_backup=True,
         backup_dir="backup/s19-2024/",
@@ -279,7 +279,7 @@ def test_execute_with_model_adapter_runs_the_real_transaction(tmp_path):
         expected_stock_fingerprint="stock_bitmain_cgminer",
     )
     plan = plan_revert_to_stock(
-        ip="192.168.1.79", model="Antminer S19j Pro", has_nand_backup=True,
+        ip="203.0.113.79", model="Antminer S19j Pro", has_nand_backup=True,
         backup_dir="backup/2ce9c4aab53c-2026-09-11/",
     )
     res = asyncio.run(execute_revert_to_stock(
@@ -316,7 +316,7 @@ def test_execute_with_adapter_but_no_backup_refuses_without_mutation(tmp_path):
         third_party_env_entries=[("bootcmd", "run braiins_boot")],
     )
     plan = plan_revert_to_stock(
-        ip="192.168.1.79", model="Antminer S19j Pro", has_nand_backup=True,
+        ip="203.0.113.79", model="Antminer S19j Pro", has_nand_backup=True,
         backup_dir="backup/2ce9c4aab53c-2026-09-11/",
     )
     # An executable plan, but the verified backup artifact itself is missing.

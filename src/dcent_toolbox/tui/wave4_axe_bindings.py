@@ -10,9 +10,9 @@ modifying it. The integrator running the wave-4 merge will splice
 bottom of this file for the exact diff).
 
 Why a separate file? The wave-3 ``DcentToolboxTUI`` already declares
-``BINDINGS`` as a class-level constant; multiple agents touching the
-same class trip the merge. Keeping the additions here lets agent A
-(install-wizard-dcentos) and agent D (fleet-ops) each add their own
+``BINDINGS`` as a class-level constant; multiple contributors touching the
+same class trip the merge. Keeping the additions here lets install-wizard-dcentos
+and fleet-ops each add their own
 keybindings without conflicting.
 
 One entry:

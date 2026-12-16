@@ -77,7 +77,13 @@ def set_global_concurrency(n: int) -> None:
 # Per DEVELOPMENT.md Phase Q closure: this is a
 # SOFT warning surfaced via ``on_log`` — the actual block lives in the
 # UI risk gate.
-SAFEGUARDED_HOSTS = {"192.168.1.78"}
+import os as _os
+
+SAFEGUARDED_HOSTS: set[str] = {
+    ip.strip()
+    for ip in _os.environ.get("DCENT_SAFEGUARDED_HOSTS", "").split(",")
+    if ip.strip()
+}
 
 DESTRUCTIVE_RISKS = {"destructive", "lab"}
 

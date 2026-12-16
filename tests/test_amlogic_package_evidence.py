@@ -98,6 +98,7 @@ def test_every_inventory_row_is_non_executing_and_has_bounded_proof() -> None:
         "s19pro",
         "s19j",
         "s19jpro",
+        "s19jproa",
         "s19jproplus",
         "s19xp",
         "s19jxp",
@@ -142,6 +143,7 @@ def test_unknown_model_refuses_without_family_or_substring_fallback() -> None:
     (
         ("S19j Pro", "s19jpro", "am3-s19jpro-aml", "BM1362"),
         ("S19j Pro+", "s19jproplus", "am3-s19jproplus", "BM1362"),
+        ("S19j Pro A", "s19jproa", "am3-s19jproa", "BM1362"),
         ("Antminer S19 XP", "s19xp", "am3-s19xp", "BM1366"),
         ("Antminer S19j XP", "s19jxp", "am3-s19jxp", "BM1366"),
         ("S19k Pro", "s19kpro", "am3-s19k", "BM1366"),
@@ -339,6 +341,11 @@ def test_s21plus_held_receipt_hash_kats(
         pytest.skip(f"operator-held S21+ receipt absent: {receipt_id}")
 
     payload = path.read_bytes()
+    if receipt_id in {"vnish_thermal", "vnish_power"}:
+        # These acquisition receipts were pinned with CRLF. Git stores the
+        # same text with LF on Linux. Keep the original pin and check content
+        # in its acquired line-ending format.
+        payload = payload.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
     assert hashlib.sha256(payload).hexdigest() == expected_sha256
     assert payload
 

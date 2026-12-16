@@ -4,9 +4,10 @@
 """BraiinsOS SSH installer for stock Antminer S9.
 
 Handles uploading and running the BraiinsOS SSH installation package on
-stock Bitmain S9 miners. This is the required intermediate step before
-installing DCENT_OS on stock hardware — BraiinsOS repartitions the NAND
-from 3 partitions to 10 partitions with UBI, which DCENT_OS requires.
+supported classic S9/S9i/S9j/R4 miners. This legacy SSH route uses
+BraiinsOS to repartition their stock NAND before a subsequent DCENT_OS
+installation. It is not a prerequisite for other installation methods;
+S9 SE and S9k use their separate native C43 SD image route.
 
 Key learnings from live testing on stock S9 miners:
   - Stock S9 dropbear (2012.55) has a ~2048 byte command buffer limit.
@@ -121,6 +122,13 @@ _REQUIRED_SYSTEM_FILES = frozenset({
 
 # Supported miner models (as validated by BraiinsOS stage1.sh).
 _SUPPORTED_MODELS = {"Antminer S9", "Antminer S9i", "Antminer S9j", "Antminer R4"}
+
+# Exact /proc/mtd discriminators in the SHA-pinned 22.08 package's CONTROL.
+# MD5 selects that vendor layout; it does not authenticate firmware or a unit.
+_PACKAGE_MTD_LAYOUT_MD5 = frozenset({
+    "8bc020c6db888c7e8062fbbd4a6fb2a6",
+    "dbed76afa7bff618ddea25b0c4ba69a7",
+})
 
 # Stock S9 dropbear has a ~2048 byte command buffer limit.
 # Keep individual SSH commands well under this.
@@ -480,7 +488,7 @@ async def _preflight_check(session: SSHSession) -> tuple[bool, str, str]:
     Checks:
       - Control board type is XILINX (Zynq)
       - Miner model is S9/S9i/S9j/R4
-      - MTD partition count (stock = 3 partitions)
+      - Exact NAND layout admitted by the pinned package (partition count is diagnostic)
       - Sufficient /tmp space for staging
 
     Returns:
@@ -492,7 +500,9 @@ async def _preflight_check(session: SSHSession) -> tuple[bool, str, str]:
 #!/bin/sh
 echo "CTRL_BD=$(cat /usr/bin/ctrl_bd 2>/dev/null || echo UNKNOWN)"
 echo "MODEL=$(cat /tmp/sysinfo/board_name 2>/dev/null || echo UNKNOWN)"
+echo "PACKAGE_MODEL=$(sed -n '2p' /usr/bin/compile_time 2>/dev/null)"
 echo "MTD_COUNT=$(cat /proc/mtd 2>/dev/null | grep -c '^mtd')"
+echo "MTD_LAYOUT=$(cat /proc/mtd 2>/dev/null | md5sum 2>/dev/null | awk '{print $1}')"
 echo "TMP_FREE=$(df /tmp 2>/dev/null | awk 'NR==2{print $4}')"
 echo "HWID=$(cat /tmp/sysinfo/board_name 2>/dev/null || echo '')"
 
@@ -528,7 +538,11 @@ fi
             info[key.strip()] = val.strip()
 
     ctrl_bd = info.get("CTRL_BD", "UNKNOWN")
-    model = info.get("MODEL", "UNKNOWN")
+    board_model = info.get("MODEL", "UNKNOWN")
+    # Match the identity source read by the pinned package's CONTROL. A stock
+    # board/display label can differ; retain it for known-family conflicts and
+    # fall back to it when older firmware lacks compile_time.
+    model = info.get("PACKAGE_MODEL") or board_model
     hwid = info.get("HWID", "")
 
     try:
@@ -549,14 +563,58 @@ fi
         )
 
     # Validate model
-    model_ok = any(supported in model for supported in ("S9", "s9", "R4", "r4"))
+    # This package is for the four named classic models. S9 SE/S9k also
+    # report XILINX, so substring matching would admit the wrong boot family.
+    model_key = " ".join(model.casefold().split())
+    board_key = " ".join(board_model.casefold().split())
+    c43_targets = {"s9se": "am1-s9se", "s9k": "am1-s9k"}
+    board_token = board_key.partition(" (")[0].removeprefix("antminer ")
+    board_token = board_token.replace(" ", "").replace("-", "").replace("_", "")
+    model_token = model_key.partition(" (")[0].removeprefix("antminer ")
+    model_token = model_token.replace(" ", "").replace("-", "").replace("_", "")
+    c43_target = c43_targets.get(board_token) or c43_targets.get(model_token)
+    supported_names = {name.casefold() for name in _SUPPORTED_MODELS}
+    package_name = model_key if model_key.startswith("antminer ") else f"antminer {model_key}"
+    # The pinned 22.08 CONTROL also accepts this S9-only version form.
+    # Capacity suffixes and similarly named S9-family SKUs are not included.
+    model_ok = c43_target is None and (
+        package_name in supported_names or (
+            package_name.startswith("antminer s9 (vnish ") and package_name.endswith(")")
+        )
+    )
     if not model_ok:
+        model_label = board_model if board_token in c43_targets else model
+        guidance = (
+            " Review a matching DCENT_OS native C43 SD image with "
+            f"'dcent sdcard c43 prepare --board-target {c43_target} --image <image>'."
+            if c43_target else ""
+        )
         return False, hwid, (
-            f"Unsupported miner model: {model}. "
-            f"BraiinsOS SSH install supports: {', '.join(sorted(_SUPPORTED_MODELS))}"
+            f"Unsupported miner model for this classic S9 SSH package: {model_label}. "
+            f"Supported models: {', '.join(sorted(_SUPPORTED_MODELS))}.{guidance}"
         )
 
-    # Warn if already repartitioned (>3 MTD partitions = probably already has BraiinsOS)
+    # Refuse before _stage_files copies package helpers into global paths.
+    # CONTROL repeats this check; count alone cannot identify its accepted layouts.
+    if info.get("MTD_LAYOUT", "") not in _PACKAGE_MTD_LAYOUT_MD5:
+        native_target = {"antminer s9i": "am1-s9i", "antminer s9j": "am1-s9j"}.get(package_name)
+        guidance = (
+            " Review a matching DCENT_OS native SD image without creating files with "
+            f"'dcent sdcard native prepare --board-target {native_target} --image <image>'."
+            if native_target else " Review the native SD routes with 'dcent sdcard --help'."
+        )
+        return False, hwid, (
+            "This NAND layout is not admitted by the classic S9 SSH package; "
+            "package helper staging was refused." + guidance
+        )
+
+    # Keep count as a diagnostic observation after exact package-layout
+    # admission (adversarial campaign F-03 audit, 2026-11-03): the exact
+    # MTD-layout MD5 admission above is the hard gate; this count warning
+    # stays deliberately ADVISORY — after an exact admitted layout, a high
+    # partition count suggests an already-migrated unit, which is guidance
+    # ("use dcent install directly"), never a model/layout mismatch waved
+    # through.
     if mtd_count > 5:
         log.warning(
             f"Miner has {mtd_count} MTD partitions — may already have BraiinsOS installed. "

@@ -67,7 +67,7 @@ def test_select_method_maps_firmware(firmware, expected):
 
 def test_retired_target_blocked_by_default():
     state, reason = fr_cmd._classify_target(
-        "192.168.1.74",
+        "203.0.113.74",
         accept_retired=False,
         accept_evidence_gap=False,
     )
@@ -77,7 +77,7 @@ def test_retired_target_blocked_by_default():
 
 def test_retired_139_also_blocked():
     state, _ = fr_cmd._classify_target(
-        "192.168.1.139",
+        "203.0.113.139",
         accept_retired=False,
         accept_evidence_gap=False,
     )
@@ -86,7 +86,7 @@ def test_retired_139_also_blocked():
 
 def test_retired_target_passes_with_accept_retired():
     state, _ = fr_cmd._classify_target(
-        "192.168.1.74",
+        "203.0.113.74",
         accept_retired=True,
         accept_evidence_gap=False,
     )
@@ -95,7 +95,7 @@ def test_retired_target_passes_with_accept_retired():
 
 def test_evidence_gap_target_blocked_by_default():
     state, reason = fr_cmd._classify_target(
-        "192.168.1.78",
+        "203.0.113.78",
         accept_retired=False,
         accept_evidence_gap=False,
     )
@@ -105,7 +105,7 @@ def test_evidence_gap_target_blocked_by_default():
 
 def test_evidence_gap_target_passes_with_accept_flag():
     state, _ = fr_cmd._classify_target(
-        "192.168.1.78",
+        "203.0.113.78",
         accept_retired=False,
         accept_evidence_gap=True,
     )
@@ -182,8 +182,8 @@ def test_wrong_acknowledgment_phrase_blocks_execution(capsys, monkeypatch):
 
 def test_retired_target_refused_without_override(capsys):
     args = _build_args(
-        targets=["192.168.1.74"],
-        acknowledge="FACTORY RESET 192.168.1.74",
+        targets=["203.0.113.74"],
+        acknowledge="FACTORY RESET 203.0.113.74",
         yes=True,
     )
     fr_cmd.run(args)
@@ -193,8 +193,8 @@ def test_retired_target_refused_without_override(capsys):
 
 def test_evidence_gap_target_refused_without_override(capsys):
     args = _build_args(
-        targets=["192.168.1.78"],
-        acknowledge="FACTORY RESET 192.168.1.78",
+        targets=["203.0.113.78"],
+        acknowledge="FACTORY RESET 203.0.113.78",
         yes=True,
     )
     fr_cmd.run(args)

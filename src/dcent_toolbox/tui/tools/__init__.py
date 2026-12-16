@@ -7,7 +7,7 @@ This is the foundational infrastructure layer that exposes the toolbox's
 23 commands (and their sub-verbs, ~30 entries total) as async callables
 the Textual TUI Command Surface can invoke.
 
-Locked public API (consumed by the Command Surface agent in parallel):
+Locked public API (consumed by the Command Surface module):
 
     from dcent_toolbox.tui.tools import (
         ArgSpec, ToolSpec, ToolResult, Risk, ArgType,
@@ -28,7 +28,7 @@ Firmware filtering (wave 5b):
   firmware-type strings the tool meaningfully targets. Empty tuple means
   "applies to ALL firmwares" (the default — back-compatible).
 - Canonical firmware strings (verbatim from
-  :class:`dcent_toolbox.core.miner.FirmwareType` values):
+:class:`dcent_toolbox.core.miner.FirmwareType` values):
 
   * ``"stock"``              — Stock Bitmain Antminer
   * ``"braiinsos"``          — BraiinsOS / BraiinsOS+
@@ -45,7 +45,7 @@ Firmware filtering (wave 5b):
   fingerprint first) or when the spec's tuple is empty or contains
   ``firmware``.
 - We deliberately use plain ``str`` not the
-  :class:`~dcent_toolbox.core.miner.FirmwareType` enum to keep the TUI
+:class:`~dcent_toolbox.core.miner.FirmwareType` enum to keep the TUI
   ``tools`` tree free of any core-side import cycle. The literals are
   validated against the enum by ``tests/test_firmware_filter.py``.
 """

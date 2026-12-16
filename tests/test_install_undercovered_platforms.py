@@ -214,6 +214,7 @@ def test_canonical_board_target_preserves_new_targets():
     assert _canonical_board_target("am1-s9") == "am1-s9"
     assert _canonical_board_target("am1-s11") == "am1-s11"
     assert _canonical_board_target("am1-s15") == "am1-s15"
+    assert _canonical_board_target("am1-t15") == "am1-t15"
     assert _canonical_board_target("am2-s19") == "am2-s19"
     # The more-specific am2 targets must still win (no regression).
     assert _canonical_board_target("am2-s19pro") == "am2-s19pro"
@@ -242,9 +243,9 @@ def test_classifier_s11_resolves_named_not_unknown():
     assert detect_board_target(_state("Antminer S11", "am1-s11", 14)) == "am1-s11"
 
 
-def test_classifier_s15_resolves_named_not_unknown():
+def test_classifier_bm1391_preserves_s15_and_t15_targets():
     assert detect_board_target(_state("Antminer S15", "am1-s15", 14)) == "am1-s15"
-    assert detect_board_target(_state("Antminer T15", "am1-t15", 14)) == "am1-s15"
+    assert detect_board_target(_state("Antminer T15", "am1-t15", 14)) == "am1-t15"
 
 
 def test_classifier_s9se_does_not_collapse_to_am1_s9():
@@ -300,7 +301,7 @@ def _stock_am2_plan(board_target: str):
     from dcent_toolbox.core.miner import Miner
 
     return InstallPlan(
-        miner=Miner(ip="10.0.0.25"),
+        miner=Miner(ip="203.0.113.25"),
         method=None,
         source_firmware="stock",
         board_family="am2",

@@ -21,6 +21,11 @@ Six steps:
 5. **optional decrypt** — only enabled for S21 AES-CBC AMLSECU. Calls
    the decrypt parser, surfaces section offsets + sizes. Decryption with
    an operator key is intentionally out of scope (toolbox is read-only).
+Android/AMLSECU boot images are a separate metadata-only route: the wizard
+uses the verified layout parser and finishes after inspection, without
+decryption or local payload export. Legacy offset-zero AMLSECU behavior
+remains separate.
+
 6. **save artifacts** — writes per-partition payload .bin files to
    ``<input>.extracted/`` and emits a ``manifest.json`` with the scheme,
    header summary, partition list, and verification verdict.
@@ -80,13 +85,15 @@ _STEP_LABELS = {
 # Scheme keys — these are the wizard's internal classification.
 SCHEME_RSA_STOCK = "rsa-stock"   # BMU 0xABABABAB (RSA-2048 stock or RSA-4096 VNish OTA)
 SCHEME_VNISH_SIG = "vnish-sig"   # 256-byte VNish .SIG blob
-SCHEME_S21_AES = "s21-aes-cbc"   # AMLSECU! S21 container
+SCHEME_S21_AES = "s21-aes-cbc"   # Legacy AMLSECU! container at offset zero
+SCHEME_AML_BOOT = "aml-android-boot"   # Android/AMLSECU at0x400, metadata only
 SCHEME_UNKNOWN = "unknown"
 
 _SCHEME_LABELS = {
     SCHEME_RSA_STOCK: "RSA (Bitmain BMU stock / VNish OTA)",
     SCHEME_VNISH_SIG: "VNish 4× P-256 .SIG (256-byte raw)",
-    SCHEME_S21_AES: "S21 AMLSECU! AES-CBC",
+    SCHEME_S21_AES: "Legacy AMLSECU! at offset 0",
+    SCHEME_AML_BOOT: "Android/AMLSECU boot (metadata only)",
     SCHEME_UNKNOWN: "Unknown",
 }
 
@@ -126,18 +133,19 @@ class _BmuWizardState:
 def detect_bmu_scheme(path: Path) -> str:
     """Inspect the first few-hundred bytes of ``path`` and classify scheme.
 
-    Returns one of :data:`SCHEME_RSA_STOCK` / :data:`SCHEME_VNISH_SIG` /
-    :data:`SCHEME_S21_AES` / :data:`SCHEME_UNKNOWN`.
+    Returns an inspection scheme; detection is not layout authentication.
+    Android/AMLSECU boot images remain distinct from offset-zero AMLSECU.
 
     Detection order (fail-closed):
 
-    1. ``AMLSECU!`` 8-byte ASCII magic at offset 0 → S21 AES-CBC.
-    2. ``0xABABABAB`` LE magic at offset 0 → RSA-stock BMU.
-    3. File size == 256 bytes → VNish 4× P-256 .SIG (only structural test
+    1. Android/MNUDAID magic at0 plus AMLSECU at0x400 → boot metadata.
+    2. ``AMLSECU!`` magic at offset0 → the legacy offset-zero grammar.
+    3. ``0xABABABAB`` LE magic at offset 0 → RSA-stock BMU.
+    4. File size == 256 bytes → VNish 4× P-256 .SIG (only structural test
        we can run without round-tripping through the verifier — the
        :func:`bmu.verify._detect_signature_scheme` curve-order check is
        done at verify time).
-    4. Otherwise → unknown.
+    5. Otherwise → unknown.
     """
     try:
         size = path.stat().st_size
@@ -145,9 +153,12 @@ def detect_bmu_scheme(path: Path) -> str:
         return SCHEME_UNKNOWN
     try:
         with path.open("rb") as f:
-            head = f.read(16)
+            head = f.read(0x408)
     except OSError:
         return SCHEME_UNKNOWN
+    if (head[:8] in (b"ANDROID!", b"MNUDAID!")
+            and head[0x400:0x408] == b"AMLSECU!"):
+        return SCHEME_AML_BOOT
     if head[:8] == b"AMLSECU!":
         return SCHEME_S21_AES
     if len(head) >= 4:
@@ -160,6 +171,22 @@ def detect_bmu_scheme(path: Path) -> str:
     if size == 256:
         return SCHEME_VNISH_SIG
     return SCHEME_UNKNOWN
+
+
+
+def _describe_android_amlsecu(path: Path) -> dict:
+    """Inspect bounded boot bytes using the existing verified layout parser."""
+    from dcent_toolbox.bmu.amlsecu_boot import inspect_amlsecu_boot_layout
+
+    limit = 64 * 1024 * 1024
+    with path.open("rb") as stream:
+        blob = stream.read(limit + 1)
+    if len(blob) > limit:
+        raise ValueError("Android/AMLSECU inspection exceeds 64 MiB")
+    description = inspect_amlsecu_boot_layout(blob)
+    if not description["android_mapping"]["complete"]:
+        raise ValueError("Android/AMLSECU component mapping is incomplete")
+    return description
 
 
 def _sha256_file(path: Path, *, max_bytes: int = 64 * 1024 * 1024) -> str:
@@ -270,6 +297,8 @@ class BmuWizard(ModalScreen[Optional[ToolResult]]):
         except ValueError:
             idx = 1
         title = _STEP_LABELS.get(self._step, self._step)
+        if self._step == _STEP_VERIFY and self.state.scheme == SCHEME_AML_BOOT:
+            title = "Inspect metadata"
         return (
             f"[bold magenta]── BMU Wizard ─ Step {idx}/{len(_STEPS)}: "
             f"{title} ──[/bold magenta]"
@@ -280,6 +309,8 @@ class BmuWizard(ModalScreen[Optional[ToolResult]]):
             return "Enter path · Enter Next · Esc cancel"
         if self._step == _STEP_DETECT:
             return "Enter Next · B back · O override scheme · Esc cancel"
+        if self._step == _STEP_VERIFY and self.state.scheme == SCHEME_AML_BOOT:
+            return "Enter Done · B back · Esc cancel"
         if self._step in (_STEP_PARSE, _STEP_VERIFY):
             return "Enter Next · B back · Esc cancel"
         if self._step == _STEP_DECRYPT:
@@ -475,6 +506,7 @@ class BmuWizard(ModalScreen[Optional[ToolResult]]):
                     (_SCHEME_LABELS[SCHEME_RSA_STOCK], SCHEME_RSA_STOCK),
                     (_SCHEME_LABELS[SCHEME_VNISH_SIG], SCHEME_VNISH_SIG),
                     (_SCHEME_LABELS[SCHEME_S21_AES], SCHEME_S21_AES),
+                    (_SCHEME_LABELS[SCHEME_AML_BOOT], SCHEME_AML_BOOT),
                 ],
                 value=scheme if scheme != SCHEME_UNKNOWN else SCHEME_RSA_STOCK,
                 allow_blank=False,
@@ -631,6 +663,25 @@ class BmuWizard(ModalScreen[Optional[ToolResult]]):
                     f"data_start=0x{container.header.data_start:08X}, "
                     f"filename={container.header.filename!r}"
                 )
+            elif scheme == SCHEME_AML_BOOT:
+                description = _describe_android_amlsecu(path)
+                self.state.parse_rows = [
+                    {
+                        "index": record["index"],
+                        "variant_name": name + "_wrapped_region",
+                        "part_size": int(record["region_size"], 16),
+                        "is_signed": False,
+                    }
+                    for name, record in zip(
+                        ("kernel", "ramdisk", "second"), description["records"]
+                    )
+                ]
+                self.state.parse_summary = (
+                    "Android/AMLSECU metadata parsed: "
+                    f"version={description['amlsecu_version']}, "
+                    f"records={description['record_count']}. "
+                    "Signature authentication and decryption not performed."
+                )
             elif scheme == SCHEME_S21_AES:
                 from dcent_toolbox.bmu.decrypt_s21 import parse_amlsecu
 
@@ -699,6 +750,7 @@ class BmuWizard(ModalScreen[Optional[ToolResult]]):
 
     def _render_verify(self) -> None:
         assert self._body is not None
+        done_label = "Done" if self.state.scheme == SCHEME_AML_BOOT else "Next"
         # RSA verification runs the embedded-PEM check on every signed
         # partition — CPU-heavy. Same spinner + worker-thread treatment as
         # parse so the UI doesn't freeze.
@@ -710,7 +762,7 @@ class BmuWizard(ModalScreen[Optional[ToolResult]]):
                 Horizontal(
                     Button("Back", id="bmu-verify-back"),
                     Button(
-                        "Next",
+                        done_label,
                         id="bmu-verify-next",
                         variant="primary",
                         disabled=True,
@@ -729,7 +781,7 @@ class BmuWizard(ModalScreen[Optional[ToolResult]]):
         self._body.mount(
             Horizontal(
                 Button("Back", id="bmu-verify-back"),
-                Button("Next", id="bmu-verify-next", variant="primary"),
+                Button(done_label, id="bmu-verify-next", variant="primary"),
                 classes="bmu-wizard-row",
             )
         )
@@ -799,6 +851,14 @@ class BmuWizard(ModalScreen[Optional[ToolResult]]):
                         "scheme detected but VNish vendor pubkeys not "
                         f"extracted yet ({exc})"
                     )
+            elif scheme == SCHEME_AML_BOOT:
+                _describe_android_amlsecu(path)
+                self.state.verify_overall = "DESCRIBED_METADATA_ONLY"
+                self.state.verify_summary = (
+                    "Android/AMLSECU component layout matched. "
+                    "Signature authentication, decryption and installation "
+                    "readiness are not established. No payloads are exported."
+                )
             elif scheme == SCHEME_S21_AES:
                 # AMLSECU! containers don't carry signatures the way
                 # BMU/VNish do — they wrap an AES key with RSA-OAEP. The
@@ -837,7 +897,11 @@ class BmuWizard(ModalScreen[Optional[ToolResult]]):
     @on(Button.Pressed, "#bmu-verify-next")
     def _btn_verify_next(self, event: Button.Pressed) -> None:
         event.stop()
-        # If S21, go through decrypt step; otherwise jump straight to save.
+        if self.state.scheme == SCHEME_AML_BOOT:
+            # Metadata inspection is complete; no decrypt/save path is implied.
+            self.dismiss(self._build_final_result())
+            return
+        # If legacy S21, go through decrypt; otherwise jump straight to save.
         if self.state.scheme == SCHEME_S21_AES:
             self._advance(_STEP_DECRYPT)
         else:
@@ -1188,6 +1252,8 @@ class BmuWizard(ModalScreen[Optional[ToolResult]]):
                 targets=[],
             )
         ok = bool(self.state.parse_rows) and not self.state.error
+        if self.state.scheme == SCHEME_AML_BOOT:
+            ok = ok and self.state.verify_overall == "DESCRIBED_METADATA_ONLY"
         return ToolResult(
             ok=ok,
             proof_ladder_state=(
@@ -1228,5 +1294,6 @@ __all__ = [
     "SCHEME_RSA_STOCK",
     "SCHEME_VNISH_SIG",
     "SCHEME_S21_AES",
+    "SCHEME_AML_BOOT",
     "SCHEME_UNKNOWN",
 ]

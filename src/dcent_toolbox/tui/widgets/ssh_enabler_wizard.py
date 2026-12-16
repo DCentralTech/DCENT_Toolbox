@@ -39,7 +39,7 @@ Constraints (load-bearing — do not regress):
   miner state. Step 4 is the explicit authorisation gate. The wizard
   never advances past Step 4 unless the operator authorises via the
   :class:`ProofLadderConfirm` modal.
-* PRESERVED: ``192.168.1.78`` (and any
+* PRESERVED: ``203.0.113.78`` (and any
   :data:`confirm.EVIDENCE_GAP_TARGETS`) requires the operator to press
   ``Y`` twice on Step 4 *before* the canonical modal is even shown.
   This double-Y precondition is non-bypassable by the modal path and is

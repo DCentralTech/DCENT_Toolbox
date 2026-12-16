@@ -121,6 +121,10 @@ _SD_GUIDE_MODEL: dict[str, str] = {
 }
 
 
+def _native_sd_command(board_target: str, payload: str) -> str:
+    return f"dcent sdcard install --board-target {board_target} --payload {payload}"
+
+
 def sd_card_instructions(board_target: str) -> list[str]:
     """Exact, ordered, plain-language SD-card steps for a board.
 
@@ -131,14 +135,16 @@ def sd_card_instructions(board_target: str) -> list[str]:
     label = human_board_label(board_target)
     sd = classify(board_target, InstallMethod.SD_CARD)
     if board_target in {"am1-s15", "am1-t15"} and native_am1_sd_available(board_target):
+        command = _native_sd_command(board_target, "<image.img>")
         return [
-            f"1. Select the complete {label} SD image and its unchanged .manifest.json. "
-            "Toolbox requires qualified_full_candidate=true against the reviewed boot, runtime and root image.",
-            f"2. Prepare a new regular-file copy: dcent sdcard bm1391 prepare --board-target {board_target} "
-            "--image <candidate/dcentos-sd.img> --output <new-directory>.",
-            f"3. In the SD-card wizard choose {board_target}, enter that image path, then select the SD device. "
-            f"CLI: dcent sdcard install --board-target {board_target} --payload <prepared/dcentos-sd.img> "
-            "--device <sd-device> --yes. The exact image is revalidated and its digest bound to the guarded writer.",
+            f"1. Select the published signed SD image for {label} and keep its .img.sig beside it.",
+            "2. If you are using a locally built candidate, keep its original .manifest.json beside it. "
+            "Toolbox requires qualified_full_candidate=true for the reviewed boot, runtime and root image. "
+            f"To prepare a separate copy, run `dcent sdcard bm1391 prepare --board-target {board_target} "
+            "--image <candidate/dcentos-sd.img> --output <new-directory>`.",
+            f"3. Preview the image with `{command} --dry-run`. When verification succeeds, "
+            f"write with `{command} --device <sd-device>` or select the image and device in the SD-card wizard. "
+            "Both paths revalidate the image before writing.",
             "4. Optional SSH: copy your Ed25519 public key to DCENT_SSH_KEY.pub on FAT before first boot. "
             "Only the public key belongs there; dashboard passwords are separate.",
             "5. Power off and use the SD-labelled boot selection for the exact S15/T15 controller PCB. "
@@ -150,12 +156,14 @@ def sd_card_instructions(board_target: str) -> list[str]:
             "to return to the installed NAND firmware. See docs/BM1391_SD.md.",
         ]
     if native_am1_sd_available(board_target):
+        command = _native_sd_command(board_target, "<image-or-directory>")
+        boot_note = (" For S9i and S9j, use a corrected image with FPGA loadb in its boot environment."
+                     if board_target in {"am1-s9i", "am1-s9j"} else "")
         steps = [
-            f"1. Select the beta SD image and matching .manifest.json for {label}.",
-            f"2. In the SD-card wizard choose {board_target}, then enter the image or build-directory path. "
-            "The Toolbox verifies the exact target, complete image and manifest before writing.",
-            f"3. Select the SD device and write it. CLI: dcent sdcard install --board-target {board_target} "
-            "--payload <image-or-directory> --device <sd-device> --yes.",
+            f"1. Select the beta SD image and matching .img.sig for {label}, or a complete native image bundle.{boot_note}",
+            f"2. Verify the exact target and image locally with `{command} --dry-run`.",
+            f"3. After verification, write with `{command} --device <sd-device>` or select the image and device in the "
+            "SD-card wizard. Both paths check the image again and verify the write by reading the card back.",
         ]
         if board_target in {"am1-s9se", "am1-s9k"}:
             steps.append("4. Optional SSH: copy your Ed25519 public key to DCENT_SSH_KEY.pub on the card's FAT partition before first boot. "
@@ -182,16 +190,32 @@ def sd_card_instructions(board_target: str) -> list[str]:
     guide_cmd = (
         f"dcent sdcard guide --model {model}" if model else "dcent sdcard guide"
     )
+    from dcent_toolbox.core.current_sd_install import TARGETS as signed_sd_targets
+    from dcent_toolbox.core.installer import canonical_external_media_target
+
+    native_target = canonical_external_media_target(board_target)
+    if native_target in signed_sd_targets:
+        payload = "<image-or-boot-directory>" if native_target == "am1-s9" else "<signed-sd-image.img>"
+        local_build = (" For a local build, the installer also accepts the complete DCENT_OS S9 boot directory."
+                       if native_target == "am1-s9" else "")
+        command = _native_sd_command(native_target, payload)
+        media_steps = [
+            f"1. Download the signed DCENT_OS public-beta SD image for {label} and keep its .img.sig beside it.{local_build}",
+            f"2. For a download, check the published SHA256. Verify the selected payload locally with `{command} --dry-run`.",
+            f"3. After verification, select the correct removable SD device and run `{command} --device <sd-device>`. "
+            "The installer checks the image again and verifies the write by reading the card back.",
+        ]
+    else:
+        media_steps = [
+            f"1. Download or otherwise obtain the named DCENT_OS public-beta SD image for {label}.",
+            "2. Obtain the published SHA256 for that exact board image.",
+            "3. Select the correct removable SD device and run "
+            "`dcent sdcard write <file.img> --device <sd-device> --expected-sha256 <published-sha256>`. "
+            "The writer checks the expected digest, refuses the system disk and verifies the card by reading it back.",
+        ]
     experimental = sd.klass is MethodClass.PUBLIC_BETA_EXPERIMENTAL
     steps: list[str] = [
-        f"1. Download or otherwise obtain the named DCENT_OS public-beta SD "
-        f"image for {label} (Toolbox does not invent a download URL).",
-        "2. Check the download's SHA256 matches the number published next to it "
-        "(the installer refuses an image whose signature does not verify).",
-        "3. Write the image to an SD card (8 GB+ is plenty) with balenaEtcher or "
-        "Rufus — or run: dcent sdcard write <your-sd-device> --image <file.img> "
-        "--verify  (it refuses your system disk and reads the card back to check "
-        "the write).",
+        *media_steps,
         f"4. Set the SD-boot jumper on your control board. Run `{guide_cmd}` for "
         "the exact jumper and position for this board.",
         "5. Insert the card and power the miner on — it boots DCENT_OS from the "

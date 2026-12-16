@@ -136,7 +136,7 @@ def test_recovery_wizard_advance_from_findings_goes_to_pick_path():
 
     ok = DoctorCheckResult(name="preflight", status=CheckStatus.PASS, summary="ok")
     report = DoctorReport(
-        target_ip="10.0.0.20",
+        target_ip="203.0.113.20",
         checks=[ok],
         severity_counts=_derive_severity_counts([ok]),
     )
@@ -258,7 +258,7 @@ def test_recovery_wizard_findings_shows_cannot_certify():
         evidence={"status": "unverifiable"},
     )
     report = DoctorReport(
-        target_ip="10.0.0.99",
+        target_ip="203.0.113.99",
         checks=[warn],
         severity_counts=_derive_severity_counts([warn]),
     )
@@ -284,12 +284,12 @@ def test_recovery_wizard_credentials_error_refuses_writes():
     )
     fp = DoctorCheckResult(name="fingerprint", status=CheckStatus.PASS, summary="zynq")
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[fp, cred],
         severity_counts=_derive_severity_counts([fp, cred]),
     )
     assert doctor_refuses_writes(report) is True
-    w = RecoveryWizard(initial_target="10.0.0.40")
+    w = RecoveryWizard(initial_target="203.0.113.40")
     w._doctor_report = report
     w._doctor_exit_code = 0
     event = type("_E", (), {"stop": lambda self: None})()
@@ -313,12 +313,12 @@ def test_recovery_wizard_fingerprint_skipped_refuses_writes():
         summary="Bitaxe/ESP target — SSH/Antminer diagnostics N/A",
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[fp],
         severity_counts=_derive_severity_counts([fp]),
     )
     assert doctor_refuses_writes(report) is True
-    w = RecoveryWizard(initial_target="10.0.0.40")
+    w = RecoveryWizard(initial_target="203.0.113.40")
     w._doctor_report = report
     w._doctor_exit_code = 0
     event = type("_E", (), {"stop": lambda self: None})()
@@ -342,17 +342,17 @@ def test_recovery_wizard_sanitizes_dirty_suggested_commands():
         severity_counts=_derive_severity_counts([fp]),
     )
     report.suggested_next_commands = [
-        "dcent clean 10.0.0.40",
-        "dcent unlock 10.0.0.40 --yes",
+        "dcent clean 203.0.113.40",
+        "dcent unlock 203.0.113.40 --yes",
         "pic-recovery x --confirm-bricked",
     ]
     text = _capture_findings_body(report, exit_code=0)
-    assert "dcent clean 10.0.0.40 --plan" in text
-    assert "dcent unlock 10.0.0.40 --plan" in text
+    assert "dcent clean 203.0.113.40 --plan" in text
+    assert "dcent unlock 203.0.113.40 --plan" in text
     assert "pic-recovery x" in text
     assert "--yes" not in text
     assert "--confirm-bricked" not in text
-    assert "dcent clean 10.0.0.40\n" not in text
+    assert "dcent clean 203.0.113.40\n" not in text
 
 
 def test_recovery_wizard_fingerprint_unknown_refuses_writes():
@@ -370,12 +370,12 @@ def test_recovery_wizard_fingerprint_unknown_refuses_writes():
         summary="board type unidentified (got unknown)",
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[fp],
         severity_counts=_derive_severity_counts([fp]),
     )
     assert doctor_refuses_writes(report) is True
-    w = RecoveryWizard(initial_target="10.0.0.40")
+    w = RecoveryWizard(initial_target="203.0.113.40")
     w._doctor_report = report
     w._doctor_exit_code = 0
     event = type("_E", (), {"stop": lambda self: None})()
@@ -399,12 +399,12 @@ def test_recovery_wizard_fingerprint_error_refuses_writes():
         summary="fingerprint raised TimeoutError",
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[fp],
         severity_counts=_derive_severity_counts([fp]),
     )
     assert doctor_refuses_writes(report) is True
-    w = RecoveryWizard(initial_target="10.0.0.40")
+    w = RecoveryWizard(initial_target="203.0.113.40")
     w._doctor_report = report
     w._doctor_exit_code = 0
     event = type("_E", (), {"stop": lambda self: None})()
@@ -429,13 +429,13 @@ def test_recovery_wizard_error_exit_zero_refuses_writes():
         summary="verify crashed",
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[err],
         severity_counts=_derive_severity_counts([err]),
     )
     assert doctor_exit_code([report]) == 0
     assert doctor_refuses_writes(report) is True
-    w = RecoveryWizard(initial_target="10.0.0.40")
+    w = RecoveryWizard(initial_target="203.0.113.40")
     w._doctor_report = report
     w._doctor_exit_code = 0
     logs: list[str] = []
@@ -448,7 +448,7 @@ def test_recovery_wizard_error_exit_zero_refuses_writes():
 
 
 def test_recovery_wizard_install_refused_on_blocker():
-    w = RecoveryWizard(initial_target="10.0.0.40")
+    w = RecoveryWizard(initial_target="203.0.113.40")
     w._doctor_exit_code = 2
     logs: list[str] = []
     w._log = type("_Log", (), {"write": lambda self, msg: logs.append(str(msg))})()  # type: ignore[assignment]
@@ -476,11 +476,11 @@ def test_recovery_wizard_unverifiable_still_allows_stock_install_pick():
         evidence={"status": "unverifiable"},
     )
     report = DoctorReport(
-        target_ip="10.0.0.20",
+        target_ip="203.0.113.20",
         checks=[warn],
         severity_counts=_derive_severity_counts([warn]),
     )
-    w = RecoveryWizard(initial_target="10.0.0.20")
+    w = RecoveryWizard(initial_target="203.0.113.20")
     w._doctor_report = report
     w._doctor_exit_code = 1
     w._step = REC_STEP_FINDINGS

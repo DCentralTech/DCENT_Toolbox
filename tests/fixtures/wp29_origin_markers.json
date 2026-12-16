@@ -1,0 +1,33 @@
+{
+  "awesome_s19k": [
+    {
+      "carrier_sha256": "0eee97e1892627765593618867bebf6677588d5ad33e9659cd6764ceb7ce7b9f",
+      "fw_info_sha256": "03c3f8267f14d9fddacd0f2cd974c8111582a75792e5941f620edf6a1fea3150",
+      "fw_name": "Awesome",
+      "build_name": "awesome",
+      "version": "1.2.6",
+      "model": "s19kpro",
+      "platform": "aml"
+    },
+    {
+      "carrier_sha256": "063a3f5128c3a12896124463ce4ca7e44005627cf6a48da85638675bec03c12a",
+      "fw_info_sha256": "2c2aca134728f17e853701ad860956de933f96a0ada5b0eeae42d6e338af8710",
+      "fw_name": "Vnish",
+      "build_name": "vnishfarm",
+      "version": "1.2.6-rc5",
+      "model": "s19kpro",
+      "platform": "aml"
+    }
+  ],
+  "dirty_rc4": {
+    "carrier_sha256": "cf4ca6e316906d98f5bbf45783a5878a60f32bfde9c0d0847b5d654fbedf8418",
+    "member": "/opt/dirty-os/dirty-mining-session",
+    "profiles": {
+      "am335x-c78-bhb42621-126x3": "117135d085c2d68f83e12893aa8fb3a48bf609c65fe3c5c44f8498f78d4e24e6",
+      "am335x-c78-bhb42631-126x3": "e6795798d29e8caadfc1339abfc25df4d8a0f653066edc9614e036a20a0fd997",
+      "amlogic-a113d-bhb42601-126x3": "05b633888eb094828fcb310ae6bdca208811d1b901d017ee2af1491a6545bb0e",
+      "amlogic-a113d-bhb42603-126x3": "c489aae127334e0f8702c304b425393d35448ed837ba22a4a0dae933e4e70211",
+      "amlogic-a113d-bhb42631-126x3": "4e05b62cb4cb60bd5174045f2616f2cdafb7da88946c94fc4eb42824b02cdf69"
+    }
+  }
+}

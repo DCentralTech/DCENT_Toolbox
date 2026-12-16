@@ -13,11 +13,11 @@ import pytest
 
 
 # ---------------------------------------------------------------------------
-# 1. CROSS-AGENT CONTRACT — module-level trigger_sting
+# 1. CROSS-MODULE CONTRACT — module-level trigger_sting
 # ---------------------------------------------------------------------------
 
 def test_trigger_sting_importable_at_exact_contract_path():
-    # C1-DROP codes to: from dcent_toolbox.audio.player import trigger_sting
+    # the drop handler codes to: from dcent_toolbox.audio.player import trigger_sting
     from dcent_toolbox.audio.player import trigger_sting
 
     assert callable(trigger_sting)

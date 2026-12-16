@@ -351,6 +351,8 @@ def test_axe_flash_usb_execute_invokes_esptool_without_shell(monkeypatch, tmp_pa
     seen: list[dict[str, Any]] = []
 
     async def fake_exec(*args, **kwargs):
+        selected = Path(args[-1])
+        assert selected.name == fw.name and selected.read_bytes() == fw.read_bytes()
         seen.append({"args": args, "kwargs": kwargs})
         return _FakeProc(["Writing at 0x0... (100 %)", "Hash of data verified."])
 
@@ -397,7 +399,8 @@ def test_axe_flash_usb_execute_invokes_esptool_without_shell(monkeypatch, tmp_pa
     assert "--baud" in argv and "921600" in argv
     assert "write_flash" in argv
     assert "0x0" in argv
-    assert str(fw) in argv
+    snapshot = Path(argv[-1])
+    assert snapshot != fw and snapshot.name == fw.name and not snapshot.exists()
 
 
 def test_axe_flash_usb_execute_failure_maps_to_failed_state(monkeypatch, tmp_path):

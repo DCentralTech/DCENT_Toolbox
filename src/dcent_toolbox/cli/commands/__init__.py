@@ -86,6 +86,11 @@ from dcent_toolbox.cli.commands import (
     # v2.8 — Fleet management + leaderboard
     fleet,
     leaderboard,
+    # `dcent fleet-serve`: host-side fleet-batch HTTP service serving the
+    # fleet-manager GUI's documented contract (F-1, W13-H). Loopback-only
+    # default; batches run in-process through the fleet convert/rollback
+    # core; every CLI gate intact.
+    fleet_serve,
     # v2.9 — Local package inspection
     package,
     # vendor profile importer
@@ -94,6 +99,8 @@ from dcent_toolbox.cli.commands import (
     diag,
     # Bitmain BMU container parser + verifier (read-only)
     bmu,
+    # Local fwtool/usign signature verification with an explicit candidate key.
+    fwtool,
     # PVT envelope show/validate + boot-phase fetch/watch
     pvt,
     boot_phase,
@@ -116,6 +123,17 @@ from dcent_toolbox.cli.commands import (
     simulate,
     # canonical first-step diagnostic orchestrator
     doctor,
+    # `dcent preflight [target]` average-user install-readiness check:
+    # local env (Python/OS/SSH lib) + generated-matrix model support
+    # (installable / engine-beta / management-only) + origin-firmware
+    # route hook + TCP reachability. Plain-language PASS/FIX rows; no
+    # stack traces; read-only.
+    preflight,
+    # `dcent identify` — "Which Antminer do I have?" question walk:
+    # cooling/series/model/control-board/hashboard answers mapped onto
+    # the generated registry with honest tiers + next steps. The step
+    # BEFORE preflight --model. Read-only, offline (registry join only).
+    identify,
     # DCENT_* env-gate registry CLI
     env_vars,
     # Stratum V1 swiss-knife (proxy / tap /
@@ -162,12 +180,31 @@ from dcent_toolbox.cli.commands import (
     # OTA transition-capsule contract + inspector + staged plan (Wave 4).
     # Offline-only and plan-only; never authorizes a write.
     bb_nand_first_install,
+    bb_recovery_media,
+    bb_execution_media,
+    s21_management_media,
+    # `dcent nano3-recovery plan|build|inspect|import` — the Nano 3
+    # recovery-payload medium writer + CLI importer (round-5 gap G4): composes
+    # the hash-bounded recovery medium (rollback kdimg + pinned READ_LBA
+    # loader + tools + keys + journal reservation) as regular host files and
+    # imports a composed set back for the separately-gated K230 KBURN device
+    # path. Host files only; never a block device, never physical media.
+    nano3_recovery,
     # `dcent s19k-aml-first-install` typed S19k Pro Amlogic (A113D/AXG)
     # NAND first-install capsule contract + inspector + staged plan +
     # refuse-by-default run-dry apply gate (geometry pinned to the
     # dcentos s19k contract modules). Offline-only; never authorizes a
     # write and never contacts a miner.
     s19k_aml_first_install,
+    # `dcent aml-autoscript-install` DCENT aml_autoscript micro-USB install
+    # media wrapper (compat gap G-017): authors the plaintext U-Boot
+    # autoscript + payload staging media the on-board vendor Amlogic U-Boot
+    # executes (the buildable rail — NOT the ROM sdc-burn OTP-AES wall),
+    # carrying the rootfs-window admission law (exact-map guard, CRC-verified
+    # payload, window-only write, cmp readback, recovery-flag commit).
+    # Host staging only; authored + offline-sim-rehearsed; live-witness
+    # pending; never writes external media, never contacts a miner.
+    aml_autoscript_install,
     # `dcent stock-nand-writer` decoded stock NAND maps (XIL 7-partition,
     # BB 12-partition dtb-pinned) + mechanical /proc/mtd matcher + the
     # stage1 WRITER contract. Offline-only and plan-only.
@@ -185,6 +222,12 @@ from dcent_toolbox.cli.commands import (
     # first-install capsule contract + inspector + staged plan (W-WM3).
     # Offline-only and plan-only; never authorizes a write.
     whatsminer_first_install,
+    # `dcent whatsminer-phase0` Phase-0 UART witness prep — the pinned
+    # expected-outputs table + gate decision tree for the ONE
+    # operator-gated bench session that closes the CB6 identity gates
+    # (G1/G4-N3/G5/G2/G8/G6), plus offline capture classification.
+    # Plan-only; no serial I/O, no device contact, no authority.
+    whatsminer_phase0,
     # `dcent live` devmem/probe-chain/fpga-regdump
     # (live-hardware-as-a-debugger trio).
     # poke is double-gated (--yes-i-know-what-im-doing + hardcoded
@@ -216,6 +259,8 @@ from dcent_toolbox.cli.commands import (
     # `dcent sitemap`: physical rack/position heatmap from a facility
     # layout CSV joined with read-only fleet telemetry.
     sitemap,
+    # W9-D G1: T3 qualification receipts (pack / pull / export / pubkey).
+    receipts,
     # Smart-PDU / Home-Assistant outlet power control (real AC cut).
     # `dcent pdu on|off|cycle|status <outlet>`: switch physical outlets via
     # Shelly / Tasmota / Synaccess / Home-Assistant. off/cycle CUT AC and are
@@ -238,6 +283,10 @@ from dcent_toolbox.cli.commands import (
     # reuses the --yes/proof-ladder discipline. Long-poll only (no inbound
     # port); never echoes secrets. `register()` imports only argparse.
     bot,
+    # `dcent xil25-stamp keygen|mint|verify`: the ADV-S19-07 operator
+    # ceremony for the lab unit unit-identity stamp (offline, host files
+    # only; the operator private key never ships on a unit).
+    xil25_stamp,
 )
 
 # All command modules — each has register(subparsers) and run(args)
@@ -276,6 +325,11 @@ COMMANDS = [
     # doctor is the canonical first-step orchestrator.
     # Goes alphabetically before eeprom in the diagnostic block.
     doctor,
+    # preflight is the pre-install readiness check (computer + model
+    # support + reachability) for a first-time installer.
+    preflight,
+    # identify is the model-discovery question walk that feeds it.
+    identify,
     diagnose,
     probe,
     eeprom,
@@ -314,12 +368,21 @@ COMMANDS = [
     # (offline, plan-only).
     am2_first_install,
     # Typed AM335x/BB S19j Pro NAND OTA first-install capsule contract +
-    # staged plan (offline, plan-only).
+    # inspector + staged plan (offline, plan-only).
     bb_nand_first_install,
+    bb_recovery_media,
+    bb_execution_media,
+    s21_management_media,
+    # Nano 3 recovery-payload medium writer + importer (offline, host files
+    # only; the device path stays the separately-gated kburn rail).
+    nano3_recovery,
     # Typed S19k Pro Amlogic NAND first-install capsule contract +
     # inspector + staged plan + run-dry apply gate (offline,
     # refuse-by-default).
     s19k_aml_first_install,
+    # DCENT aml_autoscript micro-USB install media wrapper (G-017):
+    # host staging + offline-sim rehearsal only (authored; live-pending).
+    aml_autoscript_install,
     # Decoded stock NAND maps + /proc/mtd matcher + stage1 writer
     # contract for the two decoded families (offline, plan-only).
     stock_nand_writer,
@@ -331,6 +394,9 @@ COMMANDS = [
     # Typed Whatsminer CB6/H616 first-install capsule contract +
     # inspector + staged plan (offline, plan-only).
     whatsminer_first_install,
+    # Phase-0 UART witness prep for the CB6 identity gates
+    # (plan + gates + offline capture classify; plan-only).
+    whatsminer_phase0,
     # `dcent live` devmem/probe-chain/fpga-regdump trio.
     # peek/probe-chain/regdump READ-only; poke double-gated.
     live,
@@ -380,12 +446,16 @@ COMMANDS = [
     # Fleet management + leaderboard
     fleet,
     leaderboard,
+    # `dcent fleet-serve`: the fleet-manager GUI's host-side batch service
+    # (HTTP/WS contract, loopback default, in-process CLI core execution).
+    fleet_serve,
     # vendor profile importer
     import_profile,
     # support-safe diagnostic bundle (redacted log archive)
     diag,
     # Bitmain BMU container parser + verifier (read-only)
     bmu,
+    fwtool,
     # PVT envelope inspection + boot-phase observer
     pvt,
     boot_phase,
@@ -419,6 +489,10 @@ COMMANDS = [
     # physical rack/position heatmap renderer.
     serve,
     sitemap,
+    # W9-D G1: T3 qualification receipts — `dcent receipts pack`
+    # (standalone tester, GET-only device pack export) + pull/export/
+    # pubkey wrapping the dcent-fleet-receipts controller binary.
+    receipts,
     # Smart-PDU / Home-Assistant outlet power control (real AC cut).
     pdu,
     # curtail / sleep / wake (grid/demand-response). curtail.register()
@@ -430,6 +504,10 @@ COMMANDS = [
     # SAFE Telegram chat-ops bot. OFF by default; read-only by
     # default; destructive ops gated behind an in-chat typed-confirm.
     bot,
+    # `dcent xil25-stamp keygen|mint|verify` — the ADV-S19-07 operator
+    # ceremony for the lab unit unit-identity stamp (offline; the private
+    # key never ships on a unit).
+    xil25_stamp,
 ]
 
 

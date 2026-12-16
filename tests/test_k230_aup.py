@@ -112,6 +112,14 @@ def test_bad_leading_magic_rejected():
         parse_k230_aup(b"\x00" * 0x800)
 
 
+def test_rejects_duplicate_and_truncated_item_records():
+    item = _specs()[0]
+    with pytest.raises(K230AupError, match="duplicate AUP item"):
+        parse_k230_aup(build_k230_aup([item, item]))
+    with pytest.raises(K230AupError, match="truncated AUP item record"):
+        parse_k230_aup(build_k230_aup([item])[:0xD0])
+
+
 def test_nand_map_sorted_by_offset():
     aup = parse_k230_aup(build_k230_aup(list(reversed(_specs()))))
     rows = aup.nand_map()

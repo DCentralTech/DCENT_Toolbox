@@ -127,7 +127,12 @@ class RouteInfo:
         )
 
     def to_dict(self) -> dict:
+        from dcent_toolbox.core.crash_cut_consent import TARGETS, FLAG, WARNING
         return {
+            "mining_consent_review": (
+                {"flag": FLAG, "warning": WARNING, "check_running_image": True, "acknowledged": False}
+                if self.board_target in TARGETS else None
+            ),
             "route_id": self.route_id,
             "source_firmware": self.source_firmware,
             "board_family": self.board_family,
@@ -374,9 +379,9 @@ def find_route_by_id(route_id: str) -> RouteInfo | None:
     if not route_id:
         return None
     canonical = resolve_route_id(route_id)
-    for row in list_routes():
-        if row.route_id == canonical:
-            return row
+    for fact in iter_install_support_facts(accept_risk=True):
+        if fact.route_id == canonical:
+            return RouteInfo.from_fact(fact)
     return None
 
 

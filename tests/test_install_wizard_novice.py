@@ -121,8 +121,9 @@ def test_sdcard_step_gives_download_write_jumper_boot_steps_for_s9():
     assert "boot" in low
     # Exact per-board jumper command is surfaced.
     assert "dcent sdcard guide --model s9" in body
-    # The safe writer command is surfaced.
-    assert "dcent sdcard write" in body
+    # The exact signed installer owns verification and writing.
+    assert "dcent sdcard install --board-target am1-s9" in body
+    assert "dcent sdcard write" not in body
 
 
 def test_sdcard_step_states_it_is_reversible_and_writes_nothing():

@@ -76,7 +76,7 @@ def _make_target_sysupgrade_plan(
     mac: str = _GATHER_FIXTURE_MAC,
 ) -> InstallPlan:
     miner = Miner(
-        ip="10.0.0.109",
+        ip="203.0.113.109",
         model="Antminer S19j Pro",
         mac=mac,
         firmware=FirmwareType.DCENTOS,
@@ -106,7 +106,7 @@ def _make_target_sysupgrade_plan(
 
 def _make_amlogic_plan(*, artifact_dir: str = "", root_ssh: bool = True) -> InstallPlan:
     plan = InstallPlan(
-        miner=Miner(ip="10.0.0.25", model="S19j Pro"),
+        miner=Miner(ip="203.0.113.25", model="S19j Pro"),
         method=InstallMethod.AMLOGIC_ROOTFS_WINDOW,
         source_firmware="stock",
         board_family="amlogic",
@@ -121,10 +121,15 @@ def _make_amlogic_plan(*, artifact_dir: str = "", root_ssh: bool = True) -> Inst
 
 def _write_amlogic_restore_verified(d: Path) -> Path:
     d.mkdir(parents=True, exist_ok=True)
-    (d / "manifest.json").write_text(json.dumps({"ok": True}), encoding="utf-8")
-    (d / "restore_manifest.json").write_text(
-        json.dumps({"match": True}), encoding="utf-8"
-    )
+    image = b"synthetic Amlogic backup"
+    digest = hashlib.sha256(image).hexdigest()
+    identity = {"miner_ip": "203.0.113.25", "board_target": "amlogic-s19j"}
+    (d / "backup.uimage").write_bytes(image)
+    (d / "restore_readback.uimage").write_bytes(image)
+    (d / "manifest.json").write_text(json.dumps({**identity, "backup_sha256": digest}))
+    (d / "restore_manifest.json").write_text(json.dumps({
+        **identity, "match": True, "actual_sha256": digest, "expected_sha256": digest, "size": len(image),
+    }))
     return d
 
 
@@ -169,6 +174,8 @@ def test_amlogic_restore_verified_passes(tmp_path):
     art = _write_amlogic_restore_verified(tmp_path / "aml")
     plan = _make_amlogic_plan(artifact_dir=str(art))
     assert require_restore_verified_for_write(plan) is None
+    (art / "restore_manifest.json").write_text(json.dumps({"match": True}))
+    assert "backup_captured" in require_restore_verified_for_write(plan)
 
 
 # ── require_restore_verified_for_write: TARGET_SYSUPGRADE ────────────────────
@@ -267,6 +274,18 @@ def test_execute_install_amlogic_no_artifact_dir_blocks_no_write(monkeypatch):
     result = asyncio.run(installer.execute_install(plan.miner, plan, package))
     assert isinstance(result, InstallResult)
     assert result.success is False
+    assert "--accept-risk" in result.error and "am3-s19jpro-aml" in result.error
+    # A real but mismatched method cannot borrow this row's acknowledged writer.
+    plan.method = InstallMethod.STOCK_PHASE1
+    plan.accept_risk = True
+    result = asyncio.run(installer.execute_install(plan.miner, plan, package))
+    assert result.success is False
+    assert "persistent installation is not enabled for am3-s19jpro-aml" in result.error
+    # An unstamped stock target with only a marketing model reaches the
+    # independent identity gate. Keep the same forbidden writer for all attempts.
+    plan.board_target = "unknown"
+    result = asyncio.run(installer.execute_install(plan.miner, plan, package))
+    assert result.success is False
     # 2026-09 identity honesty: the ambiguous marketing-S19 identity
     # (model "S19j Pro" with no observed control board) now refuses BEFORE
     # the restore-verified artifact gate can run. Both gates are fail-closed
@@ -318,7 +337,14 @@ def test_execute_install_target_sysupgrade_nesting_hole_still_blocks(
         installer.execute_install(plan.miner, plan, package, password="root")
     )
     assert result.success is False
-    assert "restore_verified" in result.error
+    # Both defense-in-depth gates block board_family="unknown" before any write:
+    # the early AM2 source/route guard refuses the non-AM2 plan immediately, and
+    # the central restore-verified gate independently refuses by plan.method.
+    assert "Target sysupgrade plan is not an admitted AM2" in result.error
+    central_refusal = require_restore_verified_for_write(
+        plan, expected_package_sha256=_SIGNED_SYSUPGRADE_SHA256
+    )
+    assert central_refusal is not None and "restore_verified" in central_refusal
 
 
 def test_execute_install_target_sysupgrade_restore_verified_proceeds_to_writer(

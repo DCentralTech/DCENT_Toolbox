@@ -21,7 +21,7 @@ layouts still require their own executor.
   media → full-NAND backup → dry-run → witnessed capstone) with the
   per-source preflight and every blocker named.
 
-Precedent, not authorization: the historical lab unit/.25 home-unit first
+Precedent, not authorization: the historical lab units home-unit first
 installs prove a transition package CAN be accepted by the vendor-source
 upgrade path on this platform; they do not authorize any current bytes.
 
@@ -394,7 +394,7 @@ def first_install_capsule_contract() -> dict:
             "contract-mismatched capsules never yield capsule_ready"
         ),
         "precedent_not_authority": (
-            "the historical lab unit/.25 home-unit first installs prove the "
+            "the historical lab units home-unit first installs prove the "
             "vendor-source upgrade path CAN accept a transition package; "
             "they authorize no current bytes"
         ),
@@ -751,7 +751,7 @@ _ALTERNATIVE_LANES = (
         "lane": "braiinsos-intermediate-then-inactive-slot",
         "shape": (
             "stock -> BraiinsOS via the vendor-supported upgrade path (the "
-            "lab unit/.25 provenance), then the braiinsos-source first install "
+            "lab units provenance), then the braiinsos-source first install "
             "= inactive-slot write on the proven dual-UBI dialect "
             "(mtd7/mtd8) — the same mechanism class as the DCENT_OS "
             "self-update, driven by a shell writer over vendor SSH"
@@ -792,6 +792,30 @@ class Am2FirstInstallStage:
     def to_dict(self) -> dict:
         return asdict(self)
 
+
+# Per-UNIT degraded-hardware admission (lane C1 adjudication, 2026-10-11).
+# These items are appended to EVERY source's preflight because they gate the
+# unit, not the storage dialect: the corruption-prevention invariants
+# (2026-04-29) refuse a persistent install on a target whose hashboard EEPROM
+# returns an unreadable/untrusted header or whose dsPIC reports degraded
+# firmware. The 2026-06-18 lab unit blocks (EEPROM 0x51 unreadable, dsPIC 0x22
+# silent/0xff) are conditions of THAT unit's degraded hashboard silicon, not
+# properties of the am2-s19j model: the same unit's 0x50/0x52 decode cleanly
+# as BHB42601 and healthy am2 units (.77 G2, 2026-09-02; lab units dsPICs
+# 0x20..0x22 responsive) pass the same probes. A healthy unit therefore
+# clears these gates without any override; --accept-degraded-hardware /
+# DCENT_AM2_TRUST_DEGRADED_FW=1 remain lab-only and are NOT part of this
+# route. Canonical dossier:
+# internal development notes
+_UNIT_HARDWARE_HEALTH_PREFLIGHT = (
+    "hashboard EEPROM health at 0x50-0x52: the bounded at24 preamble check requires "
+    "a qualified S19j Pro and a bound reader at each slot. An unavailable reader "
+    "leaves that slot unconfirmed. An observed bad header is a finding on that unit, "
+    "never a model property.",
+    "dsPIC voltage-controller health: measured fw=0x86 or a slot NACK raises a "
+    "severe install warning requiring --accept-degraded-hardware. Runtime voltage "
+    "protections apply independently. Daemon lab overrides are not part of this route.",
+)
 
 _SOURCE_PREFLIGHT = {
     SOURCE_STOCK_8PART: (
@@ -860,7 +884,7 @@ class Am2FirstInstallPlan:
     stages: tuple[Am2FirstInstallStage, ...] = field(default_factory=tuple)
     blockers: tuple[str, ...] = ()
     precedent_note: str = (
-        "the historical lab unit/.25 home-unit first installs prove the "
+        "the historical lab units home-unit first installs prove the "
         "vendor-source upgrade path CAN accept a transition package on this "
         "platform; they authorize no current bytes"
     )
@@ -995,7 +1019,7 @@ def plan_am2_first_install(
             gate=(
                 "operator-Ed25519-signed, versioned, source-dialect-bound "
                 "transition capsule passes the typed contract (the "
-                "historical lab unit/.25 precedent is not authority)"
+                "historical lab units precedent is not authority)"
             ),
         ),
         Am2FirstInstallStage(
@@ -1077,7 +1101,7 @@ def plan_am2_first_install(
         expected_capsule=tspec.capsule_name_pattern,
         capsule=capsule_report.to_dict() if capsule_report else None,
         alternatives=_ALTERNATIVE_LANES,
-        preflight=_SOURCE_PREFLIGHT[source],
+        preflight=_SOURCE_PREFLIGHT[source] + _UNIT_HARDWARE_HEALTH_PREFLIGHT,
         stages=stages,
         blockers=tuple(blockers),
         live_executor=executor_state,

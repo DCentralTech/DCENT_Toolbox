@@ -28,18 +28,18 @@ def _free_udp_port() -> int:
 
 def test_parse_mac_variants():
     assert parse_mac(b"AA:BB:CC:DD:EE:FF") == "aa:bb:cc:dd:ee:ff"
-    assert parse_mac(b"Antminer,10.0.0.5,11-22-33-44-55-66") == "11:22:33:44:55:66"
+    assert parse_mac(b"Antminer,203.0.113.5,11-22-33-44-55-66") == "11:22:33:44:55:66"
     assert parse_mac(b"no mac here") is None
 
 
 def test_parse_payload_ip():
-    assert parse_payload_ip(b"ip:10.0.0.79 done") == "10.0.0.79"
+    assert parse_payload_ip(b"ip:203.0.113.79 done") == "203.0.113.79"
     assert parse_payload_ip(b"nope") is None
 
 
 def test_parse_bitmain_wire_format():
-    r = parse_report("10.0.0.79", b"Antminer S19j Pro,10.0.0.79,AA:BB:CC:DD:EE:01")
-    assert r.ip == "10.0.0.79"  # source IP authoritative
+    r = parse_report("203.0.113.79", b"Antminer S19j Pro,203.0.113.79,AA:BB:CC:DD:EE:01")
+    assert r.ip == "203.0.113.79"  # source IP authoritative
     assert r.model == "Antminer S19j Pro"
     assert r.mac == "aa:bb:cc:dd:ee:01"
     assert r.source == "bitmain"
@@ -49,11 +49,11 @@ def test_parse_dcent_extended_json():
     payload = json.dumps({
         "model": "Antminer S19j Pro",
         "hostname": "rig01",
-        "ip": "10.0.0.79",
+        "ip": "203.0.113.79",
         "mac": "AA:BB:CC:DD:EE:02",
         "firmware": "dcentos",
     }).encode()
-    r = parse_report("10.0.0.79", payload, port=14237)
+    r = parse_report("203.0.113.79", payload, port=14237)
     assert r.source == "dcent"
     assert r.model == "Antminer S19j Pro"
     assert r.hostname == "rig01"
@@ -62,8 +62,8 @@ def test_parse_dcent_extended_json():
 
 
 def test_ipreport_to_dict_shape():
-    d = IpReport(ip="10.0.0.79", model="S21", source="dcent").to_dict()
-    assert d["ip"] == "10.0.0.79"
+    d = IpReport(ip="203.0.113.79", model="S21", source="dcent").to_dict()
+    assert d["ip"] == "203.0.113.79"
     assert d["model"] == "S21"
     assert set(d) >= {"ip", "mac", "model", "firmware", "source", "received_at"}
 
@@ -75,7 +75,7 @@ async def test_listener_catches_bitmain_broadcast_on_loopback():
     async def _send_soon():
         await asyncio.sleep(0.2)
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.sendto(b"Antminer S19j Pro,10.0.0.79,de:ad:be:ef:00:01", ("127.0.0.1", port))
+        s.sendto(b"Antminer S19j Pro,203.0.113.79,de:ad:be:ef:00:01", ("127.0.0.1", port))
         s.close()
 
     send_task = asyncio.create_task(_send_soon())

@@ -110,19 +110,19 @@ _PLACEHOLDER_74_KEY = "__placeholder_74__"
 RETIRED_MACS: dict[str, RetirementInfo] = {
     _PLACEHOLDER_74_KEY: RetirementInfo(
         mac=_PLACEHOLDER_74_KEY,
-        label=".74 (S19j Pro am2 Zynq)",
+        label="lab unit (S19j Pro am2 Zynq)",
         reason=(
-            "Hardware-bricked. hb2 EEPROM corrupted (.74 hb2 corruption "
+            "Hardware-bricked. hb2 EEPROM corrupted (lab unit hb2 corruption "
             "incident 2026-04-29). dsPIC fw=0x86 lockout returns single-byte "
-            "FW echo for any read. "
+            "FW echo for any read (see feedback_dspic_fw86_no_telemetry). "
             "APW121215a fw=0x71 PSU has no PMBus voltage/current/power "
-            "telemetry. Voltage "
+            "telemetry (see feedback_apw121215a_no_telemetry). Voltage "
             "feedback is electrically unavailable; no flash can re-open "
             "this electrical envelope without physical ICSP rework on hb2 "
             "dsPIC and EEPROM re-flash."
         ),
         incident_date="2026-04-29",
-        last_seen_ip="192.168.1.74",
+        last_seen_ip="203.0.113.74",
         recovery_path=(
             "Physical ICSP programmer + replacement dsPIC + EEPROM "
             "re-flash from a verified-good unit. Out of scope for current "

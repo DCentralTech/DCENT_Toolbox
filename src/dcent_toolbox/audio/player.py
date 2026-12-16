@@ -261,7 +261,7 @@ class ChiptunePlayer:
 # ---------------------------------------------------------------------------
 # Module-level one-shot sting API.
 #
-# CROSS-AGENT CONTRACT (load-bearing): C1-DROP / fleet code imports
+# CROSS-MODULE CONTRACT (load-bearing): C1-DROP / fleet code imports
 # ``from dcent_toolbox.audio.player import trigger_sting`` and calls
 # ``trigger_sting(name)`` fire-and-forget. It MUST:
 #   * exist at module scope with signature ``trigger_sting(name: str) -> None``
@@ -315,7 +315,7 @@ def trigger_sting(name: str) -> None:
         if player is None:
             return
         player.trigger_sting(name)
-    except Exception:  # noqa: BLE001 — the cross-agent contract: never raise
+    except Exception:  # noqa: BLE001 — the cross-module contract: never raise
         _LOG.debug("module trigger_sting suppressed", exc_info=True)
 
 

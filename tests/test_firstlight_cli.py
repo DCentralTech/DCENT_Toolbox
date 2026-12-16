@@ -489,7 +489,7 @@ def test_revert_restores_stock_from_the_journey_backup(
 
 # ── RedInstall merge conditions (F1 evidence-gap front gate, F3 custody) ──────
 
-EVIDENCE_GAP_HOST = "192.168.1.78"
+EVIDENCE_GAP_HOST = "203.0.113.78"
 
 
 def test_evidence_gap_target_refuses_firstlight_before_contact(
@@ -550,7 +550,7 @@ def test_resume_host_mismatch_refuses_and_allow_host_change_proceeds_to_gate(
 
 # ── RedInstall F1 completion: the XIL25 protected-target gate ─────────────────
 
-XIL25_IP = "10.0.0.25"
+XIL25_IP = "203.0.113.25"
 XIL25_MAC = fl.XIL25_PROTECTED_MAC
 
 

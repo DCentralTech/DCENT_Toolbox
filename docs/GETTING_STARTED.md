@@ -50,6 +50,24 @@ dcent doctor 192.168.1.50
 
 It reports the vendor, firmware, control board, reachability, and a recommended next command.
 
+### Planning to install DCENT_OS? Check readiness first
+
+`dcent preflight` is the pre-install companion to doctor: it checks **your computer**
+(Python, OS, SSH library), your miner's **model support** from the generated DCENT_OS
+support matrix (installable / engine-beta / management-only — honest, never hand-claimed),
+and whether the miner **answers** on the ports an install needs (SSH vs web-only), all in
+plain-language PASS/FIX rows:
+
+```bash
+dcent preflight 192.168.1.50 --model am1-s9            # with model support verdict
+dcent preflight 192.168.1.50 --model am1-s9 --origin stock   # + first-install route from stock
+dcent preflight                                        # computer-only check
+```
+
+Every non-PASS row tells you exactly what to do next. The full five-step install
+walkthrough (with "what you'll see" and "if X goes wrong") is the
+[DCENT_OS Quickstart](https://github.com/DCentralTech/DCENT_OS/blob/main/QUICKSTART.md).
+
 ## 3. Discover your miners
 
 ```bash

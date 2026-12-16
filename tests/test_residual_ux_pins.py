@@ -24,14 +24,17 @@ def _detail_screen() -> MinerDetailScreen:
 
 def test_detail_footer_base_has_no_extra_actions():
     screen = _detail_screen()
-    base = screen._footer_text("tab-overview")
+    base = screen._footer_text(None)
     assert "Esc Close" in base
     assert "R Refresh" in base
     assert "F1 Help" in base
+    assert "Fetch live info" not in base
+    assert screen._footer_text("tab-unknown") == base
 
 
 def test_detail_footer_surfaces_real_per_tab_actions():
     screen = _detail_screen()
+    assert "Y Fetch live info" in screen._footer_text("tab-overview")
     assert "C Clean" in screen._footer_text("tab-security")
     assert "H Harden" in screen._footer_text("tab-security")
     assert "P Probe" in screen._footer_text("tab-boards")
@@ -42,7 +45,7 @@ def test_detail_footer_surfaces_real_per_tab_actions():
 
 def test_detail_footer_unknown_tab_falls_back_to_base():
     screen = _detail_screen()
-    assert screen._footer_text(None) == screen._footer_text("tab-overview")
+    assert screen._footer_text("tab-nonexistent") == screen._footer_text(None)
 
 
 # ---------------------------------------------------------------------------

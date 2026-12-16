@@ -46,7 +46,7 @@ def test_execute_install_creates_missing_data_before_staging_checks(monkeypatch)
     monkeypatch.setattr(installer, "_try_ssh_connect", _connect)
 
     plan = InstallPlan(
-        miner=Miner(ip="192.168.1.135"),
+        miner=Miner(ip="203.0.113.135"),
         method=InstallMethod.UBI_REPLACE,
         source_firmware="braiinsos",
         board_family="am1",
@@ -69,7 +69,7 @@ def test_execute_install_creates_missing_data_before_staging_checks(monkeypatch)
 
     result = asyncio.run(
         execute_install(
-            Miner(ip="192.168.1.135"),
+            Miner(ip="203.0.113.135"),
             plan,
             package,
             password="root",

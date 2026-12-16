@@ -32,13 +32,22 @@ D-Central Technologies, 2026
 
 from __future__ import annotations
 
-import hashlib
+import stat
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from dcent_toolbox.core.miner import Miner
 from dcent_toolbox.core.credentials import get_credentials
+from dcent_toolbox.preflight.hashcore_root import (
+    HASHCORE_ROOT_HASH_PREFIX as HASHCORE_ROOT_HASH_NEEDLE,
+    has_hashcore_root_entry,
+)
+from dcent_toolbox.preflight.secure_boot_blob import (
+    SECURE_BOOT_SET_BLOCKLIST_SHA256 as SECURE_BOOT_SET_SHA256_PREFIX,
+    SECURE_BOOT_SET_SIZE_BYTES,
+    blocked_blob_digest,
+)
 from dcent_toolbox.transport.ssh import ssh_command
 from dcent_toolbox.transport.cgminer_api import cgminer_command
 
@@ -70,6 +79,7 @@ class AuditReport:
     ip: str
     firmware: str = ""
     findings: list[SecurityFinding] = field(default_factory=list)
+    tree_sha256: str = ""
 
     @property
     def critical_count(self) -> int:
@@ -381,25 +391,12 @@ async def _check_hostname_injection(
 # the supplied AuditReport; never raises on benign read errors.
 # ===========================================================================
 
-# DCENT-2026-010: full SHA256 of the eFuse-burning blob from VNish 2024
-# unlock pack (Amlogic_S21/SECURE_BOOT_SET, exactly 1024 bytes). The
-# memory rule and detector both treat the prefix as the canonical hash;
-# the full digest is recorded here for forensic reference.
-SECURE_BOOT_SET_SHA256_PREFIX = "c3b77476bfc640ed"
-SECURE_BOOT_SET_SIZE_BYTES = 1024
-
-# DCENT-2026-011: Hashcore Toolkit universal root hash. Memory rule
-# records the prefix.
-# Stored as a needle so /etc/shadow grep matches even when the trailing
-# salt characters vary slightly across firmware revisions.
-HASHCORE_ROOT_HASH_NEEDLE = "$6$4rQjfxJBpRYbzeys$uB1.ljOfEgY8"
-
 # DCENT-2026-009: same string fragment used by the live SSH detector
 # (VNISH_BACKDOOR_KEY_FRAGMENT above) — re-applied here against on-disk
 # authorized_keys files inside the extracted rootfs.
 
 # DCENT-2026-012: daemons:22322 unauthenticated RCE listener. The wave-3 RE
-# confirmed this is
+#  confirmed this is
 # an unauthenticated TCP listener with `recv → sprintf → system()` as root.
 # We grep init scripts for the listener pattern + monitor-ipsig binary that
 # spawns it. CRITICAL: "first bind window = miner→root one TCP write away".
@@ -579,29 +576,22 @@ def _firmware_check_secure_boot_set(
     and SHA256 prefix `c3b77476bfc640ed`. There is no override flag —
     eFuse damage is unrecoverable.
     """
-    for blob_path in extracted_dir.rglob("SECURE_BOOT_SET"):
-        try:
-            data = blob_path.read_bytes()
-        except OSError:
+    for blob_path in extracted_dir.rglob("*"):
+        info = blob_path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size != SECURE_BOOT_SET_SIZE_BYTES:
             continue
-        if len(data) != SECURE_BOOT_SET_SIZE_BYTES:
-            # Wrong size — don't false-alarm on unrelated files that happen
-            # to share the name. Memory rule pins both size and SHA prefix.
+        with blob_path.open("rb") as stream:
+            data = stream.read(SECURE_BOOT_SET_SIZE_BYTES + 1)
+        sha = blocked_blob_digest(data)
+        if sha is None:
             continue
-        sha = hashlib.sha256(data).hexdigest()
-        if not sha.startswith(SECURE_BOOT_SET_SHA256_PREFIX):
-            continue
-        try:
-            rel = blob_path.relative_to(extracted_dir).as_posix()
-        except ValueError:
-            rel = str(blob_path)
+        rel = blob_path.relative_to(extracted_dir).as_posix()
         report.findings.append(SecurityFinding(
             id="DCENT-2026-010",
             severity="CRITICAL",
             title="SECURE_BOOT_SET eFuse-burning blob (PERMANENT BRICK)",
             description=(
-                f"1024-byte blob with SHA256 prefix "
-                f"'{SECURE_BOOT_SET_SHA256_PREFIX}' detected at {rel}. This "
+                f"Blocklisted 1024-byte blob detected at {rel}. This "
                 f"matches the Amlogic S21 eFuse-burning payload from VNish "
                 f"2024 unlock packs. Installing this firmware will "
                 f"irreversibly flip the A113D SECURE_BOOT eFuse — the "
@@ -634,21 +624,14 @@ def _firmware_check_hashcore_root_hash(
             rel = shadow_path.relative_to(extracted_dir).as_posix()
         except ValueError:
             continue
-        if not rel.endswith("etc/shadow"):
+        if shadow_path.parts[-2:] != ("etc", "shadow") or shadow_path.is_symlink():
             continue
         try:
             text = shadow_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if HASHCORE_ROOT_HASH_NEEDLE not in text:
+        if not has_hashcore_root_entry(text):
             continue
-        # Pull just the root: line for evidence so we don't dump every
-        # account hash to stdout.
-        evidence_line = ""
-        for line in text.splitlines():
-            if line.startswith("root:") and HASHCORE_ROOT_HASH_NEEDLE in line:
-                evidence_line = line
-                break
         report.findings.append(SecurityFinding(
             id="DCENT-2026-011",
             severity="HIGH",
@@ -660,7 +643,7 @@ def _firmware_check_hashcore_root_hash(
                 f"touched, so the same master credential opens every "
                 f"affected unit until /etc/shadow is regenerated."
             ),
-            evidence=evidence_line[:500] if evidence_line else "(prefix matched in /etc/shadow)",
+            evidence=f"root:[redacted] in {rel}",
             remediation=(
                 "Reset the root password before deploying (e.g. `passwd "
                 "root` or rebuild /etc/shadow from a clean rootfs)."

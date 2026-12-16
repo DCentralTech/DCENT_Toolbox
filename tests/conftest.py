@@ -3,7 +3,7 @@
 Also pins this worktree's ``src/`` ahead of any editable-install
 ``site-packages`` entry so tests resolve ``dcent_toolbox`` to the code
 under this directory, not a sibling worktree's checkout. Without this
-fixture, parallel agents that all have ``pip install -e`` against the
+fixture, parallel worktrees that all have ``pip install -e`` against the
 same repo end up colliding when only one worktree gets blessed.
 """
 
@@ -102,7 +102,7 @@ def tmp_path(request: pytest.FixtureRequest) -> Path:
 
     root = _safe_tmp_root()
     path = root / f"{_safe_prefix(request.node.name)}{uuid.uuid4().hex[:8]}"
-    path.mkdir()
+    path.mkdir(mode=0o700)
     probe = path / ".write-check"
     probe.write_text("ok", encoding="utf-8")
     probe.unlink()

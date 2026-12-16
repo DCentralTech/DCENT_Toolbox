@@ -35,6 +35,17 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, Mapping, Protocol
 
+from dcent_toolbox.core.cv1835_release_candidate import (
+    DAEMON as SERVICE_DAEMON_MEMBER,
+    DEFAULTS as SERVICE_DEFAULTS_MEMBER,
+    ENTRY as SERVICE_ENTRY_MEMBER,
+    MANIFEST as SERVICE_MANIFEST_MEMBER,
+    SIGNATURE as SERVICE_SIGNATURE_MEMBER,
+    verify_trial_archive,
+)
+from dcent_toolbox.core.cv1835_service_lifecycle import EXACT_M1_SELECTORS
+from dcent_toolbox.core.cv1835_service_products import CHANNELS as SERVICE_CHANNELS, PRODUCT_ORIGINS
+from dcent_toolbox.core.cv1835_service_route import TrialIdentity
 from dcent_toolbox.core.cv1835_nvdata_prep import (
     ADMITTED_BOARD_TARGET,
     ADMITTED_SOURCE_RUNTIME,
@@ -700,7 +711,12 @@ async def stage_cv1835_runtime_candidate(
             await session.upload_bytes(
                 record, f"{stage_path}/{DEPLOYMENT_NAME}", mode=0o600
             )
-            await _snapshot_managed_candidate(session, stage_path, expected_id=deployment_id)
+            await _snapshot_managed_candidate(
+                session,
+                stage_path,
+                expected_id=deployment_id,
+                expected_manifest_sha256=bundle.manifest_sha256,
+            )
         except Exception as exc:
             if await _path_exists(session, stage_path):
                 await _require_success(
@@ -721,7 +737,10 @@ async def stage_cv1835_runtime_candidate(
             )
             published = True
             await _snapshot_managed_candidate(
-                session, CANDIDATE_ROOT, expected_id=deployment_id
+                session,
+                CANDIDATE_ROOT,
+                expected_id=deployment_id,
+                expected_manifest_sha256=bundle.manifest_sha256,
             )
             await _verify_vendor_hashes(session)
             await _require_success(session, "sync", "nvdata synchronization")
@@ -1266,7 +1285,11 @@ async def _read_metadata_json(
 
 
 async def _snapshot_managed_candidate(
-    session: Cv1835RuntimeSession, path: str, expected_id: str | None = None
+    session: Cv1835RuntimeSession,
+    path: str,
+    expected_id: str | None = None,
+    *,
+    expected_manifest_sha256: str | None = None,
 ) -> str:
     await _require_success(
         session,
@@ -1277,6 +1300,15 @@ async def _snapshot_managed_candidate(
     manifest, manifest_raw = await _read_metadata_json(
         session, f"{path}/{MANIFEST_NAME}", "candidate manifest"
     )
+    manifest_sha256 = _sha256_bytes(manifest_raw)
+    # A self-consistent remote manifest, record and payload are insufficient
+    # proof of this upload. Bind both staging and publication to the manifest
+    # selected locally before contact; its hashes then bind every payload.
+    if (
+        expected_manifest_sha256 is not None
+        and manifest_sha256 != expected_manifest_sha256
+    ):
+        raise Cv1835RuntimeRefused("remote candidate manifest differs from selected bundle")
     entries = _validate_manifest_mapping(manifest)
     record, _ = await _read_metadata_json(
         session, f"{path}/{DEPLOYMENT_NAME}", "deployment record"
@@ -1288,7 +1320,7 @@ async def _snapshot_managed_candidate(
         or not _ID_RE.fullmatch(deployment_id)
         or record.get("board_target") != ADMITTED_BOARD_TARGET
         or record.get("source_runtime") != ADMITTED_SOURCE_RUNTIME
-        or record.get("manifest_sha256") != _sha256_bytes(manifest_raw)
+        or record.get("manifest_sha256") != manifest_sha256
         or record.get("external_reinjection_required") is not True
         or record.get("payload_started") is not False
         or (expected_id is not None and deployment_id != expected_id)
@@ -1338,10 +1370,740 @@ async def _automatic_stage_rollback(
     await _require_success(session, "sync", "automatic rollback synchronization")
 
 
+SERVICE_BUNDLE_OPERATION_KIND: Final = "cv1835-nvdata-verified-service-bundle-staging"
+SERVICE_BUNDLE_PROOF_SCOPE: Final = "nvdata_ed25519_verified_service_bundle_readback"
+SERVICE_BUNDLE_ROLLBACK_PROOF_SCOPE: Final = (
+    "nvdata_ed25519_verified_service_bundle_rollback_readback"
+)
+SERVICE_BUNDLE_PARENT: Final = "/nvdata/dcentos"
+SERVICE_BUNDLE_ROOT: Final = "/nvdata/dcentos/service-v1"
+SERVICE_BUNDLE_LOCK_PATH: Final = "/nvdata/dcentos/.service-bundle.lock"
+SERVICE_BUNDLE_RECORD_NAME: Final = ".dcentos-service-deployment.json"
+SUPPORTED_M1_SERVICE_SUBTYPES: Final = frozenset({"CVCtrl_BHB42XXX", "CVCtrl_BHB56XXX"})
+
+
+@dataclass(frozen=True)
+class Cv1835ServiceBundleAuthorization:
+    """Explicit operator authorization for Layer A verified /nvdata service bundle."""
+
+    operation: str  # "stage-service-bundle" | "rollback-service-bundle"
+    target: str
+    board_target: str
+    starting_firmware: str
+    channel: str
+    allow_nvdata_service_write: bool
+    acknowledge_no_boot_chain_mutation: bool
+    confirmation_token: str
+
+
+@dataclass(frozen=True)
+class Cv1835ServiceBundlePreflight:
+    """Exact read-only /nvdata substrate check across all 12 M1 selectors."""
+
+    target: str
+    uid: int
+    board_target: str
+    subtype: str
+    starting_firmware: str
+    nvdata_device: str
+    nvdata_filesystem: str
+    nvdata_rw: bool
+    nvdata_free_bytes: int
+
+
+@dataclass(frozen=True)
+class Cv1835ServiceBundleResult:
+    """Truth-scoped Layer A /nvdata service bundle result (zero boot-chain writes)."""
+
+    target: str
+    operation: str
+    deployment_id: str
+    board_target: str
+    starting_firmware: str
+    channel: str
+    service_root: str
+    archive_sha256: str
+    manifest_sha256: str
+    proof_scope: str
+    ed25519_verified: bool
+    readback_verified: bool
+    prior_bundle_preserved: bool
+    rollback_path: str | None
+    payload_started: bool = False
+    boot_chain_written: bool = False
+    raw_storage_written: bool = False
+
+
+def service_bundle_stage_token(target: str, board_target: str, channel: str) -> str:
+    """Return the exact typed token for Layer A /nvdata service-bundle staging."""
+
+    _validate_target(target)
+    _require_m1_service_selector(board_target)
+    if channel not in SERVICE_CHANNELS:
+        raise Cv1835RuntimeRefused("channel must be an admitted CV service channel")
+    return f"CV1835-SERVICE-STAGE:{target}:{board_target}:{channel}"
+
+
+def service_bundle_rollback_token(
+    target: str, board_target: str, deployment_id: str
+) -> str:
+    """Return the exact typed token for Layer A /nvdata service-bundle rollback."""
+
+    _validate_target(target)
+    _require_m1_service_selector(board_target)
+    _validate_deployment_id(deployment_id)
+    return f"CV1835-SERVICE-ROLLBACK:{target}:{board_target}:{deployment_id}"
+
+
+def _require_m1_service_selector(
+    board_target: str, starting_firmware: str | None = None
+) -> str:
+    if board_target not in PRODUCT_ORIGINS or board_target not in EXACT_M1_SELECTORS:
+        raise Cv1835RuntimeRefused(
+            f"board_target {board_target!r} is not a registered M1 CV1835 selector"
+        )
+    expected_origin = PRODUCT_ORIGINS[board_target]
+    if starting_firmware is not None and starting_firmware != expected_origin:
+        raise Cv1835RuntimeRefused(
+            f"starting_firmware {starting_firmware!r} does not match registered "
+            f"origin {expected_origin!r} for {board_target}"
+        )
+    controller = EXACT_M1_SELECTORS[board_target].controller
+    if controller not in SUPPORTED_M1_SERVICE_SUBTYPES:
+        raise Cv1835RuntimeRefused(
+            f"unsupported controller subtype {controller!r} for {board_target}"
+        )
+    return controller
+
+
+def _validate_service_stage_authorization(
+    authorization: Cv1835ServiceBundleAuthorization,
+    target: str,
+    board_target: str,
+    starting_firmware: str,
+    channel: str,
+) -> None:
+    _validate_target(target)
+    _require_m1_service_selector(board_target, starting_firmware)
+    expected = service_bundle_stage_token(target, board_target, channel)
+    if (
+        authorization.operation != "stage-service-bundle"
+        or authorization.target != target
+        or authorization.board_target != board_target
+        or authorization.starting_firmware != starting_firmware
+        or authorization.channel != channel
+        or not authorization.allow_nvdata_service_write
+        or not authorization.acknowledge_no_boot_chain_mutation
+        or authorization.confirmation_token != expected
+    ):
+        raise Cv1835RuntimeRefused(
+            "explicit target-bound service-bundle staging authorization is incomplete"
+        )
+
+
+def _validate_service_rollback_authorization(
+    authorization: Cv1835ServiceBundleAuthorization,
+    target: str,
+    board_target: str,
+    starting_firmware: str,
+    deployment_id: str,
+) -> None:
+    _validate_target(target)
+    _require_m1_service_selector(board_target, starting_firmware)
+    _validate_deployment_id(deployment_id)
+    expected = service_bundle_rollback_token(target, board_target, deployment_id)
+    if (
+        authorization.operation != "rollback-service-bundle"
+        or authorization.target != target
+        or authorization.board_target != board_target
+        or authorization.starting_firmware != starting_firmware
+        or not authorization.allow_nvdata_service_write
+        or not authorization.acknowledge_no_boot_chain_mutation
+        or authorization.confirmation_token != expected
+    ):
+        raise Cv1835RuntimeRefused(
+            "explicit target-bound service-bundle rollback authorization is incomplete"
+        )
+
+
+async def preflight_cv1835_service_bundle_substrate(
+    *,
+    session: Cv1835RuntimeSession,
+    target: str,
+    board_target: str,
+    starting_firmware: str,
+    required_bytes: int = 0,
+) -> Cv1835ServiceBundlePreflight:
+    """Read-only exact identity and /nvdata preflight across all 12 M1 selectors."""
+
+    _validate_target(target)
+    expected_subtype = _require_m1_service_selector(board_target, starting_firmware)
+
+    uid_text = await _read(session, "id -u", "root identity")
+    try:
+        uid = int(uid_text.strip())
+    except ValueError as exc:
+        raise Cv1835RuntimeRefused("remote root identity was not parseable") from exc
+    if uid != 0:
+        raise Cv1835RuntimeRefused("remote session is not uid 0")
+
+    await _require_root_owned_regular_file(session, "/etc/subtype")
+    observed_subtype = (await _read(session, "cat /etc/subtype", "board subtype")).strip()
+    if observed_subtype != expected_subtype:
+        raise Cv1835RuntimeRefused(
+            f"remote board subtype {observed_subtype!r} does not match expected "
+            f"{expected_subtype!r} for {board_target}"
+        )
+
+    await _require_success(
+        session,
+        "test -e /sys/class/cvi-base/base_efuse_shadow",
+        "CV1835 SoC identity",
+    )
+    for partition in ("/dev/mmcblk0p5", "/dev/mmcblk0p7"):
+        await _require_success(
+            session, f"test -b {partition}", "eMMC partition identity"
+        )
+    await _require_success(
+        session,
+        "test -d /nvdata && test ! -L /nvdata && "
+        'test "$(readlink -f /nvdata)" = /nvdata',
+        "nvdata path identity",
+    )
+
+    for tool in (
+        "awk", "cat", "chmod", "df", "head", "mkdir",
+        "mv", "readlink", "rmdir", "sha256sum", "stat", "sync", "wc",
+    ):
+        await _require_success(
+            session, f"command -v {tool} >/dev/null", "required toolset"
+        )
+
+    mount_text = await _read(
+        session,
+        "awk '$2 == \"/nvdata\" {print $1 \"|\" $3 \"|\" $4}' /proc/mounts",
+        "nvdata mount identity",
+    )
+    mount_fields = mount_text.strip().split("|")
+    if len(mount_fields) != 3:
+        raise Cv1835RuntimeRefused("remote nvdata mount identity is ambiguous")
+    device, filesystem, options = mount_fields
+    if (
+        device != "/dev/mmcblk0p7"
+        or filesystem != "ext4"
+        or "rw" not in options.split(",")
+    ):
+        raise Cv1835RuntimeRefused(
+            "remote nvdata is not the exact writable ext4 partition"
+        )
+
+    free_text = await _read(
+        session,
+        "df -Pk /nvdata | awk 'NR == 2 {print $4}'",
+        "nvdata free-space check",
+    )
+    try:
+        free_bytes = int(free_text.strip()) * 1024
+    except ValueError as exc:
+        raise Cv1835RuntimeRefused(
+            "remote nvdata free-space result is invalid"
+        ) from exc
+    if free_bytes < required_bytes:
+        raise Cv1835RuntimeRefused("remote nvdata has insufficient free space")
+
+    return Cv1835ServiceBundlePreflight(
+        target=target,
+        uid=uid,
+        board_target=board_target,
+        subtype=observed_subtype,
+        starting_firmware=starting_firmware,
+        nvdata_device=device,
+        nvdata_filesystem=filesystem,
+        nvdata_rw=True,
+        nvdata_free_bytes=free_bytes,
+    )
+
+
+def _extract_verified_service_members(
+    archive_bytes: bytes,
+    observed_identity: TrialIdentity,
+    channel: str,
+    *,
+    trusted_public_key: bytes | None = None,
+) -> tuple[dict[str, tuple[bytes, str]], bytes, str]:
+    """Verify Ed25519 signature + canonical dcentos-cv-service/v1 tar BEFORE contact."""
+
+    import io
+    import tarfile
+
+    try:
+        payload = verify_trial_archive(
+            archive_bytes,
+            observed_identity,
+            channel,
+            trusted_public_key=trusted_public_key,
+        )
+    except (ValueError, tarfile.TarError) as exc:
+        raise Cv1835RuntimeRefused(
+            f"CV service archive Ed25519 or contract verification failed: {exc}"
+        ) from exc
+
+    manifest_bytes = payload.manifest()
+    signature_bytes = b""
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:") as archive:
+        sig_member = archive.extractfile(SERVICE_SIGNATURE_MEMBER)
+        if sig_member is None:
+            raise Cv1835RuntimeRefused("verified archive missing signature member")
+        signature_bytes = sig_member.read(64)
+
+    members: dict[str, tuple[bytes, str]] = {
+        SERVICE_DAEMON_MEMBER: (payload.daemon, "0755"),
+        SERVICE_ENTRY_MEMBER: (payload.entry, "0755"),
+        SERVICE_DEFAULTS_MEMBER: (payload.defaults, "0644"),
+        SERVICE_MANIFEST_MEMBER: (manifest_bytes, "0600"),
+        SERVICE_SIGNATURE_MEMBER: (signature_bytes, "0600"),
+    }
+    return members, manifest_bytes, _sha256_bytes(archive_bytes)
+
+
+def _service_bundle_record(
+    *,
+    deployment_id: str,
+    observed_identity: TrialIdentity,
+    channel: str,
+    archive_sha256: str,
+    manifest_sha256: str,
+    members: Mapping[str, tuple[bytes, str]],
+) -> bytes:
+    record = {
+        "schema": 1,
+        "operation_kind": SERVICE_BUNDLE_OPERATION_KIND,
+        "deployment_id": deployment_id,
+        "board_target": observed_identity.board_target,
+        "controller": observed_identity.controller,
+        "selector": observed_identity.selector,
+        "starting_firmware": observed_identity.starting_firmware,
+        "channel": channel,
+        "archive_sha256": archive_sha256,
+        "manifest_sha256": manifest_sha256,
+        "ed25519_verified": True,
+        "payload_started": False,
+        "boot_chain_written": False,
+        "raw_storage_written": False,
+        "members": {
+            name: {
+                "size": len(raw),
+                "sha256": _sha256_bytes(raw),
+                "mode": mode,
+            }
+            for name, (raw, mode) in sorted(members.items())
+        },
+    }
+    return (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+async def _ensure_service_parent_dir(session: Cv1835RuntimeSession) -> None:
+    if not await _path_exists(session, SERVICE_BUNDLE_PARENT):
+        await _require_success(
+            session, f"mkdir -m 700 {SERVICE_BUNDLE_PARENT}", "service bundle parent"
+        )
+    await _require_success(
+        session,
+        f"test -d {SERVICE_BUNDLE_PARENT} && test ! -L {SERVICE_BUNDLE_PARENT} && "
+        f'test "$(readlink -f {SERVICE_BUNDLE_PARENT})" = {SERVICE_BUNDLE_PARENT}',
+        "service bundle parent identity",
+    )
+
+
+async def _acquire_service_lock(session: Cv1835RuntimeSession) -> None:
+    rc, _ = await _exec(
+        session, f"mkdir -m 700 {SERVICE_BUNDLE_LOCK_PATH}", "service bundle lock"
+    )
+    if rc == 0:
+        return
+    if await _path_exists(session, SERVICE_BUNDLE_LOCK_PATH):
+        raise Cv1835RuntimeRefused("remote service bundle lock is already held")
+    raise Cv1835RuntimeRemoteError("remote service bundle lock failed")
+
+
+async def _release_service_lock(session: Cv1835RuntimeSession) -> None:
+    await _require_success(
+        session, f"rmdir {SERVICE_BUNDLE_LOCK_PATH}", "service bundle lock release"
+    )
+
+
+async def _snapshot_service_bundle(
+    session: Cv1835RuntimeSession,
+    path: str,
+    *,
+    expected_id: str | None = None,
+    expected_board_target: str | None = None,
+    expected_manifest_sha256: str | None = None,
+) -> dict[str, Any]:
+    await _require_success(
+        session,
+        f"test -d {path} && test ! -L {path} && "
+        f'test "$(readlink -f {path})" = {path}',
+        "service bundle path identity",
+    )
+    record, _ = await _read_metadata_json(
+        session, f"{path}/{SERVICE_BUNDLE_RECORD_NAME}", "service bundle record"
+    )
+    deployment_id = record.get("deployment_id")
+    board_target = record.get("board_target")
+    manifest_sha256 = record.get("manifest_sha256")
+    members = record.get("members")
+    if (
+        record.get("schema") != 1
+        or record.get("operation_kind") != SERVICE_BUNDLE_OPERATION_KIND
+        or not isinstance(deployment_id, str)
+        or not _ID_RE.fullmatch(deployment_id)
+        or not isinstance(board_target, str)
+        or board_target not in PRODUCT_ORIGINS
+        or not isinstance(manifest_sha256, str)
+        or not _SHA256_RE.fullmatch(manifest_sha256)
+        or record.get("ed25519_verified") is not True
+        or record.get("boot_chain_written") is not False
+        or record.get("raw_storage_written") is not False
+        or not isinstance(members, dict)
+        or set(members) != {
+            SERVICE_DAEMON_MEMBER,
+            SERVICE_ENTRY_MEMBER,
+            SERVICE_DEFAULTS_MEMBER,
+            SERVICE_MANIFEST_MEMBER,
+            SERVICE_SIGNATURE_MEMBER,
+        }
+        or (expected_id is not None and deployment_id != expected_id)
+        or (expected_board_target is not None and board_target != expected_board_target)
+        or (
+            expected_manifest_sha256 is not None
+            and manifest_sha256 != expected_manifest_sha256
+        )
+    ):
+        raise Cv1835RuntimeRefused("remote service bundle record is invalid")
+
+    for name, meta in sorted(members.items()):
+        if not isinstance(meta, dict):
+            raise Cv1835RuntimeRefused("remote service bundle member entry is invalid")
+        expected_sha = meta.get("sha256")
+        expected_size = meta.get("size")
+        expected_mode = meta.get("mode")
+        if (
+            not isinstance(expected_sha, str)
+            or not _SHA256_RE.fullmatch(expected_sha)
+            or not isinstance(expected_size, int)
+            or expected_size <= 0
+            or expected_mode not in {"0755", "0644", "0600"}
+        ):
+            raise Cv1835RuntimeRefused("remote service bundle member metadata is invalid")
+        remote_path = f"{path}/{name}"
+        observed_sha = await _remote_sha256(
+            session, remote_path, "service bundle member readback"
+        )
+        if observed_sha != expected_sha:
+            raise Cv1835RuntimeRefused("remote service bundle member hash mismatch")
+        stat_text = await _read(
+            session, f"stat -c '%s|%a' {remote_path}", "service bundle member metadata"
+        )
+        if stat_text.strip() != f"{expected_size}|{expected_mode.lstrip('0')}":
+            raise Cv1835RuntimeRefused("remote service bundle member size/mode mismatch")
+    return record
+
+
+async def stage_verified_cv1835_service_bundle(
+    *,
+    session: Cv1835RuntimeSession,
+    target: str,
+    archive_bytes: bytes,
+    observed_identity: TrialIdentity,
+    channel: str,
+    authorization: Cv1835ServiceBundleAuthorization,
+    deployment_id: str,
+    trusted_public_key: bytes | None = None,
+) -> Cv1835ServiceBundleResult:
+    """Verify Ed25519 signature locally, then atomically stage to /nvdata with readback.
+
+    Supports all 12 M1 selectors (``CVCtrl_BHB42XXX`` and ``CVCtrl_BHB56XXX``).
+    Refuses BEFORE any remote contact if the Ed25519 signature, release trust
+    key, canonical ``dcentos-cv-service/v1`` archive layout, or authorization
+    token fails.  Never writes ``fip.bin``, ``gpt.img``, ``mmcblk0p1``, or raw
+    block storage.
+    """
+    _validate_service_stage_authorization(
+        authorization,
+        target,
+        observed_identity.board_target,
+        observed_identity.starting_firmware,
+        channel,
+    )
+    _validate_deployment_id(deployment_id)
+    members, manifest_bytes, archive_sha256 = _extract_verified_service_members(
+        archive_bytes,
+        observed_identity,
+        channel,
+        trusted_public_key=trusted_public_key,
+    )
+    manifest_sha256 = _sha256_bytes(manifest_bytes)
+    required_bytes = sum(len(raw) for raw, _ in members.values()) + 1024 * 1024
+
+    await preflight_cv1835_service_bundle_substrate(
+        session=session,
+        target=target,
+        board_target=observed_identity.board_target,
+        starting_firmware=observed_identity.starting_firmware,
+        required_bytes=required_bytes,
+    )
+    await _ensure_service_parent_dir(session)
+
+    stage_path = f"{SERVICE_BUNDLE_PARENT}/.service-stage.{deployment_id}"
+    backup_path = f"{SERVICE_BUNDLE_PARENT}/.service-backup.{deployment_id}"
+    failed_path = f"{SERVICE_BUNDLE_PARENT}/.service-failed.{deployment_id}"
+    await _acquire_service_lock(session)
+    published = False
+    prior_preserved = False
+    try:
+        await preflight_cv1835_service_bundle_substrate(
+            session=session,
+            target=target,
+            board_target=observed_identity.board_target,
+            starting_firmware=observed_identity.starting_firmware,
+            required_bytes=required_bytes,
+        )
+        for path in (stage_path, backup_path, failed_path):
+            if await _path_exists(session, path):
+                raise Cv1835RuntimeRefused("remote service transaction path already exists")
+
+        existing = await _path_exists(session, SERVICE_BUNDLE_ROOT)
+        if existing:
+            await _snapshot_service_bundle(session, SERVICE_BUNDLE_ROOT)
+
+        for subdir in (
+            stage_path,
+            f"{stage_path}/usr",
+            f"{stage_path}/usr/sbin",
+            f"{stage_path}/usr/libexec",
+            f"{stage_path}/usr/libexec/dcent",
+            f"{stage_path}/etc",
+            f"{stage_path}/etc/dcentos",
+        ):
+            await _require_success(
+                session, f"mkdir -m 700 {subdir}", "service bundle staging directory"
+            )
+
+        record_bytes = _service_bundle_record(
+            deployment_id=deployment_id,
+            observed_identity=observed_identity,
+            channel=channel,
+            archive_sha256=archive_sha256,
+            manifest_sha256=manifest_sha256,
+            members=members,
+        )
+        try:
+            for rel_name, (raw, mode_str) in sorted(members.items()):
+                remote_file = f"{stage_path}/{rel_name}"
+                await session.upload_bytes(raw, remote_file, mode=int(mode_str, 8))
+                await _require_success(
+                    session, f"chmod {mode_str} {remote_file}", "service member mode"
+                )
+            await session.upload_bytes(
+                record_bytes,
+                f"{stage_path}/{SERVICE_BUNDLE_RECORD_NAME}",
+                mode=0o600,
+            )
+            await _snapshot_service_bundle(
+                session,
+                stage_path,
+                expected_id=deployment_id,
+                expected_board_target=observed_identity.board_target,
+                expected_manifest_sha256=manifest_sha256,
+            )
+        except Exception as exc:
+            if await _path_exists(session, stage_path):
+                await _require_success(
+                    session,
+                    f"mv {stage_path} {failed_path}",
+                    "failed service stage preservation",
+                )
+            if isinstance(exc, (Cv1835RuntimeRefused, Cv1835RuntimeRemoteError)):
+                raise
+            raise Cv1835RuntimeRemoteError(
+                "service bundle upload or staging readback failed"
+            ) from exc
+
+        if existing:
+            await _require_success(
+                session,
+                f"mv {SERVICE_BUNDLE_ROOT} {backup_path}",
+                "prior service bundle backup",
+            )
+            prior_preserved = True
+        try:
+            await _require_success(
+                session,
+                f"mv {stage_path} {SERVICE_BUNDLE_ROOT}",
+                "atomic service bundle publish",
+            )
+            published = True
+            await _snapshot_service_bundle(
+                session,
+                SERVICE_BUNDLE_ROOT,
+                expected_id=deployment_id,
+                expected_board_target=observed_identity.board_target,
+                expected_manifest_sha256=manifest_sha256,
+            )
+            await _require_success(session, "sync", "service bundle synchronization")
+        except Exception as exc:
+            if published and await _path_exists(session, SERVICE_BUNDLE_ROOT):
+                await _require_success(
+                    session,
+                    f"mv {SERVICE_BUNDLE_ROOT} {failed_path}",
+                    "failed service publication preservation",
+                )
+            if prior_preserved:
+                await _require_success(
+                    session,
+                    f"mv {backup_path} {SERVICE_BUNDLE_ROOT}",
+                    "automatic service backup restoration",
+                )
+                await _snapshot_service_bundle(session, SERVICE_BUNDLE_ROOT)
+            await _require_success(session, "sync", "service rollback synchronization")
+            raise Cv1835RuntimeRemoteError(
+                "service bundle post-publish readback failed; automatic rollback completed"
+            ) from exc
+
+        return Cv1835ServiceBundleResult(
+            target=target,
+            operation="stage-service-bundle",
+            deployment_id=deployment_id,
+            board_target=observed_identity.board_target,
+            starting_firmware=observed_identity.starting_firmware,
+            channel=channel,
+            service_root=SERVICE_BUNDLE_ROOT,
+            archive_sha256=archive_sha256,
+            manifest_sha256=manifest_sha256,
+            proof_scope=SERVICE_BUNDLE_PROOF_SCOPE,
+            ed25519_verified=True,
+            readback_verified=True,
+            prior_bundle_preserved=prior_preserved,
+            rollback_path=backup_path if prior_preserved else None,
+        )
+    finally:
+        await _release_service_lock(session)
+
+
+async def rollback_cv1835_service_bundle(
+    *,
+    session: Cv1835RuntimeSession,
+    target: str,
+    board_target: str,
+    starting_firmware: str,
+    authorization: Cv1835ServiceBundleAuthorization,
+    deployment_id: str,
+) -> Cv1835ServiceBundleResult:
+    """Withdraw a staged Layer A /nvdata service bundle and restore its prior backup."""
+
+    _validate_service_rollback_authorization(
+        authorization, target, board_target, starting_firmware, deployment_id
+    )
+    await preflight_cv1835_service_bundle_substrate(
+        session=session,
+        target=target,
+        board_target=board_target,
+        starting_firmware=starting_firmware,
+    )
+    await _ensure_service_parent_dir(session)
+    backup_path = f"{SERVICE_BUNDLE_PARENT}/.service-backup.{deployment_id}"
+    withdrawn_path = f"{SERVICE_BUNDLE_PARENT}/.service-withdrawn.{deployment_id}"
+    await _acquire_service_lock(session)
+    try:
+        await preflight_cv1835_service_bundle_substrate(
+            session=session,
+            target=target,
+            board_target=board_target,
+            starting_firmware=starting_firmware,
+        )
+        if await _path_exists(session, withdrawn_path):
+            raise Cv1835RuntimeRefused("remote service rollback withdrawal path already exists")
+        if not await _path_exists(session, SERVICE_BUNDLE_ROOT):
+            raise Cv1835RuntimeRefused("managed service bundle is absent")
+        active = await _snapshot_service_bundle(
+            session,
+            SERVICE_BUNDLE_ROOT,
+            expected_id=deployment_id,
+            expected_board_target=board_target,
+        )
+        backup_exists = await _path_exists(session, backup_path)
+        if backup_exists:
+            await _snapshot_service_bundle(session, backup_path)
+
+        await _require_success(
+            session,
+            f"mv {SERVICE_BUNDLE_ROOT} {withdrawn_path}",
+            "service bundle withdrawal",
+        )
+        if backup_exists:
+            try:
+                await _require_success(
+                    session,
+                    f"mv {backup_path} {SERVICE_BUNDLE_ROOT}",
+                    "service bundle backup restoration",
+                )
+                await _snapshot_service_bundle(session, SERVICE_BUNDLE_ROOT)
+                await _require_success(session, "sync", "service rollback synchronization")
+            except Exception as exc:
+                if await _path_exists(session, SERVICE_BUNDLE_ROOT):
+                    await _require_success(
+                        session,
+                        f"mv {SERVICE_BUNDLE_ROOT} {backup_path}",
+                        "service rollback reversal backup",
+                    )
+                await _require_success(
+                    session,
+                    f"mv {withdrawn_path} {SERVICE_BUNDLE_ROOT}",
+                    "service rollback reversal active",
+                )
+                raise Cv1835RuntimeRemoteError(
+                    "service rollback readback failed; active bundle restored"
+                ) from exc
+        else:
+            if await _path_exists(session, SERVICE_BUNDLE_ROOT):
+                raise Cv1835RuntimeRemoteError(
+                    "service bundle withdrawal did not leave the path absent"
+                )
+            await _require_success(session, "sync", "service withdrawal synchronization")
+
+        return Cv1835ServiceBundleResult(
+            target=target,
+            operation="rollback-service-bundle",
+            deployment_id=deployment_id,
+            board_target=board_target,
+            starting_firmware=starting_firmware,
+            channel=str(active["channel"]),
+            service_root=SERVICE_BUNDLE_ROOT,
+            archive_sha256=str(active["archive_sha256"]),
+            manifest_sha256=str(active["manifest_sha256"]),
+            proof_scope=SERVICE_BUNDLE_ROLLBACK_PROOF_SCOPE,
+            ed25519_verified=True,
+            readback_verified=True,
+            prior_bundle_preserved=True,
+            rollback_path=withdrawn_path,
+        )
+    finally:
+        await _release_service_lock(session)
+
+
 __all__ = [
     "CANDIDATE_ROOT",
     "EXPECTED_FW_INFO_SHA256",
     "EXPECTED_SUBTYPE_SHA256",
+    "SERVICE_BUNDLE_LOCK_PATH",
+    "SERVICE_BUNDLE_OPERATION_KIND",
+    "SERVICE_BUNDLE_PARENT",
+    "SERVICE_BUNDLE_PROOF_SCOPE",
+    "SERVICE_BUNDLE_RECORD_NAME",
+    "SERVICE_BUNDLE_ROLLBACK_PROOF_SCOPE",
+    "SERVICE_BUNDLE_ROOT",
+    "SUPPORTED_M1_SERVICE_SUBTYPES",
     "Cv1835ReinjectionAuthorization",
     "Cv1835ReinjectionPreflight",
     "Cv1835ReinjectionResult",
@@ -1352,16 +2114,24 @@ __all__ = [
     "Cv1835RuntimeRemoteError",
     "Cv1835RuntimeResult",
     "Cv1835RuntimeSession",
+    "Cv1835ServiceBundleAuthorization",
+    "Cv1835ServiceBundlePreflight",
+    "Cv1835ServiceBundleResult",
     "plan_cv1835_external_reinjection",
     "plan_cv1835_runtime_staging",
     "preflight_cv1835_open_runtime",
     "preflight_cv1835_reinjection_state",
+    "preflight_cv1835_service_bundle_substrate",
     "reinjection_confirmation_token",
     "result_as_dict",
     "rollback_confirmation_token",
     "rollback_cv1835_runtime_candidate",
+    "rollback_cv1835_service_bundle",
+    "service_bundle_rollback_token",
+    "service_bundle_stage_token",
     "stage_confirmation_token",
     "stage_cv1835_runtime_candidate",
+    "stage_verified_cv1835_service_bundle",
     "trigger_cv1835_external_reinjection",
     "verify_cv1835_external_reinjection",
 ]

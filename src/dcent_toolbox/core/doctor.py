@@ -252,12 +252,14 @@ async def _check_preflight(
                 name="preflight",
                 status=CheckStatus.ERROR,
                 summary=(
-                    f"could not gather miner state from {target} "
-                    f"(SSH auth failed or host unreachable)"
+                    f"could not read this miner over SSH — most often the "
+                    f"password is not one the toolbox knows (stock defaults "
+                    f"include root/root and miner/miner), SSH is disabled "
+                    f"by the firmware, or {target} is unreachable"
                 ),
                 error="gather_miner_state returned None",
                 elapsed_s=time.monotonic() - start,
-                suggested_next_command=f"dcent unlock {target} --plan",
+                suggested_next_command=f"dcent password {target}",
             )
 
         # Run the standard preflight checks. rootfs_size=0 -> just
@@ -699,7 +701,7 @@ async def _check_vnish_audit(
 async def _check_vnish_probe(
     target: str, password: Optional[str]
 ) -> DoctorCheckResult:
-    """Deep VNish data extraction (EEPROM dump etc.). Slow."""
+    """Collect VNish API, config and identity-qualified EEPROM observations."""
     start = time.monotonic()
     try:
         from dcent_toolbox.core.miner import FirmwareType, Miner
@@ -715,7 +717,8 @@ async def _check_vnish_probe(
         n_config = len(result.config_files)
         summary = (
             f"vnish deep probe: api={bool(result.api_info)} "
-            f"eeprom={n_eeprom} config_files={n_config}"
+            f"eeprom_headers={n_eeprom} config_files={n_config}. "
+            + " ".join(result.eeprom_observations)
         )
         return DoctorCheckResult(
             name="vnish_probe",
@@ -1054,7 +1057,7 @@ def _derive_suggested_commands(
         ev = preflight.evidence or {}
         # Suggest the dsPIC fw=0x86 recovery when preflight saw a degraded
         # controller — scan BOTH the short-form dspic_probe AND the framed
-        # dspic_framed dict (am2 lab unit/.139 report 0x86 only in the framed reply;
+        # dspic_framed dict (am2 lab units report 0x86 only in the framed reply;
         # the short-form read returns the 0xff artifact). Mirrors
         # preflight.check_hardware_identity's BLOCKER condition.
         dspic_probe = ev.get("dspic_probe", {}) or {}
@@ -1091,13 +1094,15 @@ def _derive_suggested_commands(
                 f"--addr {fw86_addr} --dspic-platform {dplat}"
             )
 
-        # If preflight couldn't gather state at all, suggest a credential
-        # walk first.
+        # If preflight couldn't gather state at all, suggest both causes'
+        # remediations: try the known default passwords, then the plan that
+        # enables SSH on firmware that shipped with it disabled.
         if (
             preflight.status == CheckStatus.ERROR
             and "unreachable" in (preflight.summary or "").lower()
         ):
             suggestions.append(f"dcent password {target}")
+            suggestions.append(f"dcent unlock {target} --plan")
 
     # If verify_mining returned UNVERIFIABLE because the artifacts were
     # missing, suggest the wait-mode invocation.

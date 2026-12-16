@@ -66,7 +66,6 @@ async def run_upgrade_target(
     tests; defaults call the real installer.
     """
     miner = Miner(ip=target.ip)
-    create_plan_fn = create_plan_fn or create_install_plan
     execute_install_fn = execute_install_fn or _default_execute
 
     store.update_target(
@@ -76,6 +75,22 @@ async def run_upgrade_target(
     )
 
     try:
+        if create_plan_fn is None:
+            from dcent_toolbox.cli.commands.install import _artifact_ioc_preflight
+            from dcent_toolbox.core.detector import detect_firmware
+
+            if package is None:
+                raise ValueError("Scheduled upgrade requires a local package.")
+            blockers, warnings = _artifact_ioc_preflight(
+                package.source_path or job.pkg_path, package, False,
+            )
+            if blockers:
+                raise ValueError("; ".join(blockers))
+            if warnings:
+                store.update_target(job.job_id, target.ip, state=UpgradeState.IN_PROGRESS,
+                                    detail="; ".join(warnings))
+            miner = await detect_firmware(miner, password=password)
+            create_plan_fn = create_install_plan
         plan = await create_plan_fn(
             miner,
             package,

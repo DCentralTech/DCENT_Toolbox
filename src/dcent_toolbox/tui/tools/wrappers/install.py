@@ -46,6 +46,7 @@ _INSTALL_SPEC = ToolSpec(
     has_plan_mode=True,
     args=(
         ArgSpec("firmware", "path", description="Firmware package (.dcent / dir / squashfs)"),
+        ArgSpec("release_board_target", "str", description="Exact board for a published release folder"),
         ArgSpec("first_install_capsule", "path", description="Signed AM2 first-install capsule"),
         ArgSpec("recovery_image", "path", description="Recovery image for first install"),
         ArgSpec("recovery_sha256", "str", description="Published recovery image SHA256"),
@@ -61,6 +62,9 @@ _INSTALL_SPEC = ToolSpec(
         ArgSpec("source", "choice",
                 choices=("auto", "braiinsos", "vnish", "stock", "dcentos"),
                 default="auto", description="Source firmware type"),
+        ArgSpec("accept_risk", "bool", default=False, description="Acknowledge the reviewed install risk"),
+        ArgSpec("assume_origin", "choice", choices=("stock", "braiinsos", "vnish", "dcentos", "luxos"),
+                description="Confirm an uncertain origin for one target"),
         ArgSpec("skip_backup", "bool", default=False, description="Skip config backup"),
         ArgSpec("revert_to_stock", "bool", default=False,
                 description="Revert DCENT_OS/LuxOS target to stock"),
@@ -109,6 +113,7 @@ async def _run_install(*, targets, args, plan_only, on_log):
     ns = build_namespace(
         targets=list(targets),
         firmware=args.get("firmware"),
+        release_board_target=args.get("release_board_target"),
         first_install_capsule=args.get("first_install_capsule"),
         recovery_image=args.get("recovery_image"),
         recovery_sha256=args.get("recovery_sha256"),
@@ -121,13 +126,19 @@ async def _run_install(*, targets, args, plan_only, on_log):
         runtime_config=args.get("runtime_config"),
         artifact_dir=args.get("artifact_dir"),
         source=args.get("source", "auto"),
+        accept_risk=args.get("accept_risk") is True,
+        reviewed_risks=args.get("reviewed_risks"),
+        reviewed_origin=args.get("reviewed_origin"),
+        reviewed_plans=args.get("reviewed_plans"),
+        assume_origin=args.get("assume_origin"),
         skip_backup=bool(args.get("skip_backup", False)),
         revert_to_stock=bool(args.get("revert_to_stock", False)),
         skip_confirm=bool(args.get("skip_confirm", False)),
         revert_timeout=int(args.get("revert_timeout", 300)),
         revert_poll_interval=float(args.get("revert_poll_interval", 5.0)),
+        nano3s_grants=dict(args.get("nano3s_grants") or {}),
         dry_run=plan_only,
-        yes=bool(args.get("yes", False)),
+        yes=args.get("yes") is True,
         install_concurrency=int(args.get("install_concurrency", 1)),
         confirm_non_fan_install=bool(args.get("confirm_non_fan_install", False)),
         braiins_package=args.get("braiins_package"),
@@ -150,6 +161,8 @@ async def _run_install(*, targets, args, plan_only, on_log):
     # confirmation_required result used to fall through to the hardcoded
     # 'upload_accepted' / 'destructive' labels. Recover those rows, and pass the
     # envelope so the real proof state surfaces.
+    if plan_only and isinstance(envelope.get("plans"), list) and envelope["plans"]:
+        rows = [row for row in envelope["plans"] if isinstance(row, dict)]
     if not rows:
         for key in ("plans", "errors"):
             value = envelope.get(key)
@@ -163,6 +176,8 @@ async def _run_install(*, targets, args, plan_only, on_log):
         fallback_scope="not_target_contacted" if plan_only else "execution_attempted_only",
         envelope=envelope,
     )
+    if envelope.get("success") is False:
+        ok = False
     # A2d-3: device_contact + summary must reflect the ACTUAL state. A plan, a
     # confirmation_required no-op, or an un-contacted/blocked result performed NO
     # destructive write — only a real execute past upload should read destructive.

@@ -38,6 +38,7 @@ def test_plan_serializes_exact_validated_package_identity():
         "version": "0.9.0",
         "rootfs_sha256": package.rootfs_sha256,
         "kernel_sha256": package.kernel_sha256,
+        "fpga_sha256": "",
     }
     assert installer._install_package_identity_error(plan, package) == ""
 

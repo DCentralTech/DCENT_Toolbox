@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exact A126/Plus120 compact artifacts and immutable host-file transactions.
 
-The accepted inputs are the retained native21/API4 private images. Reconstructing
+The compact inputs are the retained native21/API4 private images. Reconstructing
 their entire TAR digest binds all included source receipts and payload bytes.
+Explicit A126 and Plus120 host transactions also accept board-matched signed runtime packages.
 This host format provides no boot loader, entry, device transport or MTD writer.
 """
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import io
 from pathlib import Path
+import re
 import stat
 import struct
 import tarfile
@@ -57,6 +59,14 @@ SOURCE_MEMBERS = {"PRIVATE_BETA.json", "SHA256SUMS", "kernel", "devicetree.dtb",
                   "rootfs.cpio.gz", "uImage_rootfs.bin"}
 SOURCE_MEMBERS.update("evidence/" + name for name in RECEIPTS)
 TRANSACTION_SCHEMA = "dcentos.nopic_aml_host_transaction.v1"
+SIGNED_RUNTIME_SCHEMA = "dcentos.nopic_a126_signed_runtime.v1"
+SIGNED_TRANSACTION_SCHEMA = "dcentos.nopic_a126_signed_host_transaction.v1"
+PLUS120_SIGNED_RUNTIME_SCHEMA = "dcentos.nopic_plus120_signed_runtime.v1"
+PLUS120_SIGNED_TRANSACTION_SCHEMA = "dcentos.nopic_plus120_signed_host_transaction.v1"
+SIGNED_SCHEMAS = {
+    "am3-s19jproa": (SIGNED_RUNTIME_SCHEMA, SIGNED_TRANSACTION_SCHEMA),
+    "am3-s19jproplus": (PLUS120_SIGNED_RUNTIME_SCHEMA, PLUS120_SIGNED_TRANSACTION_SCHEMA),
+}
 
 
 class NoPicCandidateError(ValueError):
@@ -129,9 +139,9 @@ def archive_members(raw):
     return blobs
 
 
-def _regular_entry(entries, name, mode):
+def _regular_entry(entries, name, mode, *, alternate_mode=None):
     fields, body = entries[name]
-    require(stat.S_ISREG(fields[1]) and fields[1] & 0o7777 == mode
+    require(stat.S_ISREG(fields[1]) and fields[1] & 0o7777 in (mode, alternate_mode)
             and fields[2:5] == [0, 0, 1], "runtime metadata differs: " + name)
     for parent in Path(name).parents:
         if str(parent) == ".":
@@ -158,6 +168,16 @@ def _static_elf(body):
     require(loads > 0, "ELF load required")
 
 
+def _ramdisk_from_uimage(image):
+    require(64 < len(image) <= MAX_UIMAGE, "uImage resource bound")
+    h = struct.unpack(">7I4B32s", image[:64])
+    ramdisk = image[64:]
+    require(h[0] == 0x27051956 and h[1] == zlib.crc32(image[:4] + b"\0" * 4 + image[8:64])
+            and h[3] == len(ramdisk) and h[6] == zlib.crc32(ramdisk)
+            and (h[4], h[5], *h[7:11]) == (0, 0, 5, 22, 3, 1), "uImage header/CRC differs")
+    return ramdisk
+
+
 def _inspect_bytes(raw, expected_target):
     blobs = archive_members(raw)
     manifest = object_json(blobs["CANDIDATE.json"])
@@ -173,12 +193,7 @@ def _inspect_bytes(raw, expected_target):
             "candidate member digest differs")
     kernel = gunzip(blobs["payloads/kernel.gz"], MAX_KERNEL)
     image = blobs["payloads/uImage_rootfs.bin"]
-    require(64 < len(image) <= MAX_UIMAGE, "uImage resource bound")
-    h = struct.unpack(">7I4B32s", image[:64])
-    ramdisk = image[64:]
-    require(h[0] == 0x27051956 and h[1] == zlib.crc32(image[:4] + b"\0" * 4 + image[8:64])
-            and h[3] == len(ramdisk) and h[6] == zlib.crc32(ramdisk)
-            and (h[4], h[5], *h[7:11]) == (0, 0, 5, 22, 3, 1), "uImage header/CRC differs")
+    ramdisk = _ramdisk_from_uimage(image)
     original = {"PRIVATE_BETA.json": blobs["SOURCE_PRIVATE_BETA.json"], "SHA256SUMS": blobs["SOURCE_SHA256SUMS"],
                 "kernel": kernel, "devicetree.dtb": blobs["payloads/devicetree.dtb"],
                 "fw-info": blobs["payloads/fw-info"], "rootfs.cpio.gz": ramdisk, "uImage_rootfs.bin": image}
@@ -264,20 +279,116 @@ def inspect_bytes(raw, *, expected_target=None):
         raise NoPicCandidateError("malformed NoPIC candidate: " + str(error)) from error
 
 
+def _inspect_signed_runtime(raw, expected_target):
+    from .artifact_contract import NonInstallableArtifactError
+    from .install_package import _read_tar_member_bounded, _verify_sysupgrade_tar_payloads, verify_detached_release_signature
+
+    require(expected_target in SIGNED_SCHEMAS, "signed runtime host staging requires an exact supported NoPIC target")
+    require(0 < len(raw) <= MAX_ARCHIVE, "signed runtime archive size bound")
+    directory = "sysupgrade-" + expected_target
+    payload_paths = {"kernel": "kernel", "rootfs": "root", "metadata": "METADATA", "verification_key": "release_ed25519.pub"}
+    expected = set(payload_paths.values()) | {"MANIFEST.json", "MANIFEST.sig", "SHA256SUMS"}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+            members = {}
+            for item in archive:
+                head, _, leaf = item.name.partition("/")
+                require(head == directory and leaf not in members and not item.pax_headers,
+                        "signed runtime TAR target, duplicate or header differs")
+                require((not leaf and item.isdir()) or (leaf in expected and item.isfile()),
+                        "signed runtime TAR member roster differs")
+                members[leaf] = item
+            require(set(members) == expected | {""} and len(raw) - archive.offset >= 1024
+                    and not any(memoryview(raw)[archive.offset:]), "signed runtime TAR termination or roster differs")
+
+            def read(leaf, maximum):
+                return _read_tar_member_bounded(archive, members[leaf], maximum=maximum, label=leaf)
+
+            manifest_bytes = read("MANIFEST.json", 64 * 1024)
+            signature = read("MANIFEST.sig", 64)
+            key = read("release_ed25519.pub", 4096)
+            error = verify_detached_release_signature(manifest_bytes=manifest_bytes, signature=signature, embedded_pubkey=key)
+            require(error is None, error)
+            manifest = object_json(manifest_bytes)
+            require(type(manifest.get("schema")) is int and manifest["schema"] == 1
+                    and manifest.get("manifest_profile") == "dcentos.sysupgrade-authority/v1"
+                    and manifest.get("status") in ("release", "production", "stable")
+                    and isinstance(manifest.get("version"), str) and manifest["version"].strip()
+                    and manifest.get("product") == "DCENT_OS" and manifest.get("family") == "antminer"
+                    and manifest.get("board_family") == "am3" and manifest.get("package_type") == "sysupgrade"
+                    and manifest.get("artifact_maturity") == "experimental"
+                    and manifest.get("board") == manifest.get("board_target") == expected_target,
+                    "signed runtime manifest identity differs")
+            toolbox = manifest.get("toolbox")
+            require(manifest.get("installable") is False and manifest.get("target_side_sysupgrade") is False
+                    and toolbox == {"install_command": None, "update_command": None,
+                        "upload_endpoint": None, "board_target_header": None, "requires_inactive_slot": False,
+                        "install_mode": "package_only_denied", "target_side_sysupgrade": False}
+                    and toolbox["requires_inactive_slot"] is False and toolbox["target_side_sysupgrade"] is False,
+                    "signed runtime authority differs")
+            payloads = manifest.get("payloads")
+            require(isinstance(payloads, dict) and set(payloads) == set(payload_paths), "signed runtime payload roster differs")
+            for kind, leaf in payload_paths.items():
+                row = payloads[kind]
+                require(isinstance(row, dict) and row.get("path") == directory + "/" + leaf
+                        and type(row.get("size")) is int and row["size"] > 0
+                        and isinstance(row.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", row["sha256"]),
+                        "signed runtime payload declaration differs: " + kind)
+            _verify_sysupgrade_tar_payloads(raw, manifest)
+            checksum_lines = ''.join(f"{payloads[kind]['sha256']}  {leaf}\n" for kind, leaf in payload_paths.items())
+            require(read("SHA256SUMS", 4096) == checksum_lines.encode(), "signed runtime checksum list differs")
+            root = read("root", MAX_UIMAGE)
+        platform = PROFILES[expected_target]["platform"]
+        entries = cpio_entries(gunzip(_ramdisk_from_uimage(root), MAX_CPIO))
+        # Historical A126 and Plus120 releases used 0755 for the two overlay markers.
+        for name, value, alternate_mode in (("etc/dcentos/board_target", expected_target, 0o755),
+                                            ("etc/dcentos-platform", platform, 0o755),
+                                            ("etc/dcentos/platform", platform, None)):
+            require(_regular_entry(entries, name, 0o644, alternate_mode=alternate_mode) == (value + "\n").encode(),
+                    "signed runtime root identity differs")
+    except (tarfile.TarError, ClassicCandidateError, NonInstallableArtifactError, KeyError, OSError, struct.error) as error:
+        raise NoPicCandidateError("invalid signed NoPIC runtime: " + str(error)) from error
+    return {**BOUNDARIES, "schema": SIGNED_SCHEMAS[expected_target][0], "status": "local_nopic_signed_runtime_verified",
+            "board_target": expected_target, "platform": platform, "archive": pin(raw), "manifest": pin(manifest_bytes),
+            "rootfs": pin(root), "release_signature_verified": True}
+
+
+def _inspect_host_input(raw, expected_target):
+    if expected_target is not None and raw.startswith(b"sysupgrade-"):
+        return _inspect_signed_runtime(raw, expected_target)
+    return inspect_bytes(raw, expected_target=expected_target)
+
+
+def _read_candidate_input(path, expected_target):
+    path = Path(path)
+    if not path.is_dir():
+        return regular_bytes(path, MAX_ARCHIVE)
+
+    from .install_package import read_published_sysupgrade_pair
+    from .published_sysupgrade import select_published_sysupgrade_pair
+
+    require(expected_target in SIGNED_SCHEMAS, "published release folder requires an exact supported NoPIC target")
+    source = select_published_sysupgrade_pair(_plain_path(path), expected_target)
+    return read_published_sysupgrade_pair(source)
+
+
 def inspect_candidate(path, *, expected_target=None):
-    return inspect_bytes(regular_bytes(path, MAX_ARCHIVE), expected_target=expected_target)
+    return _inspect_host_input(_read_candidate_input(path, expected_target), expected_target)
 
 
 def prepare_candidate(candidate, output, *, expected_target, original=None, expected_original_sha256=None, fault=None):
     """Create a new immutable host transaction; update preserves the exact original."""
     require(expected_target in PROFILES, "explicit exact NoPIC target required")
-    raw = regular_bytes(candidate, MAX_ARCHIVE)
-    report = inspect_bytes(raw, expected_target=expected_target)
+    raw = _read_candidate_input(candidate, expected_target)
+    report = _inspect_host_input(raw, expected_target)
+    signed = report["release_signature_verified"]
+    boundaries = {**BOUNDARIES, "release_signature_verified": signed}
     old = None
     if original is not None:
         old = regular_bytes(original, MAX_ARCHIVE)
         require(sha(old) == expected_original_sha256, "original compare-and-swap identity differs")
-        inspect_bytes(old, expected_target=expected_target)
+        old_report = _inspect_host_input(old, expected_target)
+        require(old_report["schema"] == report["schema"], "host transaction package formats differ")
     else:
         require(expected_original_sha256 is None, "original digest without original")
     output = _plain_path(output)
@@ -297,10 +408,10 @@ def prepare_candidate(candidate, output, *, expected_target, original=None, expe
     if old is not None:
         require(regular_bytes(output / "original.tar") == old, "staged original changed")
     checkpoint("files_verified")
-    transaction = {"schema": TRANSACTION_SCHEMA, "board_target": expected_target,
+    transaction = {"schema": SIGNED_SCHEMAS[expected_target][1] if signed else TRANSACTION_SCHEMA, "board_target": expected_target,
                    "operation": "update" if old is not None else "prepare", "candidate": pin(raw),
                    "original": pin(old) if old is not None else None,
-                   "candidate_manifest": report["manifest"], "boundaries": BOUNDARIES}
+                   "candidate_manifest": report["manifest"], "boundaries": boundaries}
     _write_new(output / "COMMITTED.json", canonical(transaction))
     checkpoint("commit_written")
     require(object_json(regular_bytes(output / "COMMITTED.json", 65536)) == transaction, "commit readback differs")
@@ -309,25 +420,63 @@ def prepare_candidate(candidate, output, *, expected_target, original=None, expe
         require(regular_bytes(output / "original.tar") == old, "committed original changed")
     _sync_directory(output)
     _sync_directory(output.parent)
-    return {"status": "host_files_prepared", "directory": str(output), "transaction": transaction, **BOUNDARIES}
+    return {"status": "host_files_prepared", "directory": str(output), "transaction": transaction, **boundaries}
 
 
 def recover_candidate(transaction_directory, output, *, expected_target):
     """Revalidate both target-matched artifacts and copy the original to a new file."""
     require(expected_target in PROFILES, "explicit exact NoPIC target required")
+    signed_schema = SIGNED_SCHEMAS[expected_target][1]
     directory = _plain_path(transaction_directory)
+    output = _plain_path(output)
+    require(output.resolve() != directory.resolve() and directory.resolve() not in output.resolve().parents,
+            "recovery output must be outside transaction directory")
     require(directory.is_dir() and {p.name for p in directory.iterdir()} == {"COMMITTED.json", "original.tar", "candidate.tar"},
             "complete update transaction required")
     record = object_json(regular_bytes(directory / "COMMITTED.json", 65536))
     require(set(record) == {"schema", "board_target", "operation", "candidate", "original", "candidate_manifest", "boundaries"}
-            and record["schema"] == TRANSACTION_SCHEMA and record["board_target"] == expected_target
-            and record["operation"] == "update" and record["boundaries"] == BOUNDARIES, "transaction contract differs")
+            and record["schema"] in (TRANSACTION_SCHEMA, signed_schema)
+            and record["board_target"] == expected_target and record["operation"] == "update", "transaction contract differs")
     old, raw = regular_bytes(directory / "original.tar"), regular_bytes(directory / "candidate.tar")
     require(pin(old) == record["original"] and pin(raw) == record["candidate"], "transaction artifacts changed")
-    inspect_bytes(old, expected_target=expected_target)
-    require(inspect_bytes(raw, expected_target=expected_target)["manifest"] == record["candidate_manifest"], "transaction manifest differs")
+    original_report = _inspect_host_input(old, expected_target)
+    candidate_report = _inspect_host_input(raw, expected_target)
+    require(original_report["schema"] == candidate_report["schema"], "host transaction package formats differ")
+    signed = candidate_report["release_signature_verified"]
+    boundaries = {**BOUNDARIES, "release_signature_verified": signed}
+    require(record["schema"] == (signed_schema if signed else TRANSACTION_SCHEMA)
+            and record["boundaries"] == boundaries, "transaction contract differs")
+    require(candidate_report["manifest"] == record["candidate_manifest"], "transaction manifest differs")
     _write_new(output, old)
     require(regular_bytes(output) == old, "recovered file differs")
     _sync_directory(Path(output).absolute().parent)
     return {"status": "original_host_file_restored", "board_target": expected_target,
-            "output": str(output), "artifact": pin(old), **BOUNDARIES}
+            "output": str(output), "artifact": pin(old), **boundaries}
+
+
+def recover_signed_original(original, output, *, expected_target, expected_original_sha256):
+    """Recover one pinned publisher-signed original from an incomplete host copy."""
+    require(expected_target in SIGNED_SCHEMAS, "explicit exact signed NoPIC target required")
+    require(isinstance(expected_original_sha256, str)
+            and re.fullmatch(r"[0-9a-f]{64}", expected_original_sha256),
+            "independently recorded original SHA256 required")
+    raw = regular_bytes(original, MAX_ARCHIVE)
+    require(sha(raw) == expected_original_sha256, "original archive SHA256 differs from the supplied pin")
+    require(raw.startswith(b"sysupgrade-"), "publisher-signed NoPIC original archive required")
+    report = _inspect_signed_runtime(raw, expected_target)
+    output = _plain_path(output)
+    _write_new(output, raw)
+    _sync_directory(output.parent)
+    require(regular_bytes(output, MAX_ARCHIVE) == raw, "recovered original file differs")
+    return {
+        **BOUNDARIES,
+        "status": "signed_original_host_file_restored",
+        "board_target": expected_target,
+        "output": str(output),
+        "artifact": report["archive"],
+        "manifest": report["manifest"],
+        "rootfs": report["rootfs"],
+        "release_signature_verified": True,
+        "full_output_readback": True,
+        "transaction_verified": False,
+    }

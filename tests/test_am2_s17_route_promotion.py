@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
 # SPDX-License-Identifier: GPL-3.0-only
-"""2026-08-27 Antminer 17-Series Complete Unlock Armada (agent B2) tests.
+"""2026-08-27 Antminer 17-Series Complete Unlock Armada tests.
 
 Pins the desk-side install/unlock routing surface for the four BM1397 SKUs
 (S17 / S17 Pro via am2-s17p, S17+, T17, T17+):
@@ -60,11 +60,11 @@ def test_canonical_board_target_keeps_17_series_skus_distinct():
 
 
 def test_e_variants_do_not_borrow_the_bm1397_targets():
-    # t17e has always fallen through to "unknown"; s17e's legacy collapse
-    # onto am2-s17 predates this campaign and is out of scope — but T17e
-    # must NOT land on the new am2-t17 route.
-    assert _canonical_board_target("t17e") == "unknown"
-    assert _canonical_board_target("am2-t17e") == "unknown"
+    # Their independent BM1396 SD lanes now exist; preserve identity without
+    # borrowing any of the BM1397 persistent writers.
+    assert _canonical_board_target("t17e") == "am2-t17e"
+    assert _canonical_board_target("am2-t17e") == "am2-t17e"
+    assert _canonical_board_target("s17e") == "am2-s17e"
 
 
 # ─── stock signposts ────────────────────────────────────────────────────────
@@ -89,19 +89,75 @@ def test_am2_s17_route_promotion():
         assert "ramdisk-swap" in notes
 
 
-def test_am2_s17_persistent_lab_candidates_bind_no_writer():
+def test_am2_s17_wave20_joins_the_target_sysupgrade_registration():
+    """am2-s17 (S17 / S17 Pro via am2-s17p) joins the wave-19 registration.
+
+    Wave-20 bcb100-verdict (2026-10-17): the wave-19 s17-update lane left
+    am2-s17 evidence-gap by design (its census rows belonged to another
+    lane's adjudication) and documented the one-step integrator promotion.
+    This wave applies it: same honesty law as the siblings - REGISTRATION
+    ONLY, notes must keep saying no live unit exists and no live persistent
+    flash has been performed, proof scope stays exact_target_lab_only, and
+    the AM2 lab gates stay named in local_inputs. The eFuse preflight wording
+    stays (locked units get the SD-trial / ramdisk-swap routes instead).
+    """
     facts = _facts_by_route()
-    for target in FOUR_TARGETS:
+    fact = facts["dcentos-am2-s17-persistent-lab"]
+    assert fact.source_firmware == "dcentos"
+    assert fact.board_family == "am2"
+    assert fact.board_target == "am2-s17"
+    assert fact.planner_outcome == "supported"
+    assert fact.install_method == "target_sysupgrade"
+    assert getattr(fact, "proof_scope", "") == "exact_target_lab_only"
+    local_inputs = getattr(fact, "local_inputs", ())
+    assert "--accept-am2-persistent-lab" in local_inputs
+    assert "--i-have-recovery" in local_inputs
+    notes = fact.notes.lower()
+    assert "fw_setenv" in notes
+    assert "never raw mtd4" in notes
+    assert "no live" in notes
+    assert "no live persistent flash has been performed" in notes
+    assert "operator-gated" in notes
+    assert "sd-trial" in notes
+    assert "wave-20" in notes
+
+
+# wave-19 s17-update +3 (2026-10-17): am2-s17plus / am2-t17 / am2-t17plus
+# moved from evidence-gap to the am2-s19pro-mirror registration class.
+# wave-20 bcb100-verdict +1 (2026-10-17): am2-s17 (S17 / S17 Pro via
+# am2-s17p) joined the same class (pinned in its own test above).
+PROMOTED_TARGETS = ("am2-s17plus", "am2-t17", "am2-t17plus")
+
+
+def test_am2_s17_wave19_targets_register_the_target_sysupgrade_route():
+    """The wave-19 SKUs mirror the am2-s19pro dcentos-source registration.
+
+    planner_outcome="supported" + install_method="target_sysupgrade" is
+    REGISTRATION ONLY: the notes must keep saying no live unit exists and no
+    live persistent flash has been performed (the honesty law the s19pro
+    fact itself carries), the proof scope stays exact_target_lab_only, and
+    the AM2 lab gates stay named in local_inputs.
+    """
+    facts = _facts_by_route()
+    for target in PROMOTED_TARGETS:
         route = f"dcentos-{target}-persistent-lab"
         assert route in facts, route
         fact = facts[route]
         assert fact.source_firmware == "dcentos"
-        assert fact.planner_outcome == "evidence-gap"
-        assert fact.install_method == ""
+        assert fact.board_family == "am2"
+        assert fact.board_target == target
+        assert fact.planner_outcome == "supported"
+        assert fact.install_method == "target_sysupgrade"
         assert getattr(fact, "proof_scope", "") == "exact_target_lab_only"
         local_inputs = getattr(fact, "local_inputs", ())
         assert "--accept-am2-persistent-lab" in local_inputs
         assert "--i-have-recovery" in local_inputs
+        notes = fact.notes.lower()
+        assert "fw_setenv" in notes
+        assert "no live" in notes
+        assert "no live persistent flash has been performed" in notes
+        assert "operator-gated" in notes
+        assert "never raw mtd4" in notes
 
 
 def test_am2_s17_efuse_gate_is_named_in_the_am2_s17_persistent_fact():

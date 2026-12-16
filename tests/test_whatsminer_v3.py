@@ -151,3 +151,101 @@ def test_send_framed_roundtrip_parses_device_info():
     assert isinstance(msg, dict)
     assert msg.get("salt") == "SLT"
     assert msg["version"]["fw_ver"] == "20250115.22.REL"
+
+
+# ---------------------------------------------------------------------------
+# B9 V3 protocol hardening & read telemetry parity
+# ---------------------------------------------------------------------------
+
+def test_v3_set_config_op_non_integer_and_bool_fail_closed():
+    from dcent_toolbox.backends.whatsminer import OUTCOME_UNSUPPORTED
+
+    backend = WhatsMinerV3Backend()
+    miner = _miner(owner_password="nondefault")
+    out = _run(backend.set_config_op(miner, "power_watts", "abc"))
+    assert out.status == OUTCOME_UNSUPPORTED and not out.ok and not out.device_contact
+    out_bool = _run(backend.set_power_watts_op(miner, True))  # type: ignore[arg-type]
+    assert out_bool.status == OUTCOME_UNSUPPORTED and not out_bool.device_contact
+
+
+def test_v3_set_pools_op_rejects_empty_or_control_char_fields():
+    from dcent_toolbox.backends.whatsminer import OUTCOME_UNSUPPORTED
+    from dcent_toolbox.core.miner import PoolConfig
+
+    backend = WhatsMinerV3Backend()
+    miner = _miner(owner_password="nondefault")
+    for bad in (
+        PoolConfig(url="", worker="w1", password="x"),
+        PoolConfig(url="stratum+tcp://a:3333", worker="   ", password="x"),
+        PoolConfig(url="stratum+tcp://a:3333\r\n", worker="w1", password="x"),
+    ):
+        out = _run(backend.set_pools_op(miner, [bad]))
+        assert out.status == OUTCOME_UNSUPPORTED and not out.device_contact
+
+
+def test_v3_read_telemetry_psu_errors_and_edevs():
+    import dcent_toolbox.backends.whatsminer_v3 as mod
+
+    async def scenario():
+        async def handle(reader, writer):
+            hdr = await reader.readexactly(4)
+            req = json.loads(await reader.readexactly(int.from_bytes(hdr, "little")))
+            cmd, param = req.get("cmd"), req.get("param")
+            if cmd == "get.device.info":
+                reply = {"code": 0, "msg": {"salt": "S", "power": {"type": "P221B", "vin": 220}}}
+            elif cmd == "get.miner.status" and param == "error_code":
+                reply = {"code": 0, "msg": {"error-code": [{"code": 541, "reason": "slot-temp"}]}}
+            elif cmd == "get.miner.status" and param == "edevs":
+                reply = {"code": 0, "msg": {"edevs": [
+                    {"slot": 0, "pcb-sn": "K32A317-2401 E BINVE4-197804B", "chip-num": 215},
+                    {"slot": 1, "pcb-sn": "K88A318-2353 C BINVE4-197804B", "chip-num": 215},
+                    {"slot": 2, "pcb-sn": "K55A312-2351 C BINVE4-197804B", "chip-num": 215},
+                ]}}
+            else:
+                reply = {"code": 1}
+            raw = json.dumps(reply).encode()
+            writer.write(len(raw).to_bytes(4, "little") + raw)
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        async with server:
+            orig = mod.WHATSMINER_V3_PORT
+            mod.WHATSMINER_V3_PORT = port
+            try:
+                b = WhatsMinerV3Backend()
+                m = _miner(ip="127.0.0.1")
+                return (await b.get_psu(m), await b.get_error_code(m), await b.get_edevs(m))
+            finally:
+                mod.WHATSMINER_V3_PORT = orig
+
+    psu, errors, edevs = _run(scenario())
+    assert psu == {"type": "P221B", "vin": 220}
+    assert errors == [{"code": 541, "reason": "slot-temp"}]
+    assert len(edevs) == 3 and edevs[0]["chip-num"] == 215
+
+
+def test_v3_send_framed_rejects_non_dict_json():
+    import dcent_toolbox.backends.whatsminer_v3 as mod
+
+    async def scenario():
+        async def handle(reader, writer):
+            hdr = await reader.readexactly(4)
+            await reader.readexactly(int.from_bytes(hdr, "little"))
+            raw = b"[1,2,3]"
+            writer.write(len(raw).to_bytes(4, "little") + raw)
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        async with server:
+            orig = mod.WHATSMINER_V3_PORT
+            mod.WHATSMINER_V3_PORT = port
+            try:
+                return await WhatsMinerV3Backend()._send_framed("127.0.0.1", {"cmd": "get.device.info"})
+            finally:
+                mod.WHATSMINER_V3_PORT = orig
+
+    assert _run(scenario()) is None

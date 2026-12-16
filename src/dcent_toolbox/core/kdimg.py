@@ -54,6 +54,11 @@ KDIMG_HEADER_MAGIC = 0x27CB8F93
 KDIMG_PART_MAGIC = 0x91DF6DA4
 KDIMG_HEADER_SIZE = 512
 KDIMG_PART_STRUCT_SIZE = 256
+# Hard upper bound on decompressed .kdimg payloads (512 MiB covers 128 MiB
+# Nano 3, 256 MiB Nano 3S, and 512 MiB Avalon Q NAND while failing closed
+# against gzip bombs or oversized artifacts before full memory allocation).
+KDIMG_MAX_BYTES = 512 * 1024 * 1024
+GZIP_MAGIC = b"\x1f\x8b"
 
 # struct formats (field prefix only; entries are zero-padded to 256 bytes)
 _HEADER_FMT = "<6I 32s 32s 64s"
@@ -280,13 +285,88 @@ class KdImage:
         }
 
 
+def decompress_kdimg_bytes(
+    raw: bytes,
+    *,
+    max_bytes: int = KDIMG_MAX_BYTES,
+) -> bytes:
+    """Return raw ``.kdimg`` bytes, transparently bounded-decompressing gzip.
+
+    Detects gzip magic (``0x1f 0x8b``) regardless of filename suffix and
+    streams decompression up to ``max_bytes`` so truncated archives, corrupt
+    gzip streams, and decompression bombs fail closed with :class:`KdimgError`.
+    """
+    if max_bytes <= 0:
+        raise KdimgError(f"invalid KDIMG max_bytes bound: {max_bytes}")
+    if not raw:
+        raise KdimgError("empty kdimg payload")
+    if raw[:2] != GZIP_MAGIC:
+        if len(raw) > max_bytes:
+            raise KdimgError(
+                f"kdimg size {len(raw)} bytes exceeds KDIMG_MAX_BYTES ({max_bytes})"
+            )
+        return raw
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    chunks: List[bytes] = []
+    total = 0
+    chunk_size = 1024 * 1024
+    try:
+        mv = memoryview(raw)
+        for pos in range(0, len(raw), chunk_size):
+            piece = decompressor.decompress(mv[pos : pos + chunk_size], max_bytes - total + 1)
+            total += len(piece)
+            if total > max_bytes:
+                raise KdimgError(
+                    f"decompressed kdimg exceeds KDIMG_MAX_BYTES ({max_bytes} bytes)"
+                )
+            if piece:
+                chunks.append(piece)
+            while decompressor.unconsumed_tail:
+                extra = decompressor.decompress(
+                    decompressor.unconsumed_tail, max_bytes - total + 1
+                )
+                total += len(extra)
+                if total > max_bytes:
+                    raise KdimgError(
+                        f"decompressed kdimg exceeds KDIMG_MAX_BYTES ({max_bytes} bytes)"
+                    )
+                if extra:
+                    chunks.append(extra)
+        tail = decompressor.flush()
+        total += len(tail)
+        if total > max_bytes:
+            raise KdimgError(
+                f"decompressed kdimg exceeds KDIMG_MAX_BYTES ({max_bytes} bytes)"
+            )
+        if tail:
+            chunks.append(tail)
+        if not decompressor.eof:
+            raise KdimgError("truncated gzip-compressed kdimg stream")
+    except zlib.error as exc:
+        raise KdimgError(f"corrupt gzip-compressed kdimg: {exc}") from exc
+    return b"".join(chunks)
+
+
+def read_kdimg_file(path: str | Path, *, max_bytes: int = KDIMG_MAX_BYTES) -> Tuple[bytes, bytes]:
+    """Read ``path`` once, returning ``(raw_on_disk_bytes, kdimg_bytes)``.
+
+    Supports both raw ``.kdimg`` and gzip-compressed ``.kdimg.gz`` (detected
+    by gzip magic ``1f 8b``) with bounded decompression up to ``max_bytes``.
+    """
+    src = Path(path)
+    raw = src.read_bytes()
+    kdimg_bytes = decompress_kdimg_bytes(raw, max_bytes=max_bytes)
+    return raw, kdimg_bytes
+
+
 def parse_kdimg(data: bytes) -> KdImage:
     """Parse + structurally verify a .kdimg container from bytes."""
-    return KdImage(data)
+    return KdImage(decompress_kdimg_bytes(data))
 
 
-def load_kdimg(path: str | Path) -> KdImage:
-    return KdImage(Path(path).read_bytes())
+def load_kdimg(path: str | Path, *, max_bytes: int = KDIMG_MAX_BYTES) -> KdImage:
+    _raw, kdimg_bytes = read_kdimg_file(path, max_bytes=max_bytes)
+    return KdImage(kdimg_bytes)
 
 
 def inspect_kdimg(path: str | Path) -> dict:

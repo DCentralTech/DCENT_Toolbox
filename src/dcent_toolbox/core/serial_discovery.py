@@ -26,9 +26,19 @@ Design rules:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+from time import monotonic, sleep
 from typing import Callable, Optional
 
-from dcent_toolbox.locked_install.uboot_console import pyserial_available
+try:
+    from dcent_toolbox.locked_install.uboot_console import pyserial_available
+except Exception:  # pragma: no cover - allow pure discovery when optional deps absent
+    def pyserial_available() -> bool:
+        try:
+            import serial  # type: ignore  # noqa: F401
+            return True
+        except ImportError:
+            return False
 
 
 __all__ = [
@@ -41,6 +51,7 @@ __all__ = [
     "find_uart_adapters",
     "identify_dcentral_cable",
     "discover",
+    "wait_for_new_adapters",
 ]
 
 PYSERIAL_INSTALL_HINT = (
@@ -159,9 +170,15 @@ def _comport_to_info(raw) -> SerialPortInfo:
     )
 
 
-def list_serial_ports(
-    list_ports_fn: Optional[Callable[[], list]] = None,
-) -> list[SerialPortInfo]:
+def _read_ports(list_ports_fn: Optional[Callable[[], list]]) -> list[SerialPortInfo]:
+    if list_ports_fn is None:
+        from serial.tools import list_ports  # type: ignore
+
+        list_ports_fn = list_ports.comports
+    return [_comport_to_info(port) for port in list_ports_fn()]
+
+
+def list_serial_ports(list_ports_fn: Optional[Callable[[], list]] = None) -> list[SerialPortInfo]:
     """Enumerate serial ports as :class:`SerialPortInfo`.
 
     ``list_ports_fn`` (tests inject one) must return an iterable of objects with
@@ -170,34 +187,36 @@ def list_serial_ports(
     absent we return ``[]`` (callers surface :data:`PYSERIAL_INSTALL_HINT`) —
     this never raises.
     """
-    if list_ports_fn is None:
-        if not pyserial_available():
-            return []
-        try:
-            from serial.tools import list_ports  # type: ignore
-        except Exception:
-            return []
-        list_ports_fn = list_ports.comports
+    if list_ports_fn is None and not pyserial_available():
+        return []
     try:
-        raw_ports = list(list_ports_fn())
+        return _read_ports(list_ports_fn)
     except Exception:
         return []
-    return [_comport_to_info(p) for p in raw_ports]
 
 
 def find_uart_adapters(
     ports: Optional[list[SerialPortInfo]] = None,
     *,
     list_ports_fn: Optional[Callable[[], list]] = None,
+    sysfs_root: Optional[Path] = None,
 ) -> list[SerialPortInfo]:
     """Return only the ports that look like a USB-to-UART adapter.
 
-    Branded D-Central cables sort first, then other recognised bridges.
+    Branded D-Central cables sort first, then other recognised bridges ordered
+    deterministically by USB bus topology and Linux ``bInterfaceNumber``.
     """
+    from dcent_toolbox.transport.usb_hardening import parse_usb_topology_key
+
     if ports is None:
         ports = list_serial_ports(list_ports_fn=list_ports_fn)
     adapters = [p for p in ports if p.is_usb_uart_bridge]
-    adapters.sort(key=lambda p: (not p.is_dcentral_cable, p.device))
+    adapters.sort(
+        key=lambda p: (
+            not p.is_dcentral_cable,
+            parse_usb_topology_key(p, sysfs_root=sysfs_root),
+        )
+    )
     return adapters
 
 
@@ -259,3 +278,31 @@ def discover(
         adapters=tuple(adapters),
         pyserial_available=pyserial_available(),
     )
+
+
+def wait_for_new_adapters(
+    timeout_s: int, *, list_ports_fn: Optional[Callable[[], list]] = None,
+) -> tuple[SerialPortInfo, ...]:
+    """Wait for a USB-UART adapter to appear after the initial enumeration."""
+    if not 1 <= timeout_s <= 120:
+        raise ValueError("Adapter wait must be between 1 and 120 seconds.")
+    if list_ports_fn is None and not pyserial_available():
+        raise RuntimeError(PYSERIAL_INSTALL_HINT)
+
+    def identity(port: SerialPortInfo) -> tuple:
+        return port.device, port.vid, port.pid, port.serial_number
+
+    try:
+        previous = {identity(port) for port in _read_ports(list_ports_fn)}
+        deadline = monotonic() + timeout_s
+        while (remaining := deadline - monotonic()) > 0:
+            sleep(min(0.5, remaining))
+            ports = _read_ports(list_ports_fn)
+            adapters = find_uart_adapters(ports)
+            attached = tuple(port for port in adapters if identity(port) not in previous)
+            if attached:
+                return attached
+            previous = {identity(port) for port in ports}
+    except Exception as error:
+        raise RuntimeError("Could not enumerate serial ports while waiting for an adapter.") from error
+    return ()

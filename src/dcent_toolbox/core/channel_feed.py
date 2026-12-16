@@ -21,10 +21,14 @@ PROFILE = "dcentos.signed-channel-feed/v1"
 MAX_FEED_BYTES = 1024 * 1024
 MAX_ARTIFACT_BYTES = 64 * 1024**3
 CHANNELS = frozenset(("beta", "stable"))
-KINDS = frozenset(("sysupgrade-tar", "native-sd-image", "sd-payload-tar"))
+KINDS = frozenset(("sysupgrade-tar", "native-sd-image", "sd-payload-tar", "cv1835-overlay-cpio"))
 ROUTES = frozenset(("first_install_and_self_update", "self_update_only", "sd_trial_boot_only", "operator_staged"))
 TARGET_FIELDS = frozenset(("board_target", "version", "minimum_version", "release_channel",
                           "artifact_kind", "install_route", "hardware_recipe", "sha256", "url", "size"))
+OPTIONAL_TARGET_FIELDS = frozenset(("yanked",))
+PAYLOAD_FIELDS = frozenset(("schema", "product", "release_channel", "source_commit", "targets"))
+OPTIONAL_PAYLOAD_FIELDS = frozenset(("revoked_key_ids", "revoked_releases"))
+_RELEASE_ID = re.compile(r"\A[A-Za-z0-9._+-]{1,128}\Z")
 _VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?\Z")
 
 
@@ -101,15 +105,31 @@ def version(value: str) -> tuple:
 
 
 def validate_payload(payload: dict, channel: str) -> dict:
-    _fields(payload, {"schema", "product", "release_channel", "source_commit", "targets"}, "channel payload")
+    if (not isinstance(payload, dict) or not PAYLOAD_FIELDS <= set(payload)
+            or set(payload) - PAYLOAD_FIELDS - OPTIONAL_PAYLOAD_FIELDS):
+        raise FeedError("channel payload has missing or unknown fields")
     if (not isinstance(channel, str) or channel not in CHANNELS or type(payload["schema"]) is not int or payload["schema"] != 1
             or payload["product"] != "DCENT_OS" or payload["release_channel"] != channel
             or not (_hex(payload["source_commit"], 40) or _hex(payload["source_commit"], 64))
             or not isinstance(payload["targets"], list) or not 1 <= len(payload["targets"]) <= 256):
         raise FeedError("invalid channel payload identity/count")
+    if "revoked_key_ids" in payload:
+        rev_keys = payload["revoked_key_ids"]
+        if (not isinstance(rev_keys, list) or len(rev_keys) > 256
+                or any(not _hex(item, 64) for item in rev_keys)):
+            raise FeedError("revoked_key_ids must be a bounded list of 64-char lowercase hex IDs")
+    if "revoked_releases" in payload:
+        rev_rels = payload["revoked_releases"]
+        if (not isinstance(rev_rels, list) or len(rev_rels) > 256
+                or any(not isinstance(item, str) or not _RELEASE_ID.fullmatch(item) for item in rev_rels)):
+            raise FeedError("revoked_releases must be a bounded list of release identifiers")
     boards = set()
     for row in payload["targets"]:
-        _fields(row, TARGET_FIELDS, "channel target")
+        if (not isinstance(row, dict) or not TARGET_FIELDS <= set(row)
+                or set(row) - TARGET_FIELDS - OPTIONAL_TARGET_FIELDS):
+            raise FeedError("channel target has missing or unknown fields")
+        if "yanked" in row and type(row["yanked"]) is not bool:
+            raise FeedError("channel target yanked field must be a JSON boolean")
         if any(not isinstance(row[field], str) for field in TARGET_FIELDS - {"size"}):
             raise FeedError("channel target text fields must be strings")
         board = row["board_target"]

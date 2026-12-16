@@ -421,7 +421,7 @@ dcent_amlogic_identity_record_admit() {
     # Hashboard chain-bus EEPROM observation grammar.  The installer probes the
     # three held S19k slot addresses (0x50/0x51/0x52 on bus 1) with the same
     # /usr/sbin/i2cget byte reads the Track-1 live identity runner proved on
-    # .88.  "absent" is a failed/empty read; "05:11" is the held BHB56902/
+    # lab unit.  "absent" is a failed/empty read; "05:11" is the held BHB56902/
     # BHB56903 family preamble; "foreign:"/"partial:" mark populated slots that
     # did not read back the held preamble and are hard conflicts for the
     # Braiins dialect.

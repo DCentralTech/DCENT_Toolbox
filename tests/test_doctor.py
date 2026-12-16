@@ -711,12 +711,12 @@ def test_sanitize_next_command_plans_clean_and_strips_commit_flags():
         "dcent info 10.0.0.1"
     )
     assert (
-        doctor_mod.sanitize_next_command("dcent backup nand 10.0.0.20")
-        == "dcent backup nand 10.0.0.20 --plan"
+        doctor_mod.sanitize_next_command("dcent backup nand 203.0.113.20")
+        == "dcent backup nand 203.0.113.20 --plan"
     )
     assert (
-        doctor_mod.sanitize_next_command("dcent backup nand 10.0.0.20 --plan")
-        == "dcent backup nand 10.0.0.20 --plan"
+        doctor_mod.sanitize_next_command("dcent backup nand 203.0.113.20 --plan")
+        == "dcent backup nand 203.0.113.20 --plan"
     )
 
 
@@ -1028,7 +1028,7 @@ def test_luxos_am3_bb_yields_route_specific_hint():
     """A LuxOS am3-bb report must surface the route-specific
     uninstall-then-SD hint (V2-M3)."""
     suggestions = doctor_mod._derive_suggested_commands(
-        "192.168.1.79",
+        "203.0.113.79",
         [_healthy_preflight("luxos", board_family="am3-bb")],
     )
     assert any(
@@ -1036,7 +1036,7 @@ def test_luxos_am3_bb_yields_route_specific_hint():
         for cmd in suggestions
     ), suggestions
     # Generic --explain still appended too.
-    assert "dcent install --list-routes --explain 192.168.1.79" in suggestions
+    assert "dcent install --list-routes --explain 203.0.113.79" in suggestions
 
 
 def test_dcentos_firmware_gets_no_install_or_unlock_suggestion():
@@ -1118,7 +1118,7 @@ def test_doctor_verify_mining_blank_identity_is_not_pass(monkeypatch):
         lambda *_a, **_k: [("root", "root")],
     )
     monkeypatch.setattr("dcent_toolbox.transport.ssh.ssh_command", _ssh)
-    result = asyncio.run(_check_verify_mining("10.0.0.99", None, 3.0))
+    result = asyncio.run(_check_verify_mining("203.0.113.99", None, 3.0))
     assert result.name == "verify_mining"
     assert result.status != CheckStatus.PASS
     assert result.status != CheckStatus.INFO
@@ -1140,7 +1140,7 @@ def test_doctor_verify_mining_missing_artifacts_is_warning_not_info(monkeypatch)
         return None
 
     monkeypatch.setattr("dcent_toolbox.transport.ssh.ssh_command", _ssh)
-    result = asyncio.run(_check_verify_mining("10.0.0.40", None, 3.0))
+    result = asyncio.run(_check_verify_mining("203.0.113.40", None, 3.0))
     assert result.status == CheckStatus.WARNING
     assert result.status != CheckStatus.INFO
     assert result.status != CheckStatus.PASS
@@ -1157,7 +1157,7 @@ def test_doctor_exit_code_unverifiable_is_nonzero():
         evidence={"status": "unverifiable"},
     )
     report = DoctorReport(
-        target_ip="10.0.0.99",
+        target_ip="203.0.113.99",
         checks=[warn],
         severity_counts=_derive_severity_counts([warn]),
     )
@@ -1180,7 +1180,7 @@ def test_doctor_error_exit_zero_but_refuses_writes():
         summary="verify crashed",
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[err, vm],
         severity_counts=_derive_severity_counts([err, vm]),
     )
@@ -1204,7 +1204,7 @@ def test_doctor_credentials_error_refuses_writes():
         evidence={"status": "unverifiable"},
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[pre, fp, vm, cred],
         severity_counts=_derive_severity_counts([pre, fp, vm, cred]),
     )
@@ -1225,7 +1225,7 @@ def test_doctor_fingerprint_skipped_refuses_writes():
         evidence={"is_bitaxe": True},
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[esp, fp],
         severity_counts=_derive_severity_counts([esp, fp]),
     )
@@ -1236,17 +1236,17 @@ def test_doctor_fingerprint_skipped_refuses_writes():
 def test_sanitize_suggested_commands_strips_dirty_footer():
     cleaned = doctor_mod.sanitize_suggested_commands(
         [
-            "dcent clean 10.0.0.40",
-            "dcent unlock 10.0.0.40 --yes",
+            "dcent clean 203.0.113.40",
+            "dcent unlock 203.0.113.40 --yes",
             "pic-recovery x --confirm-bricked",
-            "dcent info 10.0.0.40",
+            "dcent info 203.0.113.40",
         ]
     )
     assert cleaned == [
-        "dcent clean 10.0.0.40 --plan",
-        "dcent unlock 10.0.0.40 --plan",
+        "dcent clean 203.0.113.40 --plan",
+        "dcent unlock 203.0.113.40 --plan",
         "pic-recovery x",
-        "dcent info 10.0.0.40",
+        "dcent info 203.0.113.40",
     ]
 
 
@@ -1264,7 +1264,7 @@ def test_doctor_fingerprint_unknown_refuses_writes():
         evidence={"status": "unverifiable"},
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[pre, fp, vm],
         severity_counts=_derive_severity_counts([pre, fp, vm]),
     )
@@ -1286,7 +1286,7 @@ def test_doctor_known_board_unverifiable_still_allows_stock_install():
         evidence={"status": "unverifiable"},
     )
     report = DoctorReport(
-        target_ip="10.0.0.20",
+        target_ip="203.0.113.20",
         checks=[pre, fp, vm],
         severity_counts=_derive_severity_counts([pre, fp, vm]),
     )
@@ -1308,7 +1308,7 @@ def test_doctor_fingerprint_error_refuses_writes():
         evidence={"status": "unverifiable"},
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[pre, fp, vm],
         severity_counts=_derive_severity_counts([pre, fp, vm]),
     )
@@ -1329,7 +1329,7 @@ def test_doctor_unverifiable_without_error_does_not_refuse_stock_install():
         summary="ok",
     )
     report = DoctorReport(
-        target_ip="10.0.0.20",
+        target_ip="203.0.113.20",
         checks=[pre, warn],
         severity_counts=_derive_severity_counts([pre, warn]),
     )
@@ -1345,7 +1345,7 @@ def test_doctor_exit_code_proven_s9_is_zero():
         evidence={"status": "proven"},
     )
     report = DoctorReport(
-        target_ip="10.0.0.20",
+        target_ip="203.0.113.20",
         checks=[ok],
         severity_counts=_derive_severity_counts([ok]),
     )
@@ -1366,12 +1366,12 @@ def test_doctor_exit_code_batch_blocker_outranks_unverifiable():
         summary="blocker",
     )
     first = DoctorReport(
-        target_ip="10.0.0.99",
+        target_ip="203.0.113.99",
         checks=[warn],
         severity_counts=_derive_severity_counts([warn]),
     )
     second = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[block],
         severity_counts=_derive_severity_counts([block]),
     )
@@ -1385,7 +1385,7 @@ def test_doctor_exit_code_blocker_is_two():
         summary="blocker",
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[block],
         severity_counts=_derive_severity_counts([block]),
     )
@@ -1402,7 +1402,7 @@ def test_doctor_cli_unverifiable_exits_one(monkeypatch):
         evidence={"status": "unverifiable"},
     )
     report = DoctorReport(
-        target_ip="10.0.0.99",
+        target_ip="203.0.113.99",
         checks=[warn],
         severity_counts=_derive_severity_counts([warn]),
     )
@@ -1414,7 +1414,7 @@ def test_doctor_cli_unverifiable_exits_one(monkeypatch):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers()
     doctor_cmd.register(sub)
-    args = parser.parse_args(["doctor", "10.0.0.99", "--quick", "--json"])
+    args = parser.parse_args(["doctor", "203.0.113.99", "--quick", "--json"])
     with pytest.raises(SystemExit) as exc:
         with redirect_stdout(io.StringIO()):
             doctor_cmd.run(args)
@@ -1458,7 +1458,7 @@ def test_doctor_verify_mining_t21_artifacts_are_warning_not_proven(monkeypatch):
         lambda *_a, **_k: [("root", "root")],
     )
     monkeypatch.setattr("dcent_toolbox.transport.ssh.ssh_command", _ssh)
-    result = asyncio.run(_check_verify_mining("10.0.0.91", None, 3.0))
+    result = asyncio.run(_check_verify_mining("203.0.113.91", None, 3.0))
     assert result.status == CheckStatus.WARNING
     assert result.status != CheckStatus.PASS
     assert result.status != CheckStatus.INFO

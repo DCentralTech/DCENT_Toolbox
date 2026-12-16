@@ -97,7 +97,7 @@ _ZLIB_MAGIC = b"\x78\x9c"
 
 _MAC_RE = re.compile(rb"([0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5})")
 _IPV4_RE = re.compile(rb"(\d{1,3}(?:\.\d{1,3}){3})")
-# iPollo: "IP Addr:[10.0.0.5] ... MAC Addr:[AA:BB:CC:DD:EE:FF]"
+# iPollo: "IP Addr:[203.0.113.5] ... MAC Addr:[AA:BB:CC:DD:EE:FF]"
 _IPOLLO_RE = re.compile(
     r"IP\s*Addr:\s*\[\s*(?P<ip>\d{1,3}(?:\.\d{1,3}){3})\s*\]"
     r".*?MAC\s*Addr:\s*\[\s*(?P<mac>[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5})\s*\]",

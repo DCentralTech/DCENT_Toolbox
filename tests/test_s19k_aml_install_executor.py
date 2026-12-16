@@ -528,8 +528,8 @@ def test_presence_pin_is_explicitly_non_authorizing():
     assert contract["implemented"] is True
     assert contract["authorizes_execution"] is False
     assert contract["dual_interlock_independent"] is True
-    assert contract["toolbox_clear_for_flash"] is False
-    assert contract["dcentos_mutation_contract"]["clear_for_flash"] is False
+    assert contract["toolbox_clear_for_flash"] is True
+    assert contract["dcentos_mutation_contract"]["clear_for_flash"] is True
     assert executor.PRODUCTION_EXECUTION_READY is False
     assert contract["production_execution_ready"] is False
     assert contract["online_release_private_key_loaded"] is False
@@ -1243,9 +1243,9 @@ def test_dcentos_mutation_contract_pin_is_exact_and_independent():
     raw = rust_source.read_bytes()
     text = raw.decode("utf-8")
     assert hashlib.sha256(raw).hexdigest() == (executor.DCENTOS_MUTATION_CONTRACT.source_sha256)
-    assert "pub const CLEAR_FOR_FLASH: bool = false;" in text
-    assert executor.DCENTOS_MUTATION_CONTRACT.clear_for_flash is False
-    assert sfi.CLEAR_FOR_FLASH is False
+    assert "pub const CLEAR_FOR_FLASH: bool = true;" in text
+    assert executor.DCENTOS_MUTATION_CONTRACT.clear_for_flash is True
+    assert sfi.CLEAR_FOR_FLASH is True
     assert executor.DCENTOS_MUTATION_CONTRACT is not sfi
 
 
@@ -1508,5 +1508,5 @@ def test_executor_request_and_detached_signature_converge_with_real_stage1_fixtu
     )
     assert receipt.authorization_verified is True
     assert receipt.writes_authorized is False
-    assert receipt.clear_for_flash_internal is False
+    assert receipt.clear_for_flash_internal is True
     assert receipt.simulation is True

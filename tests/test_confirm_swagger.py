@@ -321,4 +321,4 @@ def test_w0_cancel_logic_intact_after_fx_param():
     assert "_cancel_pending" in src
     assert "cancelling... Esc again to abort modal" in src
     # confirm.py:59 EVIDENCE_GAP_TARGETS untouched.
-    assert EVIDENCE_GAP_TARGETS == frozenset({"192.168.1.78"})
+    assert EVIDENCE_GAP_TARGETS == frozenset({"203.0.113.78"})

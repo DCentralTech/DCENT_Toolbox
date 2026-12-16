@@ -122,6 +122,41 @@ def test_source_inspection_missing_path_refuses_without_traceback(tmp_path, caps
     assert payload["destructive_execution"] is False
 
 
+def test_explicit_stock_board_match_never_grants_install_authority(capsys) -> None:
+    archive = _REPO_ROOT / "research/firmware-archive/acquisition-20261018"
+    for artifact, exact, other in (
+        ("s23-hydro/FR-1.29(260819-S23 Hyd.).bmu", "amlogic-s23", "amlogic-u3s23h"),
+        ("u3s23h/FR-1.38(260817-U3S23H).bmu", "amlogic-u3s23h", "amlogic-s23"),
+    ):
+        source = archive / artifact
+        if not source.is_file():
+            pytest.skip("held stock BMUs are optional outside the workspace")
+        for requested, status in ((exact, 0), (other, 2)):
+            args = _parser().parse_args([
+                "amlogic-route", "--inspect-source", str(source), "--expect-stock-board", requested,
+            ])
+            args.output_format = "json"
+            assert args.func(args) == status
+            payload = json.loads(capsys.readouterr().out)
+            assert payload["stock_board_target"] == exact
+            assert payload["stock_board_matches"] is (status == 0)
+            assert payload["expected_stock_board_target"] == requested
+            assert payload["stock_signature_chain_verified"] is False
+            assert payload["first_install_authorized"] is False
+            assert payload["recovery_authorized"] is False
+            assert payload["persistent_update_authorized"] is False
+            assert payload["device_contact"] == "none"
+
+
+def test_expected_stock_board_is_only_valid_with_source_inspection(capsys) -> None:
+    args = _parser().parse_args(["amlogic-route", "--template", "--expect-stock-board", "amlogic-s23"])
+    args.output_format = "json"
+    assert args.func(args) == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert "requires --inspect-source" in payload["blockers"][0]
+    assert payload["stock_board_matches"] is False
+
+
 def test_admitted_evidence_emits_non_executing_json(tmp_path, capsys) -> None:
     case = json.loads(FIXTURE.read_text(encoding="utf-8"))[0]
     evidence = tmp_path / "evidence.json"

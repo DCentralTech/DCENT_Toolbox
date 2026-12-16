@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""``dcent k230`` — bounded, read-only K230 device admission tools."""
+"""``dcent k230`` — read-only K230 package and device admission tools."""
 
 from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import sys
@@ -16,6 +17,8 @@ from typing import Optional
 from rich.console import Console
 from rich.table import Table
 
+from dcent_toolbox.core.k230_aup import K230AupError, parse_k230_aup
+from dcent_toolbox.core.k230_aup_layout import MAX_LAYOUT_PACKAGE_BYTES, verify_aup_linux_layout
 from dcent_toolbox.core.k230_fingerprint import (
     FINGERPRINT_SCHEMA,
     K230_FINGERPRINT_PROFILES,
@@ -33,12 +36,16 @@ from dcent_toolbox.transport.k230_kburn import (
     K230Kburn,
 )
 
+_AUP_INSPECTION_SCHEMA = "dcent.k230.aup-inspection.v1"
+
+
 def register(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "k230",
-        help="Read-only K230 USB admission and NAND fingerprint tools",
+        help="Inspect local K230 AUPs and read bounded USB NAND fingerprints",
         description=(
-            "Bounded read-only tooling for Canaan K230 USB devices. The "
+            "Read-only tooling for Canaan K230 firmware and USB devices. "
+            "The inspect-aup command verifies payload hashes offline. The "
             "fingerprint command reads only small, immutable NAND windows, "
             "hashes them locally, and compares them with model-bound held "
             "stock donors. It never erases, writes, or reboots. A device in "
@@ -47,6 +54,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         ),
         epilog=(
             "Examples:\n"
+            "  dcent k230 inspect-aup stock.aup --hardware-tag KM1v2_X3_AC_LT --json\n"
             "  dcent k230 fingerprint --model nano3 --plan\n"
             "  dcent k230 fingerprint --model nano3 --json\n\n"
             "Support DCENT development: https://d-central.tech/fund/\n"
@@ -77,7 +85,118 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "defaults to the copy bundled with DCENT_Toolbox"
         ),
     )
-    parser.set_defaults(func=run)
+    fingerprint.set_defaults(func=run)
+
+    inspect_aup = modes.add_parser(
+        "inspect-aup", help="Verify and identify a local raw K230 AUP package",
+    )
+    inspect_aup.add_argument("package", type=Path, help="Local raw .aup file")
+    inspect_aup.add_argument("--hardware-tag", help="Require this exact package hardware tag")
+    inspect_aup.add_argument("--software-tag", help="Require this exact package software tag")
+    inspect_aup.add_argument(
+        "--verify-linux-layout", action="store_true",
+        help="Cross-check OTA write targets against Linux for the two SHA-pinned stock 15x packages",
+    )
+    inspect_aup.set_defaults(func=_run_inspect_aup)
+
+
+def _run_inspect_aup(args: argparse.Namespace) -> int:
+    output_format = getattr(args, "output_format", "table")
+    verify_layout = getattr(args, "verify_linux_layout", False)
+    try:
+        if verify_layout:
+            if not args.package.is_file():
+                raise K230AupError("Linux layout verification requires a regular AUP file")
+            with args.package.open("rb") as stream:
+                raw = stream.read(MAX_LAYOUT_PACKAGE_BYTES + 1)
+            if len(raw) > MAX_LAYOUT_PACKAGE_BYTES:
+                raise K230AupError("package exceeds the held 15x OTA size limit")
+        else:
+            raw = args.package.read_bytes()
+        package = parse_k230_aup(raw)
+        if (package.vendor, package.soc) != ("canaan", "k230"):
+            raise K230AupError("expected a Canaan K230 package")
+        for field in ("hardware_tag", "software_tag"):
+            expected = getattr(args, field, None)
+            observed = getattr(package, field)
+            if expected is not None and observed != expected:
+                raise K230AupError(f"{field} mismatch: expected {expected!r}, found {observed!r}")
+
+        geometry = {row["name"]: row for row in package.nand_map()}
+        payloads = []
+        for item in package.items:
+            item.payload(raw)
+            payloads.append({
+                **geometry[item.name],
+                "package_offset": item.data_offset,
+                "payload_bytes": item.data_size,
+                "sha256": item.sha256.hex(),
+            })
+        linux_layout = verify_aup_linux_layout(raw, package) if verify_layout else None
+    except (K230AupError, OSError) as exc:
+        if output_format == "json":
+            print(json.dumps({"schema": _AUP_INSPECTION_SCHEMA, "success": False, "error": str(exc)}))
+        else:
+            print(f"K230 AUP inspection failed: {exc}", file=sys.stderr)
+        return 2
+
+    report = {
+        "schema": _AUP_INSPECTION_SCHEMA,
+        "success": True,
+        "proof_ladder_state": "local_artifact_inspected",
+        "proof_scope": "local_artifact_only",
+        "verification_scope": "payload_integrity",
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "package_bytes": len(raw),
+        "product": package.product,
+        "hardware_tag": package.hardware_tag,
+        "software_tag": package.software_tag,
+        "firmware_name": package.firmware_name,
+        "payloads": payloads,
+    }
+    if linux_layout is not None:
+        report["verification_scope"] = "payload_integrity_and_linux_layout"
+        report["linux_layout"] = linux_layout
+        report["evidence_class"] = "I"
+        report["physical_install_verified"] = False
+    if output_format == "json":
+        print(json.dumps(report, indent=2))
+    elif output_format == "csv":
+        identity = ("product", "hardware_tag", "software_tag", "firmware_name")
+        fields = ("name", "nand_offset_a", "nand_size_a", "nand_offset_b", "nand_size_b",
+                  "package_offset", "payload_bytes")
+        layout_fields = ()
+        layout_values = ()
+        if linux_layout is not None:
+            layout_fields = ("linux_dtb_sha256", "linux_nand_bytes", "linux_matched_aup_windows")
+            layout_values = tuple(linux_layout[key] for key in ("dtb_sha256", "nand_bytes", "matched_aup_windows"))
+        rows = csv.writer(sys.stdout)
+        rows.writerow(("package_sha256", *identity, *fields, "payload_sha256", *layout_fields))
+        package_fields = (report["sha256"], *(report[field] for field in identity))
+        for item in payloads:
+            rows.writerow((*package_fields, *(item[field] for field in fields), item["sha256"], *layout_values))
+    else:
+        console = Console(markup=False)
+        console.print(f"{package.product} · {package.hardware_tag} / {package.software_tag}")
+        console.print(f"{package.firmware_name} · SHA-256 {report['sha256']}")
+        table = Table(title="Payload integrity verified · package-declared NAND ranges")
+        for column in ("Payload", "Payload bytes", "NAND A (offset + bytes)", "NAND B (offset + bytes)"):
+            table.add_column(column)
+        for item in payloads:
+            table.add_row(item["name"], str(item["payload_bytes"]),
+                          f"{item['nand_offset_a']} + {item['nand_size_a']}",
+                          f"{item['nand_offset_b']} + {item['nand_size_b']}")
+        console.print(table)
+        if linux_layout is not None:
+            console.print(f"{linux_layout['matched_aup_windows']} OTA ranges agree with the packaged Linux DTB")
+            console.print(f"Linux DTB SHA-256 {linux_layout['dtb_sha256']}")
+            layout_table = Table(title="Packaged Linux NAND layout")
+            for column in ("Label", "Offset", "Bytes"):
+                layout_table.add_column(column)
+            for part in linux_layout["partitions"]:
+                layout_table.add_row(part["label"], part["nand_offset"], str(part["nand_size"]))
+            console.print(layout_table)
+    return 0
 
 
 def _print_plan(payload: dict, output_format: str) -> None:

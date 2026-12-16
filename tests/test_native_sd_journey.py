@@ -152,7 +152,10 @@ async def test_real_form_review_and_dispatch(held, target, tmp_path, record_prop
     from dcent_toolbox.tui.widgets.confirm import ProofLadderConfirm
     spec = next(s for s in list_tools() if s.name == "native-sd-files")
     assert not spec.requires_target and not spec.is_dcent_os_install
-    assert {a.name for a in spec.args} == {"model", "action", "image", "current_image", "output"}
+    assert {a.name for a in spec.args} == {
+        "model", "action", "image", "current_image", "output", "release_version", "release_channel",
+        "expected_image_sha256", "expected_snapshot_selection_sha256",
+    }
     app = App()
     async with app.run_test(size=(110, 45)) as pilot:
         form = ArgPromptModal(spec.title, spec.args)
@@ -191,5 +194,8 @@ def test_sd_guide_exposes_the_four_exact_file_targets():
     for target in TARGETS:
         state = {"targets": ["selected"], "contexts": {"selected": {"board_target": target}}}
         assert "native-sd-files" in SdCardStep.render(state)
+    state = {"targets": ["selected"], "contexts": {"selected": {"board_target": "am2-s19"}}}
+    assert "native-sd-files" in SdCardStep.render(state)
+    assert "recorded image SHA-256" in SdCardStep.render(state)
     state = {"targets": ["selected"], "contexts": {"selected": {"board_target": "am3-bb-s19jpro"}}}
     assert "native-sd-files" not in SdCardStep.render(state)

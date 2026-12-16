@@ -18,7 +18,7 @@ Safety / recovery-tool-class contract (mirrors ``dcent live devmem poke``):
     A wrong byte at the calibration/PVT region silently de-tunes the board
     (lifetime degradation) or, if the header/CRC region is clobbered, makes
     bosminer/dcentrald reject the board entirely. This is the *exact* attack
-    surface that downgraded the lab unit/.74 hb2 EEPROM. the project docs
+    surface that downgraded the lab units hb2 EEPROM. The hardware safety documentation
     "Corruption-prevention guarantees" §1 (HAL EEPROM denylist) protects
     ``dcentrald`` only — a raw SSH ``i2cset`` does NOT pass through
     ``dcentrald-hal::I2cBus``, so the denylist is structurally unable to
@@ -395,7 +395,7 @@ async def preflight_hardware_identity(
             return False, (
                 f"dsPIC at 0x{ctrl:02x} reports fw={DSPIC_CORRUPTION_FW_BYTE} "
                 f"(corruption state). Writing EEPROM on a downgrade-victim "
-                f"hashboard risks permanent damage — see the project docs "
+                f"hashboard risks permanent damage — see hardware safety documentation "
                 f"Corruption-prevention guarantees. Refusing."
             )
 
@@ -475,8 +475,8 @@ async def write_eeprom_i2c(
     """Write 256 bytes to the protected hashboard EEPROM bank via I2C.
 
     RECOVERY-TOOL-CLASS, DESTRUCTIVE, safe-by-default. This is the exact
-    surface that downgraded the lab unit/.74 hb2 EEPROM; the HAL denylist
-    (the project docs Corruption-prevention guarantee §1) cannot protect a raw
+    surface that downgraded the lab units hb2 EEPROM; the HAL denylist
+    (hardware safety documentation, Corruption-prevention guarantee §1) cannot protect a raw
     SSH ``i2cset``, so the gates live here. Contract mirrors
     :func:`dcent_toolbox.core.live.devmem.poke`:
 
@@ -514,7 +514,7 @@ async def write_eeprom_i2c(
                 "destructive EEPROM write refused: confirmed=True is "
                 "required and was not passed. write_eeprom_i2c writes the "
                 "HAL-unprotected hashboard EEPROM bank (0x50-0x57) — the "
-                "lab unit/.74 corruption surface. Writes are NEVER default. "
+                "lab units corruption surface. Writes are NEVER default. "
                 "Mirror of dcent live devmem poke; keep library-only."
             ),
             message="refused (confirmed=True required) — no i2cset issued",

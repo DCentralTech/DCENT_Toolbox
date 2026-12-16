@@ -10,7 +10,7 @@ import zlib
 
 from dcent_toolbox.core.am2_first_install_executor import (
     Am2FirstInstallError, Am2FirstInstallInputs, _file_sha, _load_json,
-    executable_capsule_members, validate_recovery_inputs, validate_first_install_config,
+    executable_capsule_members, validate_recovery_inputs, validate_first_install_config, _starter_binding,
 )
 from dcent_toolbox.core.am2_xil_first_install import canonical_first_install_target
 from dcent_toolbox.core.am2_stock_recovery import (
@@ -52,7 +52,7 @@ def backup_hardware_id(environment: bytes) -> str:
 
 
 def _validate_config_and_recovery(recovery_image: Path, recovery_sha256: str | None,
-                                  config: Path) -> str:
+                                  config: Path, **binding) -> str:
     """Validate the local recovery image + config and return the recovery digest.
 
     The manual hash receipt is no longer required: when the operator does not
@@ -69,7 +69,7 @@ def _validate_config_and_recovery(recovery_image: Path, recovery_sha256: str | N
     elif (not re.fullmatch(r"[0-9a-f]{64}", str(recovery_sha256))
             or _file_sha(recovery_image) != recovery_sha256):
         raise Am2FirstInstallError("recovery image does not match its supplied release SHA256")
-    validate_first_install_config(config)
+    validate_first_install_config(config, **binding)
     return str(recovery_sha256)
 
 
@@ -96,8 +96,8 @@ def prepare_install_entry(*, capsule: Path, artifact_dir: Path,
             hwid = validated_stock8_hwid(artifact_dir, target, mac)
         except ValueError as error:
             raise Am2FirstInstallError(str(error)) from error
-        executable_stock8_members(capsule, target)
-        recovery_sha256 = _validate_config_and_recovery(recovery_image, recovery_sha256, config)
+        files, _digest = executable_stock8_members(capsule, target)
+        recovery_sha256 = _validate_config_and_recovery(recovery_image, recovery_sha256, config, **_starter_binding(files))
         return Am2Stock8Inputs(capsule, target, SOURCE_STOCK_8PART, mac, hwid,
                                artifact_dir, recovery_image, recovery_sha256, config)
     manifest = _load_json(artifact_dir / AM2_FULL_NAND_MANIFEST)
@@ -142,7 +142,7 @@ def prepare_install_entry(*, capsule: Path, artifact_dir: Path,
     if hashlib.sha256(environment).hexdigest() != row["sha256"]:
         raise Am2FirstInstallError("environment backup changed during preparation")
     hwid = backup_hardware_id(environment)
-    executable_capsule_members(capsule, target, source)
-    recovery_sha256 = _validate_config_and_recovery(recovery_image, recovery_sha256, config)
+    files, _digest = executable_capsule_members(capsule, target, source)
+    recovery_sha256 = _validate_config_and_recovery(recovery_image, recovery_sha256, config, **_starter_binding(files))
     return Am2FirstInstallInputs(capsule, target, source, mac, hwid, artifact_dir,
                                  recovery_image, recovery_sha256, config)

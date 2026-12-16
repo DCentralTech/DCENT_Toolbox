@@ -9,7 +9,12 @@ import argparse
 import csv
 import io
 import json
+import os
+import re
 import sys
+import tarfile
+import tempfile
+from pathlib import Path
 
 from rich.console import Console
 from rich.table import Table
@@ -59,6 +64,105 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="Show planning-only Antminer S9-S23 preparedness roadmap from local RE/catalog data",
     )
     p.set_defaults(func=run)
+    bundle = p.add_subparsers(dest="support_action").add_parser(
+        "bundle", help="Package redacted evidence from a saved install JSON report or prepare a redacted local diagnostic archive",
+    )
+    bundle.add_argument("targets", nargs="?", help="Optional device address for local diagnostic archive mode")
+    bundle.add_argument("--evidence", type=Path, help="Saved dcent install --json output")
+    bundle.add_argument("--backup-manifest", type=Path, help="Matching unit backup manifest")
+    bundle.add_argument("--output", "-o", type=Path, default=None, help="Local archive path")
+    bundle.add_argument("--dry-run", "--plan", action="store_true", help="Show the collection plan without device contact")
+    bundle.add_argument(
+        "--backup-sha256",
+        action="append",
+        default=[],
+        type=_parse_backup_digest,
+        help="Include one operator-supplied backup digest (repeatable)",
+    )
+    bundle.set_defaults(func=_dispatch_bundle, redact=True)
+
+
+def _parse_backup_digest(value: str) -> str:
+    try:
+        from dcent_toolbox.core.nano3s_install_warning import backup_digest
+    except ImportError:
+        if not re.fullmatch(r"[a-fA-F0-9]{64}", value):
+            raise ValueError("expected a SHA-256 digest of a backup file")
+        return value.lower()
+    return backup_digest(value)
+
+
+def _dispatch_bundle(args: argparse.Namespace) -> int:
+    if getattr(args, "evidence", None) is not None:
+        if getattr(args, "output", None) is None:
+            args.output = Path("dcent-support.tar.gz")
+        return run_bundle(args)
+    if getattr(args, "targets", None):
+        from .diag import run_bundle as diag_run_bundle
+        args.targets = [args.targets] if isinstance(args.targets, str) else list(args.targets)
+        if getattr(args, "output", None) is not None:
+            args.output = str(args.output)
+        return diag_run_bundle(args)
+    print("Error: specify either --evidence <install-json> or a target device address.", file=sys.stderr)
+    return 1
+
+
+def run_bundle(args: argparse.Namespace) -> int:
+    from dcent_toolbox.cli.commands.diag import redact_text
+    from dcent_toolbox.core.native_sd_image import read_direct_snapshot
+
+    try:
+        receipt = json.loads(read_direct_snapshot(args.evidence, 8 * 1024 * 1024, label="install evidence"))
+        if not isinstance(receipt, dict) or not isinstance(receipt.get("plans"), list) or not receipt["plans"]:
+            raise ValueError("Expected an install report with target plans")
+        backup = None
+        if args.backup_manifest:
+            backup = json.loads(read_direct_snapshot(args.backup_manifest, 65536, label="backup manifest"))
+            if not isinstance(backup, dict) or not re.fullmatch("[a-fA-F0-9]{64}", str(backup.get("backup_sha256"))):
+                raise ValueError("Backup manifest has no SHA-256")
+        rows = []
+        backup_matched = False
+        for plan in receipt["plans"]:
+            row = {key: plan.get(key) for key in ("board_family", "board_target", "source_firmware", "method")}
+            row["package_version"] = (plan.get("package") or {}).get("version")
+            row["model"] = (plan.get("identity") or {}).get("model")
+            row["route"] = (plan.get("planner") or {}).get("route_id")
+            # Keep the structured preflight log. Free-form command output and
+            # paths may contain credentials even when no recognizable key labels them.
+            row = {key: redact_text(value) for key, value in row.items() if isinstance(value, str)}
+            row["checks"] = [
+                {"severity": redact_text(check["severity"]), "label": redact_text(check["label"])}
+                for check in plan.get("checks", [])
+                if isinstance(check.get("severity"), str) and isinstance(check.get("label"), str)
+            ]
+            if row.get("board_target") in ("cv1835-s19jpro-bhb42601", "cv1835-s19kpro-nopic-bhb56902"):
+                for decision in ("risk_acknowledged", "origin_acknowledged"):
+                    if type(plan.get(decision)) is bool:
+                        row[decision] = plan[decision]
+            if (backup and backup.get("miner_ip") and backup["miner_ip"] == plan.get("ip")
+                    and backup.get("board_target") and backup["board_target"] == plan.get("board_target")):
+                row["reported_backup_sha256"] = backup["backup_sha256"].lower()
+                backup_matched = True
+            rows.append(row)
+        if backup and not backup_matched:
+            raise ValueError("Backup identity does not match a plan in this report")
+        data = json.dumps({"redacted": True, "plans": rows}, indent=2).encode("utf-8")
+        with tempfile.NamedTemporaryFile(dir=args.output.parent, delete=False) as temporary:
+            staged = Path(temporary.name)
+        try:
+            with tarfile.open(staged, mode="w:gz") as archive:
+                info = tarfile.TarInfo("install-evidence.json")
+                info.size = len(data)
+                info.mode = 0o600
+                archive.addfile(info, io.BytesIO(data))
+            os.link(staged, args.output)
+        finally:
+            staged.unlink(missing_ok=True)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+        print(f"Could not create support bundle ({type(exc).__name__}). Check the report, backup identity and output path.", file=sys.stderr)
+        return 2
+    print(args.output)
+    return 0
 
 
 def _join(values: tuple[str, ...] | list[str]) -> str:
@@ -167,6 +271,7 @@ def _format_flash_readiness_csv() -> str:
         "toolbox_routes",
         "sdcard_state",
         "sdcard_commands",
+        "source_inspection_commands",
         "artifacts",
         "blockers",
         "next_steps",
@@ -185,6 +290,7 @@ def _format_flash_readiness_csv() -> str:
             "toolbox_routes": _join(row.toolbox_routes),
             "sdcard_state": row.sdcard_state,
             "sdcard_commands": _join(row.sdcard_commands),
+            "source_inspection_commands": _join(row.source_inspection_commands),
             "artifacts": _join(row.artifacts),
             "blockers": _join(row.blockers),
             "next_steps": _join(row.next_steps),

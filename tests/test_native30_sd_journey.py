@@ -26,9 +26,9 @@ def held():
     result = {}
     for row in data['fixtures']:
         target = row['target']
-        candidate = ROOT/'dcentos/output/beta-enablement-20260907/native30-zynq-sd-private-v1'/target/'dcentos-sd.img'
+        candidate = ROOT/'projects/dcentos/output/beta-enablement-20260907/native30-zynq-sd-private-v1'/target/'dcentos-sd.img'
         if os.name == 'nt':
-            current = ROOT/'dcentos/output/beta-enablement-20260907/native30-zynq-sd-snapshot-fixtures-v1'/target/'dcentos-sd.img'
+            current = ROOT/'projects/dcentos/output/beta-enablement-20260907/native30-zynq-sd-snapshot-fixtures-v1'/target/'dcentos-sd.img'
         else:
             current = Path(row['current'])
         assert candidate.is_file() and current.is_file()

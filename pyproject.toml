@@ -1,7 +1,7 @@
 [build-system]
 # setuptools>=77 for the PEP 639 SPDX `license = "GPL-3.0-only"` string.
 # setuptools-scm is intentionally NOT a build requirement: the version is
-# static (`version = "2.5.0"` below) with no `[tool.setuptools_scm]` table,
+# static (`version = "2.6.0"` below) with no `[tool.setuptools_scm]` table,
 # so it contributes nothing to versioning — its only effect would be to
 # register a `git ls-files` file-finder that packs EVERY SCM-tracked file
 # (the project docs, internal development notes the 34 MB BraiinsOS blob) into the published
@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dcent-toolbox"
-version = "2.5.0"
+version = "2.6.0"
 description = "Open-source Bitcoin miner management CLI — scan, unlock, flash, diagnose"
 readme = "README.md"
 license = "GPL-3.0-only"
@@ -186,6 +186,10 @@ where = ["src"]
     "py.typed",
     "data/*.json",
     "_am2_first_install/*.sh",
+    "_s9_install/*.c",
+    "_s9_install/*.json",
+    "_s9_install/*.md",
+    "_s9_install/s9-nand-window-armv7",
     "_s19k_backup/*.sh",
     "_s19k_backup/*.py",
     "_s19k_backup/lib/*.sh",

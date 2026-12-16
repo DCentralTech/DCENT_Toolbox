@@ -164,7 +164,7 @@ def test_existing_execution_boundaries_do_not_collapse_into_support() -> None:
 
 def test_zynq_bootgen_row_narrows_structure_without_identity_or_authority() -> None:
     row = _interface(InterfaceId.ZYNQ_BOOTGEN_FSBL_EVIDENCE)
-    verifier_path = "src/dcent_toolbox/core/zynq_boot_image.py"
+    verifier_path = "projects/dcent-toolbox/src/dcent_toolbox/core/zynq_boot_image.py"
     assert verifier_path in row.source_refs
     assert row.implementation_state == ImplementationState.IMMUTABLE_HOST_VERIFIER
     assert row.existing_execution.contact_surface == ContactSurface.HOST_REGULAR_FILE
@@ -212,7 +212,7 @@ def test_direct_and_gated_executor_rows_match_their_exact_source_gates() -> None
     assert raw_writer.implementation_state is ImplementationState.SHIPPED_DIRECT_EXECUTABLE
     assert raw_writer.existing_execution.operator_gate is OperatorGate.NONE
     write_node = _top_level_function(
-        root / "src/dcent_toolbox/core/sdcard_writer.py",
+        root / "projects/dcent-toolbox/src/dcent_toolbox/core/sdcard_writer.py",
         "write_sdcard",
     )
     defaults = {
@@ -229,12 +229,12 @@ def test_direct_and_gated_executor_rows_match_their_exact_source_gates() -> None
     assert esp.existing_execution.operator_gate is OperatorGate.NONE
     assert esp.existing_execution.can_initiate_code_execution
     transport = _top_level_function(
-        root / "src/dcent_toolbox/transport/esptool_flash.py",
+        root / "projects/dcent-toolbox/src/dcent_toolbox/transport/esptool_flash.py",
         "usb_flash",
     )
     assert {arg.arg for arg in transport.args.args}.isdisjoint({"yes", "confirm"})
 
-    flash_source = root / "src/dcent_toolbox/cli/commands/flash.py"
+    flash_source = root / "projects/dcent-toolbox/src/dcent_toolbox/cli/commands/flash.py"
     usb_cli = _top_level_function(flash_source, "_usb_flash")
     hard_reset = _top_level_function(flash_source, "_hard_reset")
     assert any(
@@ -347,28 +347,28 @@ def test_source_census_paths_exist_and_cover_programmer_drift_families() -> None
         assert "vault" not in path.casefold()
 
     candidates = {
-        "src/dcent_toolbox/core/uboot_legacy_image.py",
-        "src/dcent_toolbox/core/fit_image.py",
-        "src/dcent_toolbox/core/flattened_device_tree.py",
-        "src/dcent_toolbox/core/uboot_env.py",
-        "src/dcent_toolbox/locked_install/uboot_console.py",
-        "src/dcent_toolbox/locked_install/amlogic_otg_unlock.py",
-        "src/dcent_toolbox/transport/k230_kburn.py",
-        "src/dcent_toolbox/transport/esptool_flash.py",
-        "src/dcent_toolbox/unlocks/sd_card_builder.py",
-        "src/dcent_toolbox/core/sdcard_writer.py",
-        "dcentos/dcentrald/pic-recovery/src/main.rs",
-        "dcentos/dcentrald/pic-recovery/src/dspic_flash_main.rs",
-        "dcentos/dcentrald/dcentrald-asic/src/dspic/recovery_fw86.rs",
-        "dcentos/dcentrald/dcentrald-asic/src/dspic/mod.rs",
-        "dcentos/dcentrald/dcentrald-asic/src/pic1704/mod.rs",
-        "dcentos/dcentrald/dcentrald-asic/src/pic1704/reflash.rs",
-        "dcentos/dcentrald/pic-recovery/Cargo.toml",
+        "projects/dcent-toolbox/src/dcent_toolbox/core/uboot_legacy_image.py",
+        "projects/dcent-toolbox/src/dcent_toolbox/core/fit_image.py",
+        "projects/dcent-toolbox/src/dcent_toolbox/core/flattened_device_tree.py",
+        "projects/dcent-toolbox/src/dcent_toolbox/core/uboot_env.py",
+        "projects/dcent-toolbox/src/dcent_toolbox/locked_install/uboot_console.py",
+        "projects/dcent-toolbox/src/dcent_toolbox/locked_install/amlogic_otg_unlock.py",
+        "projects/dcent-toolbox/src/dcent_toolbox/transport/k230_kburn.py",
+        "projects/dcent-toolbox/src/dcent_toolbox/transport/esptool_flash.py",
+        "projects/dcent-toolbox/src/dcent_toolbox/unlocks/sd_card_builder.py",
+        "projects/dcent-toolbox/src/dcent_toolbox/core/sdcard_writer.py",
+        "projects/dcentos/dcentrald/pic-recovery/src/main.rs",
+        "projects/dcentos/dcentrald/pic-recovery/src/dspic_flash_main.rs",
+        "projects/dcentos/dcentrald/dcentrald-asic/src/dspic/recovery_fw86.rs",
+        "projects/dcentos/dcentrald/dcentrald-asic/src/dspic/mod.rs",
+        "projects/dcentos/dcentrald/dcentrald-asic/src/pic1704/mod.rs",
+        "projects/dcentos/dcentrald/dcentrald-asic/src/pic1704/reflash.rs",
+        "projects/dcentos/dcentrald/pic-recovery/Cargo.toml",
         "tools/dcent-web-flasher/src/webusb/k230-stub.ts",
     }
     candidates.update(
         path.relative_to(root).as_posix()
-        for path in (root / "dcentos/dcentrald/dcentrald-asic/src/pic1704").glob(
+        for path in (root / "projects/dcentos/dcentrald/dcentrald-asic/src/pic1704").glob(
             "programmer*.rs"
         )
     )

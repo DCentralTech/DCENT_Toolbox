@@ -86,6 +86,7 @@ class AxeInstallWizard(ModalScreen[Optional[ToolResult]]):
     BINDINGS = [
         Binding("escape", "dismiss(None)", "Cancel", show=False),
         Binding("ctrl+r", "rescan_ports", "Rescan ports", show=False),
+        Binding("m", "review_mining", "Review mining consent", show=False),
     ]
 
     DEFAULT_CSS = ""  # CSS in tui.tcss .axe-wizard*.
@@ -120,9 +121,12 @@ class AxeInstallWizard(ModalScreen[Optional[ToolResult]]):
         # Results.
         self._plan_result: Optional[ToolResult] = None
         self._final_result: Optional[ToolResult] = None
+        self._ds4432u_scopes: list[str] = []
+        self._crossgrade_origin: Optional[str] = None
+        self._crossgrade_risk_accepted: bool = False
 
         # lab unit evidence-gap double-Y counter. When the OTA target is the
-        # 192.168.1.78 evidence-gap host the destructive Execute step
+        # 203.0.113.78 evidence-gap host the destructive Execute step
         # requires a second explicit Y before the canonical
         # ProofLadderConfirm even opens. Not bypassable. Mirrors the
         # inline ssh_enabler_wizard double-Y idiom.
@@ -644,6 +648,35 @@ class AxeInstallWizard(ModalScreen[Optional[ToolResult]]):
                 log.write(f"[red]plan failed: {exc}[/red]")
             return
         self._plan_result = result
+        scopes = [r["risk_scope"] for r in result.rows if r.get("risk_scope")]
+        if result.ok and scopes:
+            self._body.mount(Checkbox("I acknowledge the DS4432U electrical risk for this device and image",
+                                      id="axe-ds4432u-ack"))
+            if log is not None:
+                log.write(str(next(row["risk_warning"] for row in result.rows if row.get("risk_scope"))))
+        crossgrade_rows = [
+            r for r in result.rows
+            if r.get("crossgrade_maturity") == "Experimental" and not r.get("risk_acknowledged")
+        ]
+        self._crossgrade_origin = next(
+            (str(r.get("crossgrade_origin")) for r in result.rows if r.get("crossgrade_origin")),
+            None,
+        )
+        if result.ok and crossgrade_rows:
+            self._body.mount(
+                Checkbox(
+                    "I acknowledge the Experimental stock AxeOS crossgrade risk for this target and image",
+                    id="axe-crossgrade-ack",
+                )
+            )
+            if log is not None:
+                warn_obj = crossgrade_rows[0].get("crossgrade_warning") or crossgrade_rows[0].get("risk_warning")
+                warn_text = (
+                    warn_obj.get("summary") if isinstance(warn_obj, dict) else str(warn_obj)
+                )
+                log.write(
+                    f"[bold yellow]Experimental stock AxeOS crossgrade warning:[/bold yellow] {warn_text}"
+                )
         if log is not None:
             log.write("")
             log.write(
@@ -655,6 +688,9 @@ class AxeInstallWizard(ModalScreen[Optional[ToolResult]]):
     @on(Button.Pressed, "#axe-plan-back")
     def _plan_back(self, event: Button.Pressed) -> None:
         event.stop()
+        self._ds4432u_scopes = []
+        self._crossgrade_origin = None
+        self._crossgrade_risk_accepted = False
         self._plan_result = None
         self._advance(_STEP_FIRMWARE)
 
@@ -690,7 +726,7 @@ class AxeInstallWizard(ModalScreen[Optional[ToolResult]]):
         guard; the Execute step is entered only on the modal's
         positive dismiss.
 
-        lab unit gate: when the OTA target is the 192.168.1.78
+        lab unit gate: when the OTA target is the 203.0.113.78
         evidence-gap host, an extra explicit Y is required before the
         ProofLadderConfirm even opens (double-Y, mirrors the inline
         ssh_enabler_wizard idiom). Not bypassable.
@@ -704,6 +740,28 @@ class AxeInstallWizard(ModalScreen[Optional[ToolResult]]):
                 )
             return
 
+        scopes = [r["risk_scope"] for r in self._plan_result.rows if r.get("risk_scope")]
+        if scopes:
+            box = self.query_one_safe("#axe-ds4432u-ack")
+            if not isinstance(box, Checkbox) or not box.value:
+                self._show_inline_error("Acknowledge the DS4432U electrical risk for this device and image first.")
+                return
+        self._ds4432u_scopes = scopes
+
+        crossgrade_pending = any(
+            r.get("crossgrade_maturity") == "Experimental" and not r.get("risk_acknowledged")
+            for r in self._plan_result.rows
+        )
+        if crossgrade_pending:
+            cg_box = self.query_one_safe("#axe-crossgrade-ack")
+            if not isinstance(cg_box, Checkbox) or not cg_box.value:
+                self._show_inline_error(
+                    "Acknowledge the Experimental stock AxeOS crossgrade risk for this target and image first."
+                )
+                return
+            self._crossgrade_risk_accepted = True
+        else:
+            self._crossgrade_risk_accepted = False
         # lab unit evidence-gap host requires double-Y before we even open
         # the canonical confirm modal. Never bypassable.
         if self.has_evidence_gap_target:
@@ -712,7 +770,7 @@ class AxeInstallWizard(ModalScreen[Optional[ToolResult]]):
                 if self._log is not None:
                     self._log.write("")
                     self._log.write(
-                        "[bold red]⚠ 192.168.1.78 is flagged as "
+                        "[bold red]⚠ 203.0.113.78 is flagged as "
                         "evidence-gap install target in the project docs — press "
                         "Y again to confirm[/bold red]"
                     )
@@ -851,6 +909,12 @@ class AxeInstallWizard(ModalScreen[Optional[ToolResult]]):
     # Step 6 — Verify
     # ------------------------------------------------------------------
 
+    def action_review_mining(self) -> None:
+        if self._step == _STEP_VERIFY and self._target_ip and getattr(self._final_result, "ok", False):
+            from ..install.mining_consent import review_mining_consent
+            self.run_worker(review_mining_consent(self, self._target_ip, run_tool),
+                            group="mining-consent", exclusive=True)
+
     def _render_verify_step(self) -> None:
         assert self._body is not None
         if self._final_result is None:
@@ -892,6 +956,10 @@ class AxeInstallWizard(ModalScreen[Optional[ToolResult]]):
                         f"  • {row.get('ip')}: version={row.get('observed_version')}"
                         f"  model={row.get('observed_model')}\n"
                     )
+        if self._target_ip and r.ok:
+            note += "\nPress M to review mining consent for the running device and image."
+        elif self._mode == _MODE_USB and r.ok:
+            note += "\nOnce this controller has an address, run dcent fleet rail --device <ip> --plan."
         self._body.mount(
             Static(
                 f"[bold cyan]Final state[/]: {r.proof_ladder_state}\n"
@@ -927,6 +995,8 @@ class AxeInstallWizard(ModalScreen[Optional[ToolResult]]):
                 "chip": str(self._chip),
                 "erase": bool(self._erase),
             }
+            if getattr(self, "_ds4432u_scopes", None):
+                args["accept_ds4432u_risk"] = self._ds4432u_scopes
             return "axe-flash-usb", args, []
         # OTA
         args = {
@@ -938,6 +1008,12 @@ class AxeInstallWizard(ModalScreen[Optional[ToolResult]]):
         if self._password:
             args["password"] = self._password
         targets = [self._target_ip] if self._target_ip else []
+        if getattr(self, "_ds4432u_scopes", None):
+            args["accept_ds4432u_risk"] = self._ds4432u_scopes
+        if getattr(self, "_crossgrade_origin", None):
+            args["crossgrade_origin"] = self._crossgrade_origin
+        if getattr(self, "_crossgrade_risk_accepted", False):
+            args["accept_risk"] = True
         return "axe-ota", args, targets
 
     def query_one_safe(self, selector: str):

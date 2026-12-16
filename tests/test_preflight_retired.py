@@ -66,12 +66,12 @@ def test_check_retired_returns_none_for_arbitrary_macs():
 
 
 # ---------------------------------------------------------------------------
-# check_retired — placeholder .74 entry
+# check_retired — placeholder lab unit entry
 # ---------------------------------------------------------------------------
 
 
 def test_placeholder_74_entry_is_present_in_registry():
-    """The .74 placeholder must remain in the tracked registry.
+    """The lab unit placeholder must remain in the tracked registry.
 
     If this test fails after a placeholder removal, the new commit must
     also remove the corresponding `RETIRED UNITS` section in
@@ -80,10 +80,10 @@ def test_placeholder_74_entry_is_present_in_registry():
     """
     info = check_retired("__placeholder_74__")
     assert isinstance(info, RetirementInfo)
-    assert info.label.startswith(".74")
+    assert info.label.startswith("lab unit")
     assert "S19j Pro" in info.label
     assert info.incident_date == "2026-04-29"
-    assert info.last_seen_ip == "192.168.1.74"
+    assert info.last_seen_ip == "203.0.113.74"
     assert "ICSP" in info.recovery_path
     assert "RETIRED UNITS" in info.docs_anchor
 
@@ -121,10 +121,10 @@ def test_check_retired_loads_private_registry_file(monkeypatch, tmp_path):
                 "retired_macs": [
                     {
                         "mac": private_mac,
-                        "label": "private .74 test entry",
+                        "label": "private lab unit test entry",
                         "reason": "private registry test",
                         "incident_date": "2026-07-03",
-                        "last_seen_ip": "192.168.1.74",
+                        "last_seen_ip": "203.0.113.74",
                         "recovery_path": "private registry test recovery",
                         "docs_anchor": "private registry test docs",
                     }
@@ -139,7 +139,7 @@ def test_check_retired_loads_private_registry_file(monkeypatch, tmp_path):
 
     assert isinstance(info, RetirementInfo)
     assert info.mac == private_mac
-    assert info.label == "private .74 test entry"
+    assert info.label == "private lab unit test entry"
     assert info.reason == "private registry test"
 
 

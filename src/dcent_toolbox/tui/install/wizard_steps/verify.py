@@ -87,7 +87,16 @@ class VerifyStep:
     @staticmethod
     def render(state: dict[str, Any]) -> str:
         lines: list[str] = []
+        if len(state.get("targets") or ()) == 1 and getattr(state.get("execute_result"), "ok", False):
+            lines.append("Press M to review the running image's mining consent for this device.")
         result = state.get("verify_result")
+        if state.get("execute_result") is not None:
+            try:
+                from dcent_toolbox.core.nano3s_install_warning import result_support_lines
+            except ImportError:
+                result_support_lines = None
+            if result_support_lines is not None:
+                lines.extend(result_support_lines(state))
         running = state.get("verify_running", False)
         live_lines = state.get("verify_progress") or []
         escalating = state.get("verify_escalating", False)

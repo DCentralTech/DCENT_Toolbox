@@ -236,9 +236,22 @@ def run(args: argparse.Namespace) -> None:
             filter_detail = f"No changelog entry found for {target}"
     elif args.since:
         since = args.since if args.since.startswith("v") else f"v{args.since}"
-        entries = [e for e in entries if compare_versions(e.version, since) > 0]
-        if not entries:
-            filter_detail = f"No versions found after {since}"
+        try:
+            compare_versions(since, since)
+        except ValueError:
+            entries = []
+            filter_detail = f"Invalid --since version: {since}"
+        else:
+            filtered = []
+            for entry in entries:
+                try:
+                    if compare_versions(entry.version, since) > 0:
+                        filtered.append(entry)
+                except ValueError:
+                    continue
+            entries = filtered
+            if not entries:
+                filter_detail = f"No versions found after {since}"
     elif not args.show_all:
         # Default: show only the latest version
         entries = entries[:1]

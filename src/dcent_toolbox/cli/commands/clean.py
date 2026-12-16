@@ -25,6 +25,7 @@ import asyncio
 import csv
 import io
 import json
+import sys
 
 from rich.console import Console
 from rich.table import Table
@@ -33,7 +34,7 @@ from rich.panel import Panel
 from dcent_toolbox.cli.common import get_targets
 from dcent_toolbox.core.detector import detect_firmware
 from dcent_toolbox.core.batch import run_batch, BatchResult
-from dcent_toolbox.unlocks.vnish_cleaner import clean_miner
+from dcent_toolbox.unlocks.vnish_cleaner import clean_miner, validate_replacement_password
 
 
 CLEAN_STATE_DRY_RUN_READY = "dry_run_ready"
@@ -222,6 +223,12 @@ def _empty_envelope(fmt: str) -> None:
 
 
 def run(args: argparse.Namespace) -> None:
+    if args.set_password is not None:
+        try:
+            validate_replacement_password(args.set_password)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            raise SystemExit(2) from exc
     console = Console()
     miners = get_targets(args)
     fmt = getattr(args, "output_format", "table")

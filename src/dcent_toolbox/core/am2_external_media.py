@@ -21,6 +21,7 @@ import subprocess
 from typing import Callable, Mapping, Sequence
 
 from dcent_toolbox.core.dcentos_install_matrix import policy_for
+from dcent_toolbox.core.vnish_sd_builder import repo_root_from_here
 
 
 @dataclass(frozen=True)
@@ -37,52 +38,52 @@ class Am2MediaSpec:
 AM2_MEDIA_SPECS: Mapping[str, Am2MediaSpec] = {
     "am2-s17p": Am2MediaSpec(
         board_target="am2-s17p",
-        builder_relative="dcentos/scripts/build_sd_s19pro.sh",
+        builder_relative="projects/dcentos/scripts/build_sd_s19pro.sh",
         fixed_args=("--variant", "s17p"),
-        image_relative="dcentos/output/dcentos-s17pro-sd.img",
+        image_relative="projects/dcentos/output/dcentos-s17pro-sd.img",
         manifest_schema="dcentos.sd_boot_media_manifest.v1",
         manifest_target="am2-s17p-sd",
     ),
     "am2-s17plus": Am2MediaSpec(
         board_target="am2-s17plus",
-        builder_relative="dcentos/scripts/build_sd_s19pro.sh",
+        builder_relative="projects/dcentos/scripts/build_sd_s19pro.sh",
         fixed_args=("--variant", "s17plus"),
-        image_relative="dcentos/output/dcentos-s17plus-sd.img",
+        image_relative="projects/dcentos/output/dcentos-s17plus-sd.img",
         manifest_schema="dcentos.sd_boot_media_manifest.v1",
         manifest_target="am2-s17plus-sd",
     ),
     "am2-t17": Am2MediaSpec(
         board_target="am2-t17",
-        builder_relative="dcentos/scripts/build_sd_s19pro.sh",
+        builder_relative="projects/dcentos/scripts/build_sd_s19pro.sh",
         fixed_args=("--variant", "t17"),
-        image_relative="dcentos/output/dcentos-t17-sd.img",
+        image_relative="projects/dcentos/output/dcentos-t17-sd.img",
         manifest_schema="dcentos.sd_boot_media_manifest.v1",
         manifest_target="am2-t17-sd",
     ),
     "am2-t17plus": Am2MediaSpec(
         board_target="am2-t17plus",
-        builder_relative="dcentos/scripts/build_sd_s19pro.sh",
+        builder_relative="projects/dcentos/scripts/build_sd_s19pro.sh",
         fixed_args=("--variant", "t17plus"),
-        image_relative="dcentos/output/dcentos-t17plus-sd.img",
+        image_relative="projects/dcentos/output/dcentos-t17plus-sd.img",
         manifest_schema="dcentos.sd_boot_media_manifest.v1",
         manifest_target="am2-t17plus-sd",
     ),
     "am2-s19pro": Am2MediaSpec(
         board_target="am2-s19pro",
-        builder_relative="dcentos/scripts/build_sd_s19pro.sh",
+        builder_relative="projects/dcentos/scripts/build_sd_s19pro.sh",
         fixed_args=("--variant", "s19pro"),
-        image_relative="dcentos/output/dcentos-s19pro-sd.img",
+        image_relative="projects/dcentos/output/dcentos-s19pro-sd.img",
         manifest_schema="dcentos.sd_boot_media_manifest.v1",
         manifest_target="am2-s19pro-sd",
     ),
     "am2-s19j": Am2MediaSpec(
         board_target="am2-s19j",
         builder_relative=(
-            "dcentos/scripts/build_am2_s19jpro_sd_disk_image.sh"
+            "projects/dcentos/scripts/build_am2_s19jpro_sd_disk_image.sh"
         ),
         fixed_args=(),
         image_relative=(
-            "dcentos/buildroot/output/images/"
+            "projects/dcentos/buildroot/output/images/"
             "sd_card_am2_s19jpro/dcentos-am2-s19jpro.img"
         ),
         manifest_schema="dcentos.am2_s19jpro_sd_image_manifest.v2",
@@ -107,7 +108,7 @@ S19J_ARTIFACT_MANIFEST = "artifacts.manifest.json"
 
 
 def _repo_root(repo_root: Path | None) -> Path:
-    return (repo_root or Path(__file__).resolve().parents[4]).resolve()
+    return (repo_root or repo_root_from_here()).resolve()
 
 
 def _sha256_file(path: Path) -> str:

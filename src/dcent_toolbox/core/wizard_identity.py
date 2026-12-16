@@ -15,6 +15,7 @@ from typing import Any, Mapping, Sequence
 
 from dcent_toolbox.core.artifact_fetch import build_artifact_stage
 from dcent_toolbox.core.artifact_locator import _name_matches_expected
+from dcent_toolbox.core.install_methods import canonical_install_policy_target
 from dcent_toolbox.core.s19k_honesty import is_s19k_board_target
 from dcent_toolbox.core.stock_s19_first_install import first_install_write_block
 from dcent_toolbox.core.board_catalog import lookup_board
@@ -144,11 +145,7 @@ def admit_wizard_artifacts(
     *,
     chosen_route_key: str | None = None,
 ) -> dict[str, Any]:
-    """Admit catalog files that match the shared locator. No URL invent.
-
-    Filename match is not Ed25519. Ambiguous identity admits nothing.
-    S19k never admits an S21 package.
-    """
+    """Admit an exact verified publication or a name from the shared locator."""
 
     shared = dict(shared or {})
     status = str(shared.get("status") or "")
@@ -157,7 +154,14 @@ def admit_wizard_artifacts(
     expected = tuple(art.get("expected_filenames") or ())
     locate_status = str(art.get("status") or "")
     route = str(chosen_route_key or "")
-    if status in _BLOCKED_IDENTITY or locate_status in _BLOCKED_IDENTITY:
+    matches = art.get("matches") or []
+    # The locator also reports ambiguity when several dated releases match
+    # one already identified board. The operator can choose a verified file.
+    release_choice = (
+        locate_status == "ambiguous" and bool(board) and art.get("board_target") == board
+        and any(isinstance(match, dict) and match.get("detached_release_pair") == "present" for match in matches)
+    )
+    if status in _BLOCKED_IDENTITY or (locate_status in _BLOCKED_IDENTITY and not release_choice):
         return {
             "admitted": [],
             "chosen_path": None,
@@ -165,21 +169,25 @@ def admit_wizard_artifacts(
             "reason": "Control board is not unique — refusing to pick a package.",
             "expected_filenames": list(expected),
         }
-    if not expected:
-        return {
-            "admitted": [],
-            "chosen_path": None,
-            "refused": [getattr(item.path, "name", str(item.path)) for item in catalog],
-            "reason": "No named signed package for this board. Toolbox does not invent a URL.",
-            "expected_filenames": [],
-        }
 
     admitted: list[Any] = []
+    published: list[Any] = []
     refused: list[str] = []
+    package_board = canonical_install_policy_target(board)
     for item in catalog:
         path = getattr(item, "path", None)
         name = Path(str(path)).name if path is not None else ""
         kind = str(getattr(item, "kind", "") or "")
+        if release_target := getattr(item, "release_board_target", ""):
+            if release_target == package_board and getattr(item, "signed", False) is True:
+                admitted.append(item)
+                published.append(item)
+            else:
+                refused.append(name)
+            continue
+        if not expected:
+            refused.append(name)
+            continue
         if kind == "braiinsos-ssh":
             if board == "am1-s9" and (
                 route.startswith("stock-s9") or "bridge" in route
@@ -197,26 +205,37 @@ def admit_wizard_artifacts(
         admitted.append(item)
 
     chosen = None
-    matches = art.get("matches") or []
+    locator_ambiguous = locate_status == "ambiguous"
+    requires_choice = len(published) > 1 or locator_ambiguous
+    locate_path = ""
     locate_name = ""
     if matches and isinstance(matches[0], dict):
-        locate_name = Path(str(matches[0].get("path") or matches[0].get("filename") or "")).name
+        locate_path = str(matches[0].get("path") or "")
+        locate_name = Path(locate_path or str(matches[0].get("filename") or "")).name
     inspect = art.get("inspect") or {}
     if not locate_name and inspect.get("path"):
-        locate_name = Path(str(inspect["path"])).name
-    if locate_name:
+        locate_path = str(inspect["path"])
+        locate_name = Path(locate_path).name
+    if locate_name and not requires_choice:
         for item in admitted:
-            if Path(str(item.path)).name.lower() == locate_name.lower():
+            path = Path(item.path)
+            if getattr(item, "release_board_target", ""):
+                matched = bool(locate_path) and path.absolute() == Path(locate_path).absolute()
+            else:
+                matched = path.name.lower() == locate_name.lower()
+            if matched:
                 chosen = str(item.path)
                 break
-    if chosen is None and len(admitted) == 1:
+    if chosen is None and len(admitted) == 1 and not requires_choice:
         chosen = str(admitted[0].path)
     return {
         "admitted": admitted,
         "chosen_path": chosen,
         "refused": refused,
-        "reason": "",
+        "reason": "No named signed package for this board. Toolbox does not invent a URL."
+                  if not expected and not published else "",
         "expected_filenames": list(expected),
+        "requires_choice": requires_choice,
     }
 
 
@@ -281,6 +300,19 @@ def wizard_execute_block(state: Mapping[str, Any]) -> str | None:
         status = str(shared.get("status") or "")
         if status in _BLOCKED_IDENTITY:
             return f"capability status={status} refuses wizard execute"
+        board = canonical_install_policy_target(str(shared.get("board_target") or ""))
+        if board == "am3-s21pro":
+            result = state.get("plan_result")
+            rows = [row for row in getattr(result, "rows", ()) if row.get("ip") == ip]
+            if len(rows) != 1 or not getattr(result, "ok", False) or rows[0].get("blockers"):
+                return "Review a complete plan for this S21 Pro before executing."
+            row = rows[0]
+            if row.get("method") == "amlogic_rootfs_window":
+                if row.get("artifact_state") != "restore_verified":
+                    return "The S21 Pro rootfs-window plan requires exact restore-verified evidence."
+                warning = row.get("risk_warning") or {}
+                if warning.get("acknowledgement_required") and not row.get("risk_acknowledged"):
+                    return "Review and acknowledge the risk for this S21 Pro route."
         reason = first_install_write_block(
             shared.get("first_install") or {},
             capability=shared.get("capability") or {},

@@ -52,7 +52,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         metavar="DIR",
         action="append",
         default=None,
-        help="Local directory to search (repeatable). Also reads DCENT_ARTIFACT_DIR.",
+        help="Local build or published release directory to search (repeatable). Also reads DCENT_ARTIFACT_DIR.",
     )
     p.add_argument(
         "--url",
@@ -138,6 +138,8 @@ def run(args: argparse.Namespace) -> int:
         f"Inspect: {stage.inspect.status} · present={stage.inspect.present} "
         f"ok={stage.inspect.inspect_ok}"
     )
+    if stage.inspect.archive_signature_status != "not_checked":
+        console.print(f"Detached archive signature: {stage.inspect.archive_signature_status}")
     console.print(
         f"Fetch: {stage.fetch.status} · url={stage.fetch.url or '(none)'}"
     )

@@ -256,16 +256,23 @@ def test_every_boarddesc_target_has_exactly_one_cell_per_method():
 
 def test_exact_amlogic_tui_aliases_consume_canonical_lab_policy():
     # Exact classic S19j AML carries the am3-s19jpro-aml sysupgrade recipe.
-    # 2026-08-15 S21 OTA rail promotion: am3-s19jpro-aml joined the admitted
-    # toolbox-update set (guarded host_rootfs_window, experimental), so the
-    # canonical matrix derives persistent_update_allowed=True and the alias
-    # must project that same policy. External-media writes and public beta
-    # install stay denied.
+    # History: the 2026-08-15 S21 OTA rail promotion briefly admitted
+    # am3-s19jpro-aml to the toolbox-update set; the 2026-09 Amlogic
+    # honesty pass (board_desc AMLOGIC_PACKAGE_ONLY_ENABLEMENT) then
+    # withdrew it — held vendor firmware binds identity and the shared
+    # runtime ABI but is no live witness for a DCENT_OS rootfs-window
+    # install, so the canonical matrix derives persistent_update_allowed
+    # =False (storage unknown, mechanism none, sysupgrade artifact stays
+    # experimental) until a witnessed install lands. The alias must
+    # project that SAME canonical policy — all writes denied.
     s19j_policy = next(row for row in load_enablement_matrix() if row.board_target == "am3-s19jpro-aml")
-    assert s19j_policy.persistent_update_allowed is True
+    assert s19j_policy.persistent_update_allowed is False
+    assert s19j_policy.install_authorization == "denied"
+    assert s19j_policy.artifact_kind == "sysupgrade"
+    assert s19j_policy.artifact_maturity == "experimental"
     assert s19j_policy.external_media_write_allowed is False
     assert s19j_policy.public_beta_install is False
-    assert classify("am3-aml-s19jpro", InstallMethod.NETWORK_OTA).klass is MethodClass.HIDDEN_BEHIND_FLAG
+    assert classify("am3-aml-s19jpro", InstallMethod.NETWORK_OTA).klass is MethodClass.DETECT_ONLY
     assert classify("am3-aml-s19jpro", InstallMethod.SD_CARD).klass is MethodClass.NOT_APPLICABLE
     for target in (
         "am3-aml-s19jproplus",

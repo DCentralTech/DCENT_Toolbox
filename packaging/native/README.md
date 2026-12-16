@@ -91,10 +91,17 @@ on failure. There is no publication step.
 
 CI builds Windows x86_64, macOS Intel and macOS ARM on native runners. Each
 build executes `--version`, `--help` (including the Fund link), `doctor --help`
-and `self-update --help` on the actual binary. A separate fresh job downloads
-and checks the artifact, runs its native installer, and repeats these commands
-without installing Toolbox or its Python dependencies. Workflow configuration
-does not prove a remote run passed; record the actual run before claiming it.
+and `self-update --help` on the actual binary. The stock route smoke uses saved
+fixture observations to check the exact Amlogic and C78 S19j Pro PIC hand-offs,
+mixed-hashboard refusal and the read-only result. A fresh job checks the
+artifact, runs its native installer and repeats the smoke against the installed
+executable. Record the actual job result when reporting native verification.
+
+The smoke also opens the installed TUI's Classic SD wizard headlessly and
+reviews a synthetic, signed ZIP. It requires refusal under default publisher
+trust and acceptance of the exact image digest with the fixture's separate
+test public key. The fixture has a FAT geometry image for verification
+testing. This check ends at release review, before destination selection.
 
 ```sh
 python -m pytest -q tests/test_self_update.py tests/test_native_packaging.py tests/test_channel_feed.py

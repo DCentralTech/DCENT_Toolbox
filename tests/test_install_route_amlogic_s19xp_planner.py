@@ -97,7 +97,7 @@ def _restore_verified_amlogic_artifacts(tmp_path):
     (artifact_dir / "backup.uimage").write_bytes(b"\x27\x05\x19\x56backup")
     (artifact_dir / "manifest.json").write_text(
         """{
-  "miner_ip": "192.168.1.150",
+  "miner_ip": "203.0.113.150",
   "model": "Antminer S19 XP",
   "mac": "aa:bb:cc:dd:ee:ff",
   "firmware": "stock",
@@ -295,7 +295,7 @@ def test_create_install_plan_amlogic_s19xp_restore_verified_stays_evidence_gap(
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.150"),
+            Miner(ip="203.0.113.150"),
             _am3_s19xp_package(),
             artifact_dir=str(_restore_verified_amlogic_artifacts(tmp_path)),
             accept_unsigned_package_lab_only=True,
@@ -328,7 +328,7 @@ def test_create_install_plan_stock_layout_s19xp_hint_stays_evidence_gap(
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.150"),
+            Miner(ip="203.0.113.150"),
             _am3_s19xp_package(),
             artifact_dir=str(_restore_verified_amlogic_artifacts(tmp_path)),
             accept_unsigned_package_lab_only=True,

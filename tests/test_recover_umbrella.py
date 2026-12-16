@@ -25,8 +25,7 @@ sick — talk me through it" orchestrator. The contract:
 These tests mock the underlying step functions; no live miner contact,
 no filesystem writes outside ``tmp_path``.
 
-If ``dcent_toolbox.cli.commands.recover`` doesn't exist yet (Phase 3 C1
-agent in flight), the whole module is skipped via
+If ``dcent_toolbox.cli.commands.recover`` doesn't exist yet (module not installed), the whole module is skipped via
 ``pytest.importorskip``.
 """
 
@@ -40,12 +39,12 @@ import pytest
 
 
 # Skip the entire module if the recover.py command doesn't exist yet
-# (parallel agent C1 is still authoring it). The test is wired up
+# (when the recover module is absent). The test is wired up
 # automatically once the module lands.
 recover = pytest.importorskip(
     "dcent_toolbox.cli.commands.recover",
     reason=(
-        "Phase 3 C1 agent ships dcent_toolbox.cli.commands.recover. "
+        "dcent_toolbox.cli.commands.recover is optional. "
         "Module not yet present — skipping until merge."
     ),
 )
@@ -406,8 +405,8 @@ def test_recover_does_not_contact_miner_during_plan(capsys, monkeypatch):
     # subprocess refusal in _stub_all_steps would have raised
     # AssertionError, so reaching this line means no shell-out
     # happened. Sanity-check that some step seam was at least
-    # touched if the agent wired through `_run_*` hooks.
-    # (If the agent uses internal calls bypassing our seams, this
+    # touched if the implementation wired through `_run_*` hooks.
+    # (If the implementation uses internal calls bypassing our seams, this
     # list stays empty — that's OK, the subprocess refusal is the
     # real guard.)
     assert invoked["calls"] is not None  # smoke
@@ -429,7 +428,7 @@ async def test_run_recover_skips_install_plan_after_doctor_fail(monkeypatch):
 
     monkeypatch.setattr(recover, "_step_doctor", _fail_doctor)
     report = await recover.run_recover(
-        "10.0.0.40",
+        "203.0.113.40",
         allow_unlock=False,
         no_backup_plan=False,
         no_install_plan=False,
@@ -465,7 +464,7 @@ async def test_run_recover_skips_backup_nand_plan_after_real_step_doctor(
         summary="Bitaxe/ESP target — SSH/Antminer diagnostics N/A",
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[fp],
         severity_counts=_derive_severity_counts([fp]),
     )
@@ -507,7 +506,7 @@ async def test_run_recover_skips_backup_nand_plan_after_real_step_doctor(
     monkeypatch.setattr(recover, "_step_install_plan", _fake_install)
 
     rec = await recover.run_recover(
-        "10.0.0.40",
+        "203.0.113.40",
         allow_unlock=False,
         no_backup_plan=False,
         no_install_plan=False,
@@ -529,7 +528,7 @@ async def test_run_recover_skips_backup_nand_plan_after_real_step_doctor(
 async def test_run_recover_still_plans_backup_after_doctor_warn(monkeypatch):
     invoked = _stub_all_steps(monkeypatch)
     report = await recover.run_recover(
-        "10.0.0.20",
+        "203.0.113.20",
         allow_unlock=False,
         no_backup_plan=False,
         no_install_plan=True,
@@ -543,8 +542,8 @@ async def test_run_recover_still_plans_backup_after_doctor_warn(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_step_backup_nand_plan_suggests_plan_only():
-    result = await recover._step_backup_nand_plan("10.0.0.20")
-    assert result.suggested_next_command == "dcent backup nand 10.0.0.20 --plan"
+    result = await recover._step_backup_nand_plan("203.0.113.20")
+    assert result.suggested_next_command == "dcent backup nand 203.0.113.20 --plan"
     assert "--yes" not in (result.suggested_next_command or "")
 
 
@@ -567,7 +566,7 @@ async def test_run_recover_warn_backup_suggestion_is_plan_only(monkeypatch):
     # Drive the shipped backup plan helper, not the stub.
     monkeypatch.setattr(recover, "_step_backup_nand_plan", real_backup)
     rec = await recover.run_recover(
-        "10.0.0.20",
+        "203.0.113.20",
         allow_unlock=False,
         no_backup_plan=False,
         no_install_plan=True,
@@ -576,9 +575,9 @@ async def test_run_recover_warn_backup_suggestion_is_plan_only(monkeypatch):
     )
     backup = next(s for s in rec.steps if s.step == "backup_nand_plan")
     assert backup.status != recover.STATUS_SKIPPED
-    assert backup.suggested_next_command == "dcent backup nand 10.0.0.20 --plan"
+    assert backup.suggested_next_command == "dcent backup nand 203.0.113.20 --plan"
     assert any(
-        cmd == "dcent backup nand 10.0.0.20 --plan"
+        cmd == "dcent backup nand 203.0.113.20 --plan"
         for cmd in rec.suggested_next_commands
     )
     assert not any(
@@ -603,7 +602,7 @@ async def test_run_recover_skips_install_and_unlock_after_doctor_error(monkeypat
 
     monkeypatch.setattr(recover, "_step_doctor", _error_doctor)
     report = await recover.run_recover(
-        "10.0.0.41",
+        "203.0.113.41",
         allow_unlock=True,
         no_backup_plan=True,
         no_install_plan=False,
@@ -623,7 +622,7 @@ async def test_run_recover_skips_install_and_unlock_after_doctor_error(monkeypat
 async def test_run_recover_still_plans_install_after_doctor_warn(monkeypatch):
     invoked = _stub_all_steps(monkeypatch)
     report = await recover.run_recover(
-        "10.0.0.20",
+        "203.0.113.20",
         allow_unlock=False,
         no_backup_plan=True,
         no_install_plan=False,
@@ -649,7 +648,7 @@ async def test_step_install_plan_never_suggests_yes(monkeypatch):
         "dcent_toolbox.core.installer.create_install_plan",
         _fake_create,
     )
-    result = await recover._step_install_plan("10.0.0.20", None, 3.0)
+    result = await recover._step_install_plan("203.0.113.20", None, 3.0)
     assert result.status == recover.STATUS_PASS
     assert "--yes" not in (result.suggested_next_command or "")
     assert "--plan" in (result.suggested_next_command or "")
@@ -657,9 +656,9 @@ async def test_step_install_plan_never_suggests_yes(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_step_unlock_plan_never_suggests_yes():
-    result = await recover._step_unlock_plan("10.0.0.20")
+    result = await recover._step_unlock_plan("203.0.113.20")
     assert "--yes" not in (result.suggested_next_command or "")
-    assert result.suggested_next_command == "dcent unlock 10.0.0.20 --plan"
+    assert result.suggested_next_command == "dcent unlock 203.0.113.20 --plan"
 
 
 @pytest.mark.asyncio
@@ -685,7 +684,7 @@ async def test_run_recover_unlock_method_hint_is_plan_only(monkeypatch):
     monkeypatch.setattr(recover, "_step_fingerprint", _fp)
     monkeypatch.setattr(recover, "_step_unlock_plan", _unlock)
     report = await recover.run_recover(
-        "10.0.0.20",
+        "203.0.113.20",
         allow_unlock=True,
         no_backup_plan=True,
         no_install_plan=True,
@@ -713,7 +712,7 @@ async def test_run_recover_strips_leaked_yes(monkeypatch):
 
     monkeypatch.setattr(recover, "_step_install_plan", _leaky_install)
     report = await recover.run_recover(
-        "10.0.0.20",
+        "203.0.113.20",
         allow_unlock=False,
         no_backup_plan=True,
         no_install_plan=False,
@@ -733,16 +732,16 @@ def test_plan_only_suggestion_strips_confirm_bricked_and_plans_unlock():
         == "pic-recovery dspic-jump-to-app --bus 0 --addr 0x21"
     )
     assert (
-        recover._plan_only_suggestion("dcent unlock 10.0.0.20")
-        == "dcent unlock 10.0.0.20 --plan"
+        recover._plan_only_suggestion("dcent unlock 203.0.113.20")
+        == "dcent unlock 203.0.113.20 --plan"
     )
     assert (
-        recover._plan_only_suggestion("dcent unlock 10.0.0.20 --plan")
-        == "dcent unlock 10.0.0.20 --plan"
+        recover._plan_only_suggestion("dcent unlock 203.0.113.20 --plan")
+        == "dcent unlock 203.0.113.20 --plan"
     )
     assert (
-        recover._plan_only_suggestion("dcent clean 10.0.0.20")
-        == "dcent clean 10.0.0.20 --plan"
+        recover._plan_only_suggestion("dcent clean 203.0.113.20")
+        == "dcent clean 203.0.113.20 --plan"
     )
 
 
@@ -778,7 +777,7 @@ async def test_recover_step_doctor_credentials_error_is_fail(monkeypatch):
     )
     fp = DoctorCheckResult(name="fingerprint", status=CheckStatus.PASS, summary="zynq")
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[fp, cred],
         severity_counts=_derive_severity_counts([fp, cred]),
     )
@@ -788,7 +787,7 @@ async def test_recover_step_doctor_credentials_error_is_fail(monkeypatch):
         return report
 
     monkeypatch.setattr("dcent_toolbox.core.doctor.run_doctor", _fake)
-    result = await _step_doctor("10.0.0.40", None, 3.0)
+    result = await _step_doctor("203.0.113.40", None, 3.0)
     assert result.status == STATUS_FAIL
 
 
@@ -809,7 +808,7 @@ async def test_recover_step_doctor_fingerprint_skipped_is_fail(monkeypatch):
         summary="Bitaxe/ESP target — SSH/Antminer diagnostics N/A",
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[fp],
         severity_counts=_derive_severity_counts([fp]),
     )
@@ -819,7 +818,7 @@ async def test_recover_step_doctor_fingerprint_skipped_is_fail(monkeypatch):
         return report
 
     monkeypatch.setattr("dcent_toolbox.core.doctor.run_doctor", _fake)
-    result = await _step_doctor("10.0.0.40", None, 3.0)
+    result = await _step_doctor("203.0.113.40", None, 3.0)
     assert result.status == STATUS_FAIL
 
 
@@ -840,7 +839,7 @@ async def test_recover_step_doctor_fingerprint_unknown_is_fail(monkeypatch):
         summary="board type unidentified (got unknown)",
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[fp],
         severity_counts=_derive_severity_counts([fp]),
     )
@@ -850,7 +849,7 @@ async def test_recover_step_doctor_fingerprint_unknown_is_fail(monkeypatch):
         return report
 
     monkeypatch.setattr("dcent_toolbox.core.doctor.run_doctor", _fake)
-    result = await _step_doctor("10.0.0.40", None, 3.0)
+    result = await _step_doctor("203.0.113.40", None, 3.0)
     assert result.status == STATUS_FAIL
 
 
@@ -870,7 +869,7 @@ async def test_recover_step_doctor_fingerprint_error_is_fail(monkeypatch):
         summary="fingerprint raised TimeoutError",
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[fp],
         severity_counts=_derive_severity_counts([fp]),
     )
@@ -879,7 +878,7 @@ async def test_recover_step_doctor_fingerprint_error_is_fail(monkeypatch):
         return report
 
     monkeypatch.setattr("dcent_toolbox.core.doctor.run_doctor", _fake)
-    result = await _step_doctor("10.0.0.40", None, 3.0)
+    result = await _step_doctor("203.0.113.40", None, 3.0)
     assert result.status == STATUS_FAIL
 
 
@@ -900,7 +899,7 @@ async def test_recover_step_doctor_error_is_fail_even_when_exit_zero(monkeypatch
         summary="unreachable",
     )
     report = DoctorReport(
-        target_ip="10.0.0.40",
+        target_ip="203.0.113.40",
         checks=[err],
         severity_counts=_derive_severity_counts([err]),
     )
@@ -910,7 +909,7 @@ async def test_recover_step_doctor_error_is_fail_even_when_exit_zero(monkeypatch
         return report
 
     monkeypatch.setattr("dcent_toolbox.core.doctor.run_doctor", _fake)
-    result = await _step_doctor("10.0.0.40", None, 3.0)
+    result = await _step_doctor("203.0.113.40", None, 3.0)
     assert result.status == STATUS_FAIL
 
 
@@ -942,7 +941,7 @@ async def test_recover_step_doctor_uses_doctor_exit_code(monkeypatch):
 
     async def _fake_warn(*_a, **_k):
         return DoctorReport(
-            target_ip="10.0.0.99",
+            target_ip="203.0.113.99",
             checks=[warn],
             severity_counts=_derive_severity_counts([warn]),
         )
@@ -951,13 +950,13 @@ async def test_recover_step_doctor_uses_doctor_exit_code(monkeypatch):
         "dcent_toolbox.core.doctor.run_doctor",
         _fake_warn,
     )
-    result = await _step_doctor("10.0.0.99", None, 3.0)
+    result = await _step_doctor("203.0.113.99", None, 3.0)
     assert result.status == STATUS_WARN
     assert "doctor_exit=1" in result.detail
 
     async def _fake_block(*_a, **_k):
         return DoctorReport(
-            target_ip="10.0.0.40",
+            target_ip="203.0.113.40",
             checks=[block],
             severity_counts=_derive_severity_counts([block]),
         )
@@ -966,6 +965,6 @@ async def test_recover_step_doctor_uses_doctor_exit_code(monkeypatch):
         "dcent_toolbox.core.doctor.run_doctor",
         _fake_block,
     )
-    blocked = await _step_doctor("10.0.0.40", None, 3.0)
+    blocked = await _step_doctor("203.0.113.40", None, 3.0)
     assert blocked.status == STATUS_FAIL
     assert "doctor_exit=2" in blocked.detail

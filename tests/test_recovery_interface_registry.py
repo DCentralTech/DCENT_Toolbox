@@ -29,6 +29,22 @@ REGISTRY_SOURCE = SOURCE_ROOT / "core" / "recovery_interface_registry.py"
 
 
 EXPECTED_CALLABLE_PATHS = {
+    "dcent_toolbox.core.am3_bb_recovery_media.has_recovery_label",
+    "dcent_toolbox.core.am3_bb_recovery_media.copy_signed_recovery_media",
+    "dcent_toolbox.core.amlogic_stock_recovery_profiles.admit_stock_recovery",
+    "dcent_toolbox.core.epic_powerplay_swu_package.analyze_powerplay_sdrecovery",
+    "dcent_toolbox.core.nopic_aml_candidate.recover_signed_original",
+    "dcent_toolbox.core.nopic_nvdata_recovery.recover_nvdata_config",
+    "dcent_toolbox.core.s19_nopic_model_media.recover_package",
+    "dcent_toolbox.core.s23_stock_recovery.inspect_amlogic_stock_recovery_source",
+    "dcent_toolbox.core.s23_stock_recovery.prepare_amlogic_stock_recovery",
+    "dcent_toolbox.core.s23_stock_recovery.verify_amlogic_stock_recovery",
+    "dcent_toolbox.core.s23e_model_media.recover",
+    "dcent_toolbox.core.t21_amlogic_oem_recovery.inspect_t21_amlogic_oem_recovery",
+    "dcent_toolbox.core.amlogic_stock_sd.read_verified_stock_loader",
+    "dcent_toolbox.core.amlogic_resolved_sd_inputs.plan_s19k_aml_sd_sources",
+    "dcent_toolbox.core.amlogic_resolved_sd_inputs.prepare_s19k_aml_sd_inputs",
+    "dcent_toolbox.core.amlogic_resolved_sd_readback.read_prepared_inputs",
     "dcent_toolbox.bitmain_bb.bitmain_bb_pic_recover.plan_pic_recovery",
     "dcent_toolbox.bitmain_bb.bitmain_bb_recover.plan_nand_recovery",
     "dcent_toolbox.bitmain_bb.bitmain_bb_recover.plan_sd_card_recovery",
@@ -67,6 +83,16 @@ EXPECTED_CALLABLE_PATHS = {
     "dcent_toolbox.core.cv1835_bcb100_variant_evidence.load_verified_cv1835_recovery_components",
     "dcent_toolbox.core.recovery_media.produce_recovery_media",
     "dcent_toolbox.core.recovery_media.verify_recovery_media",
+    "dcent_toolbox.core.recovery_media_publication.recovery_media_index",
+    "dcent_toolbox.core.recovery_media_publication.verify_recovery_media_index",
+    "dcent_toolbox.core.nano3_recovery_medium_writer.compose_nano3_recovery_medium",
+    "dcent_toolbox.core.nano3_recovery_medium_writer.import_nano3_recovery_medium",
+    "dcent_toolbox.core.nano3_recovery_medium_writer.inspect_nano3_recovery_medium",
+    "dcent_toolbox.core.nano3_recovery_medium_writer.load_nano3_recovery_inputs",
+    "dcent_toolbox.core.nano3_recovery_medium_writer.nano3_recovery_expected_bindings_from_record",
+    "dcent_toolbox.core.nano3_recovery_medium_writer.nano3_recovery_expected_bindings_record",
+    "dcent_toolbox.core.nano3_recovery_medium_writer.parse_nano3_recovery_medium_manifest",
+    "dcent_toolbox.core.nano3_recovery_medium_writer.plan_nano3_recovery_medium",
     "dcent_toolbox.core.sdcard_writer.write_sdcard",
     "dcent_toolbox.core.whatsminer_asicdip_recovery.analyze_whatsminer_asicdip_recovery",
     "dcent_toolbox.unlocks.firmware_backup.restore_amlogic_rootfs_window",
@@ -81,6 +107,8 @@ EXPECTED_CALLABLE_PATHS = {
     'dcent_toolbox.core.am2_stock_recovery.decode_stock_kernel_recovery',
     'dcent_toolbox.core.am3_bb_modern_boot.recovery_identity',
     'dcent_toolbox.core.am3_bb_modern_boot.validate_recovery_pins',
+    'dcent_toolbox.core.am3_bb_recovery_media.compose_recovery_media',
+    'dcent_toolbox.core.am3_bb_recovery_media.inspect_recovery_media',
     'dcent_toolbox.core.classic_aml_candidate.recover_candidate',
     'dcent_toolbox.core.classic_aml_loader.recover_host',
     'dcent_toolbox.core.k230_factory_recovery.build_k230_factory_recovery_authorization',
@@ -180,12 +208,12 @@ def _qualified_symbol(path: Path, symbol: str) -> ast.AST:
 
 def test_registry_is_exact_unique_sorted_metadata_only() -> None:
     # Exact current operation inventory, including the reviewed public source additions.
-    assert len(RECOVERY_INTERFACES) == 101
+    assert len(RECOVERY_INTERFACES) == 129
     assert tuple(row.interface_id for row in RECOVERY_INTERFACES) == tuple(
         sorted(row.interface_id for row in RECOVERY_INTERFACES)
     )
-    assert len({row.interface_id for row in RECOVERY_INTERFACES}) == 101
-    assert len({row.callable_path for row in RECOVERY_INTERFACES}) == 101
+    assert len({row.interface_id for row in RECOVERY_INTERFACES}) == 129
+    assert len({row.callable_path for row in RECOVERY_INTERFACES}) == 129
     assert {row.callable_path for row in RECOVERY_INTERFACES} == EXPECTED_CALLABLE_PATHS
     assert all(row.registry_dispatch_authorized is False for row in RECOVERY_INTERFACES)
     assert all(row.support_promotion_authorized is False for row in RECOVERY_INTERFACES)
@@ -378,7 +406,7 @@ def test_external_revert_script_bindings_are_exact_source_linked_and_fail_closed
     )
     observed_mapping = ast.literal_eval(mapping_node.value)
     classified_mapping = {
-        family: row.script_path.removeprefix("dcentos/")
+        family: row.script_path.removeprefix("projects/dcentos/")
         for row in EXTERNAL_RECOVERY_SCRIPT_BINDINGS
         for family in row.mapped_families
     }
@@ -402,7 +430,7 @@ def test_external_revert_script_bindings_are_exact_source_linked_and_fail_closed
     assert "_dcentos_source_root()" in resolver_source
     assert "read_pinned_recovery_script" in resolver_source
 
-    common_path = WORKSPACE_ROOT / "dcentos/scripts/lib/revert_common.sh"
+    common_path = WORKSPACE_ROOT / "projects/dcentos/scripts/lib/revert_common.sh"
     common_source = common_path.read_text(encoding="utf-8")
     assert "--firmware|--ramfs|--bootbin|--image" in common_source
     assert "--artifact" not in common_source
@@ -563,6 +591,11 @@ def test_recover_and_tui_orchestrator_authority_is_linked_to_source() -> None:
 
 def test_gaps_and_name_exclusions_are_explicit_and_non_authorizing() -> None:
     assert {row.callable_path for row in RECOVERY_NAME_EXCLUSIONS} == {
+        "dcent_toolbox.core.amlogic_window_geometry.recovery_flag_eb_guard_function",
+        "dcent_toolbox.core.flash_readiness.dated_amlogic_stock_recovery_previews",
+        "dcent_toolbox.core.installer.amlogic_recovery_steps",
+        'dcent_toolbox.core.omniboard_rails.classify_recovery_rail',
+        'dcent_toolbox.core.vendor_origin.render_revert_safety_md',
         "dcent_toolbox.locked_install.amlogic_otg_unlock.recovery_date_is_pre_lock",
         "dcent_toolbox.preflight.xil_install_gates.check_g7_ac_recovery_proof",
         "dcent_toolbox.tui.persona_bindings.app_action_open_recovery_wizard",
@@ -612,3 +645,32 @@ def test_registry_has_no_source_consumer_or_route_import() -> None:
     imports = [node for node in ast.walk(consumer) if isinstance(node, ast.ImportFrom)
                and node.module == "dcent_toolbox.core.recovery_interface_registry"]
     assert [[alias.name for alias in node.names] for node in imports] == [["EXTERNAL_RECOVERY_SCRIPT_BINDINGS"]]
+
+
+def test_presentation_helpers_are_explicit_exclusions_without_dispatch() -> None:
+    from types import SimpleNamespace
+
+    from dcent_toolbox.core.omniboard_rails import classify_recovery_rail
+    from dcent_toolbox.core.vendor_origin import render_revert_safety_md
+
+    exclusions = {row.callable_path: row.reason for row in RECOVERY_NAME_EXCLUSIONS}
+    helpers = {
+        'dcent_toolbox.core.omniboard_rails.classify_recovery_rail',
+        'dcent_toolbox.core.vendor_origin.render_revert_safety_md',
+    }
+    assert len(exclusions) == 12
+    assert helpers <= exclusions.keys()
+    assert all('pure presentation' in exclusions[path] for path in helpers)
+    assert helpers.isdisjoint(row.callable_path for row in RECOVERY_INTERFACES)
+    assert len(RECOVERY_INTERFACES) == 129 and len(EXTERNAL_RECOVERY_SCRIPT_BINDINGS) == 8
+    assert all(row.registry_dispatch_authorized is False and row.support_promotion_authorized is False
+               for row in (*RECOVERY_INTERFACES, *EXTERNAL_RECOVERY_SCRIPT_BINDINGS))
+    for maturity in ('verified', 'evidence_only', 'unknown'):
+        rail = classify_recovery_rail(SimpleNamespace(recovery_maturity=maturity), 'authored-runbook')
+        assert rail.selectable is False
+        assert rail.reasons == (f'recovery_maturity={maturity}',)
+        assert rail.runbook_ref == 'authored-runbook'
+        assert isinstance(rail.next_command, str)
+    rendered = render_revert_safety_md()
+    assert rendered.startswith('| origin | revert-to-stock route | transport | needs recovery | verdict |\n')
+    assert rendered == render_revert_safety_md()

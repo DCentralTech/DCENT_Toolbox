@@ -27,11 +27,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import ExitStack
 import csv
 import io
 import json
 import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Awaitable, Callable, Optional
 
 from rich.console import Console
@@ -40,6 +42,7 @@ from rich.table import Table
 
 from dcent_toolbox.cli.common import get_targets
 from dcent_toolbox.core.batch import BatchResult, run_batch
+from dcent_toolbox.core.uboot_env import stock_ladder_probe_command
 from dcent_toolbox.transport.ota import (
     OTA_UPLOAD_ACCEPTED,
     OTA_UPLOAD_UNKNOWN_AFTER_UPLOAD,
@@ -65,6 +68,7 @@ OTA_VERIFICATION_NOT_ATTEMPTED = "not_attempted"
 
 CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN = "not_required_dry_run"
 CONFIRMATION_STATE_NOT_APPLICABLE_POLICY_DENIED = "not_applicable_policy_denied"
+CONFIRMATION_STATE_NOT_APPLICABLE_PACKAGE_REFUSED = "not_applicable_package_refused"
 CONFIRMATION_STATE_REQUIRED = "required"
 CONFIRMATION_STATE_ACKNOWLEDGED_YES = "acknowledged_yes"
 
@@ -101,7 +105,27 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--firmware",
         "-f",
         required=True,
-        help="Firmware .bin file to flash",
+        help="Firmware .bin file (ESP32) or .aup package (resident Nano 3S SDK HTTPS OTA)",
+    )
+    up.add_argument(
+        "--avalon-sdk",
+        action="store_true",
+        help="Force resident Canaan Avalon Nano 3S SDK HTTPS :8443 .aup OTA mode",
+    )
+    up.add_argument(
+        "--avalon-sdk-cert",
+        default=None,
+        help="Pinned PEM certificate path for Avalon Nano 3S SDK HTTPS :8443 OTA (defaults to DCENT_AVALON_SDK_CERT)",
+    )
+    up.add_argument(
+        "--username",
+        default=None,
+        help="Username for Avalon Nano 3S SDK HTTPS OTA token authentication",
+    )
+    up.add_argument(
+        "--password",
+        default=None,
+        help="Password for protected AxeOS or Avalon Nano 3S SDK HTTPS OTA",
     )
     up.add_argument(
         "--wait",
@@ -111,8 +135,15 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     up.add_argument(
         "--dry-run",
         "--plan",
+        "--print-plan",
         action="store_true",
         help="Print the OTA verification plan only; validate local firmware but do not contact devices",
+    )
+    up.add_argument(
+        "--post-install-posture",
+        choices=("mining", "idle"),
+        default="mining",
+        help="Post-install operating posture (default: mining per A7; pass idle for staged commissioning)",
     )
     up.add_argument("--timeout", type=int, default=120, help="OTA timeout in seconds (default: 120)")
     up.add_argument(
@@ -132,6 +163,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         default=argparse.SUPPRESS,
         help="Skip confirmation prompts",
     )
+    from dcent_toolbox.core.esp_rail_risk import add_ds4432u_argument
+    add_ds4432u_argument(up)
     up.set_defaults(func=run_update)
 
     # ota update-fleet — DCENT_OS A/B sysupgrade + Amlogic rootfs-window rail
@@ -140,7 +173,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="OTA install/update DCENT_OS fleets (A/B sysupgrade + Amlogic rootfs-window)",
         description=(
             "Promote the PROVEN on-device A/B sysupgrade + fw_setenv slot-swap "
-            "(live on lab unit/.109) from a single-unit lab route to a batch fleet "
+            "(live on lab units) from a single-unit lab route to a batch fleet "
             "OTA rail, and extend the same fan-out to the S21-class Amlogic "
             "rootfs-window writer (am3-s21 / am3-s21pro packages). "
             "S19k packages remain policy-denied while CLEAR_FOR_FLASH=false. "
@@ -168,8 +201,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--firmware",
         dest="package",
         required=True,
-        help="DCENT_OS sysupgrade package (.dcent / sysupgrade-<board>.tar / dir)",
+        help="DCENT_OS sysupgrade package, release folder, or published TAR and signature ZIP",
     )
+    uf.add_argument("--release-board-target", metavar="BOARD",
+                    help="Select the exact signed board for a published release folder or ZIP")
     uf.add_argument(
         "--artifact-dir",
         default="",
@@ -209,9 +244,35 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     uf.add_argument(
+        "--ack-no-ladder",
+        action="store_true",
+        dest="ack_no_ladder",
+        help=(
+            "OTA-2 interim (2026-11-05): acknowledge that the A/B rail may write "
+            "targets whose U-Boot has NO proven auto-revert ladder (a ladderless "
+            "stock vintage, or a posture the pre-write probe could not classify). "
+            "On such targets a fully-VERIFIED image that still fails to boot has "
+            "no unattended fallback — recovery is serial/SD only — and one bad "
+            "image can strand N docked units. The rail refuses to schedule an A/B "
+            "write to a target unless its reported posture is ladder-present or "
+            "this flag names that risk. Never waives signature, identity, "
+            "recovery-staging or hardware-safety gates."
+        ),
+    )
+    uf.add_argument(
         "--accept-unsigned-package-lab-only",
         action="store_true",
         help="Lab-only: accept an unsigned sysupgrade package (signed is the default gate)",
+    )
+    uf.add_argument("--accept-compromised-source", action="append", default=[], metavar="SHA256",
+                       help="Acknowledge a critical heuristic on this exact owner-built image")
+    uf.add_argument(
+        "--accept-vendor-warnings", action="store_true",
+        help="Acknowledge HIGH vendor IOC findings in the selected artifact",
+    )
+    uf.add_argument(
+        "--assume-origin", choices=["stock", "vnish", "braiinsos", "dcentos", "luxos"],
+        help="Confirm one target's observed route origin with --accept-risk",
     )
     uf.add_argument(
         "--accept-risk",
@@ -227,6 +288,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     uf.add_argument(
         "--dry-run",
         "--plan",
+        "--print-plan",
         action="store_true",
         help="Print the fleet OTA plan only; validate local package but do not contact devices",
     )
@@ -324,6 +386,152 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     ck.set_defaults(func=run_check)
 
 
+def _run_avalon_sdk_aup_ota(
+    args: argparse.Namespace,
+    console: Console,
+    miners: list,
+    firmware_path: Path,
+    fmt: str,
+) -> None:
+    """Route ``dcent ota update`` for resident Avalon Nano 3S SDK ``.aup`` packages."""
+    from dcent_toolbox.backends.avalon_web import (
+        AVALON_SDK_HTTPS_PORT,
+        sdk_upload_aup,
+    )
+    from dcent_toolbox.core.k230_aup import K230AupError, parse_k230_aup
+
+    try:
+        raw = firmware_path.read_bytes()
+        pkg = parse_k230_aup(raw)
+        pkg.payloads(raw)
+    except (OSError, K230AupError, ValueError) as exc:
+        console.print(f"[red]Invalid Avalon K230 .aup firmware: {exc}[/red]")
+        return
+
+    expected_metadata = {
+        "board_target": "avalon-nano3s",
+        "device_model": pkg.product or "Nano3s",
+        "firmware_version": pkg.firmware_name or pkg.software_tag or firmware_path.name,
+    }
+    if fmt == "table":
+        console.print(
+            f"[green]Avalon .aup validated: product={pkg.product} hw={pkg.hardware_tag} "
+            f"sw={pkg.software_tag} items={len(pkg.items)} ({len(raw)} bytes)[/green]"
+        )
+
+    dry_run = getattr(args, "dry_run", False)
+    do_wait = getattr(args, "wait", False)
+    if dry_run:
+        rows = [
+            _ota_plan_row(
+                miner.ip,
+                firmware_path=firmware_path,
+                expected_metadata=expected_metadata,
+                do_wait=do_wait,
+                confirmation_state=CONFIRMATION_STATE_NOT_REQUIRED_DRY_RUN,
+                ota_state=OTA_STATE_DRY_RUN_READY,
+                success=True,
+                detail_suffix=(
+                    f"Avalon Nano 3S SDK HTTPS :{AVALON_SDK_HTTPS_PORT} streaming .aup OTA plan "
+                    "(local AUP parse + item SHA-256 verified; no device contacted)."
+                ),
+            )
+            for miner in miners
+        ]
+        _print_ota_update_rows(console, rows, fmt=fmt, title="Avalon SDK .aup OTA Dry-Run Plan")
+        return
+
+    yes = getattr(args, "yes", False)
+    if not yes:
+        rows = [
+            _ota_plan_row(
+                miner.ip,
+                firmware_path=firmware_path,
+                expected_metadata=expected_metadata,
+                do_wait=do_wait,
+                confirmation_state=CONFIRMATION_STATE_REQUIRED,
+                ota_state=OTA_STATE_CONFIRMATION_REQUIRED,
+                success=False,
+                detail_suffix="Avalon SDK .aup OTA execution requires --yes after reviewing this plan.",
+            )
+            for miner in miners
+        ]
+        if fmt in ("json", "csv"):
+            _print_ota_update_rows(console, rows, fmt=fmt, title="Avalon SDK .aup OTA Confirmation Required")
+            return
+        _print_ota_update_rows(console, rows, fmt=fmt, title="Avalon SDK .aup OTA Confirmation Required")
+        confirm = input("Continue with Avalon Nano 3S SDK HTTPS .aup OTA? [y/N] ")
+        if confirm.lower() not in ("y", "yes"):
+            console.print("[yellow]Cancelled[/yellow]")
+            return
+
+    concurrency = getattr(args, "concurrency", 5)
+    timeout = float(getattr(args, "timeout", 180))
+    username = getattr(args, "username", None)
+    password = getattr(args, "password", None)
+    cert_path = getattr(args, "avalon_sdk_cert", None)
+
+    async def sdk_ota_op(miner):
+        creds = (username, password) if (username and password) else getattr(miner, "credentials", None)
+        res = await sdk_upload_aup(
+            miner.ip,
+            firmware_path,
+            creds,
+            pem_path=cert_path,
+            timeout=timeout,
+        )
+        if res.ok:
+            return _ota_result(
+                miner,
+                success=True,
+                ota_state=OTA_STATE_VERIFICATION_PENDING,
+                upload_state=OTA_UPLOAD_ACCEPTED,
+                verification_state=OTA_STATE_VERIFICATION_PENDING,
+                detail=res.message,
+                message=res.message,
+                expected_metadata=expected_metadata,
+                proof_scope="upload_accepted_only",
+            )
+        if "unknown_after_upload" in res.warnings:
+            return _ota_result(
+                miner,
+                success=False,
+                ota_state=OTA_STATE_UNKNOWN_AFTER_UPLOAD,
+                upload_state=OTA_UPLOAD_UNKNOWN_AFTER_UPLOAD,
+                verification_state=OTA_STATE_UNKNOWN_AFTER_UPLOAD,
+                detail=res.message,
+                error=res.message,
+                expected_metadata=expected_metadata,
+                proof_scope="unknown_after_upload",
+            )
+        return _ota_result(
+            miner,
+            success=False,
+            ota_state=OTA_STATE_FAILED,
+            upload_state="failed" if res.contacted else "not_attempted",
+            verification_state="not_attempted",
+            detail=res.message,
+            error=res.message,
+            expected_metadata=expected_metadata,
+            proof_scope="failed_before_observation",
+        )
+
+    results = asyncio.run(
+        run_batch(
+            miners,
+            sdk_ota_op,
+            concurrency=concurrency,
+            show_progress=(fmt == "table"),
+            label="Avalon SDK .aup OTA",
+        )
+    )
+    rows = [
+        _ota_row_from_batch_result(result, firmware_path=firmware_path, expected_metadata=expected_metadata)
+        for result in results
+    ]
+    _print_ota_update_rows(console, rows, fmt=fmt, title="Avalon SDK .aup OTA Results")
+
+
 def run_update(args: argparse.Namespace) -> None:
     console = Console()
     miners = get_targets(args)
@@ -336,6 +544,11 @@ def run_update(args: argparse.Namespace) -> None:
     firmware_path = Path(args.firmware)
     if not firmware_path.exists():
         console.print(f"[red]Firmware file not found: {args.firmware}[/red]")
+        return
+
+    # Resident Canaan Avalon Nano 3S SDK HTTPS :8443 .aup OTA route.
+    if getattr(args, "avalon_sdk", False) or firmware_path.suffix.lower() == ".aup":
+        _run_avalon_sdk_aup_ota(args, console, miners, firmware_path, fmt)
         return
 
     # Validate firmware (local-only) BEFORE any device contact. The single
@@ -383,6 +596,12 @@ def run_update(args: argparse.Namespace) -> None:
 
     dry_run = getattr(args, "dry_run", False)
     do_wait = getattr(args, "wait", False)
+    post_install_posture = (getattr(args, "post_install_posture", "mining") or "mining").strip().lower()
+    if post_install_posture not in ("mining", "idle"):
+        console.print(f"[red]Invalid --post-install-posture: {post_install_posture}[/red]")
+        return
+    from dcent_toolbox.core.esp_rail_risk import electrical_warning
+    tokens = getattr(args, "accept_ds4432u_risk", ())
     if dry_run:
         rows = [
             _ota_plan_row(
@@ -394,9 +613,15 @@ def run_update(args: argparse.Namespace) -> None:
                 ota_state=OTA_STATE_DRY_RUN_READY,
                 success=True,
                 detail_suffix="No HTTP check, upload, reboot wait, or verification was attempted.",
+                post_install_posture=post_install_posture,
             )
             for miner in miners
         ]
+        for row in rows:
+            risk = electrical_warning(gate, "update", row["ip"], accepted=tokens, image=firmware_path)
+            if risk:
+                row.update(risk.fields())
+                row["detail"] += " " + risk.detail()
         _print_ota_update_rows(console, rows, fmt=fmt, title="OTA Dry-Run Verification Plan")
         return
 
@@ -412,6 +637,7 @@ def run_update(args: argparse.Namespace) -> None:
                 ota_state=OTA_STATE_CONFIRMATION_REQUIRED,
                 success=False,
                 detail_suffix="OTA execution requires --yes after reviewing this plan.",
+                post_install_posture=post_install_posture,
             )
             for miner in miners
         ]
@@ -453,6 +679,7 @@ def run_update(args: argparse.Namespace) -> None:
             expected_board_target=expected_board_target,
             expected_device_model=expected_device_model,
             accept_unsigned_esp_lab_only=accept_unsigned,
+            **({"accept_ds4432u_risk": tokens} if tokens else {}),
         )
 
         if upload.accepted and do_wait:
@@ -477,6 +704,7 @@ def run_update(args: argparse.Namespace) -> None:
                         detail=detail,
                         message=detail,
                         expected_metadata=expected_metadata,
+                        risk_fields=getattr(upload, "risk_fields", None),
                         observed_metadata=observed_metadata,
                         proof_scope="expected_version_board_model_only",
                     )
@@ -493,6 +721,7 @@ def run_update(args: argparse.Namespace) -> None:
                     detail=detail,
                     message=detail,
                     expected_metadata=expected_metadata,
+                    risk_fields=getattr(upload, "risk_fields", None),
                     observed_metadata=observed_metadata,
                     proof_scope="online_after_upload_only",
                 )
@@ -505,6 +734,7 @@ def run_update(args: argparse.Namespace) -> None:
                 detail=f"{upload.message} - post-upload reachability not observed: {wait_result.message}",
                 error=f"{upload.message} - post-upload reachability not observed: {wait_result.message}",
                 expected_metadata=expected_metadata,
+                risk_fields=getattr(upload, "risk_fields", None),
                 proof_scope="upload_accepted_only",
             )
 
@@ -518,6 +748,7 @@ def run_update(args: argparse.Namespace) -> None:
                 detail=f"{upload.message} - {pending_suffix}",
                 message=f"{upload.message} - {pending_suffix}",
                 expected_metadata=expected_metadata,
+                risk_fields=getattr(upload, "risk_fields", None),
                 proof_scope="upload_accepted_only",
             )
 
@@ -531,6 +762,7 @@ def run_update(args: argparse.Namespace) -> None:
                 detail=upload.message,
                 error=upload.message,
                 expected_metadata=expected_metadata,
+                risk_fields=getattr(upload, "risk_fields", None),
                 proof_scope="unknown_after_upload",
             )
 
@@ -543,6 +775,7 @@ def run_update(args: argparse.Namespace) -> None:
             detail=upload.message,
             error=upload.message,
             expected_metadata=expected_metadata,
+            risk_fields=getattr(upload, "risk_fields", None),
             proof_scope="failed_before_observation",
         )
 
@@ -908,18 +1141,93 @@ OTA_STATE_BLOCKED = "blocked"
 # at this point — the operator reboots, then verifies. Distinct honest state;
 # never merged with flash_verified (which implies an A/B env flip happened).
 OTA_STATE_WRITE_VERIFIED = "write_verified_readback"
-# Both planner-executable persistent writers the fleet rail fans out over.
+# Planner-executable persistent writers the fleet rail fans out over.
 # target_sysupgrade: on-device A/B slot swap (am1/am2 Zynq).
 # amlogic_rootfs_window: host-driven mtd5 rootfs window write + readback, no
 # auto-reboot (currently admitted am3-aml S21/S21 Pro, root SSH +
 # restore-verified artifact gates live in create_install_plan/execute_install
 # and are NEVER relaxed here).
-FLEET_OTA_INSTALL_METHODS = frozenset({"target_sysupgrade", "amlogic_rootfs_window"})
+# s9_stock95_sysupgrade: authenticated staged S9 owner, whose source health
+# attestation precedes SafeOff and whose success is an exact healthy new boot.
+FLEET_OTA_INSTALL_METHODS = frozenset({"target_sysupgrade", "amlogic_rootfs_window", "s9_stock95_sysupgrade"})
+_STOCK95_METHOD = "s9_stock95_sysupgrade"
+_STOCK95_RAIL = "dcentos_fleet_s9_stock95_capsule"
 # Manifest board_target prefixes that identify an Amlogic A113D rootfs-window
 # package (used ONLY for human-facing copy — the per-plan install_method check
 # below remains the authority on what actually executes).
 _AMLOGIC_ROOTFS_WINDOW_TARGET_PREFIXES = ("am3-s",)
 _OTA_POLICY_DENIED_TARGETS = frozenset({"am3-t21", "am3-s19k"})
+
+# ----------------------------------------------------------------------
+# OTA-2 INTERIM (2026-11-05) — the S9-UBOOT-LADDER posture gate.
+#
+# LAW (fail-closed): the fleet A/B rail refuses to schedule a sysupgrade write
+# to a target whose U-Boot auto-revert ladder posture is not PROVEN present,
+# unless the operator passed --ack-no-ladder naming the serial/SD risk. The
+# on-device sysupgrade classifies the same posture and — since
+# RESCUE-PHASE-1 (2026-11-05) — also GATES at the flip decision (it first
+# attempts the rescue-env migration that installs the stock ladder into
+# known pre-law DCENT envs; DCENT_ALLOW_LADDERLESS_OTA=1 is the device-side
+# acknowledgment — the same discipline as --ack-no-ladder). The rail remains
+# the fleet-multiplication gate; the device gate is the backstop for direct
+# SSH runs. The classification law below is byte-for-byte the device's law
+# (exact reachable stock NAND script, exact recovery and selector helpers;
+# native AM2 has a separate exact generated-tuple validator)
+# — evaluated ON-DEVICE from one fw_printenv snapshot so host and device can
+# never drift on what "ladder" means. An unreadable env, a missing
+# fw_printenv, an SSH failure, or an unparseable probe all classify UNKNOWN
+# and refuse.
+# ----------------------------------------------------------------------
+LADDER_POSTURE_PRESENT = "ladder_present"
+LADDER_POSTURE_LADDERLESS = "ladderless"
+LADDER_POSTURE_UNKNOWN = "unknown"
+_LADDER_POSTURE_TOKENS = frozenset(
+    {LADDER_POSTURE_PRESENT, LADDER_POSTURE_LADDERLESS, LADDER_POSTURE_UNKNOWN}
+)
+# Read-only, POSIX-sh, BusyBox-safe. Runs the device's own classification law
+# over one CRC-checked fw_printenv snapshot and emits ONE machine-readable
+# token. Shell text is rendered from the host's receipt-pinned constants;
+# its installed device copy is checked byte-for-byte by executing tests.
+# RESCUE-PHASE-1 (2026-11-05): the operative boot script is the stock
+# `nandboot` key OR our authored `nand_boot` key (the S9 two-reboot flow's
+# final env — dcent_toolbox/core/uboot_env.py) — the same extended law the
+# device's sysupgrade classification uses; host and device cannot drift.
+_UBOOT_LADDER_PROBE_CMD = stock_ladder_probe_command()
+
+
+def _parse_ladder_posture(output: Any) -> str:
+    """Classify a ladder-probe stdout blob. Only an explicit, well-formed
+    device-emitted token counts; everything else is UNKNOWN (fail-closed)."""
+    if not isinstance(output, str):
+        return LADDER_POSTURE_UNKNOWN
+    records = [
+        line.strip().split("=", 1)[1].strip()
+        for line in output.splitlines()
+        if line.strip().startswith("DCENT_LADDER_POSTURE=")
+    ]
+    if len(records) == 1 and records[0] in _LADDER_POSTURE_TOKENS:
+        return records[0]
+    return LADDER_POSTURE_UNKNOWN
+
+
+async def _probe_uboot_ladder_posture(miner, password: str = "") -> str:
+    """One read-only SSH probe of the target's ladder posture.
+
+    Uses the credentials ``create_install_plan`` pinned on the miner (it ran
+    first and proved SSH auth); falls back to root + the rail password.
+    Never raises — any failure is the UNKNOWN posture (the gate refuses).
+    """
+    from dcent_toolbox.transport.ssh import ssh_command
+
+    creds = getattr(miner, "credentials", None)
+    user, pwd = "root", password or ""
+    if isinstance(creds, (tuple, list)) and len(creds) == 2 and creds[0]:
+        user, pwd = creds[0], creds[1] or pwd
+    try:
+        output = await ssh_command(miner.ip, user, pwd, _UBOOT_LADDER_PROBE_CMD, timeout=15.0)
+    except Exception:  # noqa: BLE001 — a failed probe is the unknown posture
+        return LADDER_POSTURE_UNKNOWN
+    return _parse_ladder_posture(output)
 
 
 def _package_ota_rail(package: Any) -> str:
@@ -934,6 +1242,9 @@ def _package_ota_rail(package: Any) -> str:
     board_target = str(getattr(getattr(package, "manifest", None), "board_target", "") or "")
     if board_target in _OTA_POLICY_DENIED_TARGETS:
         return "blocked"
+    from dcent_toolbox.unlocks.s9_stock95_host import stock95_requested
+    if stock95_requested(package):
+        return "stock95_capsule"
     if board_target.startswith(_AMLOGIC_ROOTFS_WINDOW_TARGET_PREFIXES):
         return "rootfs_window"
     return "ab_sysupgrade"
@@ -952,7 +1263,35 @@ def _plan_install_method(plan: Any) -> str:
     return str(getattr(method, "value", method) or "")
 
 
-def run_update_fleet(args: argparse.Namespace) -> None:
+def _fleet_local_refusal(
+    console: Console,
+    miners: list[Any],
+    *,
+    fmt: str,
+    package_path: Path,
+    detail: str,
+    expected_metadata: dict[str, str] | None = None,
+    signature_status: str = "not_checked",
+    confirmation_state: str = CONFIRMATION_STATE_NOT_APPLICABLE_PACKAGE_REFUSED,
+) -> int:
+    rows = [
+        _fleet_plan_row(
+            miner.ip,
+            package_path=package_path,
+            expected_metadata=expected_metadata or {},
+            signature_status=signature_status,
+            confirmation_state=confirmation_state,
+            ota_state=OTA_STATE_BLOCKED,
+            success=False,
+            detail_suffix=detail,
+        )
+        for miner in miners
+    ]
+    _print_ota_update_rows_fleet(console, rows, fmt=fmt, title="DCENT_OS Fleet OTA Blocked")
+    return 2
+
+
+def run_update_fleet(args: argparse.Namespace) -> int | None:
     """`dcent ota update-fleet` — DCENT_OS A/B sysupgrade fleet OTA rail.
 
     Routes DCENT_OS-source targets through ``core.installer`` (plan +
@@ -975,24 +1314,97 @@ def run_update_fleet(args: argparse.Namespace) -> None:
         console.print("[red]No targets specified[/red]")
         return
 
-    package_path = Path(args.package)
+    package_path = Path(args.package).expanduser()
     if not package_path.exists():
-        console.print(f"[red]Package not found: {args.package}[/red]")
-        return
+        return _fleet_local_refusal(
+            console, miners, fmt=fmt, package_path=package_path,
+            detail=f"Package not found: {package_path}",
+        )
 
     # Local-only artifact validation BEFORE any device contact. Reuses the
     # InstallPackage loader + signature_status that the installer's Gate 8a
     # reads, so the plan rows surface the real signature posture up front.
     from dcent_toolbox.core.install_package import InstallPackage
+    from dcent_toolbox.core.published_sysupgrade import published_sysupgrade_board_choices
 
-    try:
-        package = InstallPackage.load(package_path)
-    except Exception as exc:  # noqa: BLE001 — surface any load failure as a clean blocker
-        console.print(f"[red]Invalid package: {exc}[/red]")
-        return
+    release_board = getattr(args, "release_board_target", None)
+    zip_path = package_path.suffix.lower() == ".zip" and not package_path.is_dir()
+    with ExitStack() as sources:
+        try:
+            if zip_path and release_board is not None:
+                from dcent_toolbox.core.published_sysupgrade_stage import stage_published_sysupgrade
+
+                temporary = sources.enter_context(TemporaryDirectory(prefix="dcent-fleet-ota-"))
+                staged = stage_published_sysupgrade(
+                    package_path, Path(temporary).resolve() / "release", board_target=release_board,
+                    defer_self_update_policy=True,
+                )
+                archive = Path(staged["archive"])
+                package = InstallPackage.load(archive, release_board_target=release_board)
+                if package.source_archive_sha256 != staged["files"][archive.name]["sha256"]:
+                    raise ValueError("Staged OTA archive changed before fleet intake.")
+            elif release_board is not None:
+                package = InstallPackage.load(package_path, release_board_target=release_board)
+                package_path = Path(package.source_path)
+            else:
+                package = InstallPackage.load(package_path)
+                if zip_path and package.rootfs[:4] in {b"PK\x03\x04", b"PK\x05\x06"}:
+                    return _fleet_local_refusal(
+                        console, miners, fmt=fmt, package_path=package_path,
+                        detail="A published OTA ZIP requires --release-board-target BOARD.",
+                    )
+        except Exception as exc:  # noqa: BLE001 — surface any load failure as a clean blocker
+            detail = f"Invalid package: {exc}"
+            if release_board is None:
+                if zip_path:
+                    detail = f"Invalid package: A published OTA ZIP requires --release-board-target BOARD. {exc}"
+                elif choices := published_sysupgrade_board_choices(package_path):
+                    detail += (
+                        " Select the exact board with --release-board-target BOARD or supply the exact .tar path. "
+                        f"The archive filenames suggest {', '.join(choices)}. "
+                        "Keep the .tar.sig beside the archive."
+                    )
+            return _fleet_local_refusal(
+                console, miners, fmt=fmt, package_path=package_path,
+                detail=detail,
+            )
+        return _run_loaded_fleet_ota(args, console, miners, fmt, package_path, package)
+
+
+def _run_loaded_fleet_ota(args, console, miners, fmt, package_path, package):
+    """Apply fleet policy and await execution while the package source is held."""
+    from dcent_toolbox.cli.commands.install import _artifact_ioc_preflight
+
+    assumed_origin = getattr(args, "assume_origin", None)
+    if assumed_origin and len(miners) != 1:
+        return _fleet_local_refusal(console, miners, fmt=fmt, package_path=package_path,
+                                    detail="Select one target to use --assume-origin.")
+    blockers, warnings = _artifact_ioc_preflight(
+        getattr(package, "source_path", "") or package_path, package, getattr(args, "accept_vendor_warnings", False),
+        getattr(args, "accept_compromised_source", ()),
+    )
+    if blockers:
+        return _fleet_local_refusal(
+            console, miners, fmt=fmt, package_path=package_path, detail="; ".join(blockers),
+        )
+    for warning in warnings:
+        Console(stderr=True).print(warning, markup=False)
     pkg_errors = package.validate()
     signature_status = package.signature_status
     expected_metadata = _expected_metadata_from_package(package)
+
+    # Profile flags need full detached-manifest authority, including in a
+    # local-only plan. Legacy inline checksum signatures cannot authorize it.
+    from dcent_toolbox.unlocks.s9_stock95_host import stock95_requested, verify_stock95_package
+    try:
+        if stock95_requested(package):
+            verify_stock95_package(package)
+    except Exception as exc:  # noqa: BLE001 — no contact for malformed authority
+        return _fleet_local_refusal(
+            console, miners, fmt=fmt, package_path=package_path,
+            detail=f"Stock95 capsule authority refused: {exc}",
+            expected_metadata=expected_metadata, signature_status=signature_status,
+        )
 
     accept_unsigned = getattr(args, "accept_unsigned_package_lab_only", False)
     if pkg_errors:
@@ -1001,19 +1413,23 @@ def run_update_fleet(args: argparse.Namespace) -> None:
         # under the explicit lab override (mirrors installer Gate 8a).
         fatal = [e for e in pkg_errors if not e.startswith("Package signature")]
         sig_err = [e for e in pkg_errors if e.startswith("Package signature")]
-        if fatal or (sig_err and signature_status == "invalid"):
-            console.print(f"[red]Package validation failed: {'; '.join(pkg_errors)}[/red]")
-            return
-    if signature_status != "signed" and not accept_unsigned:
+        if fatal or (sig_err and signature_status != "unsigned"):
+            return _fleet_local_refusal(
+                console, miners, fmt=fmt, package_path=package_path,
+                detail=f"Package validation failed: {'; '.join(pkg_errors)}",
+                expected_metadata=expected_metadata, signature_status=signature_status,
+            )
+    lab_eligible = (accept_unsigned and signature_status == "unsigned"
+                    and getattr(package, "is_unsigned_lab_planning_package", False))
+    if signature_status != "signed" and not lab_eligible:
         # Fail-closed: don't even plan an unsigned fleet OTA unless the
         # operator opted into the lab override. The installer enforces this
         # too (Gate 8a), but blocking here keeps the rail honest in dry-run.
-        console.print(
-            f"[red]Package is {signature_status} — fleet OTA requires a signed "
-            "package. Re-run with --accept-unsigned-package-lab-only for a lab "
-            "override.[/red]"
+        return _fleet_local_refusal(
+            console, miners, fmt=fmt, package_path=package_path,
+            detail=f"Package is {signature_status}. Fleet OTA requires a signed package.",
+            expected_metadata=expected_metadata, signature_status=signature_status,
         )
-        return
 
     if fmt == "table":
         sig_note = "signed" if signature_status == "signed" else f"{signature_status} (lab override)"
@@ -1022,31 +1438,26 @@ def run_update_fleet(args: argparse.Namespace) -> None:
     dry_run = getattr(args, "dry_run", False)
     rail = _package_ota_rail(package)
     if rail == "blocked":
-        rows = [
-            _fleet_plan_row(
-                miner.ip,
-                package_path=package_path,
-                expected_metadata=expected_metadata,
-                signature_status=signature_status,
-                confirmation_state=CONFIRMATION_STATE_NOT_APPLICABLE_POLICY_DENIED,
-                ota_state=OTA_STATE_BLOCKED,
-                success=False,
-                detail_suffix=(
-                    "Package target is policy-denied for fleet OTA; no SSH, plan, "
-                    "write, reboot, or verification was attempted."
-                ),
-            )
-            for miner in miners
-        ]
-        _print_ota_update_rows_fleet(
-            console,
-            rows,
-            fmt=fmt,
-            title="DCENT_OS Fleet OTA Policy Denied",
+        return _fleet_local_refusal(
+            console, miners, fmt=fmt, package_path=package_path,
+            detail=(
+                "Package target is policy-denied for fleet OTA; no SSH, plan, "
+                "write, reboot, or verification was attempted."
+            ),
+            expected_metadata=expected_metadata, signature_status=signature_status,
+            confirmation_state=CONFIRMATION_STATE_NOT_APPLICABLE_POLICY_DENIED,
         )
-        return
+    if rail != "stock95_capsule" and getattr(package, "self_update_denied", False):
+        return _fleet_local_refusal(
+            console, miners, fmt=fmt, package_path=package_path,
+            detail="The package declares first_install_only. Use its documented first-install route.",
+            expected_metadata=expected_metadata, signature_status=signature_status,
+            confirmation_state=CONFIRMATION_STATE_NOT_APPLICABLE_POLICY_DENIED,
+        )
     if dry_run:
-        if rail == "rootfs_window":
+        if rail == "stock95_capsule":
+            no_contact_detail = "No SSH, owner launch, attestation, stop, write or reboot was attempted."
+        elif rail == "rootfs_window":
             no_contact_detail = (
                 "No SSH, plan, rootfs-window write, reboot, or verification "
                 "was attempted."
@@ -1065,6 +1476,7 @@ def run_update_fleet(args: argparse.Namespace) -> None:
                 ota_state=OTA_STATE_DRY_RUN_READY,
                 success=True,
                 detail_suffix=no_contact_detail,
+                rail=rail,
             )
             for miner in miners
         ]
@@ -1073,7 +1485,13 @@ def run_update_fleet(args: argparse.Namespace) -> None:
 
     yes = getattr(args, "yes", False)
     if not yes:
-        if rail == "rootfs_window":
+        if rail == "stock95_capsule":
+            confirm_detail = (
+                "Signed S9 capsule requires --yes. Source protection remains attestation_required: "
+                "the staged owner must prove stable positive health before its SafeOff request; "
+                "success requires an exact healthy committed opposite-slot new boot."
+            )
+        elif rail == "rootfs_window":
             confirm_detail = (
                 "Fleet OTA executes the guarded Amlogic rootfs-window write "
                 "(mtd5, 40 MiB window); requires root SSH + a restore-verified "
@@ -1083,7 +1501,9 @@ def run_update_fleet(args: argparse.Namespace) -> None:
         else:
             confirm_detail = (
                 "Fleet OTA executes a destructive A/B slot flash; requires --yes "
-                "after reviewing this plan."
+                "after reviewing this plan. Each A/B target must also pass the "
+                "U-Boot ladder posture gate (ladder-present reported, or "
+                "--ack-no-ladder) before any write is scheduled."
             )
         rows = [
             _fleet_plan_row(
@@ -1095,6 +1515,7 @@ def run_update_fleet(args: argparse.Namespace) -> None:
                 ota_state=OTA_STATE_CONFIRMATION_REQUIRED,
                 success=False,
                 detail_suffix=confirm_detail,
+                rail=rail,
             )
             for miner in miners
         ]
@@ -1105,7 +1526,13 @@ def run_update_fleet(args: argparse.Namespace) -> None:
         console.print(
             f"\n[bold yellow]Fleet OTA {package_path.name} to {len(miners)} DCENT_OS device(s)[/bold yellow]"
         )
-        if rail == "rootfs_window":
+        if rail == "stock95_capsule":
+            console.print(
+                "[yellow]The signed S9 owner must attest positive health before SafeOff, verify both FPGA "
+                "copies and inactive storage, then prove an exact healthy opposite-slot new boot. "
+                "An interrupted launch is not retried.[/yellow]\n"
+            )
+        elif rail == "rootfs_window":
             console.print(
                 "[yellow]Each unit's mtd5 rootfs window is written + readback-verified "
                 "via the guarded Amlogic lab writer (fail-closed: root SSH + "
@@ -1132,6 +1559,7 @@ def run_update_fleet(args: argparse.Namespace) -> None:
     create_plan_fn = getattr(args, "_create_plan_fn", None)
     execute_install_fn = getattr(args, "_execute_install_fn", None)
     observe_fn = getattr(args, "_observe_fn", None)
+    ladder_probe_fn = getattr(args, "_ladder_probe_fn", None)
     accept_risk = bool(getattr(args, "accept_risk", False))
 
     results = asyncio.run(
@@ -1148,6 +1576,7 @@ def run_update_fleet(args: argparse.Namespace) -> None:
                 accept_risk or getattr(args, "accept_vnish_aml_rootfs_window", False)
             ),
             accept_risk=accept_risk,
+            assumed_origin=assumed_origin,
             accept_unsigned_package_lab_only=accept_unsigned,
             expected_metadata=expected_metadata,
             signature_status=signature_status,
@@ -1156,6 +1585,8 @@ def run_update_fleet(args: argparse.Namespace) -> None:
             create_plan_fn=create_plan_fn,
             execute_install_fn=execute_install_fn,
             observe_fn=observe_fn,
+            ack_no_ladder=bool(getattr(args, "ack_no_ladder", False)),
+            ladder_probe_fn=ladder_probe_fn,
         )
     )
 
@@ -1172,31 +1603,43 @@ async def _run_fleet_ota(
     am2_recovery_staged: bool,
     accept_vnish_aml_rootfs_window: bool = False,
     accept_risk: bool = False,
+    assumed_origin: str | None = None,
     accept_unsigned_package_lab_only: bool,
     expected_metadata: dict[str, str],
     signature_status: str,
     concurrency: int,
     show_progress: bool,
     create_plan_fn: Optional[CreatePlanFn] = None,
+    detect_fn: Optional[Callable[..., Awaitable[Any]]] = None,
     execute_install_fn: Optional[ExecuteInstallFn] = None,
     observe_fn: Optional[Callable[[Any], Awaitable[dict[str, str]]]] = None,
+    ack_no_ladder: bool = False,
+    ladder_probe_fn: Optional[Callable[[Any], Awaitable[str]]] = None,
 ) -> list[BatchResult]:
     """Per-target fan-out over the proven installer path.
 
     For each target: ``create_install_plan`` (SSH recon, route selection,
-    safety gates) → if executable, ``execute_install`` (drives the
-    ``write_target_sysupgrade`` dual-slot writer on A/B targets, or the
-    ``write_amlogic_rootfs_window`` guarded lab writer on admitted S21-class
-    Amlogic targets) → optional post-flash telemetry observation to climb
-    to ``expected_version_observed`` (A/B rail only — the rootfs-window
+    safety gates) → the OTA-2 ladder-posture gate (A/B rail only, pre-write,
+    fail-closed unless ``ack_no_ladder``) → if executable, ``execute_install``
+    (drives the ``write_target_sysupgrade`` dual-slot writer on A/B targets,
+    or the ``write_amlogic_rootfs_window`` guarded lab writer on admitted
+    S21-class Amlogic targets) → optional post-flash telemetry observation to
+    climb to ``expected_version_observed`` (A/B rail only — the rootfs-window
     writer never reboots, so version observation is impossible at command
     time and is honestly reported as ``write_verified_readback``).
 
-    ``create_plan_fn`` / ``execute_install_fn`` / ``observe_fn`` are
-    injectable so tests never contact a live miner.
+    ``create_plan_fn`` / ``execute_install_fn`` / ``observe_fn`` /
+    ``ladder_probe_fn`` are injectable so tests never contact a live miner.
+    The signed stock95 profile has a dedicated owner instead of the legacy
+    ladder gate. It must attest source health before its own stop request;
+    only its exact opposite-slot healthy transaction can report success.
     """
     # Lazy bind the real installer so import-time stays cheap and tests can
     # fully override the seam.
+    if create_plan_fn is None and detect_fn is None:
+        from dcent_toolbox.core.detector import detect_firmware
+
+        detect_fn = detect_firmware
     if create_plan_fn is None or execute_install_fn is None:
         from dcent_toolbox.core.installer import (
             create_install_plan as _real_create_plan,
@@ -1206,9 +1649,30 @@ async def _run_fleet_ota(
         create_plan_fn = create_plan_fn or _real_create_plan
         execute_install_fn = execute_install_fn or _real_execute
     observe_fn = observe_fn or _observe_dcentos_telemetry
+    ladder_probe_fn = ladder_probe_fn or _probe_uboot_ladder_posture
+
+    # Verify once before per-target planning/contact. A stock95 package may
+    # never fall into an old writer even if a stale planner selects it.
+    from dcent_toolbox.unlocks.s9_stock95_host import stock95_requested, verify_stock95_package
+    stock95 = None
+    try:
+        if stock95_requested(package):
+            stock95 = verify_stock95_package(package)
+    except Exception as exc:  # noqa: BLE001
+        return [_fleet_result(
+            miner, success=False, ota_state=OTA_STATE_BLOCKED, upload_state="not_attempted",
+            verification_state="not_attempted", detail=f"Stock95 capsule authority refused: {exc}",
+            error=str(exc), expected_metadata=expected_metadata, signature_status=signature_status,
+            proof_scope="stock95_authority_refused_no_contact", rail=_STOCK95_RAIL,
+            protection_state="attestation_required",
+        ) for miner in miners]
+
+    decisions = {}
 
     async def fleet_op(miner):
         try:
+            if detect_fn is not None:
+                miner = await detect_fn(miner, password=password)
             plan = await create_plan_fn(
                 miner,
                 package,
@@ -1221,7 +1685,16 @@ async def _run_fleet_ota(
                 # Only forwarded when set so injected test planners that
                 # predate the warn+acknowledge policy keep their signature.
                 **({"accept_risk": True} if accept_risk else {}),
+                **({"assume_origin": assumed_origin} if assumed_origin and len(miners) == 1 else {}),
             )
+            warning = getattr(plan, "risk_warning", None)
+            decisions[miner.ip] = {
+                "origin_observations": dict(getattr(plan, "origin_observations", {})),
+                "assumed_origin": getattr(plan, "assumed_origin", None),
+                "origin_acknowledged": bool(getattr(plan, "_origin_binding", None)),
+                "risk_warning": warning.to_dict() if warning else None,
+                "risk_acknowledged": bool(warning and warning.acknowledged),
+            }
         except Exception as exc:  # noqa: BLE001
             return _fleet_result(
                 miner,
@@ -1240,6 +1713,21 @@ async def _run_fleet_ota(
         # the honest fail-closed boundary: no slot was touched.
         planner_outcome = getattr(plan, "planner_outcome", "")
         install_method = _plan_install_method(plan)
+        if stock95 is not None or install_method == _STOCK95_METHOD:
+            from dcent_toolbox.core.installer import InstallPlan, _s9_stock95_source_error
+            from dcent_toolbox.core.stage1_builder import InstallMethod
+            if (stock95 is None or not isinstance(plan, InstallPlan)
+                    or plan.method != InstallMethod.S9_STOCK95_SYSUPGRADE
+                    or "stock95-signed-capsule" not in plan.available_capabilities
+                    or _s9_stock95_source_error(plan)):
+                return _fleet_result(
+                    miner, success=False, ota_state=OTA_STATE_BLOCKED, upload_state="not_attempted",
+                    verification_state="not_attempted",
+                    detail="Stock95 requires its exact signed profile and typed S9 capsule owner; no owner launched.",
+                    error="stock95 package/owner/source mismatch", expected_metadata=expected_metadata,
+                    signature_status=signature_status, proof_scope="stock95_owner_refused_no_write",
+                    rail=_STOCK95_RAIL, protection_state="attestation_required",
+                )
         if (
             getattr(plan, "is_blocked", False)
             or planner_outcome != "supported"
@@ -1264,9 +1752,56 @@ async def _run_fleet_ota(
                 rollback_state="not_flashed_original_slot_active",
             )
 
+        # OTA-2 INTERIM — the ladder posture gate, AFTER the planner admits
+        # the write and BEFORE any byte is scheduled. A/B rail only: the
+        # Amlogic rootfs-window writer never flips an env and never reboots,
+        # so the ladder concept does not apply there. Fail-closed: only a
+        # device-reported ladder-present posture passes without the operator's
+        # explicit --ack-no-ladder; the posture is still probed (and reported)
+        # under the ack so fleet rows carry the forensic fact.
+        if install_method == "target_sysupgrade":
+            posture = LADDER_POSTURE_UNKNOWN
+            try:
+                posture = await ladder_probe_fn(miner)
+            except Exception as exc:  # noqa: BLE001 — probe failure is the unknown posture
+                posture = LADDER_POSTURE_UNKNOWN
+                _ladder_probe_error = str(exc)
+            else:
+                _ladder_probe_error = ""
+            if posture not in _LADDER_POSTURE_TOKENS:
+                posture = LADDER_POSTURE_UNKNOWN
+            if posture != LADDER_POSTURE_PRESENT and not ack_no_ladder:
+                return _fleet_result(
+                    miner,
+                    success=False,
+                    ota_state=OTA_STATE_BLOCKED,
+                    upload_state="not_attempted",
+                    verification_state="not_attempted",
+                    detail=(
+                        "fleet OTA refused by the U-Boot ladder posture gate: "
+                        f"reported posture={posture}. On a ladderless-or-unknown "
+                        "target a fully-VERIFIED image that fails to boot has NO "
+                        "unattended fallback — recovery is serial/SD only, and the "
+                        "fleet rail multiplies one bad image into N docked units. "
+                        "Re-run with --ack-no-ladder to name that risk explicitly."
+                        + (f" (probe error: {_ladder_probe_error})" if _ladder_probe_error else "")
+                    ),
+                    error=f"ladder posture gate: {posture}",
+                    expected_metadata=expected_metadata,
+                    signature_status=signature_status,
+                    proof_scope="ladder_posture_gate_no_write",
+                    rollback_state="not_flashed_original_slot_active",
+                )
+
         try:
             result = await execute_install_fn(miner, plan, package, password=password)
         except Exception as exc:  # noqa: BLE001
+            if install_method == _STOCK95_METHOD:
+                return _stock95_fleet_result(
+                    miner, plan=plan, result=None, package=stock95,
+                    expected_metadata=expected_metadata, signature_status=signature_status,
+                    error=f"execute_install raised: {exc}",
+                )
             return _fleet_result(
                 miner,
                 success=False,
@@ -1280,6 +1815,11 @@ async def _run_fleet_ota(
                 proof_scope="execute_raised",
             )
 
+        if install_method == _STOCK95_METHOD:
+            return _stock95_fleet_result(
+                miner, plan=plan, result=result, package=stock95,
+                expected_metadata=expected_metadata, signature_status=signature_status,
+            )
         return await _classify_fleet_result(
             miner,
             result=result,
@@ -1287,14 +1827,91 @@ async def _run_fleet_ota(
             signature_status=signature_status,
             observe_fn=observe_fn,
             install_method=install_method,
+            uboot_ladder_posture=posture if install_method == "target_sysupgrade" else "",
         )
 
-    return await run_batch(
+    results = await run_batch(
         miners,
         fleet_op,
         concurrency=concurrency,
         show_progress=show_progress,
         label="Fleet OTA (A/B sysupgrade)",
+    )
+    for result in results:
+        if isinstance(result.data, dict):
+            result.data.update(decisions.get(result.miner.ip, {}))
+    return results
+
+
+def _stock95_fleet_result(miner, *, plan, result, package, expected_metadata, signature_status, error=""):
+    """Accept only the dedicated owner's package-bound healthy new-boot result.
+
+    The host owner already verified fresh API/process identity and the complete
+    live committed environment. A plain executor success or env-flip sentinel
+    cannot stand in for its structured receipt. No extra launch or stop occurs.
+    """
+    from dcent_toolbox.core.artifact_contract import parse_manifest_json
+    from dcent_toolbox.unlocks.s9_stock95_host import PROFILE, UUID
+    outcome = None
+    try:
+        raw = getattr(result, "stage1_log", "")
+        if not isinstance(raw, str) or len(raw.encode()) > 256 * 1024:
+            raise ValueError("Missing/oversized stock95 owner result")
+        outcome = parse_manifest_json(raw.encode(), manifest_name="stock95 owner result")
+        if not isinstance(outcome, dict):
+            raise ValueError("Stock95 owner result is not an object")
+        target = 3 - int(plan.active_slot)
+        source = outcome.get("source", {})
+        receipt = outcome.get("healthy_receipt", {})
+        nonce = outcome.get("request_nonce")
+        boot = outcome.get("verified_boot_id")
+        transaction = {"manifest_sha256": package.manifest_sha256, "attestation_nonce": nonce,
+                       "target_slot": target, "payloads": package.payloads}
+        if (getattr(result, "success", False) is not True or outcome.get("match") is not True
+                or outcome.get("profile") != PROFILE or outcome.get("stage") != "new_boot_verified"
+                or outcome.get("launch_attempted") is not True
+                or outcome.get("expected_sha256") != package.archive_sha256
+                or outcome.get("manifest_sha256") != package.manifest_sha256
+                or not isinstance(nonce, str) or not re.fullmatch("[0-9a-f]{64}", nonce)
+                or type(outcome.get("verified_slot")) is not int or outcome["verified_slot"] != target
+                or not isinstance(source, dict) or source.get("slot") != int(plan.active_slot)
+                or not isinstance(source.get("boot_id"), str) or not UUID.fullmatch(source["boot_id"])
+                or not isinstance(boot, str) or not UUID.fullmatch(boot) or boot == source["boot_id"]
+                or not isinstance(receipt, dict) or receipt.get("schema") != "dcentos-s9-health-v1"
+                or receipt.get("profile") != PROFILE or receipt.get("phase") != "healthy-committed"
+                or receipt.get("source", {}).get("boot_id") != boot
+                or receipt.get("source", {}).get("slot") != target
+                or receipt.get("transaction") != transaction
+                or receipt.get("health", {}).get("qualified") is not True
+                or receipt.get("health", {}).get("verdict") != "healthy"):
+            raise ValueError("Stock95 exact healthy new-boot result was not verified")
+    except (ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+        # A failed/transport-lost owner may already have mutated the inactive
+        # bank or flipped env. Never fabricate original-slot/rollback proof.
+        not_launched = isinstance(outcome, dict) and outcome.get("launch_attempted") is False
+        detail = error or getattr(result, "error", "") or str(exc)
+        return _fleet_result(
+            miner, success=False,
+            ota_state=OTA_STATE_FAILED if not_launched else OTA_STATE_UNKNOWN_AFTER_UPLOAD,
+            upload_state="not_attempted" if not_launched else OTA_UPLOAD_UNKNOWN_AFTER_UPLOAD,
+            verification_state="owner_not_launched" if not_launched else "new_boot_not_verified",
+            detail=f"Stock95: {detail}; source protection requires owner attestation. Launch was not repeated.",
+            error=detail, expected_metadata=expected_metadata, signature_status=signature_status,
+            proof_scope="stock95_new_boot_not_verified",
+            rollback_state="owner_not_launched" if not_launched else "indeterminate_do_not_relaunch",
+            rail=_STOCK95_RAIL, protection_state="attestation_required",
+        )
+    detail = (
+        f"Stock95 firmware={target}: exact signed transaction, opposite-slot new boot, positive health "
+        "and committed live ladder/environment verified by the dedicated owner; rollback and mining proof not observed."
+    )
+    return _fleet_result(
+        miner, success=True, ota_state=OTA_STATE_FLASH_VERIFIED, upload_state=OTA_UPLOAD_ACCEPTED,
+        verification_state="new_boot_healthy_committed", detail=detail, message=detail,
+        expected_metadata=expected_metadata, signature_status=signature_status,
+        proof_scope="stock95_new_boot_exact_transaction_health_env", flipped_slot=str(target),
+        rollback_state="slot_committed_healthy_new_boot", rail=_STOCK95_RAIL,
+        protection_state="healthy_committed_ladder_verified",
     )
 
 
@@ -1306,6 +1923,7 @@ async def _classify_fleet_result(
     signature_status: str,
     observe_fn: Callable[[Any], Awaitable[dict[str, str]]],
     install_method: str = "",
+    uboot_ladder_posture: str = "",
 ) -> BatchResult:
     """Map an :class:`InstallResult` onto the OTA proof ladder.
 
@@ -1344,17 +1962,22 @@ async def _classify_fleet_result(
     if install_method == "amlogic_rootfs_window":
         if not success:
             readback_mismatch = "readback mismatched" in (error or "")
+            verification = "readback_mismatch_do_not_reboot" if readback_mismatch else "flash_failed"
+            recovery = ("Fail-closed: reboot NOT sent; the unit keeps running its current OS "
+                        "and the pre-install stock rootfs backup stays in --artifact-dir for restore.")
+            if getattr(result, "write_outcome", "") == "indeterminate":
+                verification = "indeterminate_do_not_retry_or_reboot"
+                recovery = ("Reboot NOT sent. Keep power on. Confirm the writer has stopped and "
+                            "verify the window before retrying or rebooting.")
             return _fleet_result(
                 miner,
                 success=False,
                 ota_state=OTA_STATE_FAILED,
                 upload_state="attempted",
-                verification_state="readback_mismatch_do_not_reboot" if readback_mismatch else "flash_failed",
+                verification_state=verification,
                 detail=(
                     f"Amlogic rootfs-window write failed: {error or 'execute_install returned success=False'}. "
-                    "Fail-closed: reboot NOT sent; the unit keeps running its "
-                    "current OS and the pre-install stock rootfs backup stays "
-                    "in --artifact-dir for restore."
+                    f"{recovery}"
                 ),
                 error=error or "execute_install returned success=False",
                 expected_metadata=expected_metadata,
@@ -1407,6 +2030,14 @@ async def _classify_fleet_result(
 
     # Flash verified by the installer (result['match'] → post_verify). Attempt
     # telemetry observation to climb the ladder.
+    # The posture fact rides along on the A/B success rows so a fleet report
+    # shows WHICH risk class each write belonged to (forensic: an acked
+    # ladderless write must stay visibly ladderless after the fact).
+    ladder_note = (
+        f"; U-Boot ladder posture={uboot_ladder_posture}"
+        if uboot_ladder_posture
+        else ""
+    )
     observed_metadata: dict[str, str] = {}
     observation_detail = "post-flash telemetry not observed"
     try:
@@ -1424,6 +2055,7 @@ async def _classify_fleet_result(
                 f"{post_verify or 'A/B sysupgrade verified'}; {observation_detail}; "
                 f"slot flipped to firmware={flipped_slot or 'unknown'}; "
                 "rollback and mining proof not observed"
+                f"{ladder_note}"
             )
             return _fleet_result(
                 miner,
@@ -1447,6 +2079,7 @@ async def _classify_fleet_result(
         f"{post_verify or 'A/B sysupgrade verified'}; slot flipped to "
         f"firmware={flipped_slot or 'unknown'}; expected version/board/model NOT "
         f"observed: {observation_detail}"
+        f"{ladder_note}"
     )
     return _fleet_result(
         miner,
@@ -1535,6 +2168,7 @@ def _fleet_result(
     flipped_slot: str = "",
     rollback_state: str = "",
     rail: str = "dcentos_fleet_ab_sysupgrade",
+    protection_state: str = "",
 ) -> BatchResult:
     return BatchResult(
         miner=miner,
@@ -1555,6 +2189,7 @@ def _fleet_result(
             "flipped_slot": flipped_slot,
             "rollback_state": rollback_state,
             "confirmation_state": CONFIRMATION_STATE_ACKNOWLEDGED_YES,
+            "protection_state": protection_state,
         },
     )
 
@@ -1596,8 +2231,9 @@ def _fleet_plan_row(
     ota_state: str,
     success: bool,
     detail_suffix: str,
+    rail: str = "",
 ) -> dict[str, object]:
-    return {
+    row = {
         "ip": ip,
         "success": success,
         "ota_state": ota_state,
@@ -1624,7 +2260,39 @@ def _fleet_plan_row(
             f"Future: per-target plan + INACTIVE-slot sysupgrade write + fw_setenv env flip "
             f"+ expected-version observation. {detail_suffix}"
         ),
+        "protection_state": "",
     }
+    if ota_state == OTA_STATE_BLOCKED:
+        row.update(
+            rollback_state="not_attempted",
+            proof_scope="local_package_preflight",
+            verification_plan="local_package_validation",
+            detail=detail_suffix,
+        )
+    elif rail == "stock95_capsule":
+        row.update(
+            rail=_STOCK95_RAIL, protection_state="attestation_required",
+            proof_scope="future_stock95_attestation_and_exact_new_boot",
+            verification_plan="signed_capsule -> source_attestation -> same_instance_safeoff -> bounded_provisioning -> exact_healthy_new_boot",
+            detail=f"Signed S9 capsule passed local checks; source protection remains attestation_required. {detail_suffix}",
+        )
+    elif rail == "rootfs_window":
+        row.update(
+            rail="dcentos_fleet_rootfs_window",
+            rollback_state="not_attempted",
+            proof_scope="future_rootfs_window_write_then_readback",
+            verification_plan=(
+                "local_package_validation -> ssh_plan -> restore_verified_unit_backup "
+                "-> rootfs_window_write -> readback_verify"
+            ),
+            detail=(
+                f"Local package {package_path.name} ({signature_status}) passed artifact checks. "
+                "A per-target plan requires root SSH and a restore-verified backup of that unit. "
+                "The rootfs-window writer ends at readback verification. The operator handles reboot. "
+                f"{detail_suffix}"
+            ),
+        )
+    return row
 
 
 def _fleet_update_rows(results: list[BatchResult]) -> list[dict[str, object]]:
@@ -1634,7 +2302,11 @@ def _fleet_update_rows(results: list[BatchResult]) -> list[dict[str, object]]:
         expected = data.get("expected", {}) if isinstance(data.get("expected"), dict) else {}
         observed = data.get("observed", {}) if isinstance(data.get("observed"), dict) else {}
         rail = str(data.get("rail", "dcentos_fleet_ab_sysupgrade"))
-        if rail == "dcentos_fleet_rootfs_window":
+        if rail == _STOCK95_RAIL:
+            verification_plan = (
+                "signed_capsule -> source_attestation -> same_instance_safeoff -> bounded_provisioning -> exact_healthy_new_boot"
+            )
+        elif rail == "dcentos_fleet_rootfs_window":
             verification_plan = (
                 "local_package_validation -> ssh_plan -> amlogic_rootfs_window_write "
                 "-> readback_verify -> (operator reboot) -> expected_version_observation"
@@ -1665,6 +2337,9 @@ def _fleet_update_rows(results: list[BatchResult]) -> list[dict[str, object]]:
                 "proof_scope": data.get("proof_scope", ""),
                 "verification_plan": verification_plan,
                 "rail": rail,
+                "protection_state": data.get("protection_state", ""),
+                **{key: data.get(key) for key in ("origin_observations", "assumed_origin",
+                                                  "origin_acknowledged", "risk_warning", "risk_acknowledged")},
                 "detail": data.get("detail") or r.message or r.error,
             }
         )
@@ -1691,6 +2366,12 @@ _FLEET_FIELDNAMES = [
     "proof_scope",
     "verification_plan",
     "rail",
+    "protection_state",
+    "origin_observations",
+    "assumed_origin",
+    "origin_acknowledged",
+    "risk_warning",
+    "risk_acknowledged",
     "detail",
 ]
 
@@ -1878,6 +2559,7 @@ def _ota_result(
     expected_metadata: dict[str, str] | None = None,
     observed_metadata: dict[str, str] | None = None,
     proof_scope: str = "",
+    risk_fields: dict | None = None,
 ) -> BatchResult:
     return BatchResult(
         miner=miner,
@@ -1885,6 +2567,7 @@ def _ota_result(
         message=message,
         error=error,
         data={
+            "risk_fields": risk_fields or {},
             "ota_state": ota_state,
             "upload_state": upload_state,
             "verification_state": verification_state,
@@ -1950,7 +2633,13 @@ def _ota_plan_row(
     ota_state: str,
     success: bool,
     detail_suffix: str,
+    post_install_posture: str = "mining",
 ) -> dict[str, object]:
+    posture_note = (
+        " Post-install posture: idle (staged commissioning requested)."
+        if post_install_posture == "idle"
+        else ""
+    )
     return {
         "ip": ip,
         "success": success,
@@ -1959,6 +2648,7 @@ def _ota_plan_row(
         "verification_state": OTA_VERIFICATION_NOT_ATTEMPTED,
         "proof_ladder_state": _proof_ladder_state_for_ota(ota_state),
         "confirmation_state": confirmation_state,
+        "post_install_posture": post_install_posture,
         "expected_version": expected_metadata.get("version", ""),
         "expected_board_target": expected_metadata.get("board_target", ""),
         "expected_device_model": expected_metadata.get("device_model", ""),
@@ -1970,7 +2660,7 @@ def _ota_plan_row(
         "detail": (
             f"Local firmware {firmware_path.name} passed artifact checks. "
             f"Future stages: {_verification_plan_stages(bool(expected_metadata), do_wait)}. "
-            f"{detail_suffix}"
+            f"{detail_suffix}{posture_note}"
         ),
     }
 
@@ -2120,6 +2810,7 @@ def _ota_update_rows(results: list[BatchResult]) -> list[dict[str, object]]:
             "proof_scope": _proof_scope(r),
             "verification_plan": _verification_plan(r),
             "detail": _detail(r),
+            **((r.data or {}).get("risk_fields") or {}),
         }
         for r in results
     ]
@@ -2198,6 +2889,7 @@ def _print_ota_update_rows(
         writer = csv.DictWriter(
             output,
             fieldnames=[
+                "risk_warning", "risk_acknowledged", "risk_scope", "risk_flag",
                 "ip",
                 "success",
                 "ota_state",

@@ -97,14 +97,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="S19k Pro AML NAND first-install capsule contract + gated production executor",
         description=(
             "The typed contract for the Antminer S19k Pro Amlogic (A113D/"
-            "AXG) NAND first-install transition capsule (the campaign step "
-            "after the 2026-08-29 bounded Track-1 work proof completed with "
-            "both UARTs credited: a released, signed DCENT_OS image "
-            "installable via the toolbox), an offline capsule inspector "
-            "with exact AML/NAND geometry agreement against the dcentos "
-            "contract modules, the staged plan, and a refuse-by-default "
-            "production executor. Both independent flash interlocks remain "
-            "false, so today's apply path stops before target contact."
+            "AXG) NAND first-install transition capsule. Inspect capsule "
+            "signatures and NAND geometry offline, or view the staged plan. "
+            "The apply path stops before target contact while the flash "
+            "interlocks remain closed."
         ),
         epilog=(
             "Examples:\n"
@@ -400,7 +396,8 @@ def _print_plan(payload: dict[str, Any]) -> None:
     console.print("  blockers:")
     for item in payload["blockers"]:
         console.print(f"    [red]-[/red] {item}")
-    console.print("  [yellow]precedent, not authority:[/yellow] " + payload["precedent_note"])
+    console.print("  [yellow]Track-1 bench evidence[/yellow]")
+    console.print("  " + payload["precedent_note"])
     console.print(
         f"  authorizes_execution: {payload['authorizes_execution']} | "
         f"device_contact: {payload['device_contact']} | "

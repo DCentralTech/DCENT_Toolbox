@@ -217,7 +217,7 @@ def test_fleet_update_78_safeguard(monkeypatch) -> None:
         "dcent_toolbox.cli.commands.fleet",
         "run_update",
         payload={"results": [{
-            "ip": "192.168.1.78",
+            "ip": "203.0.113.78",
             "fleet_update_state": "ota_upload_accepted",
             "success": True,
         }]},
@@ -226,14 +226,14 @@ def test_fleet_update_78_safeguard(monkeypatch) -> None:
     asyncio.run(
         run_tool(
             "fleet-update",
-            ["192.168.1.78"],
+            ["203.0.113.78"],
             {"firmware": "/tmp/fw.bin", "yes": True},
             on_log=log.append,
         )
     )
     safeguards = [line for line in log if "[safeguard]" in line]
     assert safeguards
-    assert "192.168.1.78" in safeguards[0]
+    assert "203.0.113.78" in safeguards[0]
 
 
 # ---------------------------------------------------------------------------
@@ -491,7 +491,7 @@ def test_ota_update_78_safeguard(monkeypatch) -> None:
         "dcent_toolbox.cli.commands.ota",
         "run_update",
         payload={"results": [{
-            "ip": "192.168.1.78",
+            "ip": "203.0.113.78",
             "ota_state": "verification_pending",
             "success": True,
         }]},
@@ -500,14 +500,14 @@ def test_ota_update_78_safeguard(monkeypatch) -> None:
     asyncio.run(
         run_tool(
             "ota-update",
-            ["192.168.1.78"],
+            ["203.0.113.78"],
             {"firmware": "/tmp/fw.bin", "yes": True},
             on_log=log.append,
         )
     )
     safeguards = [line for line in log if "[safeguard]" in line]
     assert safeguards
-    assert "192.168.1.78" in safeguards[0]
+    assert "203.0.113.78" in safeguards[0]
 
 
 # ---------------------------------------------------------------------------

@@ -9,10 +9,13 @@ from __future__ import annotations
 import struct
 
 
-def read_flat_fat32(raw: bytes, *, label: str, limits: dict[str, int]) -> dict[str, bytes]:
+def read_flat_fat32(
+    raw: bytes, *, label: str, limits: dict[str, int], partition_bytes: int = 96 * 1024**2
+) -> dict[str, bytes]:
     if (
         not isinstance(raw, bytes)
-        or len(raw) != 96 * 1024 * 1024
+        or partition_bytes not in (33 * 1024**2, 96 * 1024**2)
+        or len(raw) != partition_bytes
         or raw[510:512] != b"\x55\xaa"
         or not 1 <= len(limits) <= 32
         or not 1 <= len(label) <= 11

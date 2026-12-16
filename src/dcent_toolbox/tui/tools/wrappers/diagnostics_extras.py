@@ -96,7 +96,7 @@ _DIAG_BUNDLE_SPEC = ToolSpec(
     ),
     description=(
         "RECOMMENDED support-ticket path. SSH to miner, pull "
-        "dcentrald.log + journalctl + dmesg + cpuinfo + i2cdetect + "
+        "dcentrald.log + journalctl + dmesg + cpuinfo + kernel I2C inventory + "
         "ip/uptime/hostname, redact wallets / pool creds / public IPs / "
         "MACs, archive to .tar.gz. Never paste raw logs into issues — "
         "they leak your wallet."

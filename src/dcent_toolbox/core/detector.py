@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from typing import Any
 
 from dcent_toolbox.core.miner import (
     Miner,
@@ -15,11 +16,12 @@ from dcent_toolbox.core.miner import (
     MinerMake,
     platform_family_for_firmware,
 )
+from dcent_toolbox.backends.avalon import parse_avalon_version_fields
+from dcent_toolbox.backends.avalon_web import is_sdk_nano3s_version
 from dcent_toolbox.core.credentials import get_credentials
 from dcent_toolbox.transport.http import http_get, http_get_json
 from dcent_toolbox.transport.cgminer_api import cgminer_command, get_version
 from dcent_toolbox.transport.ssh import ssh_command
-from dcent_toolbox.utils.logging import log
 from dcent_toolbox.utils.network import check_port
 
 
@@ -343,6 +345,39 @@ def _is_dcentos_info_payload(data: dict | None) -> bool:
     return False
 
 
+def _is_esp_miner_info_payload(data: dict | None) -> bool:
+    """True when `/api/system/info` belongs to a Bitaxe/Nerdaxe/NerdQaxe/DCENT_axe ESP32 device.
+
+    Must be evaluated AFTER `_is_dcentos_info_payload` and BEFORE root HTML
+    fingerprinting so a running DCENT_axe ESP32 unit (whose HTML contains
+    "DCENT"/"dcentral") is NEVER misclassified as Antminer `FirmwareType.DCENTOS`
+    + `MinerMake.BITMAIN`.
+    """
+    if not isinstance(data, dict) or _is_dcentos_info_payload(data):
+        return False
+    if isinstance(data.get("dcentaxe"), dict):
+        return True
+    firmware = str(data.get("firmware", "")).strip().lower()
+    if firmware in ("dcent_axe", "dcentaxe", "axeos", "esp-miner"):
+        return True
+    if "ASICModel" in data and any(
+        key in data
+        for key in (
+            "axeOSVersion",
+            "boardVersion",
+            "deviceModel",
+            "idfVersion",
+            "hostname",
+            "stratumURL",
+            "coreVoltage",
+            "frequency",
+            "version",
+        )
+    ):
+        return True
+    return False
+
+
 def _record_platform_detection(
     miner: Miner,
     *,
@@ -479,6 +514,9 @@ async def detect_firmware(miner: Miner, password: str | None = None) -> Miner:
     miner.ports_open = open_ports
     _sync_platform_basics(miner)
 
+    miner.firmware = FirmwareType.UNKNOWN
+    miner.origin_observations.clear()
+
     # Try HTTP identification
     if miner.has_http:
         await _detect_via_http(miner, password)
@@ -492,7 +530,7 @@ async def detect_firmware(miner: Miner, password: str | None = None) -> Miner:
         await _detect_via_ssh(miner, password)
 
     # Braiins Amlogic DT_MODEL is often just "Amlogic". Recover the SKU
-    # from 4028 DEVDETAILS (live .88: Model=Antminer S19k Pro).
+    # from 4028 DEVDETAILS (live lab unit: Model=Antminer S19k Pro).
     if miner.has_api:
         await _apply_devdetails_sku(miner)
         from dcent_toolbox.core.device_capabilities import apply_unique_platform_identity
@@ -501,7 +539,7 @@ async def detect_firmware(miner: Miner, password: str | None = None) -> Miner:
 
     # Fallback: guess from port pattern
     if miner.firmware == FirmwareType.UNKNOWN:
-        miner.firmware = _guess_firmware(miner)
+        miner.observe_firmware("port-pattern", _guess_firmware(miner))
         if miner.firmware != FirmwareType.UNKNOWN:
             if miner.firmware == FirmwareType.STOCK_BITMAIN and miner.make == MinerMake.UNKNOWN:
                 miner.make = MinerMake.BITMAIN
@@ -531,9 +569,10 @@ async def _detect_via_http(miner: Miner, password: str | None = None) -> None:
         if data:
             miner.model = data.get("minertype", "")
             miner.firmware_version = data.get("system_filesystem_version", "")
-            miner.firmware = FirmwareType.STOCK_BITMAIN
+            miner.observe_firmware("http", FirmwareType.STOCK_BITMAIN)
             miner.make = MinerMake.BITMAIN
             miner.credentials = ("root", pwd)
+            miner.http_credentials = ("root", pwd)
             _apply_bitmain_bb_http_hints(miner, data)
             _record_platform_detection(
                 miner,
@@ -554,7 +593,7 @@ async def _detect_via_http(miner: Miner, password: str | None = None) -> None:
     # to contain third-party strings do not get misclassified as VNish.
     resp = await http_get(f"http://{ip}/cgi-bin/get_system_info.cgi", timeout=5.0)
     if resp and _is_stock_bitmain_digest_challenge(resp):
-        miner.firmware = FirmwareType.STOCK_BITMAIN
+        miner.observe_firmware("http", FirmwareType.STOCK_BITMAIN)
         miner.make = MinerMake.BITMAIN
         _record_platform_detection(
             miner,
@@ -574,7 +613,7 @@ async def _detect_via_http(miner: Miner, password: str | None = None) -> None:
     # 3 MB BitAxe OTA path.
     info = await http_get_json(f"http://{ip}/api/system/info", timeout=5.0)
     if _is_dcentos_info_payload(info):
-        miner.firmware = FirmwareType.DCENTOS
+        miner.observe_firmware("http", FirmwareType.DCENTOS)
         miner.make = MinerMake.BITMAIN
         if isinstance(info, dict):
             miner.firmware_version = str(
@@ -596,11 +635,67 @@ async def _detect_via_http(miner: Miner, password: str | None = None) -> None:
         )
         return
 
+    # Classify Bitaxe / Nerdaxe / NerdQaxe / DCENT_axe ESP32 devices directly
+    # from `/api/system/info` BEFORE root HTML fallback. A running DCENT_axe
+    # ESP32 dashboard HTML mentions "D-Central"/"DCENT", which would otherwise
+    # match the root-HTML DCENT_OS branch and misclassify the ESP32 miner as
+    # `FirmwareType.DCENTOS` + `MinerMake.BITMAIN`.
+    if _is_esp_miner_info_payload(info):
+        miner.observe_firmware("http", FirmwareType.BITAXE)
+        miner.make = MinerMake.BITAXE
+        if isinstance(info, dict):
+            dcentaxe_meta = info.get("dcentaxe") if isinstance(info.get("dcentaxe"), dict) else {}
+            miner.firmware_version = str(
+                info.get("version") or info.get("axeOSVersion") or miner.firmware_version
+            )
+            esp_model = str(
+                dcentaxe_meta.get("runtimeDeviceModel")
+                or dcentaxe_meta.get("buildDeviceModel")
+                or info.get("deviceModel")
+                or info.get("model")
+                or miner.model
+            ).strip()
+            if esp_model:
+                miner.model = esp_model
+            esp_board_target = str(
+                dcentaxe_meta.get("runtimeBoardTarget")
+                or dcentaxe_meta.get("buildBoardTarget")
+                or info.get("boardTarget")
+                or info.get("board_target")
+                or ""
+            ).strip().lower()
+            miner.platform.board_family = "esp32-s3"
+            if esp_board_target:
+                miner.platform.board_target = esp_board_target
+            miner.hostname = str(info.get("hostname") or miner.hostname)
+            miner.mac = str(info.get("macAddr") or info.get("mac") or miner.mac)
+            reported_asic = str(info.get("ASICModel") or "").strip()
+            if reported_asic:
+                miner.platform.asic = reported_asic
+        evidence_tag = (
+            "http:/api/system/info:dcentaxe"
+            if isinstance(info, dict)
+            and (
+                isinstance(info.get("dcentaxe"), dict)
+                or "dcent" in str(info.get("firmware", "")).lower()
+                or "dcent" in str(info.get("version", "")).lower()
+            )
+            else "http:/api/system/info:esp-miner"
+        )
+        _record_platform_detection(
+            miner,
+            evidence=evidence_tag,
+            confidence="high",
+            transports=["http-rest", "ota"],
+            capabilities=["auth-http"],
+        )
+        return
+
     # VNish exposes a structured API info endpoint. Prefer this over
     # substring matching on the root page.
     data = await http_get_json(f"http://{ip}/api/v1/info", timeout=5.0)
     if _is_vnish_info_payload(data):
-        miner.firmware = FirmwareType.VNISH
+        miner.observe_firmware("http", FirmwareType.VNISH)
         miner.make = MinerMake.BITMAIN
         miner.firmware_version = str(data.get("fw_version") or data.get("version") or miner.firmware_version)
         _record_platform_detection(
@@ -617,7 +712,7 @@ async def _detect_via_http(miner: Miner, password: str | None = None) -> None:
     # even when the firmware is third-party.
     resp = await http_get(f"http://{ip}/cgi-bin/luci/", timeout=5.0)
     if resp and resp.status_code == 200 and "braiins" in resp.text.lower():
-        miner.firmware = FirmwareType.BRAIINSOS
+        miner.observe_firmware("http", FirmwareType.BRAIINSOS)
         miner.make = MinerMake.BITMAIN
         _record_platform_detection(
             miner,
@@ -632,7 +727,7 @@ async def _detect_via_http(miner: Miner, password: str | None = None) -> None:
     if resp and resp.status_code == 200:
         text = resp.text.lower()
         if "vnish" in text:
-            miner.firmware = FirmwareType.VNISH
+            miner.observe_firmware("http", FirmwareType.VNISH)
             miner.make = MinerMake.BITMAIN
             _record_platform_detection(
                 miner,
@@ -641,7 +736,7 @@ async def _detect_via_http(miner: Miner, password: str | None = None) -> None:
                 transports=["http-rest"],
             )
         elif "luxos" in text or "luxminer" in text:
-            miner.firmware = FirmwareType.LUXOS
+            miner.observe_firmware("http", FirmwareType.LUXOS)
             miner.make = MinerMake.BITMAIN
             _record_platform_detection(
                 miner,
@@ -650,7 +745,7 @@ async def _detect_via_http(miner: Miner, password: str | None = None) -> None:
                 transports=["http-rest"],
             )
         elif "dcentos" in text or "dcentral" in text:
-            miner.firmware = FirmwareType.DCENTOS
+            miner.observe_firmware("http", FirmwareType.DCENTOS)
             miner.make = MinerMake.BITMAIN
             _record_platform_detection(
                 miner,
@@ -659,7 +754,7 @@ async def _detect_via_http(miner: Miner, password: str | None = None) -> None:
                 transports=["http-rest"],
             )
         elif "axeos" in text or "bitaxe" in text:
-            miner.firmware = FirmwareType.BITAXE
+            miner.observe_firmware("http", FirmwareType.BITAXE)
             miner.make = MinerMake.BITAXE
             _record_platform_detection(
                 miner,
@@ -671,7 +766,7 @@ async def _detect_via_http(miner: Miner, password: str | None = None) -> None:
         elif "avalon" in text or "canaan" in text:
             # Canaan / Avalon web UI (LuCI-based). Positive vendor signal —
             # set make=CANAAN, never fall through to the Bitmain branch.
-            miner.firmware = FirmwareType.STOCK_CANAAN
+            miner.observe_firmware("http", FirmwareType.STOCK_CANAAN)
             miner.make = MinerMake.CANAAN
             _record_platform_detection(
                 miner,
@@ -680,7 +775,7 @@ async def _detect_via_http(miner: Miner, password: str | None = None) -> None:
                 transports=["http-rest", "cgminer-rpc"],
             )
         elif "antminer" in text:
-            miner.firmware = FirmwareType.STOCK_BITMAIN
+            miner.observe_firmware("http", FirmwareType.STOCK_BITMAIN)
             miner.make = MinerMake.BITMAIN
             _record_platform_detection(
                 miner,
@@ -688,7 +783,7 @@ async def _detect_via_http(miner: Miner, password: str | None = None) -> None:
                 confidence="medium",
             )
         elif "whatsminer" in text or "microbt" in text:
-            miner.firmware = FirmwareType.STOCK_WHATSMINER
+            miner.observe_firmware("http", FirmwareType.STOCK_WHATSMINER)
             miner.make = MinerMake.MICROBT
             _record_platform_detection(
                 miner,
@@ -728,25 +823,31 @@ async def _detect_via_api(miner: Miner) -> None:
 
         if _is_avalon_version_record(v):
             # Canaan / Avalon — positive PROD/MODEL "AvalonMiner" signal.
-            miner.firmware = FirmwareType.STOCK_CANAAN
+            miner.observe_firmware("api", FirmwareType.STOCK_CANAAN)
             miner.make = MinerMake.CANAAN
             prod = str(v.get("PROD") or v.get("MODEL") or "")
             if prod:
                 miner.model = prod
+            sdk = is_sdk_nano3s_version(v)
+            if sdk:
+                miner.avalon_management_backend = "sdk-nano3s"
+            elif getattr(miner, "avalon_management_backend", None) == "sdk-nano3s":
+                miner.avalon_management_backend = ""
             miner.firmware_version = str(
-                v.get("VERSION") or v.get("CGMiner") or miner.firmware_version
+                parse_avalon_version_fields(v).version or v.get("CGMiner")
+                or miner.firmware_version
             )
             _record_platform_detection(
                 miner,
                 evidence="api:VERSION-AvalonMiner",
                 confidence="high",
-                transports=["cgminer-rpc"],
+                transports=["cgminer-rpc", "https-sdk"] if sdk else ["cgminer-rpc"],
             )
             return
 
         if _is_bitmain_version_record(v):
             # POSITIVE Bitmain signal (BMMiner field or "Antminer" Type).
-            miner.firmware = FirmwareType.STOCK_BITMAIN
+            miner.observe_firmware("api", FirmwareType.STOCK_BITMAIN)
             miner.make = MinerMake.BITMAIN
             miner.firmware_version = str(
                 v.get("BMMiner") or v.get("Miner") or miner.firmware_version
@@ -779,7 +880,7 @@ async def _detect_via_api(miner: Miner) -> None:
     if miner.firmware == FirmwareType.UNKNOWN:
         btminer = await _btminer_get_version(miner.ip)
         if _is_btminer_version_payload(btminer):
-            miner.firmware = FirmwareType.STOCK_WHATSMINER
+            miner.observe_firmware("api", FirmwareType.STOCK_WHATSMINER)
             miner.make = MinerMake.MICROBT
             msg = btminer.get("Msg") if isinstance(btminer, dict) else None
             if isinstance(msg, dict):
@@ -812,7 +913,7 @@ async def _detect_via_api(miner: Miner) -> None:
 
         v3_reply = await probe_v3_device_info(miner.ip)
         if is_v3_device_info_reply(v3_reply):
-            miner.firmware = FirmwareType.STOCK_WHATSMINER
+            miner.observe_firmware("api", FirmwareType.STOCK_WHATSMINER)
             miner.make = MinerMake.MICROBT
             v3_msg = v3_reply.get("msg") if isinstance(v3_reply, dict) else None
             fw = v3_extract_fw_ver(v3_msg)
@@ -833,7 +934,9 @@ async def _detect_via_ssh(miner: Miner, password: str | None = None) -> None:
     """Detect firmware via SSH command."""
     creds = get_credentials(password=password)
 
-    detect_cmd = (
+    from dcent_toolbox.core.preflight import AWESOME_FW_INFO_SHA256, FORK_ORIGIN_PROBE, DIRTY_RC4_EXECUTABLES
+
+    detect_cmd = FORK_ORIGIN_PROBE + (
         'if [ -f /etc/bos_version ]; then echo "FW=braiinsos"; cat /etc/bos_version | head -1; '
         'elif [ -f /etc/dcentos-version ]; then echo "FW=dcentos"; cat /etc/dcentos-version; '
         # ePIC UMC OS. `/etc/issue` is byte-identical ("ASIC RESISTANCE IS
@@ -873,6 +976,7 @@ async def _detect_via_ssh(miner: Miner, password: str | None = None) -> None:
         output = await ssh_command(miner.ip, user, passwd, detect_cmd, timeout=5.0)
         if output and "FW=" in output:
             miner.credentials = (user, passwd)
+            miner.ssh_credentials = (user, passwd)
             output_lower = output.lower()
             _record_platform_detection(
                 miner,
@@ -882,6 +986,12 @@ async def _detect_via_ssh(miner: Miner, password: str | None = None) -> None:
                 capabilities=["auth-ssh"],
             )
             for line in output.strip().split("\n"):
+                if line.startswith("DIRTY_EXEC_SHA256="):
+                    digest = line.partition("=")[2].strip()
+                    if digest in DIRTY_RC4_EXECUTABLES:
+                        miner.origin_observations["/opt/dirty-os/dirty-mining-session@" + digest] = "dirtyos"
+                if line == "FW_INFO_SHA256=" + AWESOME_FW_INFO_SHA256:
+                    miner.origin_observations["/etc/fw-info@" + AWESOME_FW_INFO_SHA256] = "awesome"
                 if line.startswith("FW="):
                     fw_str = line.split("=", 1)[1].strip()
                     fw_map = {
@@ -893,7 +1003,7 @@ async def _detect_via_ssh(miner: Miner, password: str | None = None) -> None:
                         "stock": FirmwareType.STOCK_BITMAIN,
                         "epic_umcos": FirmwareType.EPIC_UMCOS,
                     }
-                    miner.firmware = fw_map.get(fw_str, FirmwareType.UNKNOWN)
+                    miner.observe_firmware("ssh", fw_map.get(fw_str, FirmwareType.UNKNOWN))
                     # Only label make=BITMAIN for Bitmain/Bitmain-firmware
                     # families. A Canaan/Avalon SSH host must not be tagged
                     # Bitmain (the SSH probe runs cgminer on Avalon too).
@@ -959,6 +1069,11 @@ async def _detect_via_ssh(miner: Miner, password: str | None = None) -> None:
                 elif miner.firmware == FirmwareType.BRAIINSOS and "=" not in line:
                     miner.firmware_version = line.strip()
                     miner.platform.firmware_variant = miner.firmware_version
+            exact = set(miner.origin_observations.values()) & {"dirtyos", "awesome"}
+            if exact:
+                # Keep the original SSH/HTTP responses in the receipt. Two
+                # distinct fork markers cannot establish one exact identity.
+                miner.firmware = FirmwareType(next(iter(exact))) if len(exact) == 1 else FirmwareType.UNKNOWN
             _apply_bitmain_bb_ssh_hints(miner, output)
             _apply_amlogic_axg_ssh_hints(miner, output)
             from dcent_toolbox.core.device_capabilities import (

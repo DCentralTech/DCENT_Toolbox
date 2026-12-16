@@ -483,6 +483,7 @@ def test_usb_flash_emits_structured_json_row_on_success(monkeypatch, tmp_path, c
         partition_table=None,
         password=None,
         concurrency=1,
+        accept_ds4432u_risk=[f"ds-install-v2@COM9@unverified@unknown@usb-factory@{hashlib.sha256(firmware.read_bytes()).hexdigest()}"],
         accept_unsigned_esp_lab_only=True,
         accept_elf_dev=False,
     )
@@ -537,6 +538,7 @@ def test_usb_flash_emits_structured_csv_row_on_failure(monkeypatch, tmp_path, ca
         partition_table=None,
         password=None,
         concurrency=1,
+        accept_ds4432u_risk=[f"ds-install-v2@COM9@unverified@unknown@usb-factory@{hashlib.sha256(firmware.read_bytes()).hexdigest()}"],
         accept_unsigned_esp_lab_only=True,
         accept_elf_dev=False,
     )

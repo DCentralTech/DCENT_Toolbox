@@ -287,6 +287,7 @@ _BUILD_FLASH_SPEC = ToolSpec(
     supports_bulk=False,
     has_plan_mode=True,
     args=(
+        ArgSpec("accept_ds4432u_risk", "str", description="DS4432U device and image scope from the plan"),
         ArgSpec("port", "str", required=True, description="Serial port (COM3 / /dev/ttyUSB0)"),
         ArgSpec("firmware", "path", description="Explicit firmware .bin path"),
         ArgSpec("build_dir", "path", default=".", description="Build directory to scan for .bin"),
@@ -345,7 +346,7 @@ async def _run_build_flash(*, targets, args, plan_only, on_log):
     # way the CLI does, then require a discoverable + Ed25519-verified companion
     # signed manifest before ANY USB flash is attempted (plan or execute).
     from dcent_toolbox.tui.tools.wrappers.axe import (
-        _validate_dcentaxe_usb_factory_payload,
+        _rail_warning, _validate_dcentaxe_usb_factory_payload,
     )
 
     resolved = _resolve_build_flash_firmware(args.get("firmware"), args.get("build_dir", "."))
@@ -365,12 +366,14 @@ async def _run_build_flash(*, targets, args, plan_only, on_log):
             )
 
     if plan_only:
+        risk = _rail_warning(resolved, "factory", port, args) if resolved else None
         return make_result(
             ok=True,
             proof_ladder_state="dry_run_ready",
             proof_scope="not_target_contacted",
-            summary=f"Plan: would flash ESP32 firmware over {port}",
-            rows=[{"port": port, "firmware": args.get("firmware"), "success": True}],
+            summary=f"Plan: would flash ESP32 firmware over {port}" + (" " + risk.detail() if risk else ""),
+            rows=[{"port": port, "firmware": args.get("firmware"), "success": True,
+                   **(risk.fields() if risk else {})}],
             raw_output="",
             device_contact="none",
             targets=[port],
@@ -378,6 +381,7 @@ async def _run_build_flash(*, targets, args, plan_only, on_log):
     ns = build_namespace(
         port=port,
         build_dir=args.get("build_dir", "."),
+        accept_ds4432u_risk=args.get("accept_ds4432u_risk") or (),
         baud=int(args.get("baud", 115200)),
         flash_baud=int(args.get("flash_baud", 460800)),
         firmware=args.get("firmware"),

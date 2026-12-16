@@ -24,7 +24,9 @@ import argparse
 import hashlib
 import io
 import json
+import shutil
 import struct
+import subprocess
 from pathlib import Path
 from contextlib import redirect_stdout
 
@@ -82,7 +84,7 @@ def _synth_vnish_xil_image(
 
     * an empty MBR with a partition entry pointing at LBA 1
     * a FAT16 VBR at the partition offset
-    * one FAT table sector
+    * an allocated FAT chain for the payload
     * a root directory with one 8.3 entry for ``UPDATE.GZ`` (which is
       what the audit's ``update.image.gz`` resolves to under strict
       8.3 truncation), pointing at cluster 2
@@ -141,6 +143,12 @@ def _synth_vnish_xil_image(
     data_region_sec = root_dir_sec + root_dir_sectors
     data_region_off = part_off + data_region_sec * bytes_per_sec
     clus_bytes = sec_per_clus * bytes_per_sec
+    fat_off = part_off + reserved * bytes_per_sec
+    struct.pack_into("<HH", img, fat_off, 0xFFF8, 0xFFFF)
+    clusters = (payload_initial_size + clus_bytes - 1) // clus_bytes
+    for i in range(clusters):
+        struct.pack_into("<H", img, fat_off + (2 + i) * 2,
+                         3 + i if i + 1 < clusters else 0xFFFF)
 
     # --- Root directory entry for "UPDATE  GZ " -----------------------
     # NOTE: the production module's strict 8.3 generator produces
@@ -270,6 +278,12 @@ def _synth_vnish_xil_image_lfn(
     struct.pack_into("<H", short, 26, 2)  # first cluster
     struct.pack_into("<I", short, 28, payload_initial_size)
     img[off:off + 32] = short
+    fat_off = part_off + 4 * 512
+    struct.pack_into("<HH", img, fat_off, 0xFFF8, 0xFFFF)
+    clusters = (payload_initial_size + 4095) // 4096
+    for i in range(clusters):
+        struct.pack_into("<H", img, fat_off + (2 + i) * 2,
+                         3 + i if i + 1 < clusters else 0xFFFF)
 
     img[data_region_off:data_region_off + payload_initial_size] = (
         b"\xAA" * payload_initial_size
@@ -355,6 +369,8 @@ def test_install_no_args_prints_hint(capsys):
     out = capsys.readouterr().out
     blob = json.loads(out)
     assert blob["result"]["outcome"] == "no_sku_specified"
+    assert "--board-target TARGET" in blob["result"]["message"]
+    assert "sdcard install --list" in blob["result"]["message"]
 
 
 def test_install_list_emits_json_inventory(capsys):
@@ -364,6 +380,7 @@ def test_install_list_emits_json_inventory(capsys):
     sdcard_cmd.run_install(args)
     out = capsys.readouterr().out
     blob = json.loads(out)
+    assert blob["result"]["kind"] == "vnish_inventory"
     rows = blob["result"]["rows"]
     skus = {r["sku"] for r in rows}
     # Spot-check coverage across every family.
@@ -380,6 +397,41 @@ def test_install_list_emits_json_inventory(capsys):
             "delegated_evidence_gap",
             "structural_refusal",
         }
+
+    local_routes = blob["result"]["local_input_routes"]
+    targets = [route["board_target"] for route in local_routes]
+    assert targets == sorted(set(targets))
+    assert set(targets) >= {
+        "am1-s9", "am1-s9k", "am2-t17e", "am2-s19pro", "am3-s19jpro-aml",
+        "am3-bb-s19jpro", "am3-s21", "bcb100-s19jpro", "am2-s23e-u2h",
+    }
+    for target in targets:
+        args = parser.parse_args(["sdcard", "install", "--board-target", target, "--dry-run"])
+        args.output_format = "json"
+        assert sdcard_cmd.run_install(args) == 1
+        result = json.loads(capsys.readouterr().out)["result"]
+        assert result["board_target"] == target
+        assert result["sd_first_state"] == "payload_required"
+        assert result["device_contact"] == "none"
+
+
+def test_install_list_table_and_legacy_csv(capsys):
+    parser = _build_full_parser()
+    args = parser.parse_args(["sdcard", "install", "--list"])
+    args.output_format = "table"
+    sdcard_cmd.run_install(args)
+    table = capsys.readouterr().out
+    assert "Exact SD install command inputs" in table
+    assert "bcb100-s19jpro" in table
+    assert "am2-s23e-u2h" in table
+    assert "dcent sdcard matrix" in table
+    assert "VNish SD donor inventory" in table
+
+    args.output_format = "csv"
+    sdcard_cmd.run_install(args)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "sku,family,chip,supported,artifact_mode,sha256,bootbin_sha256,note"
+    assert any(line.startswith("s19j-xil,") for line in lines[1:])
 
 
 # ----------------------------------------------------------------------
@@ -507,15 +559,13 @@ def test_aml_class_refuses_with_actionable_message(sku):
     assert plan.family == VnishFamily.AML.value
     assert plan.device_contact == "none"
     assert plan.block_device_write == "none"
-    # Must cite the structural cause (R3-4) and the alternate route.
+    # Preserve the custom-image refusal while exposing exact host preparation.
     msg = (plan.message + " " + plan.alternate_route).lower()
-    assert "aes" in msg
-    assert "otp" in msg
-    assert "rootfs-window" in msg or "rootfs_window" in msg
-    # Points the operator at the existing toolbox install route.
-    assert "dcent install" in plan.alternate_route
-    # Cites the missing LFS pointer (audit H5).
-    assert "lfs" in plan.message.lower() or "uboot.enc" in plan.message.lower()
+    assert "unqualified" in msg and "pointer" in msg
+    assert "dcent recovery amlogic-vendor" in plan.alternate_route
+    assert "--vendor-source" in plan.alternate_route
+    assert "per-soC".lower() not in msg and "impossible" not in msg
+    assert "permanent" not in plan.detail.lower()
 
 
 # ----------------------------------------------------------------------
@@ -532,6 +582,7 @@ def test_cv1835_class_refuses_with_emmc_route(sku):
     assert plan.supported is False
     assert plan.family == VnishFamily.CV1835.value
     assert plan.device_contact == "none"
+    assert plan.block_device_write == "none"
     msg = (plan.message + " " + plan.alternate_route).lower()
     assert "emmc" in msg
     assert "rootfs" in msg or "overlay" in msg
@@ -723,6 +774,126 @@ def test_xil_class_builds_with_lfn_bearing_donor(tmp_path, monkeypatch):
     assert out_bytes[data_off:data_off + 4] == struct.pack(
         ">I", UBOOT_LEGACY_MAGIC
     )
+
+
+def test_fragmented_splice_reads_exact_payload_and_preserves_other_file(tmp_path, monkeypatch):
+    """A real FAT reader must observe the new length across disjoint clusters."""
+    sku = "s19j-xil"
+    _patch_repo_root(monkeypatch, tmp_path)
+    donor = _stage_donor_for_sku(tmp_path, sku)
+    original = bytearray(donor.read_bytes())
+    fat = 512 + 4 * 512
+    root = 512 + 36 * 512
+    data = 512 + 68 * 512
+    chain = (2, 7, 4, 9)
+    for cluster in range(2, 10):
+        struct.pack_into("<H", original, fat + cluster * 2, 0)
+    for cluster, successor in zip(chain, (*chain[1:], 0xFFFF)):
+        struct.pack_into("<H", original, fat + cluster * 2, successor)
+        off = data + (cluster - 2) * 4096
+        original[off:off + 4096] = b"\xAA" * 4096
+    # This independent file is immediately after the payload's first extent.
+    # A contiguous overwrite would corrupt it even though the payload fits.
+    struct.pack_into("<H", original, fat + 3 * 2, 0xFFFF)
+    other = bytearray(32)
+    other[:11] = b"OTHER   BIN"
+    other[11] = 0x20
+    struct.pack_into("<H", other, 26, 3)
+    struct.pack_into("<I", other, 28, 4096)
+    original[root + 32:root + 64] = other
+    original[data + 4096:data + 8192] = b"\x99" * 4096
+    donor.write_bytes(original)
+    _patch_pin_for_donor(monkeypatch, sku, donor)
+    payload_bytes = struct.pack(">I", UBOOT_LEGACY_MAGIC) + bytes(range(250)) * 20
+    payload = tmp_path / "payload.bin"
+    payload.write_bytes(payload_bytes)
+    output = tmp_path / "fragmented.img"
+    plan = build_from_vnish(sku, payload, output)
+    assert plan.outcome == BuildOutcome.BUILT.value, plan.message
+    result = output.read_bytes()
+    assert len(result) == len(original)
+    assert struct.unpack_from("<I", result, root + 28)[0] == len(payload_bytes)
+    assert struct.unpack_from("<H", result, fat + 2 * 2)[0] == 7
+    assert struct.unpack_from("<H", result, fat + 7 * 2)[0] == 0xFFFF
+    for cluster in (4, 9):
+        assert struct.unpack_from("<H", result, fat + cluster * 2)[0] == 0
+        off = data + (cluster - 2) * 4096
+        assert result[off:off + 4096] == bytes(4096)
+    assert result[data + 4096:data + 8192] == b"\x99" * 4096
+    assert result[root + 32:root + 64] == other
+    if shutil.which("mtype"):
+        readback = subprocess.run(
+            ["mtype", "-i", f"{output}@@512", "::update.gz"],
+            check=True, capture_output=True,
+        )
+        assert readback.stdout == payload_bytes
+        readback = subprocess.run(
+            ["mtype", "-i", f"{output}@@512", "::other.bin"],
+            check=True, capture_output=True,
+        )
+        assert readback.stdout == b"\x99" * 4096
+    policy = json.loads(Path(f"{output}.analysis.json").read_text())
+    assert policy["write_authorized"] is False
+    assert policy["boot_proven"] is False
+
+
+@pytest.mark.parametrize("bad_successor", [0, 1, 2, 0xFFF0, 0xFFF7, 0xFFFF, 0x9000])
+def test_splice_refuses_malformed_chain_before_any_output(tmp_path, monkeypatch, bad_successor):
+    sku = "s19j-xil"
+    _patch_repo_root(monkeypatch, tmp_path)
+    donor = _stage_donor_for_sku(tmp_path, sku)
+    img = bytearray(donor.read_bytes())
+    struct.pack_into("<H", img, 512 + 4 * 512 + 2 * 2, bad_successor)
+    donor.write_bytes(img)
+    _patch_pin_for_donor(monkeypatch, sku, donor)
+    payload = tmp_path / "payload.bin"
+    payload.write_bytes(struct.pack(">I", UBOOT_LEGACY_MAGIC) + b"p" * 5000)
+    output = tmp_path / "bad-chain.img"
+    plan = build_from_vnish(sku, payload, output)
+    assert plan.outcome == BuildOutcome.PAYLOAD_INVALID.value
+    assert not output.exists()
+    assert not Path(f"{output}.analysis.json").exists()
+    assert donor.read_bytes() == img
+
+
+def test_splice_updates_both_fats_and_refuses_disagreement(tmp_path):
+    donor = _synth_vnish_xil_image(tmp_path / "dual.img")
+    img = bytearray(donor.read_bytes())
+    # Move root+data by one FAT, then introduce a matching second copy.
+    old_root = 512 + 36 * 512
+    img[old_root + 32 * 512:] = img[old_root:-32 * 512]
+    img[512 + 16] = 2
+    fat = 512 + 4 * 512
+    img[fat + 32 * 512:fat + 64 * 512] = img[fat:fat + 32 * 512]
+    region = vsb._find_fat16_file_region(img, 512, VNISH_PAYLOAD_FILENAME)
+    assert region is not None
+    payload = b"p" * 5000
+    assert vsb._splice_fat16_file(img, 512, region, payload)
+    assert img[fat:fat + 32 * 512] == img[fat + 32 * 512:fat + 64 * 512]
+    struct.pack_into("<H", img, fat + 32 * 512 + 2 * 2, 4)
+    before = bytes(img)
+    assert not vsb._splice_fat16_file(img, 512, region, payload)
+    assert img == before
+
+
+@pytest.mark.parametrize("crosslink", ["shared-start", "shared-tail", "directory"])
+def test_splice_refuses_other_file_allocation_before_mutation(tmp_path, crosslink):
+    donor = _synth_vnish_xil_image(tmp_path / "crosslink.img")
+    img = bytearray(donor.read_bytes())
+    fat, root = 512 + 4 * 512, 512 + 36 * 512
+    other = bytearray(32)
+    other[:11] = b"OTHER   BIN"
+    other[11] = 0x10 if crosslink == "directory" else 0x20
+    struct.pack_into("<H", other, 26, 2 if crosslink == "shared-start" else 8)
+    struct.pack_into("<I", other, 28, 8192)
+    img[root + 32:root + 64] = other
+    if crosslink == "shared-tail":
+        struct.pack_into("<H", img, fat + 8 * 2, 4)
+    region = vsb._find_fat16_file_region(img, 512, VNISH_PAYLOAD_FILENAME)
+    assert region is not None
+    before = bytes(img)
+    assert not vsb._splice_fat16_file(img, 512, region, b"p" * 5000)
+    assert img == before
 
 
 def test_xil_class_refuses_payload_larger_than_slot(tmp_path, monkeypatch):

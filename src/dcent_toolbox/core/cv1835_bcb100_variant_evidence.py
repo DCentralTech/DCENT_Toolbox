@@ -55,11 +55,18 @@ SHARED_BOOTOS_SHA256: Final = (
 SHARED_UPDATEOS_SHA256: Final = (
     "54b79373f645e19f251e25b4db6a912ba9c712b43aab538121627176d53f4934"
 )
+_VNISHFARM_RC5_BOOTOS_SHA256: Final = (
+    "89efcb62882d6d7c2a5f000fb982b6f57a01932da323a1ecf7619e0792d989a3"
+)
+_VNISHFARM_RC5_UPDATEOS_SHA256: Final = (
+    "c082f5fd41d953958a5f0d0136cf0d039ec6910edac6f625cb7f3f89183463a6"
+)
 SHARED_PARTITION_XML_SHA256: Final = (
     "1e06d0a31039333a30d22f8bccdaca6dd2baf3c56c977847f41274501e4c4522"
 )
 
 _BCB100_README = Path("research/repos/BCB100/README.md")
+_VNISHFARM_RC5 = Path("research/firmware-archive/vnish-farm-2026-05-01/antminer/v1.2.6-rc5")
 _RUNTIME_MEMBER_NAMES = frozenset(
     {
         "overlay.tar.gz",
@@ -96,6 +103,8 @@ class _RuntimeProfile:
     archive_sha256: str
     overlay_sha256: str
     fw_info_sha256: str
+    bootos_sha256: str = SHARED_BOOTOS_SHA256
+    updateos_sha256: str = SHARED_UPDATEOS_SHA256
 
 
 @dataclass(frozen=True)
@@ -310,7 +319,61 @@ _RUNTIME_PROFILES: Final = (
             "12caf474a88a7a4477bbe2d943ae5423878d83409131a60d94982e16695e2290"
         ),
     ),
+    _RuntimeProfile(
+        evidence_id="cv-s19-88-vnishfarm-1.2.6-rc5-overlay",
+        model="Antminer S19 (88)",
+        model_key="s19-88",
+        version="1.2.6-rc5",
+        relative_path=_VNISHFARM_RC5 / "s19-88/vnishfarm-s19-88-cv-nand-v1.2.6-rc5-install.tar.gz",
+        archive_sha256="b5646acd36bd7fa93964830f974febdd6d084a253e7d73d1c5b83bafa92e73ec",
+        overlay_sha256="b4c2e6ce3ec30391f2f86ef3ade51a10efde6e9cf28a1944d81de6f401b43e33",
+        fw_info_sha256="500839efe0d94f188e667c0c51b7b40c75e2970dfdbbaeb74f7daa2da34751e2",
+        bootos_sha256=_VNISHFARM_RC5_BOOTOS_SHA256,
+        updateos_sha256=_VNISHFARM_RC5_UPDATEOS_SHA256,
+    ),
+    _RuntimeProfile(
+        evidence_id="cv-s19-126-vnishfarm-1.2.6-rc5-overlay",
+        model="Antminer S19 (126)",
+        model_key="s19-126",
+        version="1.2.6-rc5",
+        relative_path=_VNISHFARM_RC5 / "s19-126/vnishfarm-s19-126-cv-nand-v1.2.6-rc5-install.tar.gz",
+        archive_sha256="cde3f8bef482c717f599febf10ee718f754195ccae8bff24ca937327f051bede",
+        overlay_sha256="367668efbdc8c7878e3859f8b6f0c68561a3861d3d4647d15f9567c684a9c047",
+        fw_info_sha256="ae0f0a730b8f4995697154579197d2cf0b9a54620a0e33501ff2bcba1508e805",
+        bootos_sha256=_VNISHFARM_RC5_BOOTOS_SHA256,
+        updateos_sha256=_VNISHFARM_RC5_UPDATEOS_SHA256,
+    ),
+    _RuntimeProfile(
+        evidence_id="cv-s19j-vnishfarm-1.2.6-rc5-overlay",
+        model="Antminer S19J",
+        model_key="s19j",
+        version="1.2.6-rc5",
+        relative_path=_VNISHFARM_RC5 / "s19j/vnishfarm-s19j-cv-nand-v1.2.6-rc5-install.tar.gz",
+        archive_sha256="663cad036276a2d66f1b9d9da272a6f0f26e534628ae538fbd550fe24edf98df",
+        overlay_sha256="e628cd50ab27122b0ce3b99e08d13dbdb0ed6c8f37b06f1851ed42ad00b705e0",
+        fw_info_sha256="b22fe64966c75fa6f7790367c330e29aee266f1835aa5ab727ba085ef2c075a9",
+        bootos_sha256=_VNISHFARM_RC5_BOOTOS_SHA256,
+        updateos_sha256=_VNISHFARM_RC5_UPDATEOS_SHA256,
+    ),
+    _RuntimeProfile(
+        evidence_id="cv-s19j-plus-vnishfarm-1.2.6-rc5-overlay",
+        model="Antminer S19j+",
+        model_key="s19j-plus",
+        version="1.2.6-rc5",
+        relative_path=_VNISHFARM_RC5 / "s19j-plus/vnishfarm-s19j-plus-cv-nand-v1.2.6-rc5-install.tar.gz",
+        archive_sha256="4d20f205b22ec475af4c3d1135edb08c42264e55867abdc037e5408886103fe1",
+        overlay_sha256="d044a73cfb64c366a31f41c1a7d4f617d9c16d766ca5a9af3489cd986c6b9d24",
+        fw_info_sha256="872c0faefae64a35815f0a5a2c3b60cd2a645accd0aa1f52d63cfdc020f6db5a",
+        bootos_sha256=_VNISHFARM_RC5_BOOTOS_SHA256,
+        updateos_sha256=_VNISHFARM_RC5_UPDATEOS_SHA256,
+    ),
 )
+
+S19_SERIES_RUNTIME_PROFILES = {
+    f"cv1835-{profile.model_key}": profile
+    for profile in _RUNTIME_PROFILES
+    if profile.model_key in {"s19-88", "s19-126", "s19j", "s19j-plus"} and profile.version == "1.2.6-rc5"
+}
 
 
 _RECOVERY_PROFILES: Final = (
@@ -595,11 +658,21 @@ def _tar_member_bytes(
 
 
 def _inspect_runtime_profile(
-    root: Path, profile: _RuntimeProfile
+    root: Path, profile: _RuntimeProfile,
 ) -> Cv1835RuntimeArtifactEvidence:
-    payload = _read_held_regular_file(
-        root / profile.relative_path, profile.evidence_id
-    )
+    return _inspect_runtime_archive(root / profile.relative_path, profile)
+
+
+def inspect_cv1835_runtime_archive(archive: Path, evidence_id: str) -> Cv1835RuntimeArtifactEvidence:
+    """Read the explicitly supplied original archive against one exact profile."""
+    for profile in _RUNTIME_PROFILES:
+        if profile.evidence_id == evidence_id:
+            return _inspect_runtime_archive(archive, profile)
+    raise Cv1835VariantEvidenceError(f"Unknown Cvitek runtime evidence profile {evidence_id!r}")
+
+
+def _inspect_runtime_archive(archive_path: Path, profile: _RuntimeProfile) -> Cv1835RuntimeArtifactEvidence:
+    payload = _read_held_regular_file(archive_path, profile.evidence_id)
     archive_sha256 = _require_sha256(
         payload, profile.archive_sha256, profile.evidence_id
     )
@@ -634,10 +707,10 @@ def _inspect_runtime_profile(
         boot, SHARED_BOOT_HELPER_SHA256, f"{profile.evidence_id} boot helper"
     )
     bootos_sha256 = _require_sha256(
-        bootos, SHARED_BOOTOS_SHA256, f"{profile.evidence_id} bootos helper"
+        bootos, profile.bootos_sha256, f"{profile.evidence_id} bootos helper"
     )
     updateos_sha256 = _require_sha256(
-        updateos, SHARED_UPDATEOS_SHA256, f"{profile.evidence_id} update helper"
+        updateos, profile.updateos_sha256, f"{profile.evidence_id} update helper"
     )
 
     try:
@@ -938,6 +1011,13 @@ def _inspect_recovery_profile(
     payload = _read_held_regular_file(
         root / profile.relative_path, profile.evidence_id
     )
+    evidence, _ = _inspect_recovery_archive(payload, profile)
+    return evidence
+
+
+def _inspect_recovery_archive(
+    payload: bytes, profile: _RecoveryProfile
+) -> tuple[Cv1835RecoveryBundleEvidence, dict[str, bytes]]:
     archive_sha256 = _require_sha256(
         payload, profile.archive_sha256, profile.evidence_id
     )
@@ -1004,7 +1084,7 @@ def _inspect_recovery_profile(
         raise Cv1835VariantEvidenceError(
             f"{profile.evidence_id} partition topology is not the held CV topology"
         )
-    return Cv1835RecoveryBundleEvidence(
+    evidence = Cv1835RecoveryBundleEvidence(
         evidence_id=profile.evidence_id,
         model=profile.model,
         model_key=profile.model_key,
@@ -1019,6 +1099,7 @@ def _inspect_recovery_profile(
         minerfs_identity_state=minerfs_identity_state,
         member_sha256=observed_hashes,
     )
+    return evidence, members
 
 
 def _inspect_alternative_profile(
@@ -1071,15 +1152,12 @@ def _coverage_rows(
         return tuple(item.evidence_id for item in items if item.model == model)
 
     rows: list[Cv1835Bcb100ModelCoverage] = []
-    exact_models = {
-        "Antminer S19 Pro",
-        "Antminer S19j XP",
-        "Antminer S19k Pro",
-        "Antminer S19 XP",
-        "Antminer T21",
-    }
     for model in (
+        "Antminer S19 (88)",
+        "Antminer S19 (126)",
         "Antminer S19 Pro",
+        "Antminer S19J",
+        "Antminer S19j+",
         "Antminer S19j XP",
         "Antminer S19k Pro",
         "Antminer S19 XP",
@@ -1090,15 +1168,11 @@ def _coverage_rows(
         runtime_ids = ids(runtime, model)
         recovery_ids = ids(recovery, model)
         alternative_ids = ids(alternatives, model)
-        if model in exact_models:
+        if runtime_ids or recovery_ids:
             artifact_state = "exact-model-scoped-cv-artifacts-held"
             identification_ceiling = (
                 "artifact identity proven; physical controller identity still needs "
                 "read-only model/platform/subtype/SoC and storage witnesses"
-            )
-            recovery_ceiling = (
-                "model-scoped stock eMMC components held; no standalone SD image, "
-                "bootstrap/transport, backup, readback, or rollback contract"
             )
         else:
             artifact_state = "no-exact-model-scoped-cv-artifact-held"
@@ -1106,16 +1180,14 @@ def _coverage_rows(
                 "held exact artifacts identify another platform only; CV1835 claims "
                 "remain secondary until a model-scoped raw artifact or board witness"
             )
-            recovery_ceiling = "no exact model-scoped CV1835 recovery bundle held"
+        recovery_ceiling = (
+            "model-scoped stock eMMC components held; no standalone SD image, "
+            "bootstrap/transport, backup, readback, or rollback contract"
+            if recovery_ids else "no exact model-scoped CV1835 recovery bundle held"
+        )
         bcb_scope = (
             "vendor-declared-compatible-non-hydro-s19-family"
-            if model
-            in {
-                "Antminer S19 Pro",
-                "Antminer S19j XP",
-                "Antminer S19k Pro",
-                "Antminer S19 XP",
-            }
+            if model.startswith("Antminer S19")
             else "outside-vendor-declared-s19-family"
         )
         rows.append(
@@ -1154,20 +1226,6 @@ def analyze_cv1835_bcb100_variant_evidence(
     )
     bcb100_scope = _inspect_bcb100_scope(root)
 
-    helper_sets = {
-        (item.boot_helper_sha256, item.bootos_sha256, item.updateos_sha256)
-        for item in runtime
-    }
-    if helper_sets != {
-        (
-            SHARED_BOOT_HELPER_SHA256,
-            SHARED_BOOTOS_SHA256,
-            SHARED_UPDATEOS_SHA256,
-        )
-    }:
-        raise Cv1835VariantEvidenceError(
-            "held CV runtime helper equality proof did not converge"
-        )
     recovery_by_id = {item.evidence_id: item for item in recovery}
     s19k = dict(
         recovery_by_id["cv-s19kpro-stock-sd2nand-components"].member_sha256
@@ -1185,8 +1243,7 @@ def analyze_cv1835_bcb100_variant_evidence(
         state="held-exact-variant-evidence-verified-install-still-barred",
         proof_scope="host-only exact artifact identity and recovery-component topology",
         proof_ceiling=(
-            "S19 Pro and S19j XP recovery components plus S19k Pro, S19 XP, "
-            "and T21 model-scoped CV artifacts; BCB100 vendor hardware scope "
+            "model-scoped CV runtime overlays and separately held recovery components; BCB100 vendor hardware scope "
             "for non-Hydro S19 only"
         ),
         runtime_artifacts=runtime,
@@ -1196,7 +1253,9 @@ def analyze_cv1835_bcb100_variant_evidence(
         model_coverage=_coverage_rows(runtime, recovery, alternatives),
         cross_variant_findings=(
             "S19k Pro 1.2.6, S19 XP 1.2.6/1.2.7, and T21 1.2.6 use byte-identical boot, bootos, and updateos helpers",
-            "the four model/version overlays are distinct and carry exact model/platform/version identity in etc/fw-info",
+            "S19 (88), S19 (126), and S19j+ 1.2.6-rc5 share the boot binary and a separate bootos/updateos helper pair",
+            "runtime overlays carry exact model/platform/version identity in etc/fw-info",
+            "the 1.2.6-rc5 overlay rows provide runtime file custody only; model-scoped storage geometry and recovery are still open",
             "all five held recovery bundles declare the same 3,700,000 KiB kernel/marker/minerfs/sig/config/miner/nvdata topology",
             "S19k Pro and T21 share exact GPT and ramboot bytes while their kernel, FIP, minerfs, and signature bytes differ",
             "shared helpers or recovery components do not authorize inheritance from the exact S19j Pro runtime executor",
@@ -1240,14 +1299,7 @@ def load_verified_cv1835_recovery_components(
             f"unknown exact CV recovery evidence_id {evidence_id!r}; allowed: {allowed}"
         )
     profile = matches[0]
-    inspected = _inspect_recovery_profile(root, profile)
     archive = _read_held_regular_file(
         root / profile.relative_path, profile.evidence_id
     )
-    _require_sha256(archive, profile.archive_sha256, profile.evidence_id)
-    components = _read_recovery_members(archive, profile)
-    for name, expected_sha256 in profile.member_sha256:
-        _require_sha256(
-            components[name], expected_sha256, f"{profile.evidence_id} {name}"
-        )
-    return inspected, components
+    return _inspect_recovery_archive(archive, profile)

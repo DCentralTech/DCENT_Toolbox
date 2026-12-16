@@ -233,6 +233,8 @@ AM2_XILINX_RECOVERY_PROFILES: dict[str, _Profile] = {
         "190e3dda577a2817268f487aadb8302a3753110c260b8f8d4645fd8f2e1814e2",
         "85582d97684c8b876113704fa2d8fece6d8f7c7b72820aded3a739310e4850fe",
         "am2-s19j",
+        "research/extractions/vnish-farm/s19jpro/"
+        "awesome-1.2.6-xil-sd-install/awesome-s19jpro-xil-sd-v1.2.6-install.img",
     ),
     "am2-xil-s19pro": _Profile(
         "am2-xil-s19pro",
@@ -248,6 +250,8 @@ AM2_XILINX_RECOVERY_PROFILES: dict[str, _Profile] = {
         "c8edc73e6c985cc30ffa851f2065cabc5b22149d677880073225fb0597b7d3ce",
         "d49f5bfb3cc577d67d9b4fafb35368e7ce4763c088ebcf699b3fac44d04f87d0",
         "am2-s19pro",
+        "research/extractions/vnish-farm/s19pro/"
+        "awesome-1.2.6-xil-sd-install/awesome-s19pro-xil-sd-v1.2.6-install.img",
     ),
     "am2-xil-s19xp": _Profile(
         "am2-xil-s19xp",

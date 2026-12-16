@@ -88,7 +88,7 @@ def test_s19k_plus_amlogic_is_lab_only_not_s21():
 
 def test_s19k_braiins_capability_names_track1_plan():
     profile = _profile(
-        ip="192.168.1.88",
+        ip="203.0.113.88",
         model="Antminer S19k Pro",
         board_family="amlogic",
         firmware="braiinsos",
@@ -106,7 +106,7 @@ def test_s19k_braiins_capability_names_track1_plan():
     command = profile.next_action["command"]
     assert profile.next_action["kind"] == "install-plan"
     assert "braiinsos-amlogic-s19k-runtime" in command
-    assert "192.168.1.88" in command
+    assert "203.0.113.88" in command
     assert "--plan" in command
     assert "--yes" not in command
 
@@ -133,7 +133,7 @@ def test_umbrella_bhb56xx_is_not_positive_identity():
 
 def test_stock_xilinx_without_ssh_asks_for_unlock_plan():
     profile = _profile(
-        ip="10.0.0.20",
+        ip="203.0.113.20",
         model="Antminer S9",
         firmware="stock",
         ssh_authenticated=False,
@@ -149,7 +149,7 @@ def test_stock_xilinx_without_ssh_asks_for_unlock_plan():
 
 def test_stock_amlogic_does_not_recommend_generic_unlock():
     profile = _profile(
-        ip="192.168.1.78",
+        ip="203.0.113.78",
         model="S19k Pro",
         board_family="amlogic",
         firmware="stock",
@@ -158,14 +158,14 @@ def test_stock_amlogic_does_not_recommend_generic_unlock():
     assert profile.access_prep["strategy"] == "s19k-aml-access-evidence-gap"
     assert "amlogic-unlock" not in profile.access_prep["command"]
     assert "board-advisor --board-target am3-s19k" in profile.access_prep["command"]
-    assert "unlock 192.168.1.78 --plan" not in profile.access_prep["command"]
+    assert "unlock 203.0.113.78 --plan" not in profile.access_prep["command"]
     assert profile.recovery["usb-otg"]["classification"] == "Detect-Only"
     assert "No exact S19k A113D USB-OTG recovery executor" in profile.recovery["usb-otg"]["reason"]
 
 
 def test_authenticated_ssh_skips_access_prep():
     profile = _profile(
-        ip="10.0.0.20",
+        ip="203.0.113.20",
         board_target="am1-s9",
         firmware="braiinsos",
         ssh_authenticated=True,
@@ -212,7 +212,7 @@ def test_detector_model_heuristic_does_not_become_high_confidence_amlogic():
     from dcent_toolbox.core.detector import _sync_platform_basics
 
     miner = Miner(
-        ip="10.0.0.25",
+        ip="203.0.113.25",
         make=MinerMake.BITMAIN,
         model="Antminer S19j Pro",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -234,7 +234,7 @@ def test_detector_model_heuristic_does_not_become_high_confidence_amlogic():
 
 def test_ssh_available_is_not_authenticated():
     profile = _profile(
-        ip="10.0.0.20",
+        ip="203.0.113.20",
         board_target="am1-s9",
         firmware="stock",
         ssh_available=True,
@@ -297,7 +297,7 @@ def test_soc_from_evidence_reads_ssh_soc_token():
 
 def test_observations_from_miner_keeps_ssh_amlogic_on_s19k():
     miner = Miner(
-        ip="192.168.1.78",
+        ip="203.0.113.78",
         make=MinerMake.BITMAIN,
         model="Antminer S19k Pro",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -329,7 +329,7 @@ def test_observations_from_miner_keeps_ssh_amlogic_on_s19k():
 
 def test_observations_from_miner_generic_zynq_is_not_am2():
     miner = Miner(
-        ip="10.0.0.25",
+        ip="203.0.113.25",
         make=MinerMake.BITMAIN,
         model="Antminer S19j Pro",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -474,7 +474,7 @@ def test_detect_capabilities_s19k_ssh_soc_unique_picks_not_s21(capsys):
     from dcent_toolbox.core.batch import BatchResult
 
     miner = Miner(
-        ip="192.168.1.78",
+        ip="203.0.113.78",
         make=MinerMake.BITMAIN,
         model="Antminer S19k Pro",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -583,7 +583,7 @@ def test_wizard_identity_feeds_ssh_soc_into_shared_profile():
     )
 
     s19k = Miner(
-        ip="192.168.1.78",
+        ip="203.0.113.78",
         make=MinerMake.BITMAIN,
         model="Antminer S19k Pro",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -597,7 +597,7 @@ def test_wizard_identity_feeds_ssh_soc_into_shared_profile():
     assert ident["family"] == "amlogic"
     assert ident["soc"] == "amlogic"
     assert ident["board_target"] == ""
-    bundle = profile_bundle_for_target("192.168.1.78", ident)
+    bundle = profile_bundle_for_target("203.0.113.78", ident)
     assert bundle["status"] == STATUS_EXPERIMENTAL
     assert bundle["board_target"] == "amlogic-s19k"
     assert bundle["execution_allowed"] is False
@@ -610,7 +610,7 @@ def test_wizard_identity_feeds_ssh_soc_into_shared_profile():
     )
 
     zynq = Miner(
-        ip="10.0.0.25",
+        ip="203.0.113.25",
         make=MinerMake.BITMAIN,
         model="Antminer S19j Pro",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -623,7 +623,7 @@ def test_wizard_identity_feeds_ssh_soc_into_shared_profile():
     ident_z = install_identity_from_miner(zynq)
     assert ident_z["family"] == ""
     assert ident_z["soc"] == "zynq"
-    bundle_z = profile_bundle_for_target("10.0.0.25", ident_z)
+    bundle_z = profile_bundle_for_target("203.0.113.25", ident_z)
     assert bundle_z["status"] == STATUS_AMBIGUOUS
     assert bundle_z["board_target"] == ""
 
@@ -699,7 +699,7 @@ def test_s19j_ssh_amlogic_identity_is_not_a_write_path():
     )
 
     miner = Miner(
-        ip="10.0.0.26",
+        ip="203.0.113.26",
         make=MinerMake.BITMAIN,
         model="Antminer S19j Pro",
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -710,7 +710,7 @@ def test_s19j_ssh_amlogic_identity_is_not_a_write_path():
         ),
     )
     ident = install_identity_from_miner(miner)
-    bundle = profile_bundle_for_target("10.0.0.26", ident)
+    bundle = profile_bundle_for_target("203.0.113.26", ident)
     assert bundle["board_target"] == "amlogic-s19j"
     assert bundle["status"] == STATUS_EXPERIMENTAL
     assert bundle["execution_allowed"] is False
@@ -722,8 +722,8 @@ def test_s19j_ssh_amlogic_identity_is_not_a_write_path():
     assert reason
     blocked = wizard_execute_block(
         {
-            "targets": ["10.0.0.26"],
-            "shared_profiles": {"10.0.0.26": bundle},
+            "targets": ["203.0.113.26"],
+            "shared_profiles": {"203.0.113.26": bundle},
         }
     )
     assert blocked

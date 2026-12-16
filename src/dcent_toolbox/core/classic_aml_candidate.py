@@ -508,6 +508,9 @@ def prepare_candidate(candidate, output, *, original=None, expected_original_sha
 def recover_candidate(transaction_directory, output):
     """Restore the exact preserved original to a new host file after replay."""
     directory = _plain_path(transaction_directory)
+    output = _plain_path(output)
+    require(output.resolve() != directory.resolve() and directory.resolve() not in output.resolve().parents,
+            "recovery output must be outside transaction directory")
     require(directory.is_dir(), "transaction directory required")
     require({p.name for p in directory.iterdir()} == {"COMMITTED.json", "original.tar", "candidate.tar"},
             "complete update transaction required")

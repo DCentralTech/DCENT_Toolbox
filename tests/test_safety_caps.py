@@ -20,7 +20,7 @@ shell out to ``dcent`` directly:
 These tests run argparse-level — no subprocess, no live miner, no
 filesystem writes outside ``tmp_path`` (none used here).
 
-NB: these tests target BEHAVIOR Phase-3 agent C2 is implementing in
+NB: these tests target BEHAVIOR Phase-engineering review C2 is implementing in
 parallel. If the cap isn't wired yet, the voltage tests will fail; the
 orchestrator will reconcile in Phase 5.
 """
@@ -162,7 +162,7 @@ def test_fan_set_above_30_percent_warns_on_home_unit_or_at_least_flags_it(
     default is empty, so the operator opts a unit in via
     ``DCENT_HOME_UNIT_IPS``. We set it here so the cap is exercised.
     """
-    monkeypatch.setenv("DCENT_HOME_UNIT_IPS", "10.0.0.25")
+    monkeypatch.setenv("DCENT_HOME_UNIT_IPS", "203.0.113.25")
 
     parser = argparse.ArgumentParser(prog="dcent")
     sub = parser.add_subparsers(dest="command")
@@ -170,7 +170,7 @@ def test_fan_set_above_30_percent_warns_on_home_unit_or_at_least_flags_it(
 
     # Drive argparse — should succeed at parse time (no cap there).
     ns = parser.parse_args(
-        ["fan", "set", "10.0.0.25", "--percent", "50", "--dry-run"]
+        ["fan", "set", "203.0.113.25", "--percent", "50", "--dry-run"]
     )
 
     assert ns.percent == 50
@@ -212,6 +212,6 @@ def test_fan_set_argparse_accepts_percent_below_30():
     fan_cmd.register(sub)
 
     ns = parser.parse_args(
-        ["fan", "set", "10.0.0.25", "--percent", "25", "--dry-run"]
+        ["fan", "set", "203.0.113.25", "--percent", "25", "--dry-run"]
     )
     assert ns.percent == 25

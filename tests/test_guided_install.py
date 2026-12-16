@@ -64,11 +64,9 @@ GUIDE_TRAIN_NAMES = {
 
 def test_catalog_loads_and_has_all_train_routes():
     publish_state, rows = load_route_catalog()
-    assert publish_state == "no_signed_images_published_yet_drop_1_pending_key_ceremony"
+    # WP-60 Commit D catalog derived strictly from v0.11.0 CHANNELS.json.
+    assert publish_state == "v0_11_0_channels_derived"
     routes = {row.install_route for row in rows}
-    # 2026-09 native-media journeys: the pending_adjudication train was
-    # retired; its boards moved to named routes (e.g. am2-t17e -> the guarded
-    # SD-trial family).
     assert routes == {
         "first_install_and_self_update",
         "self_update_only",
@@ -97,7 +95,8 @@ def test_catalog_ring_matches_board_desc_release_channels():
 # ── compat gate: every verdict ──────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("ring,channel", [("Stable", "stable"), ("Beta", "beta"), ("Unsupported", "unsupported")])
+@pytest.mark.parametrize("ring,channel", [("Stable", "stable"), ("Beta", "beta"), ("Unsupported", "unsupported"),
+                                          ("Experimental", "experimental"), ("Lab preview", "lab-preview")])
 def test_catalog_accepts_only_matching_canonical_release_channels(ring, channel):
     import dcent_toolbox.core.guided_install as gi
     raw = json.loads(gi._catalog_path().read_text(encoding="utf-8"))["routes"][0]
@@ -131,9 +130,13 @@ def test_unsupported_channel_never_inherits_install_or_media_authority(monkeypat
     monkeypatch.setattr(gi, "route_row_for_model", lambda key: row)
     monkeypatch.setattr(gi, "_matrix_row_for", lambda candidate: (matrix, ""))
     verdict = gi.compat_verdict("s9", source_firmware=source)
-    assert verdict.state == "refused"
-    assert not verdict.allowed
+    assert verdict.state == "risk_ack_required"
+    assert not verdict.allowed and not verdict.to_dict()["risk_acknowledged"]
     assert "Unsupported" in verdict.reasons[0]
+    consent = gi.compat_verdict("s9", source_firmware=source, accept_risk=True)
+    assert consent.allowed and consent.to_dict()["risk_acknowledged"]
+    assert consent.state == ("sd_media_allowed" if route == "sd_trial_boot_only" else
+                             "self_update_allowed" if source == "dcentos" else "install_allowed")
 
 
 @pytest.mark.parametrize("ring", ["Stable", "Beta"])
@@ -187,40 +190,63 @@ def test_s17_family_sd_trial_consumes_current_native_media_permission():
         verdict = compat_verdict(key)
         assert verdict.state == "sd_media_allowed", key
         assert verdict.matrix_row.external_media_write_allowed
-        assert verdict.matrix_row.external_media_authorization == "lab_only"
-        assert not verdict.matrix_row.public_beta_install
+        assert verdict.matrix_row.external_media_authorization == "public_beta"
 
 
-def test_s19kpro_operator_staged_refused_with_train_blocked_reason():
-    verdict = compat_verdict("s19k-pro")
+def test_s19kpro_operator_staged_refused_with_train_blocked_reason(monkeypatch):
+    from dataclasses import replace
+    import dcent_toolbox.core.guided_install as gi
+
+    # In v0.11.0 am3-s19kpro is promoted to Beta first_install_and_self_update.
+    live = compat_verdict("s19k-pro")
+    assert live.state == "install_allowed"
+    assert live.route_row.install_route == "first_install_and_self_update"
+
+    # A train row carrying a blocked_reason must still refuse verbatim.
+    blocked = replace(
+        live.route_row,
+        install_route="operator_staged",
+        blocked_reason="lane held pending ring capstone adjudication",
+    )
+    monkeypatch.setattr(gi, "route_row_for_model", lambda key: blocked)
+    verdict = gi.compat_verdict("s19k-pro")
     assert verdict.state == "refused"
     assert "operator_staged" in verdict.reasons[0]
-    assert verdict.route_row.blocked_reason in verdict.reasons[0]  # train's own words
+    assert blocked.blocked_reason in verdict.reasons[0]
     assert "NEVER published" in verdict.route_tier_text
 
 
-def test_beta_channel_does_not_override_route_or_matrix_capabilities():
-    # 2026-09 native-media journeys: am2-t17e moved from the retired
-    # pending_adjudication train to the guarded SD-trial family. The Beta
-    # ring still grants no install authority — only the SD-media verdict.
-    verdict = compat_verdict("am2-t17e")
-    assert verdict.state == "sd_media_allowed"
-    assert verdict.route_row.admission_ring == "Beta"
-    assert verdict.route_row.install_route == "sd_trial_boot_only"
-    assert verdict.matrix_row.external_media_write_allowed
-    assert not verdict.matrix_row.persistent_update_allowed
-    assert verdict.matrix_row.install_authorization == "denied"
-    assert not verdict.matrix_row.public_beta_install
-    for key in ("s19xp", "s19jxp"):
-        verdict = compat_verdict(key)
-        assert verdict.route_row.admission_ring == "Beta"
-        assert verdict.route_row.install_route == "operator_staged"
-        # Package-only: no update mechanism and no media lane exist, so this
-        # stays a capability refusal even under --accept-risk.
-        assert verdict.state == "refused", key
-        assert "no install mechanism" in verdict.reasons[0]
-        assert compat_verdict(key, source_firmware="dcentos").state == "refused"
-        assert compat_verdict(key, accept_risk=True).state == "refused"
+def test_beta_channel_does_not_override_route_or_matrix_capabilities(monkeypatch):
+    from dataclasses import replace
+    import dcent_toolbox.core.guided_install as gi
+
+    # Promoted v0.11.0 boards with published first-install routes are admitted.
+    for key in ("am2-t17e", "s19xp", "s19jxp"):
+        live = compat_verdict(key)
+        assert live.state == "install_allowed", key
+        assert live.route_row.admission_ring == "Beta"
+        assert live.route_row.install_route == "first_install_and_self_update"
+
+    # Beta channel must NEVER override missing update/media capabilities:
+    # a package-only row (update_mechanism='none', external_media_mode='none')
+    # stays a hard capability refusal even under --accept-risk.
+    row = replace(gi.route_row_for_model("s19xp"), install_route="operator_staged", blocked_reason="")
+    matrix = replace(
+        gi._matrix_row_for(row)[0],
+        update_mechanism="none",
+        external_media_mode="none",
+        external_media_write_allowed=False,
+        persistent_update_allowed=False,
+        install_authorization="denied",
+        public_beta_install=False,
+    )
+    monkeypatch.setattr(gi, "route_row_for_model", lambda key: row)
+    monkeypatch.setattr(gi, "_matrix_row_for", lambda candidate: (matrix, ""))
+    verdict = gi.compat_verdict("s19xp")
+    assert verdict.state == "refused"
+    assert "no install mechanism" in verdict.reasons[0]
+    assert gi.compat_verdict("s19xp", source_firmware="dcentos").state == "refused"
+    assert gi.compat_verdict("s19xp", accept_risk=True).state == "refused"
 
 
 @pytest.mark.parametrize("key", ["am3-bb-s19jpro"])
@@ -336,7 +362,11 @@ def test_local_unpinned_image_is_target_driven_not_pretended(tmp_path):
 
 def test_local_sd_media_never_routes_into_ssh_pipeline(tmp_path):
     image = tmp_path / "trial.img"
-    image.write_bytes(b"\x00" * 1024)
+    mbr = bytearray(1024)
+    mbr[450] = 0x83  # Linux partition in the first MBR slot.
+    mbr[454:462] = (1).to_bytes(4, "little") * 2  # first LBA and length
+    mbr[510:512] = b"\x55\xaa"
+    image.write_bytes(mbr)
     resolution = resolve_image(str(image))
     assert resolution.kind == "local_sd_media"
     verdict = compat_verdict_for_image(resolution)
@@ -365,10 +395,10 @@ def test_guided_plan_for_model_key_carries_fund_and_donation_lines():
 
 
 def test_guided_plan_json_payload_shape():
-    plan = build_guided_plan("s19k-pro")
+    plan = build_guided_plan("s19j-pro")
     payload = plan.to_dict()
     assert payload["compat"]["state"] == "refused"
-    assert payload["compat"]["install_route"] == "operator_staged"
+    assert payload["compat"]["install_route"] == "self_update_only"
     assert payload["image"]["kind"] == "model_unpublished"
     assert payload["fund_line"].endswith(FUND_URL)
     assert "0% fee" in payload["donation_posture"]
@@ -383,7 +413,7 @@ def test_guided_plan_s9_local_capsule_fall_through(tmp_path):
 
 
 def test_guided_plan_refused_pairing_has_blocked_execute_step():
-    plan = build_guided_plan("s19k-pro", ip="10.0.0.5")
+    plan = build_guided_plan("s19j-pro", ip="10.0.0.5")
     assert plan.execute_command == ""
     execute = [s for s in plan.steps if s.number == 5][0]
     assert execute.status == "blocked"
@@ -407,9 +437,9 @@ def test_handle_image_flag_list_and_refusal(tmp_path, capsys):
     assert "s9" in out
 
     args2 = argparse.Namespace(targets=["10.0.0.9"], source="auto")
-    assert handle_image_flag(args2, Console(), "table", "s19k-pro") is True
+    assert handle_image_flag(args2, Console(), "table", "s19j-pro") is True
     out2 = capsys.readouterr().out
-    assert "operator-staged" in out2.lower() or "refused" in out2.lower()
+    assert "not admitted" in out2.lower() or "refused" in out2.lower()
 
 
 def test_handle_image_flag_fall_through_sets_firmware(tmp_path):

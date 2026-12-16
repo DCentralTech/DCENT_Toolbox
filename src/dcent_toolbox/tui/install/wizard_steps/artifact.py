@@ -54,9 +54,12 @@ class ArtifactStep:
                 "Press Backspace to pick a different route."
             )
         chosen = state.get("chosen_artifact_path")
-        if chosen is None:
+        requires_choice = bool((state.get("artifact_admission") or {}).get("requires_choice"))
+        if chosen is None and not requires_choice:
             chosen = str(artifacts[0].path)
             state["chosen_artifact_path"] = chosen
+        if chosen is None:
+            header.append("[yellow]More than one signed release matches. Select the archive to use.[/yellow]")
         lines: list[str] = header + ([""] if header else []) + [
             "[bold]Artifact must match the named signed package (filename match is not a signature).[/bold]",
             "Plan step rechecks signatures, restore_verified evidence, and route-specific size gates.",
@@ -110,9 +113,9 @@ class ArtifactStep:
         chosen = state.get("chosen_artifact_path")
         try:
             idx = paths.index(chosen)
+            new_idx = (idx + delta) % len(paths)
         except ValueError:
-            idx = 0
-        new_idx = (idx + delta) % len(paths)
+            new_idx = 0 if delta >= 0 else len(paths) - 1
         state["chosen_artifact_path"] = paths[new_idx]
 
 

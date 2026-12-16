@@ -49,6 +49,7 @@ from dcent_toolbox.core.install_methods import (
     recommended_method,
 )
 from dcent_toolbox.core.install_ux import HomerPlan, build_homer_plan
+from dcent_toolbox.core.s21_variant_identity import S21_VARIANT_TARGETS
 
 
 __all__ = [
@@ -230,6 +231,10 @@ def _sku_rank(model_token: str, target_sku: str) -> int:
     return 0
 
 
+# Registered image identities must precede controller-only aliases.
+_REGISTERED_S19K_TARGETS = frozenset({"am3-s19k", "am3-s19kpro"})
+
+
 _S19K_TARGET_ALIASES = frozenset(
     {
         "amlogic-s19k",
@@ -244,13 +249,16 @@ _S19K_TARGET_ALIASES = frozenset(
 def _canonicalize_known_target(target: str) -> str:
     """Return a catalog board_target, or empty if ``target`` is a marketing name.
 
-    S19k lab/package ids remap to ``amlogic-s19k``. A marketing string that
-    merely contains ``s19k`` (``Antminer S19k Pro``) is not a catalog id.
+    Exact registered S19k image ids retain their separate policy keys.
+    Controller-only/legacy S19k labels still remap to ``amlogic-s19k``;
+    a marketing string such as ``Antminer S19k Pro`` is not an identity.
     """
 
     t = (target or "").strip()
     if not t or t.lower() in {"unknown", "none", "n/a"}:
         return ""
+    if t.lower() in _REGISTERED_S19K_TARGETS:
+        return t.lower()
     from dcent_toolbox.core.controlboard_install_selector import _TARGET_ALIASES
 
     aliased = _TARGET_ALIASES.get(t.lower(), t)
@@ -262,6 +270,14 @@ def _canonicalize_known_target(target: str) -> str:
     if lookup_board(aliased) is not None:
         return aliased
     return ""
+
+
+def _identity_descriptor(board_target: str) -> Optional[BoardDescriptor]:
+    """Controller metadata only; never substitute a route or policy key."""
+    catalog_target = (
+        "amlogic-s19k" if board_target in _REGISTERED_S19K_TARGETS else board_target
+    )
+    return lookup_board(catalog_target)
 
 
 def _normalize_board_target(target: str) -> str:
@@ -646,7 +662,7 @@ def apply_unique_platform_identity(miner: Any) -> None:
             platform.board_family = "esp32-bitaxe"
 
     if _canonicalize_known_target(str(getattr(platform, "board_target", "") or "")):
-        descriptor = lookup_board(platform.board_target)
+        descriptor = _identity_descriptor(platform.board_target)
         if descriptor is not None and str(getattr(platform, "board_family", "") or "") in {
             "",
             "unknown",
@@ -778,6 +794,9 @@ def _candidate_rows(
         return ()
     rows: list[tuple[BoardDescriptor, int]] = []
     for descriptor in iter_boards():
+        # These diagnostic-only variants require independent controller evidence.
+        if descriptor.board_target in S21_VARIANT_TARGETS and family != "amlogic":
+            continue
         if family and descriptor.board_family != family:
             continue
         rank = _sku_rank(needle, _target_sku_token(descriptor.board_target))
@@ -861,7 +880,7 @@ def _access_prep(
             "command": f"dcent doctor {ip}" if obs.ip else "dcent doctor <miner-ip>",
             "reason": "SSH access has not been observed yet.",
         }
-    if board_target == "amlogic-s19k" and fw in _STOCK_FIRMWARES:
+    if board_target in {"amlogic-s19k", *_REGISTERED_S19K_TARGETS} and fw in _STOCK_FIRMWARES:
         return {
             "needed": True,
             "strategy": "s19k-aml-access-evidence-gap",
@@ -1009,7 +1028,7 @@ def build_capability_profile(obs: DeviceObservation) -> DeviceCapabilityProfile:
         descriptor = None
         methods.append("identity-blocked")
     elif board_target:
-        descriptor = lookup_board(board_target)
+        descriptor = _identity_descriptor(board_target)
         if descriptor is not None:
             if family and descriptor.board_family != family:
                 blockers.append(

@@ -24,6 +24,26 @@ from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
 
 from dcent_toolbox.core.firmware_validator import validate_dcentaxe_esp_flash
+from dcent_toolbox.core.fleet_batch import (
+    BatchAbortHandler,
+    batch_exit_code,
+    load_scan_records,
+    parse_targets,
+    render_report_table,
+    resolve_migrate_bin,
+    run_batch_convert,
+    write_report,
+)
+from dcent_toolbox.core.fleet_rollback import (
+    load_states_documents,
+    resolve_rollback_bin,
+    rollback_batch_exit_code,
+    run_batch_rollback,
+    write_report as write_rollback_report,
+)
+from dcent_toolbox.core.fleet_rollback import (
+    render_report_table as render_rollback_report_table,
+)
 from dcent_toolbox.transport.http import http_get_json, http_post
 from dcent_toolbox.utils.logging import log
 from dcent_toolbox.utils.network import check_port
@@ -48,6 +68,9 @@ class FleetDevice:
     best_diff_string: str = ""
     best_streak: int = 0
     fw_version: str = ""
+    board_target: str = ""
+    board_version: str = ""
+    verified_tps_revision: str = ""
     power_w: float = 0.0
     fan_rpm: int = 0
     mac: str = ""
@@ -135,6 +158,9 @@ async def discover_device(ip: str, timeout: float = 3.0) -> FleetDevice | None:
     dev.best_diff_string = data.get("bestDiffString", data.get("best_diff_string", ""))
     dev.best_streak = int(data.get("bestStreak", data.get("best_streak", 0)))
     dev.fw_version = data.get("version", "")
+    dev.board_target = data.get("boardTarget", "")
+    dev.board_version = str(data.get("boardVersion") or "")
+    dev.verified_tps_revision = str(data.get("tpsVerifiedRevision") or "")
     dev.power_w = float(data.get("power", 0))
     dev.fan_rpm = int(data.get("fanrpm", data.get("fanSpeed", 0)))
     dev.mac = data.get("macAddr", "")
@@ -424,6 +450,18 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser("fleet", help="Fleet discovery, status, OTA update, and export")
     sub = p.add_subparsers(dest="fleet_action", help="Fleet action")
 
+    rail = sub.add_parser("rail", help="Review or revoke mining consent for each running device and image")
+    rail.add_argument("--device", action="append", required=True, help="One device IPv4 address. Repeat per device.")
+    action = rail.add_mutually_exclusive_group()
+    action.add_argument("--accept-ds4432u-risk", action="append", default=[], metavar="SCOPE")
+    action.add_argument("--accept-crash-cut-gap", action="append", default=[], metavar="SCOPE")
+    action.add_argument("--revoke-crash-cut-gap", action="append", default=[], metavar="SCOPE")
+    action.add_argument("--revoke-ds4432u-risk", action="append", default=[], metavar="SCOPE")
+    rail.add_argument("--pcb-revision", action="append", metavar="IP=REV", default=[],
+                      help="Confirm the revision printed on each device before execution.")
+    rail.add_argument("--dry-run", "--plan", action="store_true", help="Read the warning and exact bindings")
+    rail.set_defaults(func=run_rail_consent)
+
     # fleet status (default / main command)
     st = sub.add_parser("status", help="Discover and display fleet status")
     st.add_argument(
@@ -466,6 +504,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Show fleet update plan only; do not contact devices or upload firmware",
     )
+    from dcent_toolbox.core.esp_rail_risk import add_ds4432u_argument
+    add_ds4432u_argument(up)
+    up.add_argument("--plan-device", action="append", default=[], metavar="IP=PCB_REVISION",
+                    help="Preview an individual device offline. Use unknown for an unidentified revision.")
     up.set_defaults(func=run_update)
 
     # fleet map — keygen-aesthetic dashboard
@@ -552,6 +594,158 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="Scan the network on launch (default: empty until R is pressed)",
     )
     mx.set_defaults(func=run_matrix)
+
+    # fleet convert — batch DCENT_OS conversion via dcent-migrate (wave-17
+    # fleet-gui lane: the wave-16 census #1 install-parity gap).
+    cv = sub.add_parser(
+        "convert",
+        help="Batch fleet conversion to DCENT_OS via dcent-migrate (multi-device, isolated, quarantined)",
+        description=(
+            "Convert a batch of miners to DCENT_OS by driving the proven "
+            "dcent-migrate converter per device. One device's failure NEVER "
+            "aborts another (isolation law): failures are quarantined and "
+            "reported at the end. Dry-run prints the per-device plan matrix "
+            "and never touches a device. Every dcent-migrate gate stays "
+            "intact (--yes, sidecar verify, /tmp staging, readback verify)."
+        ),
+    )
+    cv.add_argument(
+        "--plan", dest="plan_targets", required=True,
+        help=(
+            "Targets: comma-separated IPs or a CSV file "
+            "(ip[,ssh_port][,http_port][,firmware_class][,board][,label]"
+            "[,artifact]) — the optional per-device artifact column overrides "
+            "--artifact for mixed control-board fleets"
+        ),
+    )
+    cv.add_argument(
+        "--dry-run", action="store_true",
+        help=(
+            "Plan matrix only; NEVER touches devices (not even a passive "
+            "probe). Requires classification input: --records or a pinned "
+            "firmware_class per target."
+        ),
+    )
+    cv.add_argument(
+        "--max-parallel", type=int, default=3,
+        help="Max simultaneous device conversions (default: 3)",
+    )
+    cv.add_argument(
+        "--continue-on-error", action="store_true",
+        help=(
+            "Explicit affirmation of the default: one device's failure never "
+            "aborts others. There is no stop-on-failure mode by design."
+        ),
+    )
+    cv.add_argument(
+        "--records", default=None, metavar="FILE",
+        help="dcent-migrate scan records (ip|field|payload) for classification without probing",
+    )
+    cv.add_argument(
+        "--artifact", default=None, metavar="CAPSULE.tar.gz",
+        help="Install capsule (dcent-migrate shape: install.sh + READBACK.tsv + .sha256 sidecar)",
+    )
+    cv.add_argument(
+        "--identity", default=None, metavar="KEY",
+        help="SSH identity file passed through to dcent-migrate",
+    )
+    cv.add_argument(
+        "--ssh-user", default="root",
+        help="Device ssh user passed through to dcent-migrate (default: root)",
+    )
+    cv.add_argument(
+        "--timeout", type=int, default=600,
+        help="Per-device convert timeout in seconds (default: 600)",
+    )
+    cv.add_argument(
+        "--output-dir", default=None, metavar="DIR",
+        help=(
+            "Where to write batch-report.json + batch-report.txt "
+            "(default: fleet-convert-reports/<timestamp> under cwd)"
+        ),
+    )
+    cv.set_defaults(func=run_convert)
+
+    # fleet rollback — batch rollback through the revert rail (wave-18
+    # FLEET-ROLLBACK lane: the wave-17 fleet batch rail x the wave-17
+    # never-destructive revert rail; install AND uninstall at fleet scale).
+    rb = sub.add_parser(
+        "rollback",
+        help="Batch fleet rollback via dcent-rollback (multi-device, isolated, quarantined)",
+        description=(
+            "Roll a batch of miners back to their previous firmware by "
+            "driving the proven dcent-rollback rail per device. One "
+            "device's failure NEVER aborts another (isolation law): "
+            "failures are quarantined and reported at the end. Dry-run "
+            "prints the per-device eligibility matrix from saved probe "
+            "documents and never touches a device. Every rail gate stays "
+            "intact (read-only probe, fresh plan at execute time, "
+            "device-side executor re-verification, fw_setenv-only "
+            "mutation — never destructive, at fleet scale)."
+        ),
+    )
+    rb.add_argument(
+        "--plan", dest="plan_targets", required=True,
+        help=(
+            "Targets: comma-separated IPs or a CSV file "
+            "(ip[,ssh_port][,http_port][,firmware_class][,board][,label]"
+            "[,artifact]) — same grammar as fleet convert"
+        ),
+    )
+    rb.add_argument(
+        "--dry-run", action="store_true",
+        help=(
+            "Eligibility matrix only; NEVER touches devices (not even the "
+            "read-only probe). Requires saved probe documents: --states."
+        ),
+    )
+    rb.add_argument(
+        "--states", default=None, metavar="FILE|DIR",
+        help=(
+            "Saved 'dcent-rollback --targets <ip>' documents: a directory "
+            "of <ip>.json files or a single JSON {ip: document} file. "
+            "Required by --dry-run (the zero-contact eligibility source)."
+        ),
+    )
+    rb.add_argument(
+        "--kind", default=None, metavar="KIND",
+        choices=["zynq_slot_flip", "am2_native_env_replay"],
+        help=(
+            "Pin the rollback kind (default: the best eligible target per "
+            "device — verified_previous beats eligible, the rail's order)"
+        ),
+    )
+    rb.add_argument(
+        "--max-parallel", type=int, default=3,
+        help="Max simultaneous device rollbacks (default: 3)",
+    )
+    rb.add_argument(
+        "--continue-on-error", action="store_true",
+        help=(
+            "Explicit affirmation of the default: one device's failure never "
+            "aborts others. There is no stop-on-failure mode by design."
+        ),
+    )
+    rb.add_argument(
+        "--identity", default=None, metavar="KEY",
+        help="SSH identity file passed through to dcent-rollback",
+    )
+    rb.add_argument(
+        "--ssh-user", default="root",
+        help="Device ssh user passed through to dcent-rollback (default: root)",
+    )
+    rb.add_argument(
+        "--timeout", type=int, default=600,
+        help="Per-device rollback timeout in seconds (default: 600)",
+    )
+    rb.add_argument(
+        "--output-dir", default=None, metavar="DIR",
+        help=(
+            "Where to write batch-report.json + batch-report.txt "
+            "(default: fleet-rollback-reports/<timestamp> under cwd)"
+        ),
+    )
+    rb.set_defaults(func=run_rollback)
 
     # fleet export
     ex = sub.add_parser("export", help="Export fleet data to CSV or JSON file")
@@ -684,6 +878,8 @@ FLEET_UPDATE_UNPROVEN = (
     "is bad, accepted-share proof against the new firmware"
 )
 
+_FLEET_RISK_FIELDNAMES = ("risk_warning", "risk_acknowledged", "risk_scope", "risk_flag")
+
 _FLEET_UPDATE_FIELDNAMES = (
     "ip",
     "hostname",
@@ -729,7 +925,10 @@ def _print_fleet_update_rows(console: Console, rows: list[dict[str, object]], *,
         return
     if fmt == "csv":
         out = io.StringIO()
-        writer = csv.DictWriter(out, fieldnames=_FLEET_UPDATE_FIELDNAMES)
+        fields = _FLEET_UPDATE_FIELDNAMES
+        if any("risk_scope" in row for row in rows):
+            fields += _FLEET_RISK_FIELDNAMES
+        writer = csv.DictWriter(out, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
         print(out.getvalue().rstrip())
@@ -802,6 +1001,87 @@ def _emit_fleet_update_confirmation_required(
     _print_fleet_update_rows(console, [row], fmt=fmt)
 
 
+async def device_rail_decision(ip, accepted, revoked, *, plan_only, confirmed_revision, owner_password, show, crash_accepted=(), crash_revoked=()):
+    """Read the running device before considering a separate mining action."""
+    from ipaddress import IPv4Address
+    from dcent_toolbox.transport.http import issue_bearer_session
+
+    ip = str(IPv4Address(ip))
+    info = await http_get_json(f"http://{ip}/api/system/info") or {}
+    info = info if isinstance(info, dict) else {}
+    scope = info.get("ds4432uScope")
+    warning = info.get("ds4432uRisk")
+    challenge = info.get("ds4432uChallenge")
+    row = {"device": ip, "scope": scope, "warning": warning, "evidence": "experimental",
+           "acknowledged": info.get("ds4432uAccepted") is True, "submitted": False}
+    if not (isinstance(scope, str) and scope.startswith("ds-mining-v1@")
+            and len(scope.split("@")) == 6 and warning and challenge):
+        if any(accepted) or any(revoked) or (info.get("boardVersion") and not info.get("crashCutGapProtocol")
+                                             and not any(crash_accepted) and not any(crash_revoked)):
+            return {**row, "detail": "No resolved DS4432U mining binding on the running device."}
+        from dcent_toolbox.core.crash_cut_consent import native_rail_decision
+        return await native_rail_decision(ip, crash_accepted, crash_revoked, plan_only=plan_only,
+                                          confirmed_revision=confirmed_revision, owner_password=owner_password, show=show)
+    from dcent_toolbox.core.board_catalog import lookup_esp_board_version
+    _, device_id, board, revision, route, image = scope.split("@")
+    profile = lookup_esp_board_version(revision)
+    if (not profile or profile.power_controller != "Ds4432u" or profile.board_target != board
+            or not re.fullmatch(r"(?:[a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}", device_id)
+            or not re.fullmatch(r"esp-[a-z0-9-]+-(?:single|split)", route)
+            or not re.fullmatch(r"[a-f0-9]{64}", image)):
+        return {**row, "scope": "", "detail": "Invalid DS4432U device, revision, route or running-image digest."}
+    row["flag"] = "--accept-ds4432u-risk"
+    if info.get("boardVersion") != revision:
+        return {**row, "scope": "", "detail": "Device profile and consent revision disagree."}
+    from dcent_toolbox.core.crash_cut_consent import WARNING as crash_warning
+    from dcent_toolbox.core.esp_rail_risk import ELECTRICAL_RISK
+    row["warning"] = f"{crash_warning} {ELECTRICAL_RISK}"
+    show(f"{ip} · Experimental · {row['warning']}\n{warning}\n{scope}")
+    if plan_only or (scope not in accepted and scope not in revoked):
+        return {**row, "detail": "Review this PCB revision and pass its exact scope with the named flag."}
+    if confirmed_revision != revision:
+        return {**row, "detail": "Enter the revision printed on this PCB before execution."}
+    if scope in accepted and scope in revoked:
+        return {**row, "detail": "Choose one decision for this device."}
+    action = "--accept-ds4432u-risk" if scope in accepted else "--revoke-ds4432u-risk"
+    token = await issue_bearer_session(ip, owner_password(ip), label="toolbox-rail")
+    if not token:
+        return {**row, "detail": "Owner session required."}
+    headers = {"Authorization": f"Bearer {token}", "X-Requested-With": "XMLHttpRequest",
+               "X-DCENT-Rail-Action": action, "X-DCENT-Rail-Scope": scope,
+               "X-DCENT-PCB-Revision": revision, "X-DCENT-Rail-Challenge": challenge}
+    reply = await http_post(f"http://{ip}/api/mining/start", headers=headers)
+    saved = reply is not None and reply.status_code == 202
+    detail = (
+        ("Decision saved; reboot pending." if action == "--accept-ds4432u-risk" else "Permission withdrawn; work inhibited.")
+        if saved
+        else "Device refused the decision."
+    )
+    return {**row, "submitted": saved, "detail": detail}
+
+
+def run_rail_consent(args: argparse.Namespace) -> None:
+    from getpass import getpass
+    import sys
+
+    async def run():
+        rows = []
+        confirmed = {}
+        for entry in args.pcb_revision:
+            device, sep, revision = entry.partition("=")
+            if not sep or not revision or device in confirmed:
+                raise ValueError("Each --pcb-revision must be a unique IP=REV pair.")
+            confirmed[device] = revision
+        for device in dict.fromkeys(args.device):
+            rows.append(await device_rail_decision(device, args.accept_ds4432u_risk, args.revoke_ds4432u_risk,
+                plan_only=args.dry_run, confirmed_revision=confirmed.get(device), owner_password=lambda ip: getpass(f"Owner password for {ip}: "),
+                show=lambda message: print(message, file=sys.stderr),
+                crash_accepted=args.accept_crash_cut_gap, crash_revoked=args.revoke_crash_cut_gap))
+        return rows
+
+    print(json.dumps({"results": asyncio.run(run())}, indent=2))
+
+
 def run_update(args: argparse.Namespace) -> None:
     console = Console()
     network = getattr(args, "range", "") or ""
@@ -844,6 +1124,8 @@ def run_update(args: argparse.Namespace) -> None:
         )
         return
 
+    from dcent_toolbox.core.esp_rail_risk import electrical_warning
+    tokens = getattr(args, "accept_ds4432u_risk", ())
     if dry_run:
         row = _fleet_update_row(
             ip=network,
@@ -861,7 +1143,32 @@ def run_update(args: argparse.Namespace) -> None:
                 f"{FLEET_UPDATE_UNPROVEN}."
             ),
         )
-        _print_fleet_update_rows(console, [row], fmt=fmt)
+        from ipaddress import IPv4Address
+        from dcent_toolbox.core.board_catalog import lookup_esp_board_version
+        inventory = []
+        for item in getattr(args, "plan_device", ()):
+            host, sep, version = item.partition("=")
+            profile = lookup_esp_board_version(version)
+            try:
+                host = str(IPv4Address(host))
+            except ValueError:
+                sep = ""
+            if not sep or (profile is None and version != "unknown"):
+                _emit_fleet_update_top_level_error(console, fmt=fmt, detail="--plan-device requires IP=PCB_REVISION")
+                return
+            inventory.append((host, version, profile.board_target if profile else None))
+        rows = []
+        for host, version, family in inventory or [("<device-ip>", None, None)]:
+            planned = dict(row)
+            if version:
+                planned.update(ip=host, board_version=version, identity_source="operator-supplied")
+            risk = electrical_warning(artifact_gate, "update", host, image=firmware_path,
+                                      runtime_target=family, board_version=version, accepted=tokens)
+            if risk:
+                planned.update(risk.fields())
+                planned["detail"] += " " + risk.detail()
+            rows.append(planned)
+        _print_fleet_update_rows(console, rows, fmt=fmt)
         return
 
     if not yes:
@@ -932,13 +1239,24 @@ def run_update(args: argparse.Namespace) -> None:
             async with semaphore:
                 old_version = device.fw_version
                 try:
-                    success, msg = await ota_update(device.ip, str(firmware_path), timeout=ota_timeout)
+                    risk = electrical_warning(artifact_gate, "update", device.ip, image=firmware_path,
+                                              accepted=tokens, runtime_target=getattr(device, "board_target", ""),
+                                              board_version=getattr(device, "board_version", ""),
+                                              verified_tps_revision=device.verified_tps_revision)
+                    if risk and risk.pending:
+                        return {"ip": device.ip, "hostname": device.hostname, "old_version": old_version,
+                                "success": False, "message": risk.detail(), **risk.fields()}
+                    kwargs = {"accept_ds4432u_risk": (risk.scope,)} if risk else {}
+                    if risk:
+                        Console(stderr=True).print(risk.detail(), markup=False)
+                    success, msg = await ota_update(device.ip, str(firmware_path), timeout=ota_timeout, **kwargs)
                     return {
                         "ip": device.ip,
                         "hostname": device.hostname,
                         "old_version": old_version,
                         "success": success,
                         "message": msg,
+                        **(risk.fields() if risk else {}),
                     }
                 except Exception as e:
                     return {
@@ -1002,11 +1320,377 @@ def run_update(args: argparse.Namespace) -> None:
                 detail=r.get("message", "OTA failed"),
             ))
 
+        rows[-1].update({k: r[k] for k in _FLEET_RISK_FIELDNAMES if k in r})
     _print_fleet_update_rows(console, rows, fmt=fmt)
 
     if fmt == "table":
         success_count = sum(1 for r in results if r["success"])
         console.print(f"\n[bold]{success_count}/{len(results)} devices updated successfully[/bold]")
+
+
+# ---------------------------------------------------------------------------
+# fleet convert — batch DCENT_OS conversion via dcent-migrate (wave-17)
+# ---------------------------------------------------------------------------
+
+_FLEET_CONVERT_FIELDNAMES = (
+    "ip",
+    "label",
+    "firmware_class",
+    "board",
+    "route",
+    "verdict",
+    "exit_code",
+    "readback",
+    "duration_s",
+    "stage_reached",
+    "detail",
+)
+
+
+def _print_fleet_convert_rows(
+    console: Console, report, *, fmt: str
+) -> None:
+    """Render the batch report in the requested output format."""
+    if fmt == "json":
+        print(json.dumps(report.to_dict(), indent=2))
+        return
+    if fmt == "csv":
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=_FLEET_CONVERT_FIELDNAMES)
+        writer.writeheader()
+        for r in report.results:
+            row = r.to_dict()
+            writer.writerow({k: row.get(k, "") for k in _FLEET_CONVERT_FIELDNAMES})
+        print(out.getvalue().rstrip())
+        return
+    console.print(render_report_table(report))
+    console.print(
+        f"\n[dim]Batch isolation: one device's failure never aborted another. "
+        f"Every dcent-migrate gate stayed intact (sidecar verify, /tmp staging, "
+        f"readback verify-or-refuse). Fund DCENT_OS: https://d-central.tech/fund/[/dim]"
+    )
+
+
+def _fleet_convert_error(console: Console, *, fmt: str, detail: str) -> None:
+    if fmt == "json":
+        print(json.dumps({"error": detail}, indent=2))
+    else:
+        console.print(f"[red]{detail}[/red]")
+
+
+def run_convert(args: argparse.Namespace) -> None:
+    """`dcent fleet convert` — batch orchestration over dcent-migrate."""
+    console = Console()
+    fmt = getattr(args, "output_format", "table")
+
+    # --- targets ---------------------------------------------------------
+    targets = parse_targets(getattr(args, "plan_targets", "") or "")
+    if not targets:
+        _fleet_convert_error(
+            console, fmt=fmt,
+            detail=f"No targets parsed from --plan '{getattr(args, 'plan_targets', '')}' "
+                   "(expected comma-separated IPs or a CSV targets file).",
+        )
+        raise SystemExit(2)
+
+    # --- the converter itself ---------------------------------------------
+    migrate_bin = resolve_migrate_bin()
+    if migrate_bin is None:
+        _fleet_convert_error(
+            console, fmt=fmt,
+            detail=(
+                "dcent-migrate not found (looked: $DCENT_MIGRATE_BIN, "
+                "<repo>/projects/dcentos/tools/dcent-migrate, PATH). "
+                "fleet convert drives that tool per device; install or point "
+                "DCENT_MIGRATE_BIN at it."
+            ),
+        )
+        raise SystemExit(2)
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    records_file = getattr(args, "records", None)
+    artifact = getattr(args, "artifact", None)
+    yes = bool(getattr(args, "yes", False))
+
+    # --- dry-run classification-input gate (the DRY-RUN LAW) --------------
+    if dry_run:
+        records_map = (
+            load_scan_records(records_file)
+            if records_file and Path(records_file).is_file() else {}
+        )
+        unclassified = [
+            t.ip for t in targets
+            if t.ip not in records_map and not t.firmware_class
+        ]
+        if unclassified:
+            _fleet_convert_error(
+                console, fmt=fmt,
+                detail=(
+                    f"--dry-run never touches devices, so it needs classification "
+                    f"input: pass --records (from 'dcent-migrate --scan') or pin "
+                    f"firmware_class per target in the CSV. Missing for: "
+                    f"{', '.join(unclassified)}."
+                ),
+            )
+            raise SystemExit(2)
+        if fmt == "table":
+            console.print(
+                f"[bold cyan]Fleet convert DRY RUN[/bold cyan] — {len(targets)} target(s); "
+                "plan matrix only, devices are NOT contacted."
+            )
+        report = run_batch_convert(
+            targets,
+            migrate_bin=migrate_bin,
+            artifact="",
+            dry_run=True,
+            records_file=records_file,
+            max_parallel=max(1, int(getattr(args, "max_parallel", 3))),
+        )
+        _print_fleet_convert_rows(console, report, fmt=fmt)
+        out_dir = getattr(args, "output_dir", None) or (
+            f"fleet-convert-reports/{report.batch_id}"
+        )
+        json_path, txt_path = write_report(report, out_dir)
+        if fmt == "table":
+            console.print(f"[green]Dry-run report:[/green] {json_path} + {txt_path}")
+        raise SystemExit(batch_exit_code(report))
+
+    # --- live mode gates ----------------------------------------------------
+    if not artifact:
+        _fleet_convert_error(
+            console, fmt=fmt,
+            detail="Live conversion needs --artifact <capsule.tar.gz> (or pass --dry-run).",
+        )
+        raise SystemExit(2)
+    if not Path(artifact).is_file():
+        _fleet_convert_error(console, fmt=fmt, detail=f"Artifact not found: {artifact}")
+        raise SystemExit(2)
+    if not yes:
+        _fleet_convert_error(
+            console, fmt=fmt,
+            detail=(
+                "Batch fleet conversion requires --yes (it stages and runs an "
+                "installer on every target device). Run --dry-run first and read "
+                "the plan matrix + the batch report path."
+            ),
+        )
+        raise SystemExit(3)
+
+    max_parallel = max(1, int(getattr(args, "max_parallel", 3)))
+    if fmt == "table":
+        console.print(
+            f"[bold cyan]Fleet convert LIVE[/bold cyan] — {len(targets)} target(s), "
+            f"max {max_parallel} parallel, converter: {migrate_bin}"
+        )
+        if getattr(args, "continue_on_error", False):
+            console.print(
+                "[dim]--continue-on-error acknowledged (it is the default: one "
+                "device's failure never aborts another).[/dim]"
+            )
+
+    with BatchAbortHandler() as abort:
+        report = run_batch_convert(
+            targets,
+            migrate_bin=migrate_bin,
+            artifact=str(Path(artifact).resolve()),
+            identity=getattr(args, "identity", None),
+            ssh_user=getattr(args, "ssh_user", "root") or "root",
+            max_parallel=max_parallel,
+            timeout_s=max(1, int(getattr(args, "timeout", 600))),
+            records_file=records_file,
+            dry_run=False,
+            abort_event=abort.event,
+        )
+
+    _print_fleet_convert_rows(console, report, fmt=fmt)
+    out_dir = getattr(args, "output_dir", None) or (
+        f"fleet-convert-reports/{report.batch_id}"
+    )
+    json_path, txt_path = write_report(report, out_dir)
+    if fmt == "table":
+        console.print(f"[green]Batch report:[/green] {json_path} + {txt_path}")
+        if report.aborted:
+            console.print(
+                "[yellow]Batch ABORTED by SIGINT: in-flight conversions finished; "
+                "unlaunched devices are recorded aborted_not_started.[/yellow]"
+            )
+    raise SystemExit(batch_exit_code(report))
+
+
+# ---------------------------------------------------------------------------
+# fleet rollback — batch rollback through the revert rail (wave-18)
+# ---------------------------------------------------------------------------
+
+_FLEET_ROLLBACK_FIELDNAMES = (
+    "ip",
+    "label",
+    "board",
+    "storage_topology",
+    "kind",
+    "target_id",
+    "state",
+    "phase",
+    "executed",
+    "verdict",
+    "exit_code",
+    "readback",
+    "duration_s",
+    "detail",
+)
+
+
+def _print_fleet_rollback_rows(console: Console, report, *, fmt: str) -> None:
+    """Render the rollback batch report in the requested output format."""
+    if fmt == "json":
+        print(json.dumps(report.to_dict(), indent=2))
+        return
+    if fmt == "csv":
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=_FLEET_ROLLBACK_FIELDNAMES)
+        writer.writeheader()
+        for r in report.results:
+            row = r.to_dict()
+            writer.writerow({k: row.get(k, "") for k in _FLEET_ROLLBACK_FIELDNAMES})
+        print(out.getvalue().rstrip())
+        return
+    console.print(render_rollback_report_table(report))
+    console.print(
+        f"\n[dim]Batch isolation: one device's failure never aborted another. "
+        f"Every dcent-rollback gate stayed intact (read-only probe, fresh plan, "
+        f"device-side verification, fw_setenv-only mutation — never destructive). "
+        f"Fund DCENT_OS: https://d-central.tech/fund/[/dim]"
+    )
+
+
+def _fleet_rollback_error(console: Console, *, fmt: str, detail: str) -> None:
+    if fmt == "json":
+        print(json.dumps({"error": detail}, indent=2))
+    else:
+        console.print(f"[red]{detail}[/red]")
+
+
+def run_rollback(args: argparse.Namespace) -> None:
+    """`dcent fleet rollback` — batch orchestration over dcent-rollback."""
+    console = Console()
+    fmt = getattr(args, "output_format", "table")
+
+    # --- targets (same grammar as fleet convert) --------------------------
+    targets = parse_targets(getattr(args, "plan_targets", "") or "")
+    if not targets:
+        _fleet_rollback_error(
+            console, fmt=fmt,
+            detail=f"No targets parsed from --plan '{getattr(args, 'plan_targets', '')}' "
+                   "(expected comma-separated IPs or a CSV targets file).",
+        )
+        raise SystemExit(2)
+
+    # --- the rail's host tool ---------------------------------------------
+    rollback_bin = resolve_rollback_bin()
+    if rollback_bin is None:
+        _fleet_rollback_error(
+            console, fmt=fmt,
+            detail=(
+                "dcent-rollback not found (looked: $DCENT_ROLLBACK_BIN, "
+                "<repo>/projects/dcentos/tools/dcent-rollback, PATH). "
+                "fleet rollback drives that tool per device; install or point "
+                "DCENT_ROLLBACK_BIN at it."
+            ),
+        )
+        raise SystemExit(2)
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    states_path = getattr(args, "states", None)
+    kind_pin = getattr(args, "kind", None) or ""
+    yes = bool(getattr(args, "yes", False))
+
+    # --- dry-run states gate (the DRY-RUN LAW) -----------------------------
+    if dry_run:
+        states_map = load_states_documents(states_path, targets)
+        uncovered = [t.ip for t in targets if t.ip not in states_map]
+        if uncovered:
+            _fleet_rollback_error(
+                console, fmt=fmt,
+                detail=(
+                    f"--dry-run never touches devices, so it needs saved probe "
+                    f"documents: pass --states (a directory of <ip>.json from "
+                    f"'dcent-rollback --targets <ip>', or a single JSON "
+                    f"{{ip: document}} file). Missing for: {', '.join(uncovered)}."
+                ),
+            )
+            raise SystemExit(2)
+        if fmt == "table":
+            console.print(
+                f"[bold cyan]Fleet rollback DRY RUN[/bold cyan] — {len(targets)} target(s); "
+                "eligibility matrix from saved probe documents, devices are NOT contacted."
+            )
+        report = run_batch_rollback(
+            targets,
+            rollback_bin=rollback_bin,
+            dry_run=True,
+            states_path=states_path,
+            kind_pin=kind_pin,
+            max_parallel=max(1, int(getattr(args, "max_parallel", 3))),
+        )
+        _print_fleet_rollback_rows(console, report, fmt=fmt)
+        out_dir = getattr(args, "output_dir", None) or (
+            f"fleet-rollback-reports/{report.batch_id}"
+        )
+        json_path, txt_path = write_rollback_report(report, out_dir)
+        if fmt == "table":
+            console.print(f"[green]Dry-run report:[/green] {json_path} + {txt_path}")
+        raise SystemExit(rollback_batch_exit_code(report))
+
+    # --- live mode gates -----------------------------------------------------
+    if not yes:
+        _fleet_rollback_error(
+            console, fmt=fmt,
+            detail=(
+                "Batch fleet rollback requires --yes (it flips the boot "
+                "selection on every eligible target device, through the "
+                "device-side executors' own verification). Run --dry-run "
+                "first and read the eligibility matrix + the batch report path."
+            ),
+        )
+        raise SystemExit(3)
+
+    max_parallel = max(1, int(getattr(args, "max_parallel", 3)))
+    if fmt == "table":
+        console.print(
+            f"[bold cyan]Fleet rollback LIVE[/bold cyan] — {len(targets)} target(s), "
+            f"max {max_parallel} parallel, rail tool: {rollback_bin}"
+        )
+        if getattr(args, "continue_on_error", False):
+            console.print(
+                "[dim]--continue-on-error acknowledged (it is the default: one "
+                "device's failure never aborts another).[/dim]"
+            )
+
+    with BatchAbortHandler() as abort:
+        report = run_batch_rollback(
+            targets,
+            rollback_bin=rollback_bin,
+            max_parallel=max_parallel,
+            timeout_s=max(1, int(getattr(args, "timeout", 600))),
+            ssh_user=getattr(args, "ssh_user", "root") or "root",
+            identity=getattr(args, "identity", None),
+            kind_pin=kind_pin,
+            dry_run=False,
+            abort_event=abort.event,
+        )
+
+    _print_fleet_rollback_rows(console, report, fmt=fmt)
+    out_dir = getattr(args, "output_dir", None) or (
+        f"fleet-rollback-reports/{report.batch_id}"
+    )
+    json_path, txt_path = write_rollback_report(report, out_dir)
+    if fmt == "table":
+        console.print(f"[green]Batch report:[/green] {json_path} + {txt_path}")
+        if report.aborted:
+            console.print(
+                "[yellow]Batch ABORTED by SIGINT: in-flight rollbacks finished; "
+                "unlaunched devices are recorded aborted_not_started.[/yellow]"
+            )
+    raise SystemExit(rollback_batch_exit_code(report))
 
 
 def _trigger_accepted_share_sting() -> None:

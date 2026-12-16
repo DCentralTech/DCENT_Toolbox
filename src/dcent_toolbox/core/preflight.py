@@ -15,6 +15,17 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+try:
+    from dcent_toolbox.core.cv1835_service_route import explicit_cv_target
+except ImportError:  # pragma: no cover - standalone before B5 merges
+    def explicit_cv_target(_value: str) -> str:
+        return ""
+from dcent_toolbox.core.hardware_probe import PASSIVE_PROBE_IDENTITY, READ_AT24_HEADERS
+from dcent_toolbox.core.s21_variant_identity import (
+    S21_VARIANT_TARGETS,
+    exact_s21_variant_target,
+)
+
 
 class Severity(str, Enum):
     BLOCKER = "blocker"
@@ -34,6 +45,8 @@ class PreflightCheck:
     severity: Severity
     label: str
     detail: str = ""
+    override_flag: str = ""
+    override_acknowledged: bool = False
 
 
 @dataclass
@@ -42,7 +55,7 @@ class MinerState:
     arch: str = ""
     kernel_version: str = ""
     hostname: str = ""
-    firmware_type: str = ""  # braiinsos, vnish, stock, dcentos, unknown
+    firmware_type: str = ""  # braiinsos, vnish, stock, dcentos, luxos, epic_umcos, stock_canaan, unknown
     firmware_version: str = ""
     model: str = ""
     mac: str = ""
@@ -85,13 +98,14 @@ class MinerState:
     # i.e. /etc/dcentos-version present) read over an authenticated SSH
     # session, and ONLY as a fallback — a normal model/hwid classification
     # (or a live API answer) still wins. Empty string = file absent/empty.
+    origin_markers: dict[str, str] = field(default_factory=dict)
     dcentos_disk_board_target: str = ""
     dcentos_disk_board_family: str = ""
     dcentos_disk_platform: str = ""
     dcentos_disk_psu_config: str = ""
     # --- Hardware identity probes (added 2026-04-29 corruption-prevention) ---
-    # dsPIC FW byte read at I²C addresses 0x20/0x21/0x22 (am2 dsPIC slot
-    # convention) AND 0x55/0x56/0x57 (S9 PIC16F1704 slot convention).
+    # New gathers query only dsPIC slots. Legacy transcripts may also
+    # contain the old short reads at 0x55-0x57.
     # Maps "0xXX" → raw byte string ("0x86", "0xff", or "" if NACK/silent).
     dspic_probe: dict[str, str] = field(default_factory=dict)
     # am2 dsPIC bus-ACK status (from i2cdetect single-address scan).
@@ -103,8 +117,7 @@ class MinerState:
     # byte is the FW byte: 0x86 = corruption/bootloader (BLOCK), 0x89/0x82/
     # 0x8a = production. Empty string = NACK / inconclusive / tool absent.
     dspic_framed: dict[str, str] = field(default_factory=dict)
-    # Hashboard EEPROM read at 0x50/0x51/0x52 (am2 + S9). Each value is
-    # a 32-byte hex preview ("xxd -p" first 32 bytes) or "" on error.
+    # Hex preview at 0x50/0x51/0x52 on EEPROM-equipped boards.
     eeprom_probe: dict[str, str] = field(default_factory=dict)
     # A1b-L3-1: "yes"/"no" — whether i2c userspace tools (i2cdump) were present on
     # the target. Distinguishes "EEPROM not probed (tools absent)" from
@@ -113,11 +126,7 @@ class MinerState:
     # Bus where each EEPROM was successfully read.
     # Map "0x50" → "0" (am2 i2c-0) or "1" (am3-aml i2c-1).
     eeprom_bus: dict[str, str] = field(default_factory=dict)
-    # When the target is a BraiinsOS+ unit with bosminer installed, we
-    # ask it to identify the model. Far more reliable than raw EEPROM
-    # bytes for variant disambiguation (bosminer's eeprom parser handles
-    # the decrypt — the cipher is XXTEA, not AES; clean license boundary,
-    # we never ship their key).
+    # Legacy vendor observation. New probes use the passive TOML model.
     bosminer_detected_model: str = ""
     # /etc/bosminer.toml model field — set when running BraiinsOS+ image.
     bosminer_toml_model: str = ""
@@ -139,10 +148,34 @@ class MinerState:
     # `detect_at` does. This is the gate signal for the
     # `amlogic-vnish-rootfs_window_lab` install route.
     vnish_cgminer_detected: bool = False
+    # Explicit negative evidence from the gather (absent on legacy transcripts).
+    hardware_probe_skip: str = ""
+    hardware_profile: str = ""
+    eeprom_status: dict[str, str] = field(default_factory=dict)
+    cv1835_child_identity: bool = False
 
+
+# Original Dirty OS RC4 installer cf4ca6e3…, five per-profile hashes of
+# rootfs opt/dirty-os/dirty-mining-session. B11-03, dirty-components.json.
+DIRTY_RC4_EXECUTABLES = frozenset({
+    "05b633888eb094828fcb310ae6bdca208811d1b901d017ee2af1491a6545bb0e",
+    "117135d085c2d68f83e12893aa8fb3a48bf609c65fe3c5c44f8498f78d4e24e6",
+    "4e05b62cb4cb60bd5174045f2616f2cdafb7da88946c94fc4eb42824b02cdf69",
+    "c489aae127334e0f8702c304b425393d35448ed837ba22a4a0dae933e4e70211",
+    "e6795798d29e8caadfc1339abfc25df4d8a0f653066edc9614e036a20a0fd997",
+})
+# S19k Pro AML NAND 1.2.6, /etc/fw-info declares fw_name=Awesome and
+# build_name=awesome. The otherwise similar VNish RC5 metadata differs.
+AWESOME_FW_INFO_SHA256 = "03c3f8267f14d9fddacd0f2cd974c8111582a75792e5941f620edf6a1fea3150"
+FORK_ORIGIN_PROBE = (
+    'if [ -f /etc/fw-info ] && [ ! -L /etc/fw-info ]; then '
+    'echo "FW_INFO_SHA256=$(sha256sum /etc/fw-info 2>/dev/null | cut -d" " -f1)"; fi; '
+    'if [ -f /opt/dirty-os/dirty-mining-session ] && [ ! -L /opt/dirty-os/dirty-mining-session ]; then '
+    'echo "DIRTY_EXEC_SHA256=$(sha256sum /opt/dirty-os/dirty-mining-session 2>/dev/null | cut -d" " -f1)"; fi; '
+)
 
 # The single SSH command that gathers all state at once
-GATHER_STATE_CMD = r'''
+GATHER_STATE_CMD = FORK_ORIGIN_PROBE + r'''
 echo "KERNEL_VER=$(uname -r)"
 echo "HOSTNAME=$(hostname)"
 echo "ARCH=$(uname -m)"
@@ -150,6 +183,12 @@ echo "ARCH=$(uname -m)"
 # MAC address
 MAC=$(cat /sys/class/net/eth0/address 2>/dev/null || echo "")
 echo "MAC=$MAC"
+
+# Preserve independent marker observations even when an earlier FW_TYPE branch wins.
+[ ! -f /etc/bos_version ] || echo "ORIGIN_MARKER=/etc/bos_version:braiinsos"
+[ ! -f /etc/anthill_version ] || echo "ORIGIN_MARKER=/etc/anthill_version:vnish"
+[ ! -x /usr/bin/dashd ] || echo "ORIGIN_MARKER=/usr/bin/dashd:vnish"
+[ ! -d /var/avalon ] || echo "ORIGIN_MARKER=/var/avalon:stock_canaan"
 
 # Detect firmware
 if [ -f /etc/dcentos-version ]; then
@@ -161,9 +200,28 @@ elif [ -f /etc/bos_version ]; then
 elif pidof luxminer >/dev/null 2>&1 || [ -f /config/luxminer.toml ]; then
     echo "FW_TYPE=luxos"
     echo "FW_VER=$(cat /etc/luxos_version 2>/dev/null || echo luxos)"
+# ePIC UMC OS (lane C9 origin-matrix unification, 2026-10-11): the same
+# corpus-partitioning markers the detector SSH probe uses
+# (core/detector.py _detect_via_ssh) — /etc/issue "ASIC RESISTANCE IS
+# FUTILE" (byte-identical across all three ePIC carrier rootfs trees and
+# both held releases, absent from every other held firmware tree) plus the
+# bms-miner daemon. READ-ONLY. Naming the origin changes NO install
+# authority: no InstallSupportFact carries source_firmware=epic_umcos, so
+# the planner refuses exactly as it did when this gathered FW_TYPE=unknown
+# — but now the refusal names the firmware instead of "unknown".
+elif grep -q "ASIC RESISTANCE IS FUTILE" /etc/issue 2>/dev/null \
+    || pidof bms-miner >/dev/null 2>&1; then
+    echo "FW_TYPE=epic_umcos"
+    echo "FW_VER=epic-umcos"
 elif pidof dashd >/dev/null 2>&1; then
     echo "FW_TYPE=vnish"
     echo "FW_VER=$(cat /etc/anthill_version 2>/dev/null || echo unknown)"
+# Stock Canaan/Avalon (same markers/order as the detector probe). Must
+# precede the stock branch: Avalon stock runs cgminer, which would
+# otherwise mislabel a Canaan unit as stock Bitmain.
+elif [ -d /var/avalon ] || ls /etc/*avalon* >/dev/null 2>&1 || grep -qi avalon /etc/issue 2>/dev/null; then
+    echo "FW_TYPE=stock_canaan"
+    echo "FW_VER=$(cat /etc/avalon_version 2>/dev/null || echo avalon)"
 elif pidof bmminer >/dev/null 2>&1 || pidof cgminer >/dev/null 2>&1; then
     echo "FW_TYPE=stock"
     echo "FW_VER=stock"
@@ -175,33 +233,6 @@ else
     echo "FW_VER=unknown"
 fi
 
-# --- DCENT_OS on-disk authoritative identity (2026-05-17) ---
-# Read-only. Only meaningful on a genuine DCENT_OS rootfs (gated on
-# /etc/dcentos-version, the exact same marker that sets FW_TYPE=dcentos
-# above). dcentrald serves this identity over its API in normal
-# operation, but if the daemon is down (first-boot crash-loop) the API
-# is unreachable while these files remain intact and TRUE. Surfacing
-# them here lets a daemon-down DCENT_OS unit stay re-deployable instead
-# of falling to board_target=unknown. cat only — no exec, no writes.
-if [ -f /etc/dcentos-version ]; then
-    echo "DCENTOS_DISK_BOARD_TARGET=$(cat /etc/dcentos/board_target 2>/dev/null | head -1 | tr -d '[:space:]')"
-    echo "DCENTOS_DISK_BOARD_FAMILY=$(cat /etc/dcentos/board_family 2>/dev/null | head -1 | tr -d '[:space:]')"
-    echo "DCENTOS_DISK_PLATFORM=$(cat /etc/dcentos/platform 2>/dev/null | head -1 | tr -d '[:space:]')"
-    echo "DCENTOS_DISK_PSU_CONFIG=$(cat /etc/dcentos/psu_config 2>/dev/null | head -1 | tr -d '[:space:]')"
-fi
-
-# SoC
-if [ -f /sys/devices/soc0/soc_id ]; then
-    echo "SOC=$(cat /sys/devices/soc0/soc_id)"
-elif tr '\000' '\n' < /proc/device-tree/compatible 2>/dev/null | grep -qi amlogic; then
-    echo "SOC=amlogic"
-elif tr '\000' '\n' < /proc/device-tree/model 2>/dev/null | grep -qi amlogic; then
-    echo "SOC=amlogic"
-elif grep -q zynq /proc/cpuinfo 2>/dev/null; then
-    echo "SOC=zynq"
-else
-    echo "SOC=unknown"
-fi
 echo "UIO_COUNT=$(find /sys/class/uio -maxdepth 1 -name "uio*" 2>/dev/null | wc -l)"
 
 # NAND layout
@@ -286,124 +317,76 @@ if command -v fw_printenv >/dev/null 2>&1; then
     echo "ACTIVE_SLOT=$FW_SLOT"
 fi
 
-# Hardware ID
-HWID=""
-if [ -f /config/CONF_HARDWARE_ID ]; then
-    HWID=$(cat /config/CONF_HARDWARE_ID 2>/dev/null)
-elif [ -f /etc/miner_hwid ]; then
-    HWID=$(cat /etc/miner_hwid 2>/dev/null)
-fi
-echo "HWID=$HWID"
-
-# Model
-MODEL=""
-if [ -f /config/CONF_MINER_TYPE ]; then
-    MODEL=$(cat /config/CONF_MINER_TYPE 2>/dev/null)
-fi
-echo "MODEL=$MODEL"
-
-# --- Hardware identity probes (corruption-prevention preflight, 2026-04-29) ---
-# Probe dsPIC FW byte at known slot addresses. Single 1-byte read,
-# non-destructive. fw=0x86 = downgrade victim (refuse install);
-# 0x82/0x89/0x8A = production; 0xff = silent/locked.
-#
-# IMPORTANT (2026-05-21, lab unit live finding): the bare `i2cget -y 0 $ADDR`
-# read below is a SHORT-FORM register-less read. The am2 BM1362-family
-# dsPIC at 0x20/0x21/0x22 speaks a FRAMED MSSP protocol — it does NOT
-# answer a bare register read, so a short-form read returns 0xff even on
-# an ALIVE chip. This is the KNOWN short-form READ-ARTIFACT (per the lab unit
-# RE: the framed GET_VERSION returns fw=0x86/0x89, while the short-form
-# returns 0xff). So we ALSO emit two stronger signals the host-side
-# classifier uses to tell DEAD from ALIVE on a short-form 0xff:
-#   DSPIC_ACK=<addr>=ack|nack   — does the address ACK on the bus at all?
-#   DSPIC_FRAMED=<addr>=<bytes> — framed/short GET_VERSION reply bytes.
-# Both probes are NON-DESTRUCTIVE (a write of the GET_VERSION query
-# preamble [0x55 0xAA 0x17] + a delayed read; no SET_VOLTAGE/ENABLE/RESET).
-# am2 dsPIC slot addresses only — S9 PIC16F1704 (0x55-0x57) and the
-# framed query do not mix.
-for ADDR in 0x20 0x21 0x22 0x55 0x56 0x57; do
-    RAW=$(i2cget -y 0 $ADDR 2>&1 | head -1)
-    case "$RAW" in
-        0x*) echo "DSPIC_PROBE=$ADDR=$RAW" ;;
-        *)   echo "DSPIC_PROBE=$ADDR=" ;;
-    esac
-done
-
-# am2 dsPIC ACK + framed GET_VERSION probe. Only the three am2 dsPIC
-# voltage-controller slots (0x20/0x21/0x22). NACK-tolerant: missing tools
-# or no-ACK both emit a clean negative the parser treats as "unknown" /
-# "no ACK" — never a false ALIVE.
-if command -v i2cdetect >/dev/null 2>&1; then
+''' + PASSIVE_PROBE_IDENTITY + r'''
+if [ "$PROFILE" = s19j-zynq ]; then
+    # --- Hardware identity probes (corruption-prevention preflight, 2026-04-29) ---
+    # Probe the dsPIC FW byte. fw=0x86 requires --accept-degraded-hardware;
+    # 0x82/0x89/0x8A = production; 0xff = silent/locked.
+    #
+    # IMPORTANT (2026-05-21, lab unit live finding): the bare `i2cget -y 0 $ADDR`
+    # read below is a SHORT-FORM register-less read. The am2 BM1362-family
+    # dsPIC at 0x20/0x21/0x22 speaks a FRAMED MSSP protocol — it does NOT
+    # answer a bare register read, so a short-form read returns 0xff even on
+    # an ALIVE chip. This is the KNOWN short-form READ-ARTIFACT (per the lab unit
+    # RE: the framed GET_VERSION returns fw=0x86/0x89, while the short-form
+    # returns 0xff). So we ALSO emit two stronger signals the host-side
+    # classifier uses to tell DEAD from ALIVE on a short-form 0xff:
+    #   DSPIC_ACK=<addr>=ack|nack   — does the address ACK on the bus at all?
+    #   DSPIC_FRAMED=<addr>=<bytes> — framed/short GET_VERSION reply bytes.
+    # Framed GET_VERSION writes the query preamble and then reads the reply.
+    # am2 dsPIC slot addresses only — S9 PIC16F1704 (0x55-0x57) and the
+    # framed query do not mix.
     for ADDR in 0x20 0x21 0x22; do
-        # i2cdetect -y -r 0 N N restricts the scan to a single address.
-        # A live slave shows its hex addr (e.g. "20"); "--" = no slave;
-        # "UU" = kernel-driver-bound (still present). Treat 20/UU as ACK.
-        NUM=$(echo "$ADDR" | sed "s/^0x//")
-        CELL=$(i2cdetect -y -r 0 0x$NUM 0x$NUM 2>/dev/null | tail -1 | sed "s/^[0-9a-fA-F]*://" | tr -s " ")
-        case "$CELL" in
-            *"$NUM"*|*UU*) echo "DSPIC_ACK=$ADDR=ack" ;;
-            *--*)          echo "DSPIC_ACK=$ADDR=nack" ;;
-            *)             echo "DSPIC_ACK=$ADDR=unknown" ;;
+        RAW=$(i2cget -y 0 $ADDR 2>&1 | head -1)
+        case "$RAW" in
+            0x*) echo "DSPIC_PROBE=$ADDR=$RAW" ;;
+            *)   echo "DSPIC_PROBE=$ADDR=" ;;
         esac
     done
-fi
-if command -v i2ctransfer >/dev/null 2>&1; then
-    for ADDR in 0x20 0x21 0x22; do
-        # FRAMED GET_VERSION: write the query preamble, sleep for the dsPIC
-        # MSSP turnaround (~400 ms observed on lab unit), then read 5 bytes.
-        # The first reply byte is the FW byte (0x86 corrupt / 0x89 prod).
-        # 2>&1 captures the i2c error text so the parser can tell a clean
-        # NACK ("Error: ...") from a real byte reply.
-        if i2ctransfer -y 0 w3@$ADDR 0x55 0xaa 0x17 >/dev/null 2>&1; then
-            sleep 1
-            FRAMED=$(i2ctransfer -y 0 r5@$ADDR 2>&1 | head -1)
-            case "$FRAMED" in
-                0x*) echo "DSPIC_FRAMED=$ADDR=$FRAMED" ;;
-                *)   echo "DSPIC_FRAMED=$ADDR=" ;;
+
+    # am2 dsPIC ACK + framed GET_VERSION probe. Only the three am2 dsPIC
+    # voltage-controller slots (0x20/0x21/0x22). NACK-tolerant: missing tools
+    # or no-ACK both emit a clean negative the parser treats as "unknown" /
+    # "no ACK" — never a false ALIVE.
+    if command -v i2cdetect >/dev/null 2>&1; then
+        for ADDR in 0x20 0x21 0x22; do
+            # i2cdetect -y -r 0 N N restricts the scan to a single address.
+            # A live slave shows its hex addr (e.g. "20"); "--" = no slave;
+            # "UU" = kernel-driver-bound (still present). Treat 20/UU as ACK.
+            NUM=$(echo "$ADDR" | sed "s/^0x//")
+            CELL=""
+            if MATRIX=$(i2cdetect -y -r 0 "$ADDR" "$ADDR" 2>/dev/null); then
+                CELL=$(printf '%s\n' "$MATRIX" | sed -n 's/^20://p' | tr -d '[:space:]')
+            fi
+            case "$CELL" in
+                "$NUM"|UU) echo "DSPIC_ACK=$ADDR=ack" ;;
+                --)            echo "DSPIC_ACK=$ADDR=nack" ;;
+                *)             echo "DSPIC_ACK=$ADDR=unknown" ;;
             esac
-        else
-            echo "DSPIC_FRAMED=$ADDR="
-        fi
-    done
-fi
-
-# A1b-L3-1: report whether i2c userspace tools are present so the parser can
-# distinguish "EEPROM not probed (tools absent)" from "probed-and-clean".
-if command -v i2cdump >/dev/null 2>&1; then echo "HAS_I2C_TOOLS=yes"; else echo "HAS_I2C_TOOLS=no"; fi
-
-# Probe hashboard EEPROM (32 bytes, non-destructive).
-# Bus convention varies by platform:
-#   am2 (Zynq, S19/S19j Pro):       EEPROMs on /dev/i2c-0
-#   am3-aml (S19K Pro / S21):       EEPROMs on /dev/i2c-1
-#   am1-s9:                          0x50-0x57 are PICs, not EEPROMs
-# We probe BOTH buses and report whichever responds. Reading is always
-# safe (write denylist 0x50-0x57 is HAL-side; reads pass through).
-for BUS in 0 1; do
-    [ -e /dev/i2c-$BUS ] || continue
-    for ADDR in 0x50 0x51 0x52; do
-        HEX=$(i2cdump -y -r 0-31 $BUS $ADDR b 2>/dev/null | tail -2 | head -1 | sed -e "s/^[^:]*: //" -e "s/    .*$//")
-        if [ -n "$HEX" ]; then
-            # Tag the bus so the parser can cross-check against platform.
-            echo "EEPROM_PROBE=$ADDR=$HEX"
-            echo "EEPROM_BUS=$ADDR=$BUS"
-        fi
-    done
-done
-
-# Pull bosminer model + decoded EEPROM if a BraiinsOS+ unit (rich variant
-# detection — far more accurate than raw bytes). The bos-tools/bosminer
-# binaries on this target are running on hardware we own, so executing
-# them is license-clean. We do NOT ship their AES key.
-if [ -x /usr/bin/bosminer ]; then
-    MODEL_DETECTED=$(/usr/bin/bosminer model -d 2>/dev/null | tail -10 | grep -i "Antminer" | head -1 | sed "s/^[^A]*//")
-    if [ -n "$MODEL_DETECTED" ]; then
-        echo "BOSMINER_DETECTED_MODEL=$MODEL_DETECTED"
+        done
     fi
-    if [ -f /etc/bosminer.toml ]; then
-        TOML_MODEL=$(grep "^model" /etc/bosminer.toml 2>/dev/null | head -1 | sed "s/.*= *//" | tr -d "\"")
-        [ -n "$TOML_MODEL" ] && echo "BOSMINER_TOML_MODEL=$TOML_MODEL"
+    if command -v i2ctransfer >/dev/null 2>&1; then
+        for ADDR in 0x20 0x21 0x22; do
+            # FRAMED GET_VERSION: write the query preamble, sleep for the dsPIC
+            # MSSP turnaround (~400 ms observed on lab unit), then read 5 bytes.
+            # The first reply byte is the FW byte (0x86 corrupt / 0x89 prod).
+            # 2>&1 captures the i2c error text so the parser can tell a clean
+            # NACK ("Error: ...") from a real byte reply.
+            if i2ctransfer -y 0 w3@$ADDR 0x55 0xaa 0x17 >/dev/null 2>&1; then
+                sleep 1
+                FRAMED=$(i2ctransfer -y 0 r5@$ADDR 2>&1 | head -1)
+                case "$FRAMED" in
+                    0x*) echo "DSPIC_FRAMED=$ADDR=$FRAMED" ;;
+                    *)   echo "DSPIC_FRAMED=$ADDR=" ;;
+                esac
+            else
+                echo "DSPIC_FRAMED=$ADDR="
+            fi
+        done
     fi
+
 fi
+''' + READ_AT24_HEADERS + r'''
 
 # --- VNish-on-Amlogic firmware-state probe (Phase v2-2A, 2026-05-15) ---
 # Canonical detection mirrors the W15.D HAL
@@ -434,12 +417,22 @@ def parse_miner_state(ssh_output: str) -> MinerState:
         key = key.strip()
         value = value.strip()
 
-        if key == "KERNEL_VER":
+        if key == "CV1835_CHILD_IDENTITY" and value == "yes":
+            state.cv1835_child_identity = True
+        elif key == "KERNEL_VER":
             state.kernel_version = value
         elif key == "ARCH":
             state.arch = value
         elif key == "HOSTNAME":
             state.hostname = value
+        elif key == "DIRTY_EXEC_SHA256" and value in DIRTY_RC4_EXECUTABLES:
+            state.origin_markers["/opt/dirty-os/dirty-mining-session@" + value] = "dirtyos"
+        elif key == "FW_INFO_SHA256" and value == AWESOME_FW_INFO_SHA256:
+            state.origin_markers["/etc/fw-info@" + value] = "awesome"
+        elif key == "ORIGIN_MARKER":
+            marker, _, origin = value.partition(":")
+            if origin in {"braiinsos", "vnish", "stock_canaan"}:
+                state.origin_markers[marker] = origin
         elif key == "FW_TYPE":
             state.firmware_type = value
         elif key == "FW_VER":
@@ -515,6 +508,13 @@ def parse_miner_state(ssh_output: str) -> MinerState:
             state.nand_block0_ok = value != "bad"
         elif key == "ACTIVE_SLOT":
             state.active_firmware_slot = value
+        elif key == "HARDWARE_PROFILE":
+            state.hardware_profile = value
+        elif key == "EEPROM_STATUS":
+            addr, _, status = value.partition("=")
+            state.eeprom_status[addr] = status
+        elif key == "HARDWARE_PROBE_SKIP":
+            state.hardware_probe_skip = value
         elif key == "DSPIC_PROBE":
             # value form: "0x21=0x86" or "0x21="
             addr, _, byte = value.partition("=")
@@ -819,6 +819,9 @@ def _classify_board_family_heuristic(state: MinerState) -> str:
     # control board for S19-family Antminers). Must check BEFORE the
     # generic boards because STM32MP15 sysfs paths can otherwise be
     # mistaken for a generic ARM platform.
+    if state.cv1835_child_identity:
+        return "cv1835"
+
     if any(token in soc or token in hwid for token in ("stm32mp", "bcb100", "stm32-mp15")):
         return "bcb100"
 
@@ -840,7 +843,10 @@ def _classify_board_family_heuristic(state: MinerState) -> str:
 
     if "am2" in hwid or (
         has_zynq_observation
-        and any(token in model for token in ("s17", "t17", "s19", "t19", "s21 hyd"))
+        and (
+            any(token in model for token in ("s17", "t17", "s19", "t19", "s21 hyd"))
+            or _am2_target_from_exact_model(model)
+        )
     ):
         return "am2"
 
@@ -917,6 +923,53 @@ def _looks_like_s9k(text: str) -> bool:
     return "s9k" in compact
 
 
+def explicit_am2_board_target(value: str) -> str:
+    """Preserve a complete AM2 identity; its spelling grants no capability.
+
+    A future or unknown exact target must remain distinct from a known base
+    model, especially during package matching. Do not use substring matching
+    here: ``am2-s19pro-hydro`` is not the air-cooled ``am2-s19pro``.
+    """
+    target = (value or "").strip().lower()
+    return target if re.fullmatch(r"am2-[a-z0-9]+(?:-[a-z0-9]+)*", target) else ""
+
+
+def exact_t15_identity(value: str) -> bool:
+    """Recognize complete T15 names/target, never a future product substring.
+
+    This string join grants no install capability. S15 and T15 have distinct
+    signed media contracts despite sharing the BM1391 family.
+    """
+    name = re.sub(r"[\s_-]+", " ", (value or "").strip().lower())
+    return name in {"am1 t15", "t15", "antminer t15", "bitmain t15", "bitmain antminer t15"}
+
+
+def _am2_target_from_exact_model(model: str) -> str:
+    """Join a complete model to matrix identity after AM2 was observed.
+
+    Whole-SKU equality preserves long-tail and hydro variants without a new
+    handwritten model inventory or any assumption about storage geometry.
+    """
+    from dcent_toolbox.core.dcentos_install_matrix import (
+        EnablementMatrixError, load_enablement_matrix,
+    )
+
+    value = re.sub(r"^antminer\s+", "", model.strip().lower())
+    value = re.sub(r"\bhyd\.?$", "hydro", value)
+    token = re.sub(r"[^a-z0-9]", "", value.replace("+", "plus"))
+    if not token:
+        return ""
+    try:
+        matches = [
+            row.board_target for row in load_enablement_matrix()
+            if row.board_target.startswith("am2-")
+            and re.sub(r"[^a-z0-9]", "", row.board_target[4:]) == token
+        ]
+    except EnablementMatrixError:
+        return ""
+    return matches[0] if len(matches) == 1 else ""
+
+
 def _classify_board_target_heuristic(state: MinerState) -> str:
     """Model/HWID exact-target heuristic classification.
 
@@ -934,6 +987,26 @@ def _classify_board_target_heuristic(state: MinerState) -> str:
     # via the authoritative `bosminer model -d` string.
     model = _resolve_model_string(state)
     hwid = state.hwid.lower()
+
+    if board_family == "am2":
+        for value in (hwid, model):
+            explicit = explicit_am2_board_target(value)
+            if explicit:
+                return explicit
+        exact_model = _am2_target_from_exact_model(model)
+        if exact_model:
+            return exact_model
+        # These variants have different chip populations (and the e models
+        # use BM1396). Resolve them before the generic S17 substring below.
+        for token, target in (
+            (r"s17\s*e", "am2-s17e"),
+            (r"t17\s*e", "am2-t17e"),
+            (r"s17\s*(?:plus|\+)", "am2-s17plus"),
+            (r"t17\s*(?:plus|\+)", "am2-t17plus"),
+            (r"t17", "am2-t17"),
+        ):
+            if re.search(r"\b" + token + r"(?=$|[^a-z0-9])", model):
+                return target
 
     if board_family == "am1" and (
         "am1-s9d" in hwid or "s9dual" in hwid or "s9dual" in model or "s9d" in model
@@ -971,9 +1044,11 @@ def _classify_board_target_heuristic(state: MinerState) -> str:
         board_family == "am1" and ("s11" in hwid or "s11" in model)
     ):
         return "am1-s11"
+    if board_family == "am1" and (exact_t15_identity(hwid) or exact_t15_identity(model)):
+        return "am1-t15"
     if "am1-s15" in hwid or (
         board_family == "am1"
-        and ("s15" in hwid or "s15" in model or "t15" in hwid or "t15" in model)
+        and ("s15" in hwid or "s15" in model)
     ):
         return "am1-s15"
     # W19-followup-2: Disambiguate am2 sub-variants (S19j Pro Zynq BM1362,
@@ -1003,6 +1078,18 @@ def _classify_board_target_heuristic(state: MinerState) -> str:
     if board_family == "am2":
         return "unknown"
     if board_family == "amlogic":
+        # Preserve exact denied product identities before broad SKU/layout matches.
+        variants = {exact_s21_variant_target(value) for value in (model, hwid)}
+        variants.discard("")
+        if variants:
+            # An exact AML key cannot override independently observed non-AML SoC.
+            soc_family = _classify_board_family_heuristic(MinerState(soc=state.soc))
+            if soc_family not in {"unknown", "amlogic"}:
+                return "unknown"
+            # AArch64 alone is not an Amlogic controller observation.
+            if "amlogic" not in state.soc.lower() and hwid.strip() not in S21_VARIANT_TARGETS:
+                return "unknown"
+            return next(iter(variants)) if len(variants) == 1 else "unknown"
         # Phase 2K (SE-F1, 2026-05-15): the BM1370 SKU disambiguation
         # MUST run BEFORE the canonical-7-partition short-circuit. A
         # real stock-Bitmain S21 Pro / S21 XP (and a VNish unit, which
@@ -1029,6 +1116,19 @@ def _classify_board_target_heuristic(state: MinerState) -> str:
         # 2026-08-09: S19j Pro+ is BM1362/BHB42612 and now has its own
         # exact package/install lane. It must be checked before the broad
         # S19j Pro branch below.
+        # VR-05 (round-5, 2026-11-05): S19j Pro-A — exact hardware revision
+        # of the S19j Pro (held VNish jpro-a fw-info: "Antminer S19j Pro A" /
+        # "s19jpro-a"; kernel/DTB byte-identical to jpro). Must be named
+        # BEFORE the broad s19j branch below or the unit silently
+        # misclassifies to amlogic-s19j.
+        if (
+            "s19jpro-a" in hwid
+            or "s19jproa" in hwid
+            or "s19j pro a" in model
+            or "s19jpro-a" in model
+            or "s19jproa" in model
+        ):
+            return "am3-s19jproa"
         if (
             "s19jproplus" in hwid
             or "s19jpro+" in hwid
@@ -1136,6 +1236,27 @@ def detect_board_target(state: MinerState) -> str:
        absent / garbage never fabricates an identity, so a genuinely
        unidentifiable unit still does NOT pass).
     """
+    # Compare each explicit source before marketing strings or disk fallback can
+    # collapse a genuine same-family mismatch. The target alone grants no writer.
+    disk_target = _dcentos_disk_board_target(state)
+    identity_fields = {value.strip().lower() for value in (
+        state.hwid, state.model, state.bosminer_detected_model,
+        state.bosminer_toml_model, disk_target,
+    ) if value.strip()}
+    observed = {value for value in identity_fields if value.startswith("cv1835-")}
+    if observed:
+        # A CV product supplied by one source must not hide a conflicting
+        # controller-qualified key supplied by another source.
+        foreign = tuple(family + "-" for family in _KNOWN_DCENTOS_BOARD_FAMILIES
+                        if family != "cv1835") + ("am3-",)
+        if (len(observed) != 1 or any(value.startswith(foreign) for value in identity_fields)
+                or _dcentos_disk_board_family(state) not in ("", "cv1835")
+                or state.hardware_probe_skip == "conflict" or detect_board_family(state) != "cv1835"
+                or (disk_target and disk_target not in observed)):
+            return "unknown"
+        return explicit_cv_target(observed.pop()) or "unknown"
+    if state.cv1835_child_identity and disk_target:
+        return "unknown"
     heuristic = _classify_board_target_heuristic(state)
     if heuristic != "unknown":
         return heuristic
@@ -1477,6 +1598,38 @@ def parse_framed_fw_byte(framed_reply: str) -> str | None:
     return first
 
 
+_PROFILE_BUSES = {"s19j-zynq": "0", "s19j-bb": "0", "s19k-aml": "1"}
+
+
+def _header_status(state: MinerState, addr: str) -> str:
+    status = state.eeprom_status.get(addr, "reader unavailable")
+    if status == "complete" and (
+        state.eeprom_bus.get(addr) != _PROFILE_BUSES.get(state.hardware_profile)
+        or not re.fullmatch(r"[0-9a-f]{2}( [0-9a-f]{2}){31}", state.eeprom_probe.get(addr, ""))
+    ):
+        return "incomplete observation"
+    return status
+
+
+def observed_eeprom_headers(receipt: str | None) -> tuple[dict[tuple[int, str], str], list[str]]:
+    """Only publish complete headers from the fixed bus of a completed diagnostic."""
+    if not receipt or receipt.rstrip().splitlines()[-1:] != ["HEADER_DONE"]:
+        return {}, ["EEPROM-header checks at 0x50–0x52 unavailable (no topology receipt)."]
+    state = parse_miner_state(receipt)
+    bus = _PROFILE_BUSES.get(state.hardware_profile)
+    if bus is None or state.hardware_probe_skip:
+        reason = state.hardware_probe_skip or "topology unavailable"
+        return {}, [f"EEPROM-header checks at 0x50–0x52 skipped ({reason})."]
+    headers = {}
+    notes = []
+    for addr in ("0x50", "0x51", "0x52"):
+        status = _header_status(state, addr)
+        if status == "complete":
+            headers[int(bus), addr] = state.eeprom_probe[addr]
+        notes.append(f"{addr}: {status}")
+    return headers, notes
+
+
 def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
     """Inspect dsPIC FW bytes and EEPROM contents for corruption signs.
 
@@ -1504,19 +1657,50 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
     """
     out: list[PreflightCheck] = []
 
-    if (
-        not state.dspic_probe
-        and not state.eeprom_probe
-        and not state.dspic_ack
-        and not state.dspic_framed
-    ):
-        # No probe ran (e.g. firmware doesn't have i2cget/i2cdump). Skip
-        # — don't BLOCK on missing data, just note it.
+    # New transcripts name the topology decision. A skip never erases
+    # measured damage, even in a contradictory or legacy transcript.
+    if state.hardware_probe_skip:
+        am1 = state.hardware_probe_skip == "am1"
+        reasons = {
+            "am1": "Passive identity indicates an am1/S9-family board.",
+            "conflict": "Passive hardware identities disagree.",
+            "incomplete": "Passive controller or product identity is incomplete.",
+            "unmapped": "The physical topology is outside the qualified profiles.",
+        }
+        reason = reasons.get(state.hardware_probe_skip, "Topology is unconfirmed.")
         out.append(PreflightCheck(
-            Severity.INFO, "Hardware identity probe skipped",
-            "i2cget / i2cdump not available on target firmware",
+            Severity.INFO if am1 else Severity.WARNING,
+            "Built-in hardware probes skipped by design on am1" if am1 else "Hardware identity gates not run",
+            f"{reason} dsPIC firmware (fw=0x86 at 0x20/0x21/0x22) and EEPROM-header "
+            "bytes (0x50/0x51/0x52) have not been checked." + ("" if am1 else " Re-probe before install."),
         ))
-        return out
+    if state.hardware_profile:
+        for addr in ("0x50", "0x51", "0x52"):
+            status = _header_status(state, addr)
+            if status != "complete":
+                out.append(PreflightCheck(
+                    Severity.WARNING, f"EEPROM-header check omitted at {addr}",
+                    status + ". Re-probe before install.",
+                ))
+        if state.hardware_profile != "s19j-zynq":
+            out.append(PreflightCheck(
+                Severity.INFO, "dsPIC firmware check skipped by design",
+                "The bus-0 dsPIC protocol at 0x20–0x22 is not qualified for this carrier.",
+            ))
+        else:
+            for addr in ("0x20", "0x21", "0x22"):
+                if not (state.dspic_probe.get(addr) or parse_framed_fw_byte(state.dspic_framed.get(addr, ""))
+                        or state.dspic_ack.get(addr) in ("ack", "nack")):
+                    out.append(PreflightCheck(
+                        Severity.WARNING, f"dsPIC firmware check unavailable at {addr}",
+                        "No usable firmware or ACK observation. Re-probe before install.",
+                    ))
+
+    if not (state.dspic_probe or state.eeprom_probe or state.dspic_ack or state.dspic_framed):
+        return out or [PreflightCheck(
+            Severity.INFO, "Hardware identity probe skipped",
+            "No dsPIC firmware or hashboard EEPROM observation was reported.",
+        )]
 
     # dsPIC FW byte analysis. Combine three probe signals per address:
     #   short  = bare short-form read byte (0xff is a known read-artifact)
@@ -1548,10 +1732,25 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
                 "Recovery requires physical ICSP reflash to fw=0x89 OR "
                 "hashboard swap. Override (NOT recommended): "
                 "--accept-degraded-hardware.",
+                override_flag="--accept-degraded-hardware",
             ))
             continue
 
-        # 2. ALIVE via framed read. A valid non-0x86 framed fw byte proves
+        # 2. DEAD / ABSENT gate. An explicit bus NACK means no slave is
+        #    present — still BLOCK (a chain that won't power up post-install).
+        if ack == "nack":
+            out.append(PreflightCheck(
+                Severity.BLOCKER, f"dsPIC at {addr} does not ACK (DEAD/absent)",
+                "The dsPIC voltage controller does not ACK its I²C address "
+                "(no slave on the bus). The hashboard is unpopulated, "
+                "unplugged, or hardware-dead — it will not power up "
+                "post-install. Re-seat the board or explicitly accept this slot risk "
+                "with --accept-degraded-hardware.",
+                override_flag="--accept-degraded-hardware",
+            ))
+            continue
+
+        # 3. ALIVE via framed read. A valid non-0x86 framed fw byte proves
         #    the dsPIC is alive even when the short-form read returned 0xff.
         #    This is the lab unit false-block fix.
         if framed_fw is not None:
@@ -1565,20 +1764,6 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
             out.append(PreflightCheck(
                 Severity.INFO, f"dsPIC at {addr} fw={framed_fw} (framed, alive)",
                 f"Framed GET_VERSION returned fw={framed_fw} (looks healthy)." + note,
-            ))
-            continue
-
-        # 3. DEAD / ABSENT gate. An explicit bus NACK means no slave is
-        #    present — still BLOCK (a chain that won't power up post-install).
-        if ack == "nack":
-            out.append(PreflightCheck(
-                Severity.BLOCKER, f"dsPIC at {addr} does not ACK (DEAD/absent)",
-                "The dsPIC voltage controller does not ACK its I²C address "
-                "(no slave on the bus). The hashboard is unpopulated, "
-                "unplugged, or hardware-dead — it will not power up "
-                "post-install. (A1b-L5-1: this DEAD/absent gate is intentionally "
-                "NOT overridable by --accept-degraded-hardware — re-seat or "
-                "replace the hashboard, or use a dedicated lab recovery tool.)",
             ))
             continue
 
@@ -1637,7 +1822,7 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
     #   0x05 — 0x05 0x11: BHB56xxx + BHB68xxx (BM1366/1368 family; S19K Pro
     #          NoPic, S19 XP, S21 family). XXTEA (format 5), closed
     #          byte-exact — NOT AES. Decodable offline; see
-    # internal development notes
+    #          internal development notes
     #
     # Historical note: the earlier "NOT accepted by this gate (format 1)"
     # position (2026-08-02 hardware-enablement queue P-1) was superseded when
@@ -1658,12 +1843,10 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
 
     HEX_CHARS = set("0123456789abcdef")
 
-    # A1b-S9-1: am1 (S9) stores NO BHB-class hashboard EEPROM at 0x50-0x52 — those
-    # addresses are PIC16F1704 voltage controllers (PICs live at 0x55-0x57). A
+    # A1b-S9-1: S9 has PICs at 0x55-0x57 and no BHB EEPROM at 0x50-0x52. A
     # non-0x04/0x05 first byte there is therefore NOT a corrupt hashboard, and
     # applying the BHB preamble whitelist would FALSE-BLOCK a healthy S9 install.
-    # S9 hashboard identity / corruption safety is enforced via the PIC + dsPIC
-    # gates, not this EEPROM preamble check, so skip the loop for am1.
+    # Ignore legacy raw EEPROM observations on am1.
     _board_family = detect_board_family(state)
     # Family classification deliberately refuses model-only Zynq inference,
     # because a model label must never select an AM1/AM2 writer.  EEPROM
@@ -1689,9 +1872,8 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
         if state.eeprom_probe:
             out.append(PreflightCheck(
                 Severity.INFO, "EEPROM preamble check skipped (am1/S9)",
-                "S9 (am1) has no BHB-class hashboard EEPROM at 0x50-0x52 (those "
-                "are PIC voltage controllers); skipping the BHB preamble whitelist. "
-                "S9 hashboard identity is validated via the PIC/dsPIC gates.",
+                "S9 (am1) has no BHB-class hashboard EEPROM at 0x50-0x52. "
+                "The legacy observation cannot establish hashboard identity.",
             ))
     else:
         eeprom_probe_items = list(state.eeprom_probe.items())
@@ -1730,6 +1912,7 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
                 "refusing to energize, tune, or persistently install against it. "
                 "Override (lab/recovery only, NOT recommended): "
                 "--accept-degraded-hardware.",
+                override_flag="--accept-degraded-hardware",
             ))
             continue
         if all(b == "ff" for b in bytes_seq):
@@ -1774,8 +1957,9 @@ def check_hardware_identity(state: MinerState) -> list[PreflightCheck]:
                 f"and handled separately.) EEPROM head: "
                 f"{' '.join(bytes_seq[:8])}. Override (lab/recovery only, "
                 f"NOT recommended): --accept-degraded-hardware.",
+                override_flag="--accept-degraded-hardware",
             ))
-        else:
+        elif not state.hardware_profile or _header_status(state, addr) == "complete":
             from dcent_toolbox.core.eeprom_decoder import classify_eeprom
 
             classification = classify_eeprom(" ".join(bytes_seq))

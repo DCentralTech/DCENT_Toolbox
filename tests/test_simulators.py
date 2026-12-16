@@ -57,11 +57,30 @@ def test_default_profiles_seed_from_catalog():
     assert default_profile("bitaxe-gamma").asic == "BM1370"
 
 
+def test_stock_avalon_models_preserve_exact_wire_identity():
+    for board, product, model, display in (
+        ("avalon-q-k230", "Avalon Q", "Q", "Avalon Q"),
+        ("avalon-mini3", "Avalon Mini3", "Mini3", "Avalon Mini 3"),
+    ):
+        profile = default_profile(board)
+        wire = profile.version_reply()["VERSION"][0]
+        assert (wire["PROD"], wire["MODEL"], profile.model) == (product, model, display)
+
+
 def test_profile_identity_is_coherent_across_transports_by_construction():
     # cgminer_type (the wire's VERSION.Type, read back as the model) is derived
-    # from model, so a profile cannot contradict itself across transports.
+    # from model for non-Avalon profiles; stock Avalon profiles report exact
+    # PROD/MODEL/HWTYPE wire fields instead of Type.
     for p in build_default_profiles():
-        assert p.version_reply()["VERSION"][0]["Type"] == p.model
+        wire = p.version_reply()["VERSION"][0]
+        if p.avalon_hwtype:
+            assert wire["HWTYPE"] == p.avalon_hwtype
+            assert wire["MODEL"] == p.avalon_model
+            assert wire["PROD"] == p.cgminer_prod
+            if p.avalon_model == "Mini3":
+                assert p.model == "Avalon Mini 3"
+        else:
+            assert wire["Type"] == p.model
         assert p.btminer_reply("get_version")["Msg"]["miner_type"] == p.model
         assert p.system_info()["model"] == p.model
         assert f"MODEL={p.model}" in p.gather_stdout()

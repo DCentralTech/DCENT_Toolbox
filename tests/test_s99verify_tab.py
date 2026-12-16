@@ -770,7 +770,7 @@ async def test_s99verify_fetch_plan_only_does_not_ssh(monkeypatch):
         boom,
     )
     result = await run_tool(
-        "s99verify-fetch", ["10.0.0.20"], {}, plan_only=True
+        "s99verify-fetch", ["203.0.113.20"], {}, plan_only=True
     )
     assert result.ok is True
     assert result.device_contact == "none"

@@ -13,7 +13,7 @@ DCENTOS_DIR = REPO_ROOT / "projects" / "dcentos"
 
 if not DCENTOS_DIR.is_dir():
     pytest.skip(
-        "DCENT_OS monorepo (dcentos) not present",
+        "DCENT_OS monorepo (projects/dcentos) not present",
         allow_module_level=True,
     )
 
@@ -29,7 +29,12 @@ def _make_target_body(makefile_text: str, target: str) -> str:
 def _assert_release_target_runs_verify(makefile_text: str) -> None:
     release_body = _make_target_body(makefile_text, "release")
     verify_index = release_body.index("$(MAKE) verify")
-    build_index = release_body.index("DCENT_RELEASE_IMAGE=1")
+    if "DCENT_RELEASE_IMAGE=1" in release_body:
+        build_index = release_body.index("DCENT_RELEASE_IMAGE=1")
+    else:
+        build_index = release_body.index("build_release_capsule.sh")
+        capsule_script = (DCENTOS_DIR / "scripts" / "build_release_capsule.sh").read_text(encoding="utf-8")
+        assert "export DCENT_RELEASE_IMAGE=1" in capsule_script
     assert verify_index < build_index
     assert "DCENT_SKIP_VERIFY" not in release_body
 

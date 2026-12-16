@@ -40,6 +40,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
+try:
+    from dcent_toolbox.core import k230_nano3s_sdk as sdk3s
+except ImportError:  # pragma: no cover - standalone before B8 merges
+    sdk3s = None  # type: ignore[assignment]
 from dcent_toolbox.core.kdimg import KdImage, load_kdimg
 from dcent_toolbox.core.k230_execution_contract import (
     K230_EXECUTION_MAX_READ_BYTES,
@@ -78,6 +82,19 @@ DEFAULT_LOADER_NAME = "loader_spi_nand.bin"
 # 128 MiB part, so the tail erase runs to end-of-device). mini3/avalonq rows
 # land with their stock artifacts (roadmap M4) — using the 3S geometry on a
 # smaller part would erase past end-of-device, so those models fail closed.
+#
+# NANO3S KBURN-vs-TNA linkage (adversarial campaign 2026-11-03, lane
+# NANO3S-F / report T-12): the competitor TNA-OS WebUSB flasher drives the
+# SAME KBURN wire protocol over the SAME loader on the same 256 MiB SPI-NAND,
+# and its kdimg preserves the stock Nano 3S geometry our map below pins
+# (A/B-redundant byte-identical bootloader slots; single-slot rootfs/app/data
+# with full-range UBI erase). Our rail stays strictly stronger on safety:
+# READ_LBA byte-exact readback after write (TNA's flasher has no read
+# command at all), a capacity gate against the image extent (TNA logs
+# capacity without gating it), and recovery-B-first/verify-before-active-A
+# sequencing. No consumer flash path exists for any K230 target yet (the
+# destructive CLI stays closed behind the fixture gauntlet); this linkage is
+# documentation-only provenance, not an install claim.
 K230_DATA_PARTS = {
     "nano3s": (DATA_PART_OFFSET, DATA_PART_ERASE),
     "nano3": (0x06400000, 0x8000000 - 0x06400000),
@@ -248,6 +265,13 @@ def _erase_set(
         erase_data=erase_data, include_data_fallback=include_data_fallback
     )
     selected = _selected_partitions(image, model_key, erase_data)
+    if image.board_info == "K230_nano3s":
+        if sdk3s is None:
+            raise K230FlashError("Nano 3S SDK transaction module (k230_nano3s_sdk) is unavailable")
+        if model_key != "nano3s" or erase_data:
+            raise K230FlashError("Nano 3S SDK transaction requires the matching model and protected data")
+        fact = sdk3s.execution_fact(selected)
+        return [(row["offset"], row["size"]) for row in fact["erase_windows"]]
     erases = [
         (part.nand_offset, part.part_size)
         for part in selected
@@ -344,6 +368,8 @@ def plan_flash(
                 "reboot",
             ]
             if execution["profile"] == NANO3_ROOTFS_EXECUTION_PROFILE
+            else ["model-fingerprint", "capacity-gate", "verified-system-windows", "reboot"]
+            if sdk3s is not None and execution["profile"] == sdk3s.PROFILE
             else ["model-fingerprint", "capacity-gate", "erase", "write", "reboot"]
         ),
         "anti_brick": (
@@ -492,6 +518,31 @@ def flash_image(
         if before_erase is not None:
             before_erase(fingerprint)
         erase_boundary_crossed = True
+
+    if image.board_info == "K230_nano3s":
+        if sdk3s is None:
+            raise K230FlashError("Nano 3S SDK transaction module (k230_nano3s_sdk) is unavailable")
+        if model_key != "nano3s" or erase_data or before_erase is None:
+            raise K230FlashError("Nano 3S SDK requires exact starting-image admission and protected data")
+
+        def verified(name, written, checked):
+            result.erases.append(sdk3s.WINDOWS[name])
+            result.partitions_written.append(name)
+            result.partitions_verified.append(name)
+            result.bytes_written += written
+            result.bytes_read_back += checked
+            if on_progress is not None:
+                on_progress(written, written, name)
+
+        stage("verified-system-windows")
+        sdk3s.program_system_windows(image, tp, capacity=result.capacity,
+                                     admit=admit_mutation_boundary, on_verified=verified)
+        result.stages.append("verified-system-windows")
+        stage("reboot")
+        tp.reboot()
+        result.rebooted = True
+        result.stages.append("reboot")
+        return result
 
     rootfs_transaction = not erase_data and is_nano3_rootfs_execution(
         model_key, selected

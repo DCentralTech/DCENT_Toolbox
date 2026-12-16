@@ -1,219 +1,169 @@
 {
   "admissions_source": "projects/dcentos/dcentrald/dcentrald-common/src/board_desc.rs",
-  "generated_from_git_head": "ae56839a41bbdece8c89273386b80d5b083d8820",
-  "generated_utc": "2026-09-13T16:57:10+00:00",
-  "publish_state": "no_signed_images_published_yet_drop_1_pending_key_ceremony",
+  "channels_sha256": "62428ef940bbc86c88b91ba4669e316884a6e41e0abed35c34c287f00cfab333",
+  "channels_source": "CHANNELS.json",
+  "cv_service_candidates": [
+    {
+      "artifact_kind": "cv-service-tar",
+      "board_target": "cv1835-s19jpro-bhb42601",
+      "candidate_channels": [
+        "lab-preview",
+        "experimental"
+      ],
+      "expected_artifact": "dcentos-cv1835-s19jpro-bhb42601-service.tar",
+      "install_route": "competitor_migration",
+      "publishable": false,
+      "qualified": false,
+      "starting_firmware": "vnish-anthillos-1.2.6"
+    },
+    {
+      "artifact_kind": "cv-service-tar",
+      "board_target": "cv1835-s19jpro-bhb42621",
+      "candidate_channels": [
+        "lab-preview",
+        "experimental"
+      ],
+      "expected_artifact": "dcentos-cv1835-s19jpro-bhb42621-service.tar",
+      "install_route": "competitor_migration",
+      "publishable": false,
+      "qualified": false,
+      "starting_firmware": "vnish-anthillos-1.2.6"
+    },
+    {
+      "artifact_kind": "cv-service-tar",
+      "board_target": "cv1835-s19jpro-bhb42641",
+      "candidate_channels": [
+        "lab-preview",
+        "experimental"
+      ],
+      "expected_artifact": "dcentos-cv1835-s19jpro-bhb42641-service.tar",
+      "install_route": "competitor_migration",
+      "publishable": false,
+      "qualified": false,
+      "starting_firmware": "vnish-anthillos-1.2.6"
+    },
+    {
+      "artifact_kind": "cv-service-tar",
+      "board_target": "cv1835-s19jpro-nopic-bhb42603",
+      "candidate_channels": [
+        "lab-preview",
+        "experimental"
+      ],
+      "expected_artifact": "dcentos-cv1835-s19jpro-nopic-bhb42603-service.tar",
+      "install_route": "competitor_migration",
+      "publishable": false,
+      "qualified": false,
+      "starting_firmware": "vnish-anthillos-1.2.6"
+    },
+    {
+      "artifact_kind": "cv-service-tar",
+      "board_target": "cv1835-s19jpro-nopic-bhb42631",
+      "candidate_channels": [
+        "lab-preview",
+        "experimental"
+      ],
+      "expected_artifact": "dcentos-cv1835-s19jpro-nopic-bhb42631-service.tar",
+      "install_route": "competitor_migration",
+      "publishable": false,
+      "qualified": false,
+      "starting_firmware": "vnish-anthillos-1.2.6"
+    },
+    {
+      "artifact_kind": "cv-service-tar",
+      "board_target": "cv1835-s19jpro-nopic-bhb42651",
+      "candidate_channels": [
+        "lab-preview",
+        "experimental"
+      ],
+      "expected_artifact": "dcentos-cv1835-s19jpro-nopic-bhb42651-service.tar",
+      "install_route": "competitor_migration",
+      "publishable": false,
+      "qualified": false,
+      "starting_firmware": "vnish-anthillos-1.2.6"
+    },
+    {
+      "artifact_kind": "cv-service-tar",
+      "board_target": "cv1835-s19jpro-plus-nopic-bhb42612",
+      "candidate_channels": [
+        "lab-preview",
+        "experimental"
+      ],
+      "expected_artifact": "dcentos-cv1835-s19jpro-plus-nopic-bhb42612-service.tar",
+      "install_route": "competitor_migration",
+      "publishable": false,
+      "qualified": false,
+      "starting_firmware": "vnish-anthillos-1.2.6"
+    },
+    {
+      "artifact_kind": "cv-service-tar",
+      "board_target": "cv1835-s19kpro-nopic-bhb56902",
+      "candidate_channels": [
+        "lab-preview",
+        "experimental"
+      ],
+      "expected_artifact": "dcentos-cv1835-s19kpro-nopic-bhb56902-service.tar",
+      "install_route": "competitor_migration",
+      "publishable": false,
+      "qualified": false,
+      "starting_firmware": "awesome-1.2.6"
+    },
+    {
+      "artifact_kind": "cv-service-tar",
+      "board_target": "cv1835-s19kpro-nopic-bhb56903",
+      "candidate_channels": [
+        "lab-preview",
+        "experimental"
+      ],
+      "expected_artifact": "dcentos-cv1835-s19kpro-nopic-bhb56903-service.tar",
+      "install_route": "competitor_migration",
+      "publishable": false,
+      "qualified": false,
+      "starting_firmware": "awesome-1.2.6"
+    },
+    {
+      "artifact_kind": "cv-service-tar",
+      "board_target": "cv1835-s19kpro-nopic-bhb56907",
+      "candidate_channels": [
+        "lab-preview",
+        "experimental"
+      ],
+      "expected_artifact": "dcentos-cv1835-s19kpro-nopic-bhb56907-service.tar",
+      "install_route": "competitor_migration",
+      "publishable": false,
+      "qualified": false,
+      "starting_firmware": "awesome-1.2.6"
+    },
+    {
+      "artifact_kind": "cv-service-tar",
+      "board_target": "cv1835-s19xp-bhb56801",
+      "candidate_channels": [
+        "lab-preview",
+        "experimental"
+      ],
+      "expected_artifact": "dcentos-cv1835-s19xp-bhb56801-service.tar",
+      "install_route": "competitor_migration",
+      "publishable": false,
+      "qualified": false,
+      "starting_firmware": "awesome-1.2.6"
+    },
+    {
+      "artifact_kind": "cv-service-tar",
+      "board_target": "cv1835-s19jxp-bhb56804",
+      "candidate_channels": [
+        "lab-preview",
+        "experimental"
+      ],
+      "expected_artifact": "dcentos-cv1835-s19jxp-bhb56804-service.tar",
+      "install_route": "competitor_migration",
+      "publishable": false,
+      "qualified": false,
+      "starting_firmware": "awesome-1.2.6"
+    }
+  ],
+  "generated_from_git_head": "a9d5dec680dd28b3aae6bade2c5352ad53fa1872",
+  "generated_utc": "2026-12-16T02:52:58+00:00",
+  "publish_state": "v0_11_0_channels_derived",
   "routes": [
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sd_boot_trial",
-      "blocked_reason": "",
-      "board_target": "am2-s17e",
-      "canonical_board_target": "am2-s17e",
-      "channel": "beta",
-      "display_name": "am2-s17e",
-      "executable_lane": true,
-      "guide": "",
-      "install_route": "sd_trial_boot_only",
-      "train_name": "am2-s17e",
-      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sysupgrade",
-      "blocked_reason": "",
-      "board_target": "am2-s19j",
-      "canonical_board_target": "am2-s19j",
-      "channel": "beta",
-      "display_name": "Antminer S19j Pro (XIL Zynq control board)",
-      "executable_lane": true,
-      "guide": "quickstart-s19j-pro.md",
-      "install_route": "self_update_only",
-      "train_name": "am2-s19jpro",
-      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sd_boot_trial",
-      "blocked_reason": "",
-      "board_target": "am2-s19pro",
-      "canonical_board_target": "am2-s19pro",
-      "channel": "beta",
-      "display_name": "Antminer S19 Pro",
-      "executable_lane": true,
-      "guide": "",
-      "install_route": "sd_trial_boot_only",
-      "train_name": "am2-s19pro",
-      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sd_boot_trial",
-      "blocked_reason": "",
-      "board_target": "am2-t17e",
-      "canonical_board_target": "am2-t17e",
-      "channel": "beta",
-      "display_name": "am2-t17e",
-      "executable_lane": true,
-      "guide": "",
-      "install_route": "sd_trial_boot_only",
-      "train_name": "am2-t17e",
-      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sysupgrade",
-      "blocked_reason": "",
-      "board_target": "am3-bb-s19jpro",
-      "canonical_board_target": "am3-bb-s19jpro",
-      "channel": "beta",
-      "display_name": "am3-bb-s19jpro",
-      "executable_lane": true,
-      "guide": "",
-      "install_route": "operator_staged",
-      "train_name": "am3-bb-s19jpro",
-      "train_notes": "Signed runtime package only; no supported persistent or media installation route."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sysupgrade",
-      "blocked_reason": "",
-      "board_target": "am3-s19jpro-aml",
-      "canonical_board_target": "am3-s19jpro-aml",
-      "channel": "beta",
-      "display_name": "am3-s19jpro-aml",
-      "executable_lane": true,
-      "guide": "",
-      "install_route": "self_update_only",
-      "train_name": "am3-s19jpro-aml",
-      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sysupgrade",
-      "blocked_reason": "",
-      "board_target": "am3-s19jproa",
-      "canonical_board_target": "am3-s19jproa",
-      "channel": "beta",
-      "display_name": "am3-s19jproa",
-      "executable_lane": true,
-      "guide": "",
-      "install_route": "operator_staged",
-      "train_name": "am3-s19jproa",
-      "train_notes": "Signed runtime package only; no supported persistent or media installation route."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sysupgrade",
-      "blocked_reason": "",
-      "board_target": "am3-s19jproplus",
-      "canonical_board_target": "am3-s19jproplus",
-      "channel": "beta",
-      "display_name": "am3-s19jproplus",
-      "executable_lane": true,
-      "guide": "",
-      "install_route": "self_update_only",
-      "train_name": "am3-s19jproplus",
-      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sysupgrade",
-      "blocked_reason": "",
-      "board_target": "am3-s19jxp",
-      "canonical_board_target": "am3-s19jxp",
-      "channel": "beta",
-      "display_name": "Antminer S19j XP",
-      "executable_lane": true,
-      "guide": "",
-      "install_route": "operator_staged",
-      "train_name": "am3-s19jxp",
-      "train_notes": "Signed runtime package only; no supported persistent or media installation route."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sysupgrade",
-      "blocked_reason": "",
-      "board_target": "am3-s19k",
-      "canonical_board_target": "am3-s19k",
-      "channel": "beta",
-      "display_name": "am3-s19k",
-      "executable_lane": true,
-      "guide": "",
-      "install_route": "self_update_only",
-      "train_name": "am3-s19k",
-      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
-    },
-    {
-      "admission_ring": "Unsupported",
-      "artifact_kind": "sysupgrade",
-      "blocked_reason": "registered board is Unsupported and has no admitted work engine.",
-      "board_target": "am3-s19kpro",
-      "canonical_board_target": "am3-s19kpro",
-      "channel": "unsupported",
-      "display_name": "Antminer S19k Pro",
-      "executable_lane": false,
-      "guide": "quickstart-s19k-pro.md",
-      "install_route": "operator_staged",
-      "train_name": "am3-s19kpro",
-      "train_notes": ""
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sysupgrade",
-      "blocked_reason": "",
-      "board_target": "am3-s19xp",
-      "canonical_board_target": "am3-s19xp",
-      "channel": "beta",
-      "display_name": "Antminer S19 XP",
-      "executable_lane": true,
-      "guide": "",
-      "install_route": "operator_staged",
-      "train_name": "am3-s19xp",
-      "train_notes": "Signed runtime package only; no supported persistent or media installation route."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sysupgrade",
-      "blocked_reason": "",
-      "board_target": "am3-s21",
-      "canonical_board_target": "am3-s21",
-      "channel": "beta",
-      "display_name": "am3-s21",
-      "executable_lane": true,
-      "guide": "",
-      "install_route": "self_update_only",
-      "train_name": "am3-s21",
-      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sysupgrade",
-      "blocked_reason": "",
-      "board_target": "am3-s21pro",
-      "canonical_board_target": "am3-s21pro",
-      "channel": "beta",
-      "display_name": "am3-s21pro",
-      "executable_lane": true,
-      "guide": "",
-      "install_route": "self_update_only",
-      "train_name": "am3-s21pro",
-      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sysupgrade",
-      "blocked_reason": "",
-      "board_target": "am3-s21xp",
-      "canonical_board_target": "am3-s21xp",
-      "channel": "beta",
-      "display_name": "am3-s21xp",
-      "executable_lane": true,
-      "guide": "",
-      "install_route": "operator_staged",
-      "train_name": "am3-s21xp",
-      "train_notes": "Signed runtime package only; no supported persistent or media installation route."
-    },
     {
       "admission_ring": "Beta",
       "artifact_kind": "sd_boot_trial",
@@ -222,38 +172,26 @@
       "canonical_board_target": "am1-s15",
       "channel": "beta",
       "display_name": "Antminer S15 (BM1391)",
+      "evidence_class": "offline-qualified",
       "executable_lane": true,
       "guide": "quickstart-bm1391-sd.md",
+      "hashes": true,
       "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am1-s15",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "ae13edd848c8becabe080d5b83f01cfc1e761d8e712a69bea8196126871aca74",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
       "train_name": "s15",
-      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sd_boot_trial",
-      "blocked_reason": "",
-      "board_target": "am2-s17p",
-      "canonical_board_target": "am2-s17p",
-      "channel": "beta",
-      "display_name": "Antminer S17 / S17 Pro",
-      "executable_lane": true,
-      "guide": "quickstart-s17-family-sd-trial.md",
-      "install_route": "sd_trial_boot_only",
-      "train_name": "s17-s17pro",
-      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
-    },
-    {
-      "admission_ring": "Beta",
-      "artifact_kind": "sd_boot_trial",
-      "blocked_reason": "",
-      "board_target": "am2-s17plus",
-      "canonical_board_target": "am2-s17plus",
-      "channel": "beta",
-      "display_name": "Antminer S17+",
-      "executable_lane": true,
-      "guide": "quickstart-s17-family-sd-trial.md",
-      "install_route": "sd_trial_boot_only",
-      "train_name": "s17plus",
       "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
     },
     {
@@ -264,11 +202,57 @@
       "canonical_board_target": "am1-s9",
       "channel": "beta",
       "display_name": "Antminer S9",
+      "evidence_class": "offline-qualified",
       "executable_lane": true,
       "guide": "quickstart-s9.md",
+      "hashes": true,
       "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "s9",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "4c950cfb8c3c62ef04eb202d179f398e1a0df0143a39862c478478b8ea4e89ad",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
       "train_name": "s9",
-      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+      "train_notes": "Signed exact producer result; Drop-1 scoping: an over-window am1-s9 rootfs packages first-install-only via the manifest route contract (self-update deferred to Drop-2 per adjudication AM1_S9 Option A); physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sd_boot_trial",
+      "blocked_reason": "",
+      "board_target": "am1-s9",
+      "canonical_board_target": "am1-s9",
+      "channel": "beta",
+      "display_name": "Antminer S9 (SD boot trial)",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "quickstart-s9.md",
+      "hashes": true,
+      "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am1-s9-sd",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "3e119a978896733bb13206585d5587b25bb051df5b365df86a936b7796670cef",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am1-s9-sd",
+      "train_notes": "Signed exact producer result; Drop-1 scoping: an over-window am1-s9 rootfs packages first-install-only via the manifest route contract (self-update deferred to Drop-2 per adjudication AM1_S9 Option A); physical qualification pending."
     },
     {
       "admission_ring": "Beta",
@@ -278,9 +262,25 @@
       "canonical_board_target": "am1-s9i",
       "channel": "beta",
       "display_name": "Antminer S9i",
+      "evidence_class": "offline-qualified",
       "executable_lane": true,
       "guide": "quickstart-native-am1-sd.md",
+      "hashes": true,
       "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am1-s9i",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "8a6fda3374e045fb866ed9e6f110afe92cfec12601f739b5f1221cc4c200d722",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
       "train_name": "s9i",
       "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
     },
@@ -292,9 +292,25 @@
       "canonical_board_target": "am1-s9j",
       "channel": "beta",
       "display_name": "Antminer S9j",
+      "evidence_class": "offline-qualified",
       "executable_lane": true,
       "guide": "quickstart-native-am1-sd.md",
+      "hashes": true,
       "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am1-s9j",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "8675213cf8564bb73b1d12bfc66f357b19d23ef27351ca1bce910c2eb2efb9bb",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
       "train_name": "s9j",
       "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
     },
@@ -306,9 +322,25 @@
       "canonical_board_target": "am1-s9k",
       "channel": "beta",
       "display_name": "Antminer S9k (C43)",
+      "evidence_class": "offline-qualified",
       "executable_lane": true,
       "guide": "quickstart-native-am1-sd.md",
+      "hashes": true,
       "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am1-s9k",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "cda6f1fb84067348350a9153fe3a3752defaea61a5657bf5d52a013d94d79935",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
       "train_name": "s9k",
       "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
     },
@@ -320,9 +352,25 @@
       "canonical_board_target": "am1-s9se",
       "channel": "beta",
       "display_name": "Antminer S9 SE (C43)",
+      "evidence_class": "offline-qualified",
       "executable_lane": true,
       "guide": "quickstart-native-am1-sd.md",
+      "hashes": true,
       "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am1-s9se",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "9633550b064d6f293dccc4ac0101ccb4ed6a1fc1ca971280a32d15c92bd24bce",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
       "train_name": "s9se",
       "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
     },
@@ -334,10 +382,926 @@
       "canonical_board_target": "am1-t15",
       "channel": "beta",
       "display_name": "Antminer T15 (BM1391)",
+      "evidence_class": "offline-qualified",
       "executable_lane": true,
       "guide": "quickstart-bm1391-sd.md",
+      "hashes": true,
       "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am1-t15",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "6d424ee486beeebb9db9dbf28c35ef9decce5ed642b8b1bdd11c73b2aea04605",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
       "train_name": "t15",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s17e",
+      "canonical_board_target": "am2-s17e",
+      "channel": "beta",
+      "display_name": "am2-s17e",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s17e-sysupgrade",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "084482a1edc4cd52e96ce1e72fc2696d64a95bfc5a01e4e3d3cd2b53d5d0e7de",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s17e",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s17p",
+      "canonical_board_target": "am2-s17p",
+      "channel": "beta",
+      "display_name": "Antminer S17 / S17 Pro (sysupgrade staged)",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "quickstart-s17-family-sd-trial.md",
+      "hashes": true,
+      "install_route": "operator_staged",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s17p-sysupgrade",
+      "revision": "rev-default",
+      "route_kind": "operator_staged",
+      "sha256": "6a3fcdc48801f27d27272b1c116fb695582db82db339d62153804bf2fcb8f0b2",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s17p-sysupgrade",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sd_boot_trial",
+      "blocked_reason": "",
+      "board_target": "am2-s17p",
+      "canonical_board_target": "am2-s17p",
+      "channel": "beta",
+      "display_name": "Antminer S17 / S17 Pro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "quickstart-s17-family-sd-trial.md",
+      "hashes": true,
+      "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s17p",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "8cb58364f07c75024dbb6fe191f1d1d17fca26afeda24334d1bfd5e4a14e0f64",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "s17-s17pro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s17plus",
+      "canonical_board_target": "am2-s17plus",
+      "channel": "beta",
+      "display_name": "Antminer S17+ (sysupgrade staged)",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "quickstart-s17-family-sd-trial.md",
+      "hashes": true,
+      "install_route": "operator_staged",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s17plus-sysupgrade",
+      "revision": "rev-default",
+      "route_kind": "operator_staged",
+      "sha256": "7ef06e6e8476f730c0a9376ded39c61587c07a60d70590392c1adc532606bd9d",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s17plus-sysupgrade",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sd_boot_trial",
+      "blocked_reason": "",
+      "board_target": "am2-s17plus",
+      "canonical_board_target": "am2-s17plus",
+      "channel": "beta",
+      "display_name": "Antminer S17+",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "quickstart-s17-family-sd-trial.md",
+      "hashes": true,
+      "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s17plus",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "87432e6b163b9ac9ed3a43d58f21349944991689d659d853a9745291d3c9def5",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "s17plus",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s19",
+      "canonical_board_target": "am2-s19",
+      "channel": "beta",
+      "display_name": "am2-s19",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19-sysupgrade",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "2556156eeac7667c42fb2edb5366a9f45624f7b86267e9eab078f5c6a740bf54",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sd_boot_trial",
+      "blocked_reason": "",
+      "board_target": "am2-s19",
+      "canonical_board_target": "am2-s19",
+      "channel": "beta",
+      "display_name": "am2-s19 (SD boot trial)",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "ba411ca9902e15dccf78d1725cc85ef461e8585cf5560d748f0cbf91848a3847",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19-sd",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s19-hydro",
+      "canonical_board_target": "am2-s19-hydro",
+      "channel": "beta",
+      "display_name": "am2-s19-hydro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19-hydro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "6ba0075334694d74094d6f9446fb837ab80c5cbb395432d033e18ddb9692db53",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19-hydro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s19a",
+      "canonical_board_target": "am2-s19a",
+      "channel": "beta",
+      "display_name": "am2-s19a",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19a-sysupgrade",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "2d0cfce4f857985413bd53052ee929810ba7ec156fe09b3f5e94c1ac8b7a7e9a",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19a",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sd_boot_trial",
+      "blocked_reason": "",
+      "board_target": "am2-s19a",
+      "canonical_board_target": "am2-s19a",
+      "channel": "beta",
+      "display_name": "am2-s19a (SD boot trial)",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19a",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "b4cadd08a66bdff7d96e37080ec7de14357696ce884933bfdf6a8e6a5a328ec4",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19a-sd",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s19apro",
+      "canonical_board_target": "am2-s19apro",
+      "channel": "beta",
+      "display_name": "am2-s19apro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19apro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "c4cd314ff0e70734e6f6f33f6b652226747d0335f123794704e57576005e7b1d",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19apro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s19exp-hydro",
+      "canonical_board_target": "am2-s19exp-hydro",
+      "channel": "beta",
+      "display_name": "am2-s19exp-hydro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19exp-hydro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "a035eab5a2bd18cb044b7fd0e62940ac86a64e6dd6ef63ea24f7fd17590bdfe4",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19exp-hydro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s19j",
+      "canonical_board_target": "am2-s19j",
+      "channel": "beta",
+      "display_name": "Antminer S19j Pro (XIL Zynq control board)",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "quickstart-s19j-pro.md",
+      "hashes": true,
+      "install_route": "self_update_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19jpro",
+      "revision": "rev-default",
+      "route_kind": "self_update_only",
+      "sha256": "10bd568bb71cd73656c6579c9911d9d47f6a96544151d532e2f6b0342843c77f",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "dcentos-0.9",
+      "train_name": "am2-s19jpro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sd_boot_trial",
+      "blocked_reason": "",
+      "board_target": "am2-s19j",
+      "canonical_board_target": "am2-s19j",
+      "channel": "beta",
+      "display_name": "Antminer S19j Pro (XIL Zynq control board) (SD boot trial)",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "quickstart-s19j-pro.md",
+      "hashes": true,
+      "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19j-sd",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "2809a51ff1e0a546e30227982f03dc830a48592680ae534cda2b17a178cc1876",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19j-sd",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s19j-classic",
+      "canonical_board_target": "am2-s19j-classic",
+      "channel": "beta",
+      "display_name": "am2-s19j-classic",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19j-classic",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "0977b239a5f59cf6c9dea851e4574eb5f5719bc41e83581d448db7a35495f985",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19j-classic",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s19plus",
+      "canonical_board_target": "am2-s19plus",
+      "channel": "beta",
+      "display_name": "am2-s19plus",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19plus-sysupgrade",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "21dcf5ffb8ba27ad9eccb3cfc599db925a1c760d69864f3f3ee7c47f255e1f70",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19plus",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sd_boot_trial",
+      "blocked_reason": "",
+      "board_target": "am2-s19plus",
+      "canonical_board_target": "am2-s19plus",
+      "channel": "beta",
+      "display_name": "am2-s19plus (SD boot trial)",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19plus",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "8c5859860168233fd3d8e5a1edaf9bc3a0d00a2e4df090193104a285c6866c3b",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19plus-sd",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s19pro",
+      "canonical_board_target": "am2-s19pro",
+      "channel": "beta",
+      "display_name": "Antminer S19 Pro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19pro-sysupgrade",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "902a066b88ea5ce3f54ece22569a405ace53dd4f19616ba4ff119ac5949f9648",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19pro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sd_boot_trial",
+      "blocked_reason": "",
+      "board_target": "am2-s19pro",
+      "canonical_board_target": "am2-s19pro",
+      "channel": "beta",
+      "display_name": "Antminer S19 Pro (SD boot trial)",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19pro",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "5da0add68c37356995db12ffa1326385a1081a285d6c85ba53fd2cd51e417373",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19pro-sd",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s19pro-hydro",
+      "canonical_board_target": "am2-s19pro-hydro",
+      "channel": "beta",
+      "display_name": "am2-s19pro-hydro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19pro-hydro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "a7204f202936cd0dd530250d666e38b973c67309277d3faf046ad1b399d5a95e",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19pro-hydro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s19pro-plus-hydro",
+      "canonical_board_target": "am2-s19pro-plus-hydro",
+      "channel": "beta",
+      "display_name": "am2-s19pro-plus-hydro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19pro-plus-hydro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "9472536ba53a7ba44f77fe30b80b0979420cd0149c24b3e14dda923957d07b35",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19pro-plus-hydro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s19xp-hydro",
+      "canonical_board_target": "am2-s19xp-hydro",
+      "channel": "beta",
+      "display_name": "am2-s19xp-hydro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s19xp-hydro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "efc4ea637218ab585b626f36c2a708602a216de9431a55d9a4ab02bfab6c983c",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s19xp-hydro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s21-hydro",
+      "canonical_board_target": "am2-s21-hydro",
+      "channel": "beta",
+      "display_name": "am2-s21-hydro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s21-hydro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "6ee88f15132c3645e9de31bc7f3e3aaf5cdd195f9af223c887a64ff8f61ad84c",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s21-hydro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s21e-hydro",
+      "canonical_board_target": "am2-s21e-hydro",
+      "channel": "beta",
+      "display_name": "am2-s21e-hydro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s21e-hydro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "4b6e56a6ec1fc27214306d152854131c8ca4b56eb7cda497ce6372dac3fa0800",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s21e-hydro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s21e-xp-hydro",
+      "canonical_board_target": "am2-s21e-xp-hydro",
+      "channel": "beta",
+      "display_name": "am2-s21e-xp-hydro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s21e-xp-hydro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "6811fc04e5021ab79d107ff69c1e2d24d84e19e3cdc7a9c70946b99f0ec26cce",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s21e-xp-hydro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s21plus-hydro",
+      "canonical_board_target": "am2-s21plus-hydro",
+      "channel": "beta",
+      "display_name": "am2-s21plus-hydro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s21plus-hydro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "b2cca2b4280ba81240b25dc80d5e1c4426c9735836cf41c78bb185cc3ec72ca9",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s21plus-hydro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s21plus-hydro-hv",
+      "canonical_board_target": "am2-s21plus-hydro-hv",
+      "channel": "beta",
+      "display_name": "am2-s21plus-hydro-hv",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s21plus-hydro-hv",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "bd72eaee50f4bba20fc1396d6da54156b4fa0d8b043aaad666af219ccd250a95",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s21plus-hydro-hv",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s21xp-hydro",
+      "canonical_board_target": "am2-s21xp-hydro",
+      "channel": "beta",
+      "display_name": "am2-s21xp-hydro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s21xp-hydro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "de692ed558e9763cd9004f74f9443280bfc3a2bc38a5394752f5cdd4e5910e3b",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s21xp-hydro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-s21xp-hydro-hv",
+      "canonical_board_target": "am2-s21xp-hydro-hv",
+      "channel": "beta",
+      "display_name": "am2-s21xp-hydro-hv",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-s21xp-hydro-hv",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "100598de908d50423f0975b91175fdfc80392918d59d0b5acf7be85be51c2e29",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-s21xp-hydro-hv",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-t17",
+      "canonical_board_target": "am2-t17",
+      "channel": "beta",
+      "display_name": "Antminer T17 (sysupgrade staged)",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "quickstart-s17-family-sd-trial.md",
+      "hashes": true,
+      "install_route": "operator_staged",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-t17-sysupgrade",
+      "revision": "rev-default",
+      "route_kind": "operator_staged",
+      "sha256": "f9672a2933c2081d881d7a5659f4e5998eeb531750bb406d1a63dafa394bb746",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-t17-sysupgrade",
       "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
     },
     {
@@ -348,10 +1312,86 @@
       "canonical_board_target": "am2-t17",
       "channel": "beta",
       "display_name": "Antminer T17",
+      "evidence_class": "offline-qualified",
       "executable_lane": true,
       "guide": "quickstart-s17-family-sd-trial.md",
+      "hashes": true,
       "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-t17",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "b8a27b34d80993d81ff33cf296d3e80e9f004c2e8060cf3a6dd0d9fc66c20b40",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
       "train_name": "t17",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-t17e",
+      "canonical_board_target": "am2-t17e",
+      "channel": "beta",
+      "display_name": "am2-t17e",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-t17e-sysupgrade",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "fdce5f938efbbfb81e24136ea847aec301c42c98b155af64374e73787dbb1892",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-t17e",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-t17plus",
+      "canonical_board_target": "am2-t17plus",
+      "channel": "beta",
+      "display_name": "Antminer T17+ (sysupgrade staged)",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "quickstart-s17-family-sd-trial.md",
+      "hashes": true,
+      "install_route": "operator_staged",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-t17plus-sysupgrade",
+      "revision": "rev-default",
+      "route_kind": "operator_staged",
+      "sha256": "b1a5d0c199fa1cffd612949f54eccc171c81a33cbded6ce26052137fa5533f9d",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-t17plus-sysupgrade",
       "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
     },
     {
@@ -362,10 +1402,476 @@
       "canonical_board_target": "am2-t17plus",
       "channel": "beta",
       "display_name": "Antminer T17+",
+      "evidence_class": "offline-qualified",
       "executable_lane": true,
       "guide": "quickstart-s17-family-sd-trial.md",
+      "hashes": true,
       "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-t17plus",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "6fd612977c20840e04b716cc3ee37ae8c05ca82b5b1791f36d87a8c0c98e4d40",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
       "train_name": "t17plus",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-t19",
+      "canonical_board_target": "am2-t19",
+      "channel": "beta",
+      "display_name": "am2-t19",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-t19-sysupgrade",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "f325865560fa78bd5e65fb7ad6347983ddeb77a1848df83e72da0dfeccdc1fda",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-t19",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sd_boot_trial",
+      "blocked_reason": "",
+      "board_target": "am2-t19",
+      "canonical_board_target": "am2-t19",
+      "channel": "beta",
+      "display_name": "am2-t19 (SD boot trial)",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "sd_trial_boot_only",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-t19",
+      "revision": "rev-default",
+      "route_kind": "sd_trial_boot_only",
+      "sha256": "64e6be62b91f13015628e1c58e6b73b689d2e8bea2e009871a9a6fcf72560bc1",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-t19-sd",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-t19-hydro",
+      "canonical_board_target": "am2-t19-hydro",
+      "channel": "beta",
+      "display_name": "am2-t19-hydro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-t19-hydro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "48cbbf9e0c8fb2b96e1a2a9447298a2c1e458057986abd0f0462d5ef6452de95",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-t19-hydro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am2-t19pro-hydro",
+      "canonical_board_target": "am2-t19pro-hydro",
+      "channel": "beta",
+      "display_name": "am2-t19pro-hydro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am2-t19pro-hydro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "590470da134991a4d8aececa4d0ed599b3b92d9d22cfd29eaca3fcddfcfce46a",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am2-t19pro-hydro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am3-bb-s19jpro",
+      "canonical_board_target": "am3-bb-s19jpro",
+      "channel": "beta",
+      "display_name": "am3-bb-s19jpro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "operator_staged",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am3-bb-s19jpro",
+      "revision": "rev-default",
+      "route_kind": "operator_staged",
+      "sha256": "021461c003b57824dab4437c364b9e98d11e23eeafead837f3c9561013b2ab33",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am3-bb-s19jpro",
+      "train_notes": "Signed runtime package only; no supported persistent or media installation route."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am3-s19jpro-aml",
+      "canonical_board_target": "am3-s19jpro-aml",
+      "channel": "beta",
+      "display_name": "am3-s19jpro-aml",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am3-s19jpro-aml",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "77513c411bbbe75db3080941fde9a628d833413176f450aceb6a6666d4d127eb",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am3-s19jpro-aml",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am3-s19jproa",
+      "canonical_board_target": "am3-s19jproa",
+      "channel": "beta",
+      "display_name": "am3-s19jproa",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am3-s19jproa",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "8ba3fbf9499bb98916c8e184cd3132e4e108048985b979ccdaa6f7a1254dd5b3",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am3-s19jproa",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am3-s19jproplus",
+      "canonical_board_target": "am3-s19jproplus",
+      "channel": "beta",
+      "display_name": "am3-s19jproplus",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am3-s19jproplus",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "83944193c2d6e258e887657ad9f2428bce252990d9ead062139b55b62f2d0b13",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am3-s19jproplus",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am3-s19jxp",
+      "canonical_board_target": "am3-s19jxp",
+      "channel": "beta",
+      "display_name": "Antminer S19j XP",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am3-s19jxp",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "2173a06cc69d223165487b0ab0da8d547ea692e2ad437c11a1d6c63bb8eddf04",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am3-s19jxp",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am3-s19k",
+      "canonical_board_target": "am3-s19k",
+      "channel": "beta",
+      "display_name": "am3-s19k",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am3-s19k",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "cedcfe381056d2b939af7227d78f86534df4cbf77113e705e57de69a5334d911",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am3-s19k",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am3-s19kpro",
+      "canonical_board_target": "am3-s19kpro",
+      "channel": "beta",
+      "display_name": "Antminer S19k Pro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "quickstart-s19k-pro.md",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am3-s19kpro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "69b70a3173f058bc3e2b7eb8ee41e62079dc20f3dc85fc89d9d66c2a526edd53",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am3-s19kpro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am3-s19xp",
+      "canonical_board_target": "am3-s19xp",
+      "channel": "beta",
+      "display_name": "Antminer S19 XP",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am3-s19xp",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "e6d7758a03cd3c3d4c9488ebabd278e83d77d57401171c92647db52ef664989b",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am3-s19xp",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am3-s21",
+      "canonical_board_target": "am3-s21",
+      "channel": "beta",
+      "display_name": "am3-s21",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am3-s21",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "d107dd5ae9fb2d8e5a0b1378315c7e389c80a67382ee6edbe77b64f9b8bb0f59",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am3-s21",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am3-s21pro",
+      "canonical_board_target": "am3-s21pro",
+      "channel": "beta",
+      "display_name": "am3-s21pro",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am3-s21pro",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "c6d8cf34ae695ea226e4610fd8c3eea5d5d5e6ce454cb13bba496bb573f72702",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am3-s21pro",
+      "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
+    },
+    {
+      "admission_ring": "Beta",
+      "artifact_kind": "sysupgrade",
+      "blocked_reason": "",
+      "board_target": "am3-s21xp",
+      "canonical_board_target": "am3-s21xp",
+      "channel": "beta",
+      "display_name": "am3-s21xp",
+      "evidence_class": "offline-qualified",
+      "executable_lane": true,
+      "guide": "",
+      "hashes": true,
+      "install_route": "first_install_and_self_update",
+      "mining_owners": [
+        {
+          "dispatch": "standard-daemon",
+          "energizing_owner": "dcentrald::daemon::mining_loop",
+          "operation": "mining",
+          "rg17_cut_receipt_sha256": null
+        }
+      ],
+      "producer": "am3-s21xp",
+      "revision": "rev-default",
+      "route_kind": "first_install_and_self_update",
+      "sha256": "f0a7fc20e108bd9570869f91ca6e1a8bc8cc1ccf0ab90a6cde4484a2ff343ec6",
+      "source_commit": "2bd23e9d1ce0ebcf3f7f21d5df1c0e503192c7b3",
+      "starting_firmware": "stock",
+      "train_name": "am3-s21xp",
       "train_notes": "Signed exact producer result; storage/media policy remains independent; physical qualification pending."
     }
   ],

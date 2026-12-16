@@ -11,10 +11,10 @@ and gate execution behind an explicit Y press.
 the project docs hard safety rule:
 
     Do not contact, flash, reboot, or otherwise run live/destructive
-    commands on 192.168.1.78 unless the operator explicitly
+    commands on 203.0.113.78 unless the operator explicitly
     authorises that exact action.
 
-We enforce this with a DOUBLE-Y gate (press Y twice) when 192.168.1.78
+We enforce this with a DOUBLE-Y gate (press Y twice) when 203.0.113.78
 is in the target list. A red banner makes it impossible to miss.
 """
 
@@ -77,6 +77,32 @@ def has_evidence_gap_target(targets: list[str]) -> bool:
     return any(t in gap for t in (targets or []))
 
 
+def origin_choices(row):
+    source = row.get("source_firmware")
+    choices = [source] if source in {"stock", "dcentos", "braiinsos", "vnish", "luxos"} else []
+    observed = set(row.get("origin_observations", {}).values())
+    fork = observed & {"dirtyos", "awesome"}
+    if (row.get("board_target") == "am1-s9" or (fork and row.get("board_target") not in {None, "", "unknown"})) and "dcentos" not in observed:
+        choices.extend(item for item in ("stock", "vnish") if item not in choices)
+    return choices
+
+
+def pending_origin_row(plan):
+    rows = getattr(plan, "rows", ())
+    if len(rows) == 1 and any("--assume-origin" in message for message in rows[0].get("blockers", ())):
+        if origin_choices(rows[0]):
+            return rows[0]
+    return None
+
+
+def pending_risk_rows(plan):
+    return [
+        row for row in getattr(plan, "rows", ())
+        if (warning := row.get("risk_warning")) and warning.get("acknowledgement_required")
+        and not warning.get("acknowledged")
+    ]
+
+
 class PlanStep:
     STEP_KEY = "plan"
     STEP_TITLE = "Plan"
@@ -87,7 +113,7 @@ class PlanStep:
         if has_evidence_gap_target(state.get("targets") or []):
             lines.append(
                 "[bold red on yellow]"
-                " ⚠ 192.168.1.78 IS IN TARGET LIST — DOUBLE-Y GATE ACTIVE ⚠ "
+                " ⚠ 203.0.113.78 IS IN TARGET LIST — DOUBLE-Y GATE ACTIVE ⚠ "
                 "[/bold red on yellow]"
             )
             lines.append(
@@ -168,7 +194,49 @@ class PlanStep:
         if plan.raw_output:
             lines.append("[bold]Plan output (last 40 lines):[/bold]")
             tail = "\n".join(plan.raw_output.splitlines()[-40:])
-            lines.append(tail)
+            from rich.markup import escape
+            lines.append(escape(tail))
+
+        from rich.markup import escape
+        try:
+            from dcent_toolbox.core.nano3s_install_warning import disclosure_lines
+        except ImportError:
+            disclosure_lines = None
+        for row in getattr(plan, "rows", ()) or ():
+            for warning in row.get("warnings", ()):
+                if "--accept-crash-cut-gap" in warning or "dcent backup amlogic-" in warning:
+                    lines.append(escape(warning))
+            if disclosure_lines is not None:
+                for message in disclosure_lines(row):
+                    lines.append(escape(message))
+
+        if origin := pending_origin_row(plan):
+            from rich.markup import escape
+
+            for surface, value in origin["origin_observations"].items():
+                lines.append(escape(f"{surface} reported {value}"))
+            for blocker in origin.get("blockers", ()):
+                if "--assume-origin" in blocker:
+                    lines.append(escape(blocker))
+            choices = ", ".join(origin_choices(origin))
+            lines.append(escape(f"Press O to select the writer origin for {origin['ip']} ({choices})."))
+            if choice := state.get("origin_choice"):
+                lines.append(escape(f"Selected {choice}. A wrong origin can damage the existing installation. "
+                                    "Use model-matched SD recovery if uncertain. "
+                                    "Press W to confirm the origin and repeat the dry run."))
+            return "\n".join(lines)
+        pending = pending_risk_rows(plan)
+        if pending:
+            from rich.markup import escape
+
+            for row in pending:
+                warning = row["risk_warning"]
+                lines.append(escape(f"{row['ip']} — {warning['summary']}"))
+                lines.extend(escape(item) for item in warning.get("unproven", ()))
+                lines.extend(escape(item) for item in warning.get("risks", ()))
+                lines.extend(escape(item) for item in warning.get("recovery", ()))
+            lines.append("Press W to acknowledge the listed risks and run the plan again.")
+            return "\n".join(lines)
 
         # Authorisation hint.
         lines.append("")
@@ -202,7 +270,7 @@ class PlanStep:
         from dcent_toolbox.core.wizard_identity import wizard_execute_block
 
         plan = state.get("plan_result")
-        if plan is None or not plan.ok:
+        if plan is None or not plan.ok or pending_risk_rows(plan):
             return False
         if wizard_execute_block(state):
             return False

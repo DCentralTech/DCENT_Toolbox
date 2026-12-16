@@ -259,6 +259,11 @@ def test_detector_011_hashcore_root_hash(tmp_path: Path):
     assert finding.severity == "HIGH"
     # Evidence should contain the root: line specifically.
     assert finding.evidence.startswith("root:")
+    assert vnish_security_audit.HASHCORE_ROOT_HASH_NEEDLE not in finding.evidence
+    source = tmp_path / "etc" / "shadow"
+    entry = source.read_text()
+    source.write_text(entry.replace("root:", "other:"))
+    assert not any(f.id == "DCENT-2026-011" for f in vnish_security_audit.audit_firmware_artifact(tmp_path).findings)
 
 
 def test_detectors_independent_findings_in_one_pass(tmp_path: Path):

@@ -13,10 +13,10 @@ All NAND operations run as a local stage1.sh on the miner — SSH drop
 during flash does NOT brick the device.
 
 Usage:
-    dcent install 192.168.1.97 -f rootfs.squashfs
-    dcent install 192.168.1.97 -f dcentos-v0.3.0-s9.dcent
+    dcent install 203.0.113.97 -f rootfs.squashfs
+    dcent install 203.0.113.97 -f dcentos-v0.3.0-s9.dcent
     dcent install 192.168.1.50 -f dcentaxe-bitaxe-gamma-update.bin --dry-run
-    dcent install --plan 192.168.1.97 -f rootfs.squashfs
+    dcent install --plan 203.0.113.97 -f rootfs.squashfs
     dcent install 192.168.1.100-110 -f rootfs.squashfs --concurrency 1
 """
 
@@ -24,11 +24,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import csv
 import io
 import json
 import os
 import re
+import shutil
+import stat
 import sys
 import tarfile
 import tempfile
@@ -41,6 +44,7 @@ from rich.table import Table
 
 from dcent_toolbox.cli.common import get_targets
 from dcent_toolbox.core.artifact_contract import (
+    MAX_ARCHIVE_MEMBERS,
     ArtifactInspectionError,
     NonInstallableArtifactError,
 )
@@ -48,7 +52,7 @@ from dcent_toolbox.core.batch import BatchResult, run_batch
 from dcent_toolbox.core.detector import detect_firmware
 from dcent_toolbox.core.evidence_gap import EVIDENCE_GAP_TARGETS
 from dcent_toolbox.core.firmware_validator import validate_dcentaxe_esp_flash
-from dcent_toolbox.core.install_package import InstallPackage
+from dcent_toolbox.core.install_package import InstallPackage, MAX_INSTALL_ARCHIVE_SIZE
 from dcent_toolbox.core.installer import (
     InstallPlan,
     create_install_plan,
@@ -71,6 +75,8 @@ from dcent_toolbox.core.preflight import (
     check_sig_bypass_visibility,
 )
 from dcent_toolbox.core.stage1_builder import InstallMethod
+from dcent_toolbox.core.install_risk import INSTALL_ISSUE_URL, INSTALL_SUPPORT_COMMAND
+from dcent_toolbox.core.vendor_origin import destructive_origin_error
 from dcent_toolbox.core.verify_admission import looks_like_t21
 from dcent_toolbox.preflight.retired import (
     RetirementInfo,
@@ -134,7 +140,7 @@ PROOF_SCOPE_EVIDENCE_GAP_TARGET_BLOCKED = "evidence_gap_target_blocked"
 # the SAME object, so the CLI and TUI sentinels can never drift. This
 # replaces the old hand-copied literal (the "TUI is optional, so duplicate"
 # rationale only argued against importing from the TUI, not from core).
-# NEVER widen beyond `192.168.1.78` — the stock-Amlogic lab unit lab unit is
+# NEVER widen beyond `203.0.113.78` — the stock-Amlogic lab unit lab unit is
 # the only IP whose evidence-gap posture is currently load-bearing (non-root
 # `miner:miner`, no restore-verified artifacts, see root the project docs "Active
 # Bench State"). Pinned by tests/test_evidence_gap_single_source.py.
@@ -651,7 +657,7 @@ def _install_stage_fields_for_error(phase: str, message: str) -> dict[str, str]:
 # Vendor-IOC preflight (DCENT-2026-008..015) — added 2026-05-04 (W5-E)
 # ---------------------------------------------------------------------------
 #
-#, the
+# , the
 # `dcent install` GATHER_STATE preflight is the canonical place to slot
 # new identity-grade preflight gates. This block plugs the static
 # tarball-mode IOC audit (DCENT-2026-008..015 detectors in
@@ -659,7 +665,7 @@ def _install_stage_fields_for_error(phase: str, message: str) -> dict[str, str]:
 #
 #   Severity   Default behavior                       --accept-vendor-warnings
 #   --------   ------------------------------------   -------------------------
-#   CRITICAL   BLOCK install (no override)            BLOCK still
+#   CRITICAL   Review per-source consent. Signed official findings stop distribution.
 #   HIGH       BLOCK install                          PROCEED (warn)
 #   MEDIUM     PROCEED (warn)                         PROCEED (warn)
 #   LOW        PROCEED (info)                         PROCEED (info)
@@ -670,7 +676,52 @@ def _install_stage_fields_for_error(phase: str, message: str) -> dict[str, str]:
 DCENT_NO_OVERRIDE_IDS: tuple[str, ...] = ("DCENT-2026-010",)
 
 
-def _ioc_audit_firmware_path(firmware_path: str) -> tuple[AuditReport | None, str]:
+def _snapshot_firmware_directory(root: Path, destination: Path) -> str:
+    from dcent_toolbox.core.native_sd_image import direct_path, direct_path_stat, read_direct_snapshot
+
+    root, _ = direct_path(root, label="firmware directory")
+    pending = [root]
+    directories = {}
+    members = {}
+    count = total = 0
+    while pending:
+        directory = pending.pop()
+        before = direct_path_stat(directory, label="firmware directory")
+        if not stat.S_ISDIR(before.st_mode):
+            raise ValueError("firmware input changed directory type")
+        directories[directory] = before
+        for entry in directory.iterdir():
+            count += 1
+            if count > MAX_ARCHIVE_MEMBERS:
+                raise ValueError("firmware directory exceeds inspection limit")
+            info = direct_path_stat(entry, label="firmware member")
+            name = entry.relative_to(root).as_posix()
+            dest = destination / name
+            if stat.S_ISDIR(info.st_mode):
+                dest.mkdir()
+                members[name] = None
+                pending.append(entry)
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("firmware directory contains a link or special file")
+            remaining = MAX_INSTALL_ARCHIVE_SIZE - total
+            if info.st_size > remaining:
+                raise ValueError("firmware directory exceeds inspection limit")
+            data = read_direct_snapshot(entry, remaining, label="firmware member") if info.st_size else b""
+            final = entry.lstat()
+            if not os.path.samestat(info, final) or info.st_ctime_ns != final.st_ctime_ns:
+                raise ValueError("firmware member changed during inspection")
+            dest.write_bytes(data)
+            members[name] = hashlib.sha256(data).hexdigest()
+            total += len(data)
+    for directory, before in directories.items():
+        after = direct_path_stat(directory, label="firmware directory")
+        if not os.path.samestat(before, after) or before.st_ctime_ns != after.st_ctime_ns:
+            raise ValueError("firmware directory changed during inspection")
+    return hashlib.sha256(json.dumps(members, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _ioc_audit_firmware_path(firmware_path: str, *, archive_bytes: bytes | None = None) -> tuple[AuditReport | None, str]:
     """Run the tarball-mode IOC audit against the install firmware path.
 
     Accepts a directory, .dcent/.tar/.tar.gz tarball, or a single
@@ -692,11 +743,16 @@ def _ioc_audit_firmware_path(firmware_path: str) -> tuple[AuditReport | None, st
     outside the temp dir.
     """
     src = Path(firmware_path)
-    if not src.exists():
+    if archive_bytes is None and not src.exists():
         return None, f"firmware path does not exist: {firmware_path}"
-    if src.is_dir():
+    if archive_bytes is None and src.is_dir():
         try:
-            return audit_firmware_artifact(src), ""
+            with tempfile.TemporaryDirectory(prefix="dcent-install-ioc-") as tmp:
+                snapshot = Path(tmp)
+                digest = _snapshot_firmware_directory(src, snapshot)
+                report = audit_firmware_artifact(snapshot)
+                report.tree_sha256 = digest
+                return report, ""
         except Exception as exc:  # pragma: no cover - defensive
             return None, f"firmware audit raised: {exc}"
     suffix = "".join(src.suffixes).lower()
@@ -706,7 +762,7 @@ def _ioc_audit_firmware_path(firmware_path: str) -> tuple[AuditReport | None, st
         or suffix.endswith(".tar.bz2")
         or suffix.endswith(".tar.xz")
     )
-    if not is_tar_like:
+    if archive_bytes is None and not is_tar_like and not tarfile.is_tarfile(src):
         # Single squashfs/img/raw blob — we can't introspect without an
         # external squashfs unpacker; honest answer is "audit not
         # attempted". Return (None, "") so the caller treats this as
@@ -715,17 +771,25 @@ def _ioc_audit_firmware_path(firmware_path: str) -> tuple[AuditReport | None, st
     try:
         with tempfile.TemporaryDirectory(prefix="dcent-install-ioc-") as tmp:
             tmp_path = Path(tmp)
-            with tarfile.open(src, "r:*") as tf:
-                # Operator-supplied firmware tarball is untrusted: sanitize
-                # members so a crafted archive can't write outside tmp_path via
-                # absolute paths or `..` traversal (CWE-22). A rejected member
-                # raises TarError → caught below → "tarball extraction failed".
-                # (Manual filter rather than filter='data' for 3.9 compat.)
-                members = tf.getmembers()
-                for m in members:
-                    if os.path.isabs(m.name) or ".." in Path(m.name).parts:
-                        raise tarfile.TarError(f"unsafe path in tarball member: {m.name!r}")
-                tf.extractall(tmp_path, members=members)
+            stream = io.BytesIO(archive_bytes) if archive_bytes is not None else None
+            with tarfile.open(src if stream is None else None, "r:*", fileobj=stream) as tf:
+                total = 0
+                for index, member in enumerate(tf, 1):
+                    relative = Path(member.name)
+                    total += member.size
+                    if index > MAX_ARCHIVE_MEMBERS or total > MAX_INSTALL_ARCHIVE_SIZE:
+                        raise tarfile.TarError("archive exceeds firmware inspection limits")
+                    if relative.is_absolute() or ".." in relative.parts or relative.drive:
+                        raise tarfile.TarError("unsafe firmware archive member path")
+                    dest = tmp_path / relative
+                    if member.isdir():
+                        dest.mkdir(parents=True, exist_ok=True)
+                        continue
+                    if not member.isfile() or member.size < 0:
+                        raise tarfile.TarError("firmware archive contains a link or special file")
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with tf.extractfile(member) as source, dest.open("xb") as output:
+                        shutil.copyfileobj(source, output)
             return audit_firmware_artifact(tmp_path), ""
     except (tarfile.TarError, OSError) as exc:
         return None, f"tarball extraction failed: {exc}"
@@ -734,19 +798,10 @@ def _ioc_audit_firmware_path(firmware_path: str) -> tuple[AuditReport | None, st
 
 
 def _ioc_preflight_decision(
-    report: AuditReport | None,
-    accept_vendor_warnings: bool,
+    report: AuditReport | None, accept_vendor_warnings: bool, *,
+    compromised_scope: str = "", accepted_scopes=(), signed_official: bool = False,
 ) -> tuple[bool, list[str], list[str]]:
-    """Decide whether the install should proceed based on IOC findings.
-
-    Returns (should_block, blocker_messages, warning_messages).
-
-    Hard rules:
-    - Any finding with id in DCENT_NO_OVERRIDE_IDS blocks regardless of flag.
-    - CRITICAL findings block (no override exists for this severity).
-    - HIGH findings block unless --accept-vendor-warnings.
-    - MEDIUM/LOW findings emit warnings and never block.
-    """
+    """Classify an observed IOC independently of package and board admission."""
     if report is None or not report.findings:
         return False, [], []
 
@@ -759,7 +814,18 @@ def _ioc_preflight_decision(
             blockers.append(f"NO-OVERRIDE — {line}")
             continue
         if finding.severity == "CRITICAL":
-            blockers.append(line)
+            if signed_official:
+                blockers.append(f"{line}. Stop signing and distribution and contact DCENT_SEC.")
+            elif compromised_scope:
+                warning = (f"{line}. The installer or installed image may run on a compromised OS. "
+                           "Independently verify the result. Use SD or stock-revert recovery for a clean install. "
+                           f"To accept this finding use --accept-compromised-source {compromised_scope}.")
+                if compromised_scope in accepted_scopes:
+                    warnings.append(warning)
+                else:
+                    blockers.append(warning)
+            else:
+                blockers.append(line)
             continue
         if finding.severity == "HIGH":
             if accept_vendor_warnings:
@@ -771,6 +837,46 @@ def _ioc_preflight_decision(
         warnings.append(line)
 
     return bool(blockers), blockers, warnings
+
+
+def _artifact_ioc_preflight(path, package, accept_vendor_warnings, accepted_scopes=()):
+    """Inspect the same archive snapshot the installer will consume."""
+    from dcent_toolbox.preflight.secure_boot_blob import blocked_blob_digest
+
+    for name in ("rootfs", "kernel", "fpga"):
+        payload = getattr(package, name, None)
+        if isinstance(payload, bytes) and blocked_blob_digest(payload):
+            return [f"NO-OVERRIDE — DCENT-2026-010: eFuse blob in retained {name}"], []
+    archive = getattr(package, "source_archive_bytes", None)
+    if isinstance(archive, bytes):
+        report, error = _ioc_audit_firmware_path(str(path), archive_bytes=archive)
+    else:
+        report, error = _ioc_audit_firmware_path(str(path))
+    if error:
+        return [f"Artifact IOC inspection incomplete: {error}"], []
+    if report is None:
+        return [], ["Opaque artifact: enclosed filesystem was not inspected for vendor IOCs."]
+    signed = getattr(package, "signature_status", "") == "signed"
+    scope = ""
+    if not signed and isinstance(archive, bytes) and archive:
+        scope = hashlib.sha256(archive).hexdigest()
+    elif not signed and report.tree_sha256:
+        # A tree can change after the loader has retained its components.
+        # Bind the decision to both the audited tree and the actual payloads.
+        subject = {"tree": report.tree_sha256}
+        for name in ("rootfs", "kernel", "fpga"):
+            payload = getattr(package, name, None)
+            if isinstance(payload, bytes):
+                subject[name] = hashlib.sha256(payload).hexdigest()
+        scope = hashlib.sha256(json.dumps(subject, sort_keys=True).encode()).hexdigest()
+    _, blockers, warnings = _ioc_preflight_decision(
+        report, accept_vendor_warnings, compromised_scope=scope, accepted_scopes=accepted_scopes,
+        signed_official=signed,
+    )
+    if not signed and not scope and any(f.severity == "CRITICAL" for f in report.findings):
+        blockers.append("For an owner-built image, review the exact packaged archive to acknowledge a heuristic IOC.")
+
+    return blockers, warnings
 
 
 # ---------------------------------------------------------------------------
@@ -819,21 +925,10 @@ async def _audit_miner_live(
 
 
 def _live_audit_decision(
-    report: AuditReport | None,
-    accept_vendor_warnings: bool,
+    report: AuditReport | None, accept_vendor_warnings: bool, *, device: str = "", accepted_scopes=(),
 ) -> tuple[bool, list[str], list[str]]:
-    """Decide whether the install should proceed based on live IOC findings.
-
-    Reuses the static IOC decision matrix:
-      - DCENT_NO_OVERRIDE_IDS: hard-block regardless of flag.
-      - CRITICAL: hard-block.
-      - HIGH: block unless accept_vendor_warnings.
-      - MEDIUM/LOW/INFO: warn and continue.
-
-    Returns (should_block, blocker_messages, warning_messages).
-    """
-    # Reuse static-IOC decision logic; same severity ladder applies.
-    return _ioc_preflight_decision(report, accept_vendor_warnings)
+    return _ioc_preflight_decision(report, accept_vendor_warnings, compromised_scope=device or getattr(report, "ip", ""),
+                                   accepted_scopes=accepted_scopes)
 
 
 # Per-firmware revert route descriptor.
@@ -1019,6 +1114,15 @@ async def _wait_for_stock_bitmain(
     return None
 
 
+def _owner_route_source(miner, assumed, acknowledged):
+    source = miner.firmware
+    if (source in {FirmwareType.DIRTY_OS, FirmwareType.AWESOME} and acknowledged
+            and assumed in {"vnish", "stock"} and assumed in miner.origin_observations.values()
+            and miner.platform.board_target not in {"", "unknown"}):
+        return FirmwareType(assumed)
+    return source
+
+
 async def _revert_to_stock_one(
     miner: Miner,
     password: str,
@@ -1026,12 +1130,22 @@ async def _revert_to_stock_one(
     poll_interval_s: float = 5.0,
     dry_run: bool = False,
     accept_unvalidated_recovery: bool = False,
+    assume_origin: str | None = None,
+    accept_risk: bool = False,
 ) -> dict[str, object]:
     await detect_firmware(miner, password=password or None)
     source = miner.firmware
+    observations = {**miner.origin_observations, "detector": source.value}
+    route_source = _owner_route_source(miner, assume_origin, accept_risk)
+    origin_error = destructive_origin_error(observations, route_source.value, assume_origin, accept_risk,
+                                           board_target=miner.platform.board_target if route_source.value != "stock" else "")
     payload: dict[str, object] = {
         "ip": miner.ip,
         "source_firmware": source.value,
+        "origin_observations": observations,
+        "intended_route_source": route_source.value,
+        "assumed_origin": assume_origin,
+        "origin_acknowledged": bool(assume_origin and accept_risk and not origin_error),
         "model": miner.model,
         "success": False,
         "revert_state": "not_ready",
@@ -1043,6 +1157,11 @@ async def _revert_to_stock_one(
         "next_action": "resolve route evidence before attempting revert",
         "detail": "",
     }
+
+    if origin_error and source != FirmwareType.UNKNOWN:
+        payload.update(revert_state="origin_confirmation_required", detail=origin_error,
+                       next_action=origin_error)
+        return payload
 
     if source == FirmwareType.STOCK_BITMAIN:
         payload.update(
@@ -1067,7 +1186,7 @@ async def _revert_to_stock_one(
                 "proof_ladder_state": "not_started",
                 "proof_scope": PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
                 "attempted": "target detection only; no revert transport created",
-                "observed": "exact T21 identity is package-only/management-only",
+                "observed": "exact T21 identity has no qualified stock-revert writer",
                 "unproven": (
                     "T21 stock-revert storage, boot-selection, recovery, and rollback "
                     "contracts remain evidence gaps"
@@ -1081,7 +1200,7 @@ async def _revert_to_stock_one(
         )
         return payload
 
-    route = _revert_route_for_firmware(source)
+    route = _revert_route_for_firmware(route_source)
     if route is None:
         payload.update(
             {
@@ -2602,10 +2721,31 @@ def _run_auto_unlock_revert_phase(
                     console.print(f"      - {step}")
         return "emitted"
 
+    origin_errors = []
+    revert_targets = []
+    assumed = getattr(args, "assume_origin", None) if len(miners) == 1 else None
+    acknowledged = getattr(args, "accept_risk", False)
+    for miner in miners:
+        observed = {**miner.origin_observations, "detector": miner.firmware.value}
+        intended = _owner_route_source(miner, assumed, acknowledged)
+        error = destructive_origin_error(observed, intended.value, assumed, acknowledged,
+                                         board_target=miner.platform.board_target)
+        if _auto_unlock_classify(intended) == "revert_then_install":
+            revert_targets.append(miner)
+        if error:
+            origin_errors.append({"ip": miner.ip, "success": False, "detail": error,
+                                  "revert_state": "origin_confirmation_required"})
+    if origin_errors:
+        if fmt == "json":
+            print(json.dumps({"success": False, "state": "origin_confirmation_required", "results": origin_errors}))
+        elif fmt == "csv":
+            _print_revert_csv(origin_errors)
+        else:
+            for row in origin_errors:
+                console.print(f"{row['ip']}: {row['detail']}", markup=False)
+        return "emitted"
+
     # ---- execute path ----
-    revert_targets = [
-        m for m in miners if _auto_unlock_classify(m.firmware) == "revert_then_install"
-    ]
     if revert_targets and not yes_set:
         # Destructive chained revert+install requires --yes. Fail-closed.
         rows = [_auto_unlock_plan_row(m, dry_run=False) for m in miners]
@@ -2661,6 +2801,8 @@ def _run_auto_unlock_revert_phase(
             timeout_s=timeout_s,
             poll_interval_s=poll_interval_s,
             dry_run=False,
+            **({"assume_origin": args.assume_origin, "accept_risk": getattr(args, "accept_risk", False)}
+               if getattr(args, "assume_origin", None) and len(miners) == 1 else {}),
             accept_unvalidated_recovery=bool(
                 getattr(args, "accept_unvalidated_recovery_revert", False)
             ),
@@ -2770,6 +2912,8 @@ def _run_revert_to_stock(
             timeout_s=timeout_s,
             poll_interval_s=poll_interval_s,
             dry_run=dry_run,
+            **({"assume_origin": args.assume_origin, "accept_risk": getattr(args, "accept_risk", False)}
+               if getattr(args, "assume_origin", None) and len(miners) == 1 else {}),
             accept_unvalidated_recovery=bool(
                 getattr(args, "accept_unvalidated_recovery_revert", False)
             ),
@@ -2898,6 +3042,10 @@ def _install_json_envelope(
     proof_scope: str = PROOF_SCOPE_NOT_TARGET_CONTACTED,
 ) -> str:
     summary_payload = dict(summary or {})
+    if (mode == "execute" and results) or any(
+        plan.get("risk_acknowledged") or plan.get("origin_acknowledged") for plan in plans or []
+    ):
+        summary_payload.update(issue_url=INSTALL_ISSUE_URL, support_command=INSTALL_SUPPORT_COMMAND)
     if proof_scope:
         summary_payload.setdefault("proof_scope", proof_scope)
     if state:
@@ -3223,17 +3371,50 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "-f",
         help=("Firmware package (.dcent, directory, rootfs.squashfs, or ESP update/factory .bin)"),
     )
+    p.add_argument("--release-board-target", metavar="BOARD",
+                   help="Select the exact signed sysupgrade archive when --firmware is a published release folder")
     p.add_argument(
         "--image",
         help=(
             "Guided ('Homer friendly') install entry: a local image path "
             "(capsule .tar / SD media .img) or a model key (s9, s19j-pro, "
             "s17, t17, s19k-pro, ...). A model key never auto-downloads — "
-            "no signed image is published yet, so it prints the honest "
-            "publish state and the expected artifact name. Use "
+            "it prints the route catalog's live publish state and the "
+            "expected artifact name; published drops live on the GitHub "
+            "releases page, and not every model has an image yet. Use "
             "`--image list` to see every known key with its live route "
             "state. Local-image + admitted pairings continue into the "
             "standard pipeline (all gates, --dry-run, --yes unchanged)."
+        ),
+    )
+    p.add_argument(
+        "--guide",
+        action="store_true",
+        help=(
+            "The fully guided installer ('Homer friendly'): the toolbox "
+            "finds your miner, names its control-board class and shows the "
+            "honest choices for THAT exact model (Certified / Upgrade path "
+            "/ Try from SD / Not yet supported), with every install rail "
+            "(network / removable media / recovery) honestly classified "
+            "from the generated enablement matrix, runs the "
+            "before-we-start checks in plain "
+            "language, prints a KEEP-THIS backup card, asks for a typed "
+            "go-ahead, and finishes with a what-you-should-see card. "
+            "Plan-only by default; combine with --dry-run for the full "
+            "plan with zero questions, --yes for scripted operation, "
+            "--verbose for the technical detail behind every plain "
+            "sentence. A confirmed admitted pairing with a local firmware "
+            "file hands off to the standard pipeline (every gate stays "
+            "in force)."
+        ),
+    )
+    p.add_argument(
+        "--verbose",
+        action="store_true",
+        help=(
+            "With --guide: also print the full technical detail behind "
+            "each plain-language check (check names, findings, exact "
+            "next commands)."
         ),
     )
     p.add_argument("--first-install-capsule", metavar="PATH",
@@ -3268,6 +3449,11 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         choices=["auto", "braiinsos", "vnish", "stock", "dcentos"],
         default="auto",
         help="Source firmware type (default: auto-detect)",
+    )
+    p.add_argument(
+        "--assume-origin",
+        choices=["braiinsos", "vnish", "stock", "dcentos", "luxos"],
+        help="Confirm the route origin for one target with --accept-risk when observations conflict",
     )
     p.add_argument(
         "--skip-backup",
@@ -3334,8 +3520,15 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--dry-run",
         "--plan",
+        "--print-plan",
         action="store_true",
         help="Create a plan only: run pre-flight checks, no NAND writes",
+    )
+    p.add_argument(
+        "--post-install-posture",
+        choices=("mining", "idle"),
+        default="mining",
+        help="Post-install operating posture (default: mining per A7; pass idle for staged commissioning)",
     )
     p.add_argument(
         "--wait",
@@ -3343,6 +3536,15 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "For DCENT_OS-for-ESP route/autoroute only: wait after OTA upload "
             "for post-reboot expected-version and model observation."
+        ),
+    )
+    p.add_argument(
+        "--accept-unsigned-esp-lab-only",
+        action="store_true",
+        default=False,
+        help=(
+            "LAB ONLY: allow unsigned/raw ESP32 images without a companion signed "
+            "manifest when dispatching through `dcent install` to ESP OTA."
         ),
     )
     p.add_argument(
@@ -3393,12 +3595,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--accept-degraded-hardware",
         action="store_true",
         help=(
-            "Override the hardware-identity preflight (added 2026-04-29). "
-            "Without this flag, install REFUSES to proceed if the target's "
-            "dsPIC reports fw=0x86 (proven corruption state from prior "
-            "PIC RESET — bosminer rejects it with ERR:V3). Set this flag "
-            "ONLY for lab/research scenarios where you understand the unit "
-            "cannot mine and want to flash anyway. NOT recommended."
+            "Acknowledge a severe hardware finding for this install: measured "
+            "dsPIC fw=0x86, an explicit dsPIC slot NACK, or an untrusted EEPROM header. "
+            "A missing or damaged board may never power up. Runtime voltage protections still apply."
         ),
     )
     p.add_argument(
@@ -3448,7 +3647,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "evidence-gap targets. Must match exactly "
             '"INSTALL EVIDENCE-GAP <ip>" (e.g. '
             '--acknowledge-evidence-gap "INSTALL EVIDENCE-GAP '
-            '192.168.1.78"). Required together with '
+            '203.0.113.78"). Required together with '
             "--accept-evidence-gap-target and --yes. Mirrors the "
             "`factory_reset.py --acknowledge` typed-ack pattern."
         ),
@@ -3468,6 +3667,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "and continue."
         ),
     )
+    p.add_argument("--accept-compromised-source", action="append", default=[], metavar="DEVICE_OR_SHA256",
+                   help="Accept the severe IOC warning for this live target or this exact owner-built archive")
     p.add_argument(
         "--audit-live",
         action="store_true",
@@ -3805,6 +4006,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "network, so the plan recommends the SD-card / UART fallback."
         ),
     )
+    from dcent_toolbox.core.esp_rail_risk import add_ds4432u_argument
+    add_ds4432u_argument(p)
     p.set_defaults(func=run)
 
     # ─── stock on-ramp (STOCK_ONRAMP_BLUEPRINT, 2026-08-25) ───────────
@@ -3858,7 +4061,9 @@ class BitaxeProbeResult:
 
 
 def _normalise_probe_token(value: object) -> str:
-    return str(value or "").strip().lower().replace(" ", "").replace("-", "").replace("_", "")
+    text = str(value or "").strip().lower()
+    text = text.replace("++", "pp").replace("+", "plus")
+    return text.replace(" ", "").replace("-", "").replace("_", "")
 
 
 def _canonical_probe_device_model(value: object) -> str:
@@ -3877,6 +4082,29 @@ def _canonical_probe_device_model(value: object) -> str:
         "suprahex": "suprahex",
         "hexsupra": "suprahex",
         "bitaxehexsupra": "suprahex",
+        "gammaduo": "gammaduo",
+        "bitaxegammaduo": "gammaduo",
+        "gt": "gammaturbo",
+        "bitaxegt": "gammaturbo",
+        "gammaturbo": "gammaturbo",
+        "bitaxegammaturbo": "gammaturbo",
+        "touch": "touch",
+        "bitaxetouch": "touch",
+        "gttouch": "gt_touch",
+        "bitaxegttouch": "gt_touch",
+        "turbotouch": "gt_touch",
+        "bitaxeturbotouch": "gt_touch",
+        "nerdnos": "nerdnos",
+        "nerdaxe": "nerdaxe",
+        "nerdaxegamma": "nerdaxegamma",
+        "nerdqaxe": "nerdqaxe",
+        "nerdqaxeplus": "nerdqaxeplus",
+        "nerdqaxepp": "nerdqaxepp",
+        "nerdoctaxeplus": "nerdoctaxeplus",
+        "nerdoctaxegamma": "nerdoctaxegamma",
+        "nerdqx": "nerdqx",
+        "nerdhaxegamma": "nerdhaxegamma",
+        "nerdeko": "nerdeko",
     }
     return aliases.get(token, token)
 
@@ -4035,6 +4263,21 @@ _ESP_ROUTE_DEVICE_MODELS = {
     "bitaxe-gamma": "gamma",
     "bitaxe-hex-ultra": "hexultra",
     "bitaxe-hex-supra": "suprahex",
+    "bitaxe-gamma-duo": "gammaduo",
+    "bitaxe-gt": "gammaturbo",
+    "bitaxe-touch": "touch",
+    "bitaxe-gt-touch": "gt_touch",
+    "nerdnos": "nerdnos",
+    "nerdaxe": "nerdaxe",
+    "nerdaxe-gamma": "nerdaxegamma",
+    "nerdqaxe": "nerdqaxe",
+    "nerdqaxe-plus": "nerdqaxeplus",
+    "nerdqaxe-pp": "nerdqaxepp",
+    "nerdoctaxe-plus": "nerdoctaxeplus",
+    "nerdoctaxe-gamma": "nerdoctaxegamma",
+    "nerdqx": "nerdqx",
+    "nerdhaxe-gamma": "nerdhaxegamma",
+    "nerdeko": "nerdeko",
 }
 
 
@@ -4120,6 +4363,7 @@ def _dispatch_install_to_bitaxe_ota(
 
     ota_args = argparse.Namespace()
     ota_args.targets = list(targets)
+    ota_args.accept_ds4432u_risk = getattr(args, "accept_ds4432u_risk", ())
     ota_args.firmware = args.firmware
     ota_args.dry_run = bool(getattr(args, "dry_run", False))
     ota_args.wait = bool(getattr(args, "wait", False))
@@ -4129,6 +4373,10 @@ def _dispatch_install_to_bitaxe_ota(
     ota_args.route_id = route_id or ""
     ota_args.expected_board_target = expected_board_target
     ota_args.expected_device_model = expected_device_model
+    ota_args.post_install_posture = getattr(args, "post_install_posture", "mining")
+    ota_args.accept_unsigned_esp_lab_only = bool(
+        getattr(args, "accept_unsigned_esp_lab_only", False)
+    )
     if hasattr(args, "yes"):
         ota_args.yes = getattr(args, "yes")
     ota_args.concurrency = getattr(args, "install_concurrency", 5)
@@ -4202,6 +4450,12 @@ def _maybe_dispatch_bitaxe_to_ota(args: argparse.Namespace, console: Console) ->
         except Exception as exc:  # pragma: no cover - defensive
             if fmt == "table":
                 console.print(f"[red]BitAxe OTA dispatch failed: {exc}[/red]")
+                console.print(
+                    "[yellow]→ What to do next: keep the .bin next to its "
+                    "companion signed manifest, set DCENT_OTA_PUBLIC_KEY_HEX "
+                    "to the published key, and check the device still answers "
+                    "`dcent info <ip>`; then retry.[/yellow]"
+                )
             log.error(f"BitAxe OTA dispatch failed for route {pinned_route}: {exc}")
         return True
 
@@ -4275,6 +4529,12 @@ def _maybe_dispatch_bitaxe_to_ota(args: argparse.Namespace, console: Console) ->
     except Exception as exc:  # pragma: no cover - defensive
         if fmt == "table":
             console.print(f"[red]BitAxe OTA dispatch failed: {exc}[/red]")
+            console.print(
+                "[yellow]→ What to do next: keep the .bin next to its "
+                "companion signed manifest, set DCENT_OTA_PUBLIC_KEY_HEX to "
+                "the published key, and check the device still answers "
+                "`dcent info <ip>`; then retry.[/yellow]"
+            )
         log.error(f"BitAxe OTA dispatch failed for {raw_target}: {exc}")
         # Don't fall through to the regular install — that would be
         # wrong for a confirmed BitAxe target.
@@ -5251,6 +5511,11 @@ def _handle_route_explain_only(
     ]
     if info.product_family:
         panel_lines.append(f"[bold]Product family:[/bold] {info.product_family}")
+    consent = info.to_dict()["mining_consent_review"]
+    if consent:
+        panel_lines.append(f"If the running image reports a crash-cut gap: {consent['warning']}")
+        panel_lines.append("Review its binding with dcent fleet rail --device <ip> --dry-run "
+                           f"before choosing {consent['flag']}.")
     if info.required_capabilities:
         panel_lines.append(
             "[bold]Required capabilities (gates):[/bold] " + ", ".join(info.required_capabilities)
@@ -5497,7 +5762,7 @@ def _handle_simple_plan(args: argparse.Namespace, console: Console, fmt: str) ->
 
 
 def _load_validated_install_package(
-    path: str, console: Console, fmt: str
+    path: str, console: Console, fmt: str, *, release_board_target: str | None = None,
 ) -> tuple[InstallPackage | None, bool]:
     """Load and validate an install artifact before target-side activity.
 
@@ -5509,7 +5774,12 @@ def _load_validated_install_package(
     if fmt == "table":
         console.print(f"\n[bold]Loading firmware package:[/bold] {path}")
     try:
-        package = InstallPackage.load(path)
+        if release_board_target is not None:
+            if not path:
+                raise ValueError("--release-board-target requires --firmware")
+            package = InstallPackage.load(path, release_board_target=release_board_target)
+        else:
+            package = InstallPackage.load(path)
     except (
         ArtifactInspectionError,
         NonInstallableArtifactError,
@@ -5531,7 +5801,11 @@ def _load_validated_install_package(
                     success=False,
                     mode="plan",
                     state=INSTALL_STATE_BLOCKED,
-                    errors=[_json_error(code, message, "input")],
+                    errors=[_json_error(code, message, "input", details={
+                        "failed_check": str(exc), "archive_sha256": getattr(exc, "archive_sha256", None),
+                        "requested_board": release_board_target, "observed_target": None,
+                        "route": "local-package-intake",
+                    })],
                 )
             )
         elif fmt == "csv":
@@ -5554,6 +5828,10 @@ def _load_validated_install_package(
                     success=False,
                     mode="plan",
                     state=INSTALL_STATE_BLOCKED,
+                    summary={"route": "local-package-intake", "observed_target": None,
+                             "expected_board": package.manifest.board_target,
+                             "archive_sha256": package.source_archive_sha256 or None,
+                             "rootfs_sha256": package.rootfs_sha256, "signature": package.signature_status},
                     errors=[
                         _json_error(
                             "package_validation_failed",
@@ -5573,9 +5851,18 @@ def _load_validated_install_package(
                 phase="input",
             )
         else:
-            console.print("[red]Package validation failed:[/red]")
+            console.print(
+                "[red]Package validation failed: the firmware file cannot be "
+                "used as-is.[/red]"
+            )
             for error in errors:
                 console.print(f"  [red]- {error}[/red]")
+            console.print(
+                "[yellow]→ What to do next: inspect the file with `dcent "
+                "package inspect <path>` and fix or re-download the artifact "
+                "before any install, OTA or flash. Nothing was changed on "
+                "any device.[/yellow]"
+            )
         return None, True
     return package, False
 
@@ -5683,15 +5970,39 @@ def _risk_acknowledgement_json_error(
 def run(args: argparse.Namespace) -> None:
     from dcent_toolbox.core.beta_enrollment import apply_enrollment
     apply_enrollment(args)
-    _apply_accept_risk_aliases(args)
+    if getattr(args, "reviewed_risks", None) is None:
+        _apply_accept_risk_aliases(args)
     console = Console()
     fmt = getattr(args, "output_format", "table")
     confirm_non_fan_install = getattr(args, "confirm_non_fan_install", False)
 
+    # ─── local-environment preflight (C12 install UX) ─────────────────────
+    # Cheap, offline, read-only: if the operator's own computer is missing
+    # something an install needs (old Python, no SSH library), say it in
+    # plain language up front instead of letting it surface as a traceback
+    # mid-install. FIX rows are advisory here — the install pipeline's own
+    # gates remain the authority.
+    if fmt == "table" and not getattr(args, "quiet", False):
+        try:
+            from dcent_toolbox.core.install_preflight import (
+                PreflightStatus,
+                check_python_version,
+                check_ssh_transport,
+            )
+
+            for _check in (check_python_version(), check_ssh_transport()):
+                if _check.status == PreflightStatus.FIX:
+                    console.print(
+                        f"[red]{_check.name}: {_check.summary}[/red]\n"
+                        f"[yellow]→ {_check.guidance}[/yellow]"
+                    )
+        except Exception:  # noqa: BLE001 — advisory only, never block install
+            pass
+
     if getattr(args, "first_install_capsule", None):
         from dcent_toolbox.cli.commands.am2_install_entry import run_am2_capsule_install
         capsule_targets = list(getattr(args, "targets", None) or [])
-        if "10.0.0.25" in capsule_targets and not confirm_non_fan_install:
+        if "203.0.113.25" in capsule_targets and not confirm_non_fan_install:
             _emit_xil25_non_fan_install_block(console, fmt, mode="am2_first_install", targets=capsule_targets)
             return
         if any(target in EVIDENCE_GAP_IPS for target in capsule_targets):
@@ -5701,6 +6012,19 @@ def run(args: argparse.Namespace) -> None:
                 return
         run_am2_capsule_install(args, console, fmt)
         return
+
+    # ─── wave-9 Homer guided installer: --guide ─────────────────────────────
+    # The full question-driven walkthrough (DETECT -> PICK -> PREFLIGHT ->
+    # BACKUP -> CONFIRM -> POST-INSTALL). Plan-only by default; a confirmed
+    # admitted pairing with a LOCAL firmware file falls through into this
+    # command's standard pipeline (args.firmware set below) so every gate,
+    # the --dry-run posture and --yes authority stay in force.
+    if getattr(args, "guide", False):
+        from dcent_toolbox.core.homer_guide import handle_guide_flag
+
+        if handle_guide_flag(args, console, fmt):
+            return
+        # fall-through: args.firmware holds the confirmed local image path.
 
     # ─── Homer-friendly plain-language plan (local-only, no device contact) ──
     if getattr(args, "simple", False):
@@ -5737,7 +6061,7 @@ def run(args: argparse.Namespace) -> None:
     # the exact lab unit protected-target gate runs before the handler.
     if getattr(args, "list_routes", False):
         explain_ip = (getattr(args, "explain", None) or "").strip()
-        if explain_ip == "10.0.0.25" and not confirm_non_fan_install:
+        if explain_ip == "203.0.113.25" and not confirm_non_fan_install:
             _emit_xil25_non_fan_install_block(
                 console,
                 fmt,
@@ -5751,7 +6075,7 @@ def run(args: argparse.Namespace) -> None:
         # GATHER_STATE dsPIC I2C probe. So an evidence-gap target (lab unit) must
         # clear the SAME double-gate the destructive flow requires (below,
         # ~L5100) before this probing path may contact it — otherwise
-        # `--list-routes --explain 192.168.1.78` fingerprints + I2C-probes a
+        # `--list-routes --explain 203.0.113.78` fingerprints + I2C-probes a
         # protected unit with none of --accept-evidence-gap-target/typed-ack/-y.
         if explain_ip and explain_ip in EVIDENCE_GAP_IPS:
             eg_reason = _evidence_gap_block_reason(args, [explain_ip])
@@ -5793,7 +6117,15 @@ def run(args: argparse.Namespace) -> None:
     # locally before the Bitaxe target probe selects its transport.
     package: InstallPackage | None = None
     firmware_arg = (getattr(args, "firmware", None) or "").strip()
-    firmware_path = Path(firmware_arg) if firmware_arg else None
+    release_board = getattr(args, "release_board_target", None)
+    if release_board is not None and not getattr(args, "revert_to_stock", False):
+        package, package_failed = _load_validated_install_package(
+            firmware_arg, console, fmt, release_board_target=release_board,
+        )
+        if package_failed:
+            return
+        firmware_arg = args.firmware = package.source_path
+    firmware_path = Path(firmware_arg) if firmware_arg and package is None else None
     firmware_is_tar = bool(
         firmware_path and firmware_path.is_file() and tarfile.is_tarfile(firmware_path)
     )
@@ -5841,9 +6173,88 @@ def run(args: argparse.Namespace) -> None:
             details={"firmware": firmware_arg, "route_id": pinned_route},
         )
         return
-    if firmware_arg and not deferred_esp_input and not getattr(args, "revert_to_stock", False):
+    if firmware_arg and package is None and not deferred_esp_input and not getattr(args, "revert_to_stock", False):
         package, package_failed = _load_validated_install_package(firmware_arg, console, fmt)
         if package_failed:
+            return
+
+    # ------------------------------------------------------------------
+    # Vendor-IOC preflight (DCENT-2026-008..015) — added 2026-05-04 (W5-E)
+    # ------------------------------------------------------------------
+    # Pre-flight static IOC scan of the source firmware artifact. Runs
+    # against args.firmware (directory or tar) before any plan creation
+    # or NAND write. CRITICAL findings BLOCK the install. HIGH findings
+    # BLOCK unless --accept-vendor-warnings is set. MEDIUM/LOW findings
+    # log and continue. DCENT-2026-010 (SECURE_BOOT_SET) is hard-coded
+    # un-overrideable — eFuse burn is permanent.
+    accept_vendor_warnings = bool(getattr(args, "accept_vendor_warnings", False))
+    if firmware_arg:
+        ioc_blockers, ioc_warnings = _artifact_ioc_preflight(
+            firmware_arg, package, accept_vendor_warnings, getattr(args, "accept_compromised_source", ()),
+        )
+        # Visualize warnings in table mode regardless of block decision.
+        if fmt == "table" and ioc_warnings:
+            console.print("[yellow]Vendor IOC preflight — warnings (continuing):[/yellow]")
+            for w in ioc_warnings:
+                console.print(f"  [yellow]- {w}[/yellow]")
+            console.print()
+        if fmt != "table":
+            for warning in ioc_warnings:
+                log.warning(warning)
+        if ioc_blockers:
+            block_message = (
+                "Vendor IOC preflight refused install — see findings above. "
+                "Review the scoped finding. HIGH findings can be acknowledged "
+                "with --accept-vendor-warnings except DCENT-2026-010 (eFuse "
+                "burn is irreversible)."
+            )
+            details = {
+                "blockers": ioc_blockers,
+                "warnings": ioc_warnings,
+                "hint": (
+                    "If the findings are HIGH and you "
+                    "understand the risk, rerun with --accept-vendor-warnings. "
+                    "DCENT-2026-010 cannot be overridden under any flag."
+                ),
+            }
+            if fmt == "json":
+                print(
+                    _install_json_envelope(
+                        success=False,
+                        mode="plan",
+                        state=INSTALL_STATE_BLOCKED,
+                        errors=[
+                            _json_error(
+                                "vendor_ioc_preflight_blocked",
+                                block_message,
+                                "input",
+                                details=details,
+                            )
+                        ],
+                    )
+                )
+            elif fmt == "csv":
+                _print_install_error_csv(
+                    mode="plan",
+                    state=INSTALL_STATE_BLOCKED,
+                    code="vendor_ioc_preflight_blocked",
+                    message=block_message,
+                    phase="input",
+                )
+            else:
+                console.print(
+                    "[red]Install refused: this miner's current firmware "
+                    "shows vendor indicators of compromise (see the findings "
+                    "above).[/red]"
+                )
+                for b in ioc_blockers:
+                    console.print(f"  [red]- {b}[/red]")
+                console.print(
+                    "[yellow]→ If the findings are HIGH-only and you "
+                    "understand the risk, re-run with "
+                    "--accept-vendor-warnings. Irreversible eFuse findings "
+                    "cannot be bypassed under any flag.[/yellow]"
+                )
             return
 
     miners = get_targets(args)
@@ -5887,7 +6298,7 @@ def run(args: argparse.Namespace) -> None:
     exact_xil25_targets = [
         miner
         for miner in miners
-        if miner.ip == "10.0.0.25"
+        if miner.ip == "203.0.113.25"
         or (getattr(miner, "mac", "") or "").lower() == "aa:bb:cc:dd:ee:ff"
     ]
     if exact_xil25_targets and not confirm_non_fan_install:
@@ -6053,11 +6464,14 @@ def run(args: argparse.Namespace) -> None:
                     phase="input",
                 )
             else:
-                console.print("[red]Retired-unit preflight refused install:[/red]")
+                console.print(
+                    "[red]Install refused: this unit is marked retired "
+                    "(retired-unit preflight).[/red]"
+                )
                 for line in block_lines:
                     console.print(f"  [red]- {line}[/red]")
                 console.print(
-                    "[yellow]Override with --accept-retired-target "
+                    "[yellow]→ Override with --accept-retired-target "
                     "(lab-only). Recovery is physical rework, not "
                     "software.[/yellow]"
                 )
@@ -6256,81 +6670,6 @@ def run(args: argparse.Namespace) -> None:
                 console.print(f"[bold]Runtime config:[/bold] {runtime_config}")
             console.print()
 
-    # ------------------------------------------------------------------
-    # Vendor-IOC preflight (DCENT-2026-008..015) — added 2026-05-04 (W5-E)
-    # ------------------------------------------------------------------
-    # Pre-flight static IOC scan of the source firmware artifact. Runs
-    # against args.firmware (directory or tar) before any plan creation
-    # or NAND write. CRITICAL findings BLOCK the install. HIGH findings
-    # BLOCK unless --accept-vendor-warnings is set. MEDIUM/LOW findings
-    # log and continue. DCENT-2026-010 (SECURE_BOOT_SET) is hard-coded
-    # un-overrideable — eFuse burn is permanent.
-    accept_vendor_warnings = bool(getattr(args, "accept_vendor_warnings", False))
-    if args.firmware:
-        ioc_report, ioc_error = _ioc_audit_firmware_path(args.firmware)
-        should_block, ioc_blockers, ioc_warnings = _ioc_preflight_decision(
-            ioc_report,
-            accept_vendor_warnings,
-        )
-        # Visualize warnings in table mode regardless of block decision.
-        if fmt == "table" and ioc_warnings:
-            console.print("[yellow]Vendor IOC preflight — warnings (continuing):[/yellow]")
-            for w in ioc_warnings:
-                console.print(f"  [yellow]- {w}[/yellow]")
-            console.print()
-        if fmt == "table" and ioc_error:
-            console.print(f"[yellow]Vendor IOC preflight skipped: {ioc_error}[/yellow]")
-        if should_block:
-            block_message = (
-                "Vendor IOC preflight refused install — see findings above. "
-                "CRITICAL findings hard-block. HIGH findings can be overridden "
-                "with --accept-vendor-warnings except DCENT-2026-010 (eFuse "
-                "burn is irreversible)."
-            )
-            details = {
-                "blockers": ioc_blockers,
-                "warnings": ioc_warnings,
-                "hint": (
-                    "If the blockers are HIGH (not CRITICAL) and you "
-                    "understand the risk, rerun with --accept-vendor-warnings. "
-                    "DCENT-2026-010 cannot be overridden under any flag."
-                ),
-            }
-            if fmt == "json":
-                print(
-                    _install_json_envelope(
-                        success=False,
-                        mode="plan",
-                        state=INSTALL_STATE_BLOCKED,
-                        errors=[
-                            _json_error(
-                                "vendor_ioc_preflight_blocked",
-                                block_message,
-                                "input",
-                                details=details,
-                            )
-                        ],
-                    )
-                )
-            elif fmt == "csv":
-                _print_install_error_csv(
-                    mode="plan",
-                    state=INSTALL_STATE_BLOCKED,
-                    code="vendor_ioc_preflight_blocked",
-                    message=block_message,
-                    phase="input",
-                )
-            else:
-                console.print("[red]Vendor IOC preflight refused install:[/red]")
-                for b in ioc_blockers:
-                    console.print(f"  [red]- {b}[/red]")
-                console.print(
-                    "[yellow]Override HIGH-only findings with "
-                    "--accept-vendor-warnings; CRITICAL/no-override IDs are "
-                    "non-bypassable.[/yellow]"
-                )
-            return
-
     guided_error = _guided_am2_input_error(
         args,
         miners,
@@ -6381,6 +6720,9 @@ def run(args: argparse.Namespace) -> None:
 
     async def plan_op(miner):
         await detect_firmware(miner, password=password or None)
+        reviewed = getattr(args, "reviewed_risks", None)
+        origin_review = getattr(args, "reviewed_origin", None)
+        acknowledged = getattr(args, "accept_risk", False) is True and (reviewed is None or miner.ip in reviewed)
         plan = await create_install_plan(
             miner,
             package,
@@ -6390,17 +6732,35 @@ def run(args: argparse.Namespace) -> None:
             artifact_dir=artifact_dir,
             force_runtime_only=runtime_only,
             accept_degraded_hardware=getattr(args, "accept_degraded_hardware", False),
-            accept_am2_persistent_beta=getattr(args, "accept_am2_persistent_beta", False),
+            accept_am2_persistent_beta=acknowledged or getattr(args, "accept_am2_persistent_beta", False),
             am2_recovery_staged=getattr(args, "i_have_recovery", False),
             accept_bcb100_passthrough_lab=getattr(args, "accept_bcb100_passthrough_lab", False),
-            accept_vnish_aml_rootfs_window=getattr(args, "accept_vnish_aml_rootfs_window", False),
+            accept_vnish_aml_rootfs_window=acknowledged or getattr(args, "accept_vnish_aml_rootfs_window", False),
             accept_unsigned_package_lab_only=getattr(
                 args, "accept_unsigned_package_lab_only", False
             ),
             accept_retired_target=bool(getattr(args, "accept_retired_target", False)),
+            **({"assume_origin": args.assume_origin}
+               if len(miners) == 1 and getattr(args, "assume_origin", None) else {}),
+            **({"origin_risk_accepted": origin_review.get("ip") == miner.ip and len(miners) == 1}
+               if origin_review is not None else {}),
             route_id_override=getattr(args, "route", None) or None,
-            accept_risk=bool(getattr(args, "accept_risk", False)),
+            accept_risk=acknowledged,
         )
+        if origin_review is not None and (
+            origin_review.get("ip") != miner.ip or origin_review.get("origin") != plan.source_firmware
+            or origin_review.get("observations") != plan.origin_observations
+            or origin_review.get("board_target") != plan.board_target
+            or origin_review.get("package") != plan.to_dict()["package"]
+        ):
+            plan.blockers.append("The target, origin evidence or package changed. Review a new plan.")
+        checked_plans = getattr(args, "reviewed_plans", None)
+        if checked_plans is not None or (reviewed is not None and miner.ip in reviewed):
+            from dcent_toolbox.core.install_risk import risk_review_subject
+
+            expected = checked_plans if checked_plans is not None else reviewed
+            if expected.get(miner.ip) != risk_review_subject(plan.to_dict()):
+                plan.blockers.append("The reviewed target, package, route or risk changed. Review a new plan.")
         return BatchResult(miner=miner, success=not plan.is_blocked, data=plan)
 
     plan_results = asyncio.run(
@@ -6421,6 +6781,22 @@ def run(args: argparse.Namespace) -> None:
                     f"  [red]{result.miner.ip}: Failed to create plan — {result.error}[/red]"
                 )
             continue
+
+        grants = getattr(args, "nano3s_grants", {})
+        if plan.miner.ip in grants:
+            try:
+                from dcent_toolbox.core.nano3s_install_warning import warning_identity
+            except ImportError:
+                warning_identity = None
+            from dcent_toolbox.core.installer import acknowledge_plan_risk
+            binding = warning_identity(plan.to_dict()) if warning_identity is not None else None
+            if binding is not None and binding == grants[plan.miner.ip]:
+                acknowledge_plan_risk(plan, "tui")
+            else:
+                plan.blockers.append("The reviewed Nano 3S plan changed. Review a fresh plan.")
+        post_install_posture = getattr(args, "post_install_posture", "mining") or "mining"
+        from dcent_toolbox.core.installer import apply_post_install_posture
+        apply_post_install_posture(plan, post_install_posture)
 
         # Display plan
         if fmt == "table":
@@ -6687,7 +7063,10 @@ def run(args: argparse.Namespace) -> None:
             report, error = await _audit_miner_live(miner, password)
             return (miner, plan, report, error)
 
-        live_audit_results = asyncio.run(asyncio.gather(*(_live_audit_op(item) for item in plans)))
+        async def audit_targets():
+            return await asyncio.gather(*(_live_audit_op(item) for item in plans))
+
+        live_audit_results = asyncio.run(audit_targets())
         for miner, plan, report, error in live_audit_results:
             if error:
                 # Soft-skip: log + continue. Live audit is best-effort.
@@ -6695,9 +7074,10 @@ def run(args: argparse.Namespace) -> None:
                     console.print(f"[yellow]Live IOC scan skipped on {miner.ip}: {error}[/yellow]")
                 continue
             should_block, blockers, warnings = _live_audit_decision(
-                report,
-                accept_vendor_warnings,
+                report, accept_vendor_warnings, device=miner.ip,
+                accepted_scopes=getattr(args, "accept_compromised_source", ()),
             )
+            plan.warnings.extend(warnings)
             if fmt == "table" and warnings:
                 console.print(
                     f"[yellow]Live IOC scan — warnings on {miner.ip} (continuing):[/yellow]"
@@ -6739,7 +7119,17 @@ def run(args: argparse.Namespace) -> None:
                 proof_scope=PROOF_SCOPE_MANAGEMENT_REACHABLE_ONLY,
             )
         else:
-            console.print("\n[red]No viable install plans[/red]")
+            console.print(
+                "\n[red]No viable install plans: none of the toolbox's install "
+                "routes match this miner, its current firmware, and the "
+                "package you supplied.[/red]"
+            )
+            console.print(
+                "[yellow]→ See every route and why each one does not apply: "
+                "`dcent install --list-routes --explain <ip>`. If you are not "
+                "sure your model is supported, run `dcent preflight <ip> "
+                "--model <model>` first.[/yellow]"
+            )
         return
 
     # Warn + acknowledge (operator policy 2026-10-06): maturity-tier plans
@@ -6762,7 +7152,11 @@ def run(args: argparse.Namespace) -> None:
 
     if blocked or unready:
         if fmt == "table":
-            console.print(f"\n[red]{len(blocked) + len(unready)} miner(s) cannot install[/red]")
+            console.print(
+                f"\n[red]{len(blocked) + len(unready)} miner(s) cannot install "
+                "— the per-miner reasons are listed below; the viable "
+                "miners continue.[/red]"
+            )
             for miner, plan in plans:
                 if not plan.is_blocked and plan.planner_outcome in ("supported", "runtime-only"):
                     continue
@@ -6837,11 +7231,21 @@ def run(args: argparse.Namespace) -> None:
         elif fmt == "csv":
             _print_install_csv(_install_plan_rows(plans))
         else:
-            console.print("[red]No miners can proceed with install[/red]")
+            console.print(
+                "[red]No miners can proceed with install — every plan was "
+                "blocked or not ready. See each miner's reason above.[/red]"
+            )
             if _risk_pending_plans(plans):
                 console.print(
-                    "[yellow]Maturity-tier warning not acknowledged. Review the "
-                    "warning above, then re-run with --accept-risk to proceed.[/yellow]"
+                    "[yellow]→ Maturity-tier warning not acknowledged. Review "
+                    "the warning above, then re-run with --accept-risk to "
+                    "proceed.[/yellow]"
+                )
+            else:
+                console.print(
+                    "[yellow]→ Start over with `dcent preflight <ip> "
+                    "--model <model>` or `dcent install --list-routes "
+                    "--explain <ip>` to see why no route applies.[/yellow]"
                 )
         return
 
@@ -6914,7 +7318,7 @@ def run(args: argparse.Namespace) -> None:
                     errors=[
                         _json_error(
                             "confirmation_required",
-                            "Install execution requires explicit acknowledgement: type yes interactively or supply --yes after reviewing the plan. Experimental routes remain installable and are acknowledged by this confirmation.",
+                            "Install execution requires explicit acknowledgement: type yes interactively or supply --yes after reviewing the plan. Review and acknowledge any route-specific risks separately.",
                             "confirmation",
                             details={
                                 "hint": "Run with --dry-run/--plan first, then rerun with --yes to execute.",
@@ -6958,6 +7362,11 @@ def run(args: argparse.Namespace) -> None:
             return
 
     # Execute installs
+    if fmt != "json":
+        Console(stderr=fmt == "csv").print(
+            f"Report an issue at {INSTALL_ISSUE_URL}. Attach evidence with {INSTALL_SUPPORT_COMMAND}.",
+            markup=False,
+        )
     if fmt == "table":
         console.print(
             f"\n[bold]Installing on {len(viable)} miner(s) (concurrency={concurrency})...[/bold]\n"

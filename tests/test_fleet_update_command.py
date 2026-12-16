@@ -40,6 +40,10 @@ def _verified_esp_artifact(monkeypatch):
             ok=True,
             detail="verified signed update artifact",
             manifest_verified=True,
+            manifest=SimpleNamespace(
+                board_target="bitaxe-gamma",
+                update_payload={"sha256": "0" * 64},
+            ),
         ),
     )
 

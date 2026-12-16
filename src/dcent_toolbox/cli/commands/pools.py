@@ -54,7 +54,7 @@ from rich.console import Console
 
 from dcent_toolbox.cli.common import get_targets
 from dcent_toolbox.cli.output import format_pools_table
-from dcent_toolbox.core.miner import Miner, PoolConfig
+from dcent_toolbox.core.miner import POOL_PASSWORD_REDACTION_MARKER, Miner, PoolConfig
 from dcent_toolbox.core.detector import detect_firmware
 from dcent_toolbox.core.batch import run_batch, BatchResult
 from dcent_toolbox.core.pool_groups import (
@@ -127,7 +127,7 @@ POOL_CSV_SCHEMA_VERSION = 1
 POOL_CSV_SCHEMA_HEADER = f"# dcent pool csv schema={POOL_CSV_SCHEMA_VERSION}"
 POOL_CSV_FIELDS = ("target", "pool_url", "worker", "password", "priority")
 POOL_CSV_PRIORITY_MAX = 2  # 0=primary, 1=failover-1, 2=failover-2
-POOL_CSV_PASSWORD_REDACTED = "***"
+POOL_CSV_PASSWORD_REDACTED = POOL_PASSWORD_REDACTION_MARKER
 POOL_CSV_DEFAULT_PASSWORD = "x"
 
 POOLS_IMPORT_STATE_PARSED = "parsed"

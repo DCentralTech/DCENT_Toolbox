@@ -185,7 +185,7 @@ def verify_k210_preinstall_bundles(
         raise K210ExecutorError("preinstall bundle set is not exact")
 
     root = Path(repo_root).resolve(strict=True)
-    gauntlet = root / "dcentos-avalon/scripts/k210_gauntlet.py"
+    gauntlet = root / "projects/dcentos-avalon/scripts/k210_gauntlet.py"
     if not gauntlet.is_file() or gauntlet.is_symlink():
         raise K210ExecutorError("canonical gauntlet verifier is missing or indirect")
     command = [

@@ -127,7 +127,7 @@ def _plan_with_mismatched_package(monkeypatch) -> installer.InstallPlan:
 
     return asyncio.run(
         create_install_plan(
-            Miner(ip="10.0.0.25"),
+            Miner(ip="203.0.113.25"),
             package=_mismatched_am1_package(),
         )
     )

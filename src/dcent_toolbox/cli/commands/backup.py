@@ -46,11 +46,8 @@ from dcent_toolbox.transport.http import http_get_json
 def _recovery_first_steps(board_family: str = "") -> list[str]:
     family = (board_family or "").lower()
     if family == "amlogic":
-        return [
-            "1. Capture the exact-target backup: dcent backup amlogic-backup <ip> --output-dir <dir>",
-            "2. Prove restore before any write: dcent backup amlogic-restore <ip> --artifact-dir <dir> --lab-only --i-have-recovery -y",
-            "3. Only after artifact_state=restore_verified, rerun install --dry-run with the same --artifact-dir.",
-        ]
+        from dcent_toolbox.core.installer import amlogic_recovery_steps
+        return list(amlogic_recovery_steps())
     if family == "am2":
         return [
             "1. Capture baseline + full-NAND readback: dcent backup prepare-am2-persistent-lab <ip> --artifact-dir <dir>",
@@ -426,7 +423,7 @@ def _run_restore(args: argparse.Namespace, console: Console) -> None:
     if is_bitaxe_backup:
         _run_restore_bitaxe(miners, raw_data, dry_run, yes, console)
     else:
-        _run_restore_ssh(miners, raw_text, password, yes, console)
+        _run_restore_ssh(miners, raw_text, password, yes, console, dry_run=dry_run)
 
 
 def _run_restore_bitaxe(
@@ -528,13 +525,19 @@ def _run_restore_ssh(
     password: str | None,
     yes: bool,
     console: Console,
+    *,
+    dry_run: bool = False,
 ) -> None:
-    """Restore Antminer config via SSH (original behavior)."""
+    """Preview or restore Antminer configuration files."""
     backup = ConfigBackup.from_json(raw_text)
 
     console.print(f"\n[bold]Restoring {len(backup.files)} files from {backup.timestamp}[/bold]")
     for path in backup.files:
         console.print(f"  {path}")
+
+    if dry_run:
+        console.print("\n[yellow]Dry run — no changes applied[/yellow]")
+        return
 
     if not yes:
         confirm = input("\nContinue? [y/N] ")
@@ -772,7 +775,7 @@ def _run_amlogic_write(args: argparse.Namespace, console: Console) -> None:
     console.print(f"  Image SHA:   {image_sha}")
     console.print("  NAND target: /dev/mtd5 @ 0x05100000 window 0x2800000")
     console.print("  No reboot will be sent by this command.")
-    console.print("  Artifact guidance: backup.uimage, manifest.json, and restore_manifest.json must stay together for this exact miner.")
+    console.print("  Keep backup.uimage, manifest.json, restore_readback.uimage, and restore_manifest.json together for this exact miner.")
 
     typed = input(f"Type FLASH-AMLOGIC-LAB {miner.ip} to continue: ")
     if typed.strip() != f"FLASH-AMLOGIC-LAB {miner.ip}":

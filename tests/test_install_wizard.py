@@ -966,16 +966,16 @@ async def test_g50_confirm_execute_refuses_s9_plus_s19k(monkeypatch):
 
 
 def test_evidence_gap_detection():
-    assert has_evidence_gap_target(["192.168.1.78"]) is True
-    assert has_evidence_gap_target(["192.168.1.1", "192.168.1.78"]) is True
+    assert has_evidence_gap_target(["203.0.113.78"]) is True
+    assert has_evidence_gap_target(["192.168.1.1", "203.0.113.78"]) is True
     assert has_evidence_gap_target(["10.0.0.1"]) is False
     assert has_evidence_gap_target([]) is False
 
 
 def test_78_target_requires_double_y_to_advance_plan_step():
     w = InstallWizard(
-        targets=["192.168.1.78"],
-        contexts={"192.168.1.78": {"firmware_type": "stock", "family": "am1-s9"}},
+        targets=["203.0.113.78"],
+        contexts={"203.0.113.78": {"firmware_type": "stock", "family": "am1-s9"}},
         run_tool_async=_MockBridge(),
         catalog_scanner=_empty_catalog,
     )
@@ -985,7 +985,7 @@ def test_78_target_requires_double_y_to_advance_plan_step():
         proof_ladder_state="dry_run_ready",
         proof_scope="not_target_contacted",
         summary="plan ok",
-        targets=["192.168.1.78"],
+        targets=["203.0.113.78"],
     )
     # First Y press — increments counter, can_advance still False.
     w.state["double_y_count"] = 1
@@ -1014,14 +1014,14 @@ def test_normal_target_only_needs_single_authorise_flag():
 
 def test_78_target_renders_red_banner():
     w = InstallWizard(
-        targets=["192.168.1.78"],
-        contexts={"192.168.1.78": {"firmware_type": "stock", "family": "am1-s9"}},
+        targets=["203.0.113.78"],
+        contexts={"203.0.113.78": {"firmware_type": "stock", "family": "am1-s9"}},
         run_tool_async=_MockBridge(),
         catalog_scanner=_empty_catalog,
     )
     assert w.has_evidence_gap_target is True
     body = PlanStep.render(w.state)
-    assert "192.168.1.78" in body
+    assert "203.0.113.78" in body
     assert "DOUBLE-Y" in body
     assert "the project docs safety rule" in body
 
@@ -1045,7 +1045,7 @@ def test_route_step_select_next_wraps():
 
 def test_route_step_no_plans_uses_real_command_not_internal_slash_command():
     # The no-route hint must point at a REAL user command, never the
-    # internal /DCENT_RE agent slash-command.
+    # internal RE analysis workflow.
     state = {
         "targets": ["10.0.0.7"],
         "contexts": {"10.0.0.7": {"firmware_type": "unknown", "family": "unknown"}},
@@ -1103,7 +1103,7 @@ def test_target_step_renders_targets_list():
 
 
 def test_target_step_marks_78_target():
-    state = {"targets": ["192.168.1.78"], "contexts": {}}
+    state = {"targets": ["203.0.113.78"], "contexts": {}}
     body = TargetStep.render(state)
     assert "evidence-gap" in body
 
@@ -1199,8 +1199,8 @@ def test_back_from_plan_resets_double_y_counter_for_78_target():
     1 — still below the gate. Double-Y is preserved.
     """
     w = InstallWizard(
-        targets=["192.168.1.78"],
-        contexts={"192.168.1.78": {
+        targets=["203.0.113.78"],
+        contexts={"203.0.113.78": {
             "firmware_type": "stock", "family": "am1-s9"
         }},
         run_tool_async=_MockBridge(),
@@ -1214,7 +1214,7 @@ def test_back_from_plan_resets_double_y_counter_for_78_target():
         proof_ladder_state="dry_run_ready",
         proof_scope="not_target_contacted",
         summary="plan ok",
-        targets=["192.168.1.78"],
+        targets=["203.0.113.78"],
     )
     w.state["double_y_count"] = 1  # one Y press
     assert PlanStep.can_advance(w.state) is False

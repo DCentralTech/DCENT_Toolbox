@@ -51,14 +51,20 @@ def run_am2_capsule_install(args, console, output_format: str) -> None:
                 inputs = prepare_install_entry(capsule=capsule, artifact_dir=artifact_dir,
                     recovery_image=recovery, recovery_sha256=getattr(args, "recovery_sha256", None), config=config)
                 target, source, mac = inputs.board_target, inputs.source_layout, inputs.mac
+                sources = (source,)
             else:
-                report, _ = capsule_scope(capsule)
-                _validate_config_and_recovery(recovery, getattr(args, "recovery_sha256", None), config)
-                target, source, mac = report.board_target, report.accepted_source_layouts[0], "not_observed"
+                report, expected_files = capsule_scope(capsule)
+                from dcent_toolbox.core.am2_first_install_policy import starter_binding
+                _validate_config_and_recovery(recovery, getattr(args, "recovery_sha256", None), config,
+                                              **starter_binding(report, expected_files))
+                sources = report.accepted_source_layouts
+                source = sources[0] if len(sources) == 1 else "not_observed"
+                target, mac = report.board_target, "not_observed"
             result["plans"] = [{"ip": targets[0], "board_target": target, "source_layout": source,
+                "accepted_source_layouts": list(sources),
                 "mac": mac, "session": str(session_path), "reboot_performed": False,
                 "state": "dry_run_ready", "proof_scope": "not_target_contacted",
-                "detail": "Authenticated local inputs; execution detects the unit, captures and rereads NAND, stages restore source, deploys, reboots and verifies the idle image."}]
+                "detail": "Authenticated local inputs. Deployment requires matching source, recovery material and hardware admission. A retained transaction binds subsequent installed-image verification."}]
             result.update(success=True, state="dry_run_ready" if getattr(args, "dry_run", False) else "confirmation_required",
                 proof_ladder_state="dry_run_ready" if getattr(args, "dry_run", False) else "confirmation_required")
             ladder = "dry_run_ready" if getattr(args, "dry_run", False) else "confirmation_required"
@@ -82,7 +88,18 @@ def run_am2_capsule_install(args, console, output_format: str) -> None:
             proof = "changed_boot_signed_image_and_idle_process" if verified else "committed_boot_pending"
             detail = ("Installed signed image and exact mining-off process verified; firstlight census and bounded work remain separate."
                 if verified else "Target commit verified; reboot and image verification remain pending in the retained journey.")
-            result.update(success=True, state=journey["state"], proof_scope=proof)
+            if journey["state"] == "installed_a7_starter_verified":
+                from dcent_toolbox.core.am2_first_install_policy import LOKI
+                verification = journey.get("verification")
+                if (not isinstance(verification, dict) or verification.get("state") != journey["state"]
+                        or verification.get("mining_enabled") is not True or verification.get("boot_changed") is not True
+                        or verification.get("hardware_recipe") != LOKI or not verification.get("supervised_pid")
+                        or not verification.get("daemon_sha256") or not verification.get("config_sha256")
+                        or verification["config_sha256"] != journey.get("config_sha256")):
+                    raise Am2FirstInstallError("A7 process verification is missing or differs from the retained journey")
+                proof = "changed_boot_signed_image_and_enabled_starter_process"
+                detail = "Verified the installed signed image, supervised process and empty-pool A7 starter. Pool work requires a separate observation."
+            result.update(success=True, state=journey["state"], proof_ladder_state=journey["state"], proof_scope=proof)
             # Complete original environment and SSH custody stay in private
             # host state. Structured terminal output is a bounded allowlist.
             result["results"] = [{"ip": targets[0], "state": journey["state"], "session": str(session_path),

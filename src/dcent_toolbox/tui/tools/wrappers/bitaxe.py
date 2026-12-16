@@ -185,6 +185,7 @@ _OTA_UPDATE_SPEC = ToolSpec(
     supports_bulk=True,
     has_plan_mode=True,
     args=(
+        ArgSpec("accept_ds4432u_risk", "str", description="DS4432U device and image scope from the plan"),
         ArgSpec(
             "firmware",
             "path",
@@ -202,6 +203,12 @@ _OTA_UPDATE_SPEC = ToolSpec(
             "int",
             default=120,
             description="Upload timeout (s)",
+        ),
+        ArgSpec(
+            "accept_risk",
+            "bool",
+            default=False,
+            description="Acknowledge Experimental stock AxeOS crossgrade risk",
         ),
     ),
     description=(
@@ -237,9 +244,52 @@ async def _run_ota_update(
             error="no targets",
         )
 
+    accept_risk = bool(args.get("accept_risk", False))
+    explicit_origin = str(args.get("crossgrade_origin") or "").strip().lower() or None
+    explicit_info = args.get("target_info") if isinstance(args.get("target_info"), dict) else None
+    crossgrade_warn = None
+    if explicit_origin is not None or explicit_info is not None:
+        from pathlib import Path as _Path
+        from dcent_toolbox.tui.tools.wrappers.axe import axeos_crossgrade_warning
+
+        crossgrade_warn = axeos_crossgrade_warning(
+            targets[0],
+            _Path(str(args.get("firmware") or "update.bin")),
+            info=explicit_info,
+            origin=explicit_origin,
+            accept_risk=accept_risk,
+        )
+        if not plan_only and crossgrade_warn is not None and crossgrade_warn.pending:
+            blocker = crossgrade_warn.blocker_text()
+            return make_result(
+                ok=False,
+                proof_ladder_state="confirmation_required",
+                proof_scope="not_target_contacted",
+                summary=f"Experimental stock AxeOS crossgrade blocked: {blocker}",
+                rows=[
+                    {
+                        "ip": ip,
+                        "ota_state": "confirmation_required",
+                        "confirmation_state": "risk_acknowledgement_required",
+                        "crossgrade_maturity": "Experimental",
+                        "risk_warning": crossgrade_warn.to_dict(),
+                        "risk_acknowledged": False,
+                        "success": False,
+                        "error": blocker,
+                    }
+                    for ip in targets
+                ],
+                raw_output=blocker,
+                device_contact="none",
+                targets=list(targets),
+                error=blocker,
+            )
+
     ns = build_namespace(
         targets=list(targets),
         firmware=args.get("firmware"),
+        accept_ds4432u_risk=args.get("accept_ds4432u_risk") or (),
+        accept_risk=accept_risk,
         wait=bool(args.get("wait", False)),
         dry_run=plan_only,
         timeout=int(args.get("timeout", 120)),
@@ -248,6 +298,11 @@ async def _run_ota_update(
     )
     captured = await call_cli_handler(cli_ota.run_update, ns, on_log=on_log)
     _, rows = parse_envelope_and_rows(captured)
+    if crossgrade_warn is not None:
+        for row in rows:
+            row.setdefault("crossgrade_maturity", "Experimental")
+            row.setdefault("risk_warning", crossgrade_warn.to_dict())
+            row.setdefault("risk_acknowledged", crossgrade_warn.acknowledged)
 
     states = {str(r.get("ota_state", "")) for r in rows}
 

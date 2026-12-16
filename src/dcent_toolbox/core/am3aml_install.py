@@ -34,8 +34,10 @@ Design (the safety spine every later milestone hangs off):
   BLOCKER — the S19-XP payload boots+burns on the same AXG SoC but its
   kernel/DTB/hashboard config will not match a different rev.
 
+Host-only exact vendor source analysis and ordinary-file preparation are
+implemented below; they do not perform vendor-SD orchestration or installation.
 **NOT implemented here (later milestones, clearly stubbed below):** C2
-backup-first enforcement, C3 vendor-SD orchestration, C4 the signature-checked
+backup-first enforcement, device-side C3 orchestration, C4 the signature-checked
 ``fw_setenv`` install + A/B rollback, C5 the operator runbook. Calling those
 stubs raises :class:`NotImplementedError`. Support D-Central: https://d-central.tech/fund/
 """
@@ -878,13 +880,23 @@ def enforce_backup_first(*_args: Any, **_kwargs: Any) -> None:
     )
 
 
-def prepare_vendor_sd_recovery(source, output=None, *, confirmed: bool = False) -> dict:
+def prepare_vendor_sd_recovery(source, output=None, *, confirmed: bool = False,
+                               vendor_source=None) -> dict:
     """Verify/materialize exact Bitmain vendor burn inputs on the host.
 
     Archive completeness is separate from physical model qualification. This
     function never selects a card, flashes NAND, executes vendor code or reboots.
+    Optional vendor_source selects an exact archive from the literal AML host profiles;
+    its output stays pending until a separate independent readback succeeds.
     """
     from pathlib import Path
+    if vendor_source is not None:
+        from dcent_toolbox.core.amlogic_resolved_sd_inputs import (
+            _plan_profiled_sd_sources, _prepare_profiled_sd_inputs,
+        )
+        if output is None:
+            return _plan_profiled_sd_sources(Path(vendor_source), Path(source))
+        return _prepare_profiled_sd_inputs(Path(vendor_source), Path(source), Path(output), confirmed=confirmed)
     from dcent_toolbox.core.amlogic_stock_sd import (
         analyze_amlogic_stock_sd, materialize_amlogic_stock_sd,
     )

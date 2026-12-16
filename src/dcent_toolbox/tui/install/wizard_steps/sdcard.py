@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from dcent_toolbox.core.amlogic_native_sd import TARGET as CLASSIC_TARGET
+from dcent_toolbox.core.flash_readiness import stock_boot_input_preview
 from dcent_toolbox.core.install_methods import (
     InstallMethod,
     MethodClass,
@@ -64,10 +66,55 @@ class SdCardStep:
         sd_cls = classify(bt, InstallMethod.SD_CARD) if bt else None
 
         lines: list[str] = [
-            f"[bold green]SD card — the easiest, fully reversible way to run "
-            f"DCENT_OS on your {label}.[/bold green]",
+            f"[bold green]SD card options for {label}.[/bold green]",
             "",
         ]
+        if preview := stock_boot_input_preview(bt):
+            lines.append("[bold]Verify the original stock package on this computer.[/bold]")
+            lines.extend(f"  {source}" for source in preview["source_artifacts"])
+            lines.extend([
+                "", preview["plan_command"], "",
+                "After a successful preview, replace --dry-run with --output <new-directory> to export the boot files.",
+                "These steps use ordinary files. Physical SD boot and persistent installation require separate qualification.",
+            ])
+            if bt != "am2-s19a":
+                return "\n".join(lines)
+            lines.append("The signed S19a SD inspection has console-only evidence.")
+
+        # A local signed-image inspector remains useful even when physical
+        # boot qualification is still Developer Preview. Reuse the install
+        # planner's exact-target/policy join instead of another model list.
+        from dcent_toolbox.core.current_sd_install import TARGETS as signed_sd_targets
+        from dcent_toolbox.core.installer import canonical_external_media_target, external_media_inspection_hint
+        from dcent_toolbox.core.native_sd_journey import MODELS as local_sd_models
+
+        exact_target = canonical_external_media_target(bt)
+        inspection_hint = external_media_inspection_hint(bt.partition("-")[0], bt)
+        if inspection_hint:
+            lines.extend([
+                "[bold]Review your signed SD image on this computer:[/bold]",
+                inspection_hint,
+                "",
+            ])
+            if exact_target == CLASSIC_TARGET:
+                lines.extend([
+                    "For guided card preparation, return to the main screen and press Ctrl+D.",
+                    "Choose S19j Pro Classic (Amlogic A113D / BHB42601 PIC) and select the signed native-sd.img.zip.",
+                    "Physical stock boot and rollback qualification remain pending.",
+                ])
+                return "\n".join(lines)
+        if exact_target in signed_sd_targets:
+            lines.extend([
+                "Use 'native-sd-first-boot' in the command palette to prepare pools and network settings for a fresh signed image.",
+                "",
+            ])
+        if exact_target in local_sd_models.values():
+            lines.extend([
+                "[bold]Prepare or recover SD image files on this computer.[/bold]",
+                "Search the command palette for 'native-sd-files'.",
+                "For a signed copy that was interrupted, choose a resume action and enter the recorded image SHA-256.",
+                "",
+            ])
 
         supported = native_am1_sd_available(bt) or (sd_cls is not None and sd_cls.klass in (
             MethodClass.PUBLIC_BETA_SUPPORTED,
@@ -86,15 +133,6 @@ class SdCardStep:
                 "Esc to close.[/dim]"
             )
             return "\n".join(lines)
-
-        if bt in {"am1-s9se", "am1-s9k", "am1-s15", "am1-t15", "am1-s9i", "am1-s9j",
-                  "am2-s17p", "am2-s17plus", "am2-t17", "am2-t17plus", "am2-s19pro"}:
-            lines.extend([
-                "[bold]Prepare an image or preserve an existing SD snapshot's data:[/bold]",
-                "Close this guide and search the command palette for 'native-sd-files'.",
-                "Choose the exact model, local image and new output folder. This prepares files without writing a physical card.",
-                "",
-            ])
 
         lines.append(
             "[bold]Nothing is written to your miner.[/bold] The card boots "
@@ -115,20 +153,6 @@ class SdCardStep:
         lines.append("[bold]Handy commands:[/bold]")
         lines.append(
             f"  • [bold]{guide_cmd}[/bold] — the boot procedure and known selector details for this control board."
-        )
-        lines.append(
-            f"  • [bold]dcent sdcard install --board-target {bt} --payload <prepared/dcentos-sd.img> "
-            "--device <sd-device> --dry-run[/bold] — verify the qualified candidate before choosing to write."
-            if bt in {"am1-s15", "am1-t15"} else
-            "  • [bold]dcent sdcard write <your-sd-device> --image "
-            "<file.img> --verify[/bold] — write the card safely (it refuses "
-            "your system disk and reads the card back to check the write)."
-        )
-        lines.append(
-            "  • The SD-card wizard repeats BM1391 qualification immediately before its digest-bound writer."
-            if bt in {"am1-s15", "am1-t15"} else
-            "  • Prefer a GUI? balenaEtcher or Rufus write the image just as "
-            "well."
         )
         lines.append("")
         lines.append(

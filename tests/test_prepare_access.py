@@ -26,7 +26,7 @@ FIXTURE_MODEL = Path(__file__).resolve().parent / "fixtures" / "capability_s19jp
 
 def test_s9_stock_no_ssh_plans_zynq_cascade_without_yes():
     plan = plan_access_preparation_from_mapping({
-        "ip": "10.0.0.36",
+        "ip": "203.0.113.36",
         "model": "Antminer S9",
         "firmware": "stock",
         "ssh_authenticated": False,
@@ -64,7 +64,7 @@ def test_s19j_pro_am2_stock_plans_unlock_not_amlogic_otg():
 
 def test_s19k_amlogic_stock_refuses_unproven_otg_and_web_cascade():
     plan = plan_access_preparation_from_mapping({
-        "ip": "192.168.1.78",
+        "ip": "203.0.113.78",
         "model": "S19k Pro",
         "board_family": "amlogic",
         "firmware": "stock",
@@ -75,13 +75,13 @@ def test_s19k_amlogic_stock_refuses_unproven_otg_and_web_cascade():
     assert plan.strategy == "s19k-aml-access-evidence-gap"
     assert "amlogic-unlock" not in plan.command
     assert "board-advisor --board-target am3-s19k" in plan.command
-    assert "unlock 192.168.1.78 --plan" not in plan.command
+    assert "unlock 203.0.113.78 --plan" not in plan.command
     assert "--yes" not in plan.command
 
 
 def test_s9_pre_july_firmware_recommends_cgi_not_yes():
     plan = plan_access_preparation_from_mapping({
-        "ip": "10.0.0.36",
+        "ip": "203.0.113.36",
         "model": "Antminer S9",
         "firmware": "stock",
         "firmware_version": "Tue May 14 11:00:00 CST 2019",
@@ -101,7 +101,7 @@ def test_s9_pre_july_firmware_recommends_cgi_not_yes():
 
 def test_s9_july31_firmware_recommends_runme_not_yes():
     plan = plan_access_preparation_from_mapping({
-        "ip": "10.0.0.36",
+        "ip": "203.0.113.36",
         "model": "Antminer S9",
         "firmware": "stock",
         "firmware_version": "Wed Jul 31 16:18:27 CST 2019",
@@ -117,7 +117,7 @@ def test_s9_july31_firmware_recommends_runme_not_yes():
 
 def test_s9_aug_2019_redirects_to_sd_not_web_unlock():
     plan = plan_access_preparation_from_mapping({
-        "ip": "10.0.0.36",
+        "ip": "203.0.113.36",
         "model": "Antminer S9",
         "firmware": "stock",
         "firmware_version": "Thu Aug 15 10:00:00 CST 2019",
@@ -135,7 +135,7 @@ def test_s9_aug_2019_redirects_to_sd_not_web_unlock():
 
 def test_s19_base_prepare_does_not_become_a_write():
     plan = plan_access_preparation_from_mapping({
-        "ip": "10.0.0.40",
+        "ip": "203.0.113.40",
         "model": "Antminer S19",
         "board_target": "am2-s19",
         "board_family": "am2",
@@ -152,7 +152,7 @@ def test_s19_base_prepare_does_not_become_a_write():
         plan_first_install_readiness_from_mapping,
     )
     ready = plan_first_install_readiness_from_mapping({
-        "ip": "10.0.0.40",
+        "ip": "203.0.113.40",
         "model": "Antminer S19",
         "board_target": "am2-s19",
         "board_family": "am2",
@@ -164,7 +164,7 @@ def test_s19_base_prepare_does_not_become_a_write():
 
 def test_authenticated_ssh_skips_prepare():
     plan = plan_access_preparation(observations_from_mapping({
-        "ip": "10.0.0.36",
+        "ip": "203.0.113.36",
         "board_target": "am1-s9",
         "firmware": "braiinsos",
         "ssh_authenticated": True,

@@ -24,10 +24,13 @@ from dcent_toolbox.core.cv1835_nvdata_runtime import (
     CANDIDATE_ROOT,
     EXPECTED_FW_INFO_SHA256,
     EXPECTED_SUBTYPE_SHA256,
+    SERVICE_BUNDLE_LOCK_PATH,
+    SERVICE_BUNDLE_ROOT,
     Cv1835ReinjectionAuthorization,
     Cv1835RuntimeAuthorization,
     Cv1835RuntimeRefused,
     Cv1835RuntimeRemoteError,
+    Cv1835ServiceBundleAuthorization,
     plan_cv1835_external_reinjection,
     plan_cv1835_runtime_staging,
     preflight_cv1835_open_runtime,
@@ -35,8 +38,12 @@ from dcent_toolbox.core.cv1835_nvdata_runtime import (
     reinjection_confirmation_token,
     rollback_confirmation_token,
     rollback_cv1835_runtime_candidate,
+    rollback_cv1835_service_bundle,
+    service_bundle_rollback_token,
+    service_bundle_stage_token,
     stage_confirmation_token,
     stage_cv1835_runtime_candidate,
+    stage_verified_cv1835_service_bundle,
     trigger_cv1835_external_reinjection,
     verify_cv1835_external_reinjection,
 )
@@ -149,6 +156,9 @@ class FakeSession:
             self._move_tree(source, target)
             if target == CANDIDATE_ROOT and self.corrupt_after_publish:
                 self.files[f"{target}/dcentrald"] += b"corrupt"
+                self.corrupt_after_publish = False
+            if target == SERVICE_BUNDLE_ROOT and self.corrupt_after_publish:
+                self.files[f"{target}/usr/sbin/dcentrald"] += b"corrupt"
                 self.corrupt_after_publish = False
             return 0, ""
         if cmd.startswith("chmod "):
@@ -438,6 +448,72 @@ async def test_stage_publishes_verified_candidate_without_starting_it(tmp_path: 
     assert CANDIDATE_ROOT in session.directories
     assert f"{CANDIDATE_ROOT}/dcentrald" in session.files
     assert "/nvdata/anthillos/.dcentos-runtime.lock" not in session.directories
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["staging", "publication"])
+@pytest.mark.parametrize("prior_candidate", [False, True])
+async def test_coherent_remote_candidate_substitution_cannot_replace_selected_bundle(
+    tmp_path: Path, phase: str, prior_candidate: bool
+) -> None:
+    class SubstitutingSession(FakeSession):
+        def substitute(self, path: str) -> None:
+            # Replace all three mutually consistent records. Checking the
+            # remote files only against each other cannot detect this fault.
+            replacement = b"different-runtime-candidate"
+            self.files[f"{path}/dcentrald"] = replacement
+            manifest_path = f"{path}/CV1835_NVDATA_PREPARATION.json"
+            manifest = json.loads(self.files[manifest_path])
+            payload = next(item for item in manifest["files"] if item["name"] == "dcentrald")
+            payload["size"] = len(replacement)
+            payload["sha256"] = hashlib.sha256(replacement).hexdigest()
+            manifest_raw = (json.dumps(manifest, sort_keys=True) + "\n").encode()
+            self.files[manifest_path] = manifest_raw
+            record_path = f"{path}/.dcentos-deployment.json"
+            record = json.loads(self.files[record_path])
+            record["manifest_sha256"] = hashlib.sha256(manifest_raw).hexdigest()
+            self.files[record_path] = (json.dumps(record, sort_keys=True) + "\n").encode()
+
+        async def upload_bytes(self, data, remote_path, mode=0o644):
+            await super().upload_bytes(data, remote_path, mode)
+            if phase == "staging" and remote_path.endswith("/.dcentos-deployment.json"):
+                self.substitute(remote_path.rsplit("/", 1)[0])
+
+        async def exec_command(self, cmd, timeout=30.0):
+            result = await super().exec_command(cmd, timeout)
+            if phase == "publication" and cmd.startswith("mv ") and cmd.endswith(" " + CANDIDATE_ROOT):
+                # Alter only the new deployment, not its automatic restoration.
+                if ".dcentos-runtime-stage." in cmd:
+                    self.substitute(CANDIDATE_ROOT)
+            return result
+
+    session = SubstitutingSession()
+    bundle = _bundle(tmp_path)
+    if prior_candidate:
+        _seed_candidate(session, bundle, "1111111111111111", CANDIDATE_ROOT)
+    original_payload = (bundle / "dcentrald").read_bytes()
+    original_manifest = (bundle / "CV1835_NVDATA_PREPARATION.json").read_bytes()
+
+    with pytest.raises((Cv1835RuntimeRefused, Cv1835RuntimeRemoteError)):
+        await stage_cv1835_runtime_candidate(
+            session=session,
+            target="192.0.2.10",
+            bundle_dir=bundle,
+            authorization=_authorization(),
+            deployment_id="2222222222222222",
+        )
+
+    if prior_candidate:
+        assert session.files[f"{CANDIDATE_ROOT}/dcentrald"] == original_payload
+        assert session.files[f"{CANDIDATE_ROOT}/CV1835_NVDATA_PREPARATION.json"] == original_manifest
+        record = json.loads(session.files[f"{CANDIDATE_ROOT}/.dcentos-deployment.json"])
+        assert record["deployment_id"] == "1111111111111111"
+    else:
+        assert CANDIDATE_ROOT not in session.directories
+    failed = "/nvdata/anthillos/.dcentos-runtime-failed.2222222222222222"
+    assert session.files[f"{failed}/dcentrald"] == b"different-runtime-candidate"
+    assert "/nvdata/anthillos/.dcentos-runtime.lock" not in session.directories
+    assert session.reinjection_commands == []
 
 
 @pytest.mark.asyncio
@@ -931,3 +1007,302 @@ async def test_reinjection_commands_exclude_raw_storage_boot_chain_and_dcent_sta
         command.startswith(("sha256sum ", "stat -c "))
         for command in payload_commands
     )
+
+
+# --------------------------------------------------------------------------
+# Layer A universal /nvdata/dcentos/service-v1 Ed25519-verified service bundle
+# --------------------------------------------------------------------------
+
+
+def _build_ephemeral_signed_service_archive(
+    *,
+    board_target: str,
+    starting_firmware: str,
+    channel: str,
+    monkeypatch,
+    tamper_signature: bool = False,
+):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    from dcent_toolbox.core import cv1835_release_candidate as pkg
+    from dcent_toolbox.core import install_package, signed_runtime_image
+    from dcent_toolbox.core.cv1835_service_route import product_identity
+    from tests.fixtures.cv1835_b5.service_elf import structural_aarch64
+
+    priv = Ed25519PrivateKey.generate()
+    pub_bytes = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    monkeypatch.setattr(
+        install_package, "DEFAULT_RELEASE_PUBKEY_HEXES", (pub_bytes.hex(),)
+    )
+
+    # Embed the ephemeral per-run public key into the structural ELF identity header.
+    elf = bytearray(structural_aarch64())
+    key_offset = 256 + len(signed_runtime_image.BUILD_PROFILE) + 4
+    elf[key_offset : key_offset + 32] = pub_bytes
+
+    release_dir = Path(__file__).resolve().parents[2] / "dcentos/scripts/cv1835_release"
+    identity = product_identity(board_target, starting_firmware)
+    payload = pkg.ServicePayload(
+        identity=identity,
+        channel=channel,
+        daemon=bytes(elf),
+        entry=(release_dir / "entry").read_bytes(),
+        defaults=(release_dir / "defaults.toml").read_bytes(),
+    )
+    signature = priv.sign(payload.manifest())
+    archive = payload.pack(signature, pub_bytes)
+    if tamper_signature:
+        mutated = bytearray(archive)
+        # Flip the last byte of the signature inside the tar archive.
+        sig_index = archive.index(signature)
+        mutated[sig_index + 63] ^= 0xFF
+        archive = bytes(mutated)
+    return archive, identity, pub_bytes
+
+
+def _service_stage_auth(
+    *, target: str, board_target: str, starting_firmware: str, channel: str
+) -> Cv1835ServiceBundleAuthorization:
+    return Cv1835ServiceBundleAuthorization(
+        operation="stage-service-bundle",
+        target=target,
+        board_target=board_target,
+        starting_firmware=starting_firmware,
+        channel=channel,
+        allow_nvdata_service_write=True,
+        acknowledge_no_boot_chain_mutation=True,
+        confirmation_token=service_bundle_stage_token(target, board_target, channel),
+    )
+
+
+def _service_rollback_auth(
+    *,
+    target: str,
+    board_target: str,
+    starting_firmware: str,
+    channel: str,
+    deployment_id: str,
+) -> Cv1835ServiceBundleAuthorization:
+    return Cv1835ServiceBundleAuthorization(
+        operation="rollback-service-bundle",
+        target=target,
+        board_target=board_target,
+        starting_firmware=starting_firmware,
+        channel=channel,
+        allow_nvdata_service_write=True,
+        acknowledge_no_boot_chain_mutation=True,
+        confirmation_token=service_bundle_rollback_token(
+            target, board_target, deployment_id
+        ),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "board_target,starting_firmware,subtype,channel",
+    [
+        ("cv1835-s19jpro-bhb42601", "vnish-anthillos-1.2.6", "CVCtrl_BHB42XXX", "lab-preview"),
+        ("cv1835-s19jpro-nopic-bhb42651", "vnish-anthillos-1.2.6", "CVCtrl_BHB42XXX", "experimental"),
+        ("cv1835-s19kpro-nopic-bhb56907", "awesome-1.2.6", "CVCtrl_BHB56XXX", "lab-preview"),
+        ("cv1835-s19xp-bhb56801", "awesome-1.2.6", "CVCtrl_BHB56XXX", "experimental"),
+        ("cv1835-s19jxp-bhb56804", "awesome-1.2.6", "CVCtrl_BHB56XXX", "lab-preview"),
+    ],
+)
+async def test_layer_a_verified_service_bundle_stage_upgrade_and_rollback(
+    monkeypatch,
+    board_target: str,
+    starting_firmware: str,
+    subtype: str,
+    channel: str,
+) -> None:
+    session = FakeSession()
+    session.subtype = subtype
+    archive, identity, pub_bytes = _build_ephemeral_signed_service_archive(
+        board_target=board_target,
+        starting_firmware=starting_firmware,
+        channel=channel,
+        monkeypatch=monkeypatch,
+    )
+    first_id = "aaaaaaaaaaaaaaaa"
+    first = await stage_verified_cv1835_service_bundle(
+        session=session,
+        target="192.0.2.40",
+        archive_bytes=archive,
+        observed_identity=identity,
+        channel=channel,
+        authorization=_service_stage_auth(
+            target="192.0.2.40",
+            board_target=board_target,
+            starting_firmware=starting_firmware,
+            channel=channel,
+        ),
+        deployment_id=first_id,
+        trusted_public_key=pub_bytes,
+    )
+    assert first.ed25519_verified is True
+    assert first.readback_verified is True
+    assert first.prior_bundle_preserved is False
+    assert first.payload_started is False
+    assert first.boot_chain_written is False
+    assert first.raw_storage_written is False
+    assert SERVICE_BUNDLE_LOCK_PATH not in session.directories
+
+    # Second deployment backs up first and can roll back atomically.
+    second_id = "bbbbbbbbbbbbbbbb"
+    second = await stage_verified_cv1835_service_bundle(
+        session=session,
+        target="192.0.2.40",
+        archive_bytes=archive,
+        observed_identity=identity,
+        channel=channel,
+        authorization=_service_stage_auth(
+            target="192.0.2.40",
+            board_target=board_target,
+            starting_firmware=starting_firmware,
+            channel=channel,
+        ),
+        deployment_id=second_id,
+        trusted_public_key=pub_bytes,
+    )
+    assert second.prior_bundle_preserved is True
+    assert second.rollback_path == f"/nvdata/dcentos/.service-backup.{second_id}"
+
+    rolled = await rollback_cv1835_service_bundle(
+        session=session,
+        target="192.0.2.40",
+        board_target=board_target,
+        starting_firmware=starting_firmware,
+        authorization=_service_rollback_auth(
+            target="192.0.2.40",
+            board_target=board_target,
+            starting_firmware=starting_firmware,
+            channel=channel,
+            deployment_id=second_id,
+        ),
+        deployment_id=second_id,
+    )
+    assert rolled.operation == "rollback-service-bundle"
+    assert rolled.readback_verified is True
+    assert rolled.boot_chain_written is False
+    assert rolled.raw_storage_written is False
+    active_record = json.loads(
+        session.files[f"{SERVICE_BUNDLE_ROOT}/.dcentos-service-deployment.json"].decode("utf-8")
+    )
+    assert active_record["deployment_id"] == first_id
+
+    # Assert zero boot-chain / raw-eMMC / devmem commands ever touched the session.
+    joined = "\n".join(session.commands).lower()
+    for forbidden in (
+        " dd ", "blkdiscard", "gdisk", "fdisk", "devmem",
+        "mmcblk0p1", "fip", "gpt", "fw_setenv", "reboot",
+    ):
+        assert forbidden not in joined
+
+
+@pytest.mark.asyncio
+async def test_layer_a_refuses_bad_ed25519_sig_and_mismatched_subtype_before_write(
+    monkeypatch,
+) -> None:
+    board_target = "cv1835-s19kpro-nopic-bhb56902"
+    starting_firmware = "awesome-1.2.6"
+    tampered, identity, pub_bytes = _build_ephemeral_signed_service_archive(
+        board_target=board_target,
+        starting_firmware=starting_firmware,
+        channel="lab-preview",
+        monkeypatch=monkeypatch,
+        tamper_signature=True,
+    )
+    session = FakeSession()
+    session.subtype = "CVCtrl_BHB56XXX"
+    with pytest.raises(Cv1835RuntimeRefused, match="Ed25519 or contract verification failed"):
+        await stage_verified_cv1835_service_bundle(
+            session=session,
+            target="192.0.2.41",
+            archive_bytes=tampered,
+            observed_identity=identity,
+            channel="lab-preview",
+            authorization=_service_stage_auth(
+                target="192.0.2.41",
+                board_target=board_target,
+                starting_firmware=starting_firmware,
+                channel="lab-preview",
+            ),
+            deployment_id="cccccccccccccccc",
+            trusted_public_key=pub_bytes,
+        )
+    # Refused locally BEFORE any remote contact!
+    assert session.commands == []
+    assert session.uploads == []
+
+    # Legacy collapsed target refused before contact.
+    with pytest.raises(Cv1835RuntimeRefused, match="not a registered M1"):
+        service_bundle_stage_token("192.0.2.41", "cv1835-s19kpro", "lab-preview")
+
+    # Valid signed archive against wrong remote controller subtype refuses before write!
+    valid, identity, pub_bytes = _build_ephemeral_signed_service_archive(
+        board_target=board_target,
+        starting_firmware=starting_firmware,
+        channel="lab-preview",
+        monkeypatch=monkeypatch,
+    )
+    wrong_board = FakeSession()
+    wrong_board.subtype = "CVCtrl_BHB42XXX"
+    with pytest.raises(Cv1835RuntimeRefused, match="remote board subtype"):
+        await stage_verified_cv1835_service_bundle(
+            session=wrong_board,
+            target="192.0.2.41",
+            archive_bytes=valid,
+            observed_identity=identity,
+            channel="lab-preview",
+            authorization=_service_stage_auth(
+                target="192.0.2.41",
+                board_target=board_target,
+                starting_firmware=starting_firmware,
+                channel="lab-preview",
+            ),
+            deployment_id="dddddddddddddddd",
+            trusted_public_key=pub_bytes,
+        )
+    assert wrong_board.uploads == []
+
+    # Post-publish readback corruption automatically rolls back to prior bundle.
+    corrupt_session = FakeSession()
+    corrupt_session.subtype = "CVCtrl_BHB56XXX"
+    await stage_verified_cv1835_service_bundle(
+        session=corrupt_session,
+        target="192.0.2.42",
+        archive_bytes=valid,
+        observed_identity=identity,
+        channel="lab-preview",
+        authorization=_service_stage_auth(
+            target="192.0.2.42",
+            board_target=board_target,
+            starting_firmware=starting_firmware,
+            channel="lab-preview",
+        ),
+        deployment_id="1111111111111111",
+        trusted_public_key=pub_bytes,
+    )
+    corrupt_session.corrupt_after_publish = True
+    with pytest.raises(Cv1835RuntimeRemoteError, match="automatic rollback completed"):
+        await stage_verified_cv1835_service_bundle(
+            session=corrupt_session,
+            target="192.0.2.42",
+            archive_bytes=valid,
+            observed_identity=identity,
+            channel="lab-preview",
+            authorization=_service_stage_auth(
+                target="192.0.2.42",
+                board_target=board_target,
+                starting_firmware=starting_firmware,
+                channel="lab-preview",
+            ),
+            deployment_id="2222222222222222",
+            trusted_public_key=pub_bytes,
+        )
+    restored_rec = json.loads(
+        corrupt_session.files[f"{SERVICE_BUNDLE_ROOT}/.dcentos-service-deployment.json"].decode("utf-8")
+    )
+    assert restored_rec["deployment_id"] == "1111111111111111"
+    assert SERVICE_BUNDLE_LOCK_PATH not in corrupt_session.directories

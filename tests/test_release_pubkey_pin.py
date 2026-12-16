@@ -104,6 +104,7 @@ def test_malformed_hex_override_does_not_silently_fall_back(monkeypatch):
 
 def test_empty_pin_disables_default(monkeypatch):
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", "")
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEXES", ())
     assert _load_release_pubkey_bytes() is None
 
 
@@ -120,7 +121,11 @@ def test_placeholder_detector():
     assert not ip.is_placeholder_release_pubkey(get_pinned_release_pubkey_hex())
     assert (
         get_pinned_release_pubkey_hex()
-        == "26985575eae77d56c490ceeb9054af012eab5ae59119cd20eaa70dd7e722df83"
+        == "131d0f0830b9a4118fe2bfb0670babef628a9611aa186d05db081ce0d1599bec"
+    )
+    assert ip.get_pinned_release_pubkey_hexes() == (
+        "131d0f0830b9a4118fe2bfb0670babef628a9611aa186d05db081ce0d1599bec",
+        "26985575eae77d56c490ceeb9054af012eab5ae59119cd20eaa70dd7e722df83",
     )
 
 
@@ -129,6 +134,7 @@ def test_placeholder_pin_not_trusted_in_release_image(monkeypatch):
     # production trust — _load_release_pubkey_bytes returns None so signed pkgs
     # become unverifiable and the executor's explicit lab override is required.
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", ip.PLACEHOLDER_RELEASE_PUBKEY_HEX)
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEXES", (ip.PLACEHOLDER_RELEASE_PUBKEY_HEX,))
     monkeypatch.setenv("DCENT_RELEASE_IMAGE", "1")
     assert _load_release_pubkey_bytes() is None
 
@@ -141,6 +147,7 @@ def test_placeholder_pin_not_trusted_on_default_release_posture(monkeypatch):
     # (Previously this "unset" case kept the convenience pin; the default
     # flip makes the refusal the default — additive strengthening.)
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", ip.PLACEHOLDER_RELEASE_PUBKEY_HEX)
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEXES", (ip.PLACEHOLDER_RELEASE_PUBKEY_HEX,))
     assert _load_release_pubkey_bytes() is None
 
 
@@ -150,6 +157,7 @@ def test_placeholder_pin_still_usable_outside_release_image(monkeypatch):
     # unset-means-dev default. Same assertion, re-anchored to the new
     # contract; nothing weakened.
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", ip.PLACEHOLDER_RELEASE_PUBKEY_HEX)
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEXES", (ip.PLACEHOLDER_RELEASE_PUBKEY_HEX,))
     monkeypatch.setenv("DCENT_DEV_IMAGE", "1")
     assert _load_release_pubkey_bytes() == bytes.fromhex(get_pinned_release_pubkey_hex())
 
@@ -174,6 +182,7 @@ def test_non_placeholder_pin_trusted_in_release_image(monkeypatch):
     priv = Ed25519PrivateKey.generate()
     raw = _raw_pub(priv)
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", raw.hex())
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEXES", (raw.hex(),))
     monkeypatch.setenv("DCENT_RELEASE_IMAGE", "1")
     assert _load_release_pubkey_bytes() == raw
 
@@ -201,6 +210,7 @@ def test_signature_valid_when_signed_by_pinned_key(monkeypatch):
     raw = _raw_pub(priv)
     # Make the pin BE this key so verification succeeds.
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", raw.hex())
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEXES", (raw.hex(),))
     pkg = _signed_package_for(priv)
     assert pkg.is_signed
     assert pkg.signature_status == "signed"
@@ -210,6 +220,7 @@ def test_signature_valid_when_signed_by_pinned_key(monkeypatch):
 def test_signature_invalid_when_signed_by_other_key(monkeypatch):
     pin_priv = Ed25519PrivateKey.generate()
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", _raw_pub(pin_priv).hex())
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEXES", (_raw_pub(pin_priv).hex(),))
     # Sign with a DIFFERENT key — should fail against the pin.
     rogue = Ed25519PrivateKey.generate()
     pkg = _signed_package_for(rogue)
@@ -218,6 +229,7 @@ def test_signature_invalid_when_signed_by_other_key(monkeypatch):
 
 def test_unverifiable_when_no_key_resolvable(monkeypatch):
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", "")
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEXES", ())
     priv = Ed25519PrivateKey.generate()
     pkg = _signed_package_for(priv)
     assert pkg.signature_status == "unverifiable"
@@ -233,6 +245,7 @@ def test_self_certifying_mismatched_embedded_key_rejected(monkeypatch):
     the embedded key isn't the trusted pin."""
     pin_priv = Ed25519PrivateKey.generate()
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", _raw_pub(pin_priv).hex())
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEXES", (_raw_pub(pin_priv).hex(),))
 
     rogue = Ed25519PrivateKey.generate()
     # The package bundles the rogue key AND signs with it — self-cert.
@@ -250,6 +263,7 @@ def test_self_certifying_matching_embedded_key_accepted(monkeypatch):
     priv = Ed25519PrivateKey.generate()
     raw = _raw_pub(priv)
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", raw.hex())
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEXES", (raw.hex(),))
     pkg = _signed_package_for(priv, embedded_pubkey=raw)
     assert pkg._verify_signature() is None
     assert pkg.signature_status == "signed"
@@ -258,6 +272,7 @@ def test_self_certifying_matching_embedded_key_accepted(monkeypatch):
 def test_malformed_embedded_key_rejected(monkeypatch):
     priv = Ed25519PrivateKey.generate()
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", _raw_pub(priv).hex())
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEXES", (_raw_pub(priv).hex(),))
     pkg = _signed_package_for(priv, embedded_pubkey=b"\x01\x02\x03")  # not 32B/PEM
     err = pkg._verify_signature()
     assert err is not None
@@ -305,6 +320,7 @@ def test_tar_loader_captures_embedded_pubkey_and_rejects_mismatch(monkeypatch, t
 
     pin_priv = Ed25519PrivateKey.generate()
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", _raw_pub(pin_priv).hex())
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEXES", (_raw_pub(pin_priv).hex(),))
 
     rogue = Ed25519PrivateKey.generate()
     manifest_bytes = b'{"version":"9.9.9"}'
@@ -330,6 +346,7 @@ def test_tar_loader_accepts_matching_embedded_pubkey(monkeypatch, tmp_path):
 
     priv = Ed25519PrivateKey.generate()
     monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEX", _raw_pub(priv).hex())
+    monkeypatch.setattr(ip, "DEFAULT_RELEASE_PUBKEY_HEXES", (_raw_pub(priv).hex(),))
 
     manifest_bytes = b'{"version":"1.0.0"}'
     sig = priv.sign(manifest_bytes)

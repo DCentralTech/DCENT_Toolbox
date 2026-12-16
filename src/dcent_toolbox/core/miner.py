@@ -40,6 +40,8 @@ class FirmwareType(str, Enum):
     # explicit `InstallSupportFact` allowlist keyed on `source_firmware`; with
     # no fact for this value the planner finds no route and refuses. Do not add
     # one without a real partition map read off a live unit.
+    DIRTY_OS = "dirtyos"
+    AWESOME = "awesome"
     EPIC_UMCOS = "epic_umcos"
     UNKNOWN = "unknown"
 
@@ -133,6 +135,9 @@ class PlatformProfile:
         }
 
 
+POOL_PASSWORD_REDACTION_MARKER = "***"
+
+
 @dataclass
 class PoolConfig:
     """Mining pool configuration."""
@@ -153,9 +158,9 @@ class Miner:
     firmware: FirmwareType = FirmwareType.UNKNOWN
     firmware_version: str = ""
     ports_open: list[int] = field(default_factory=list)
-    credentials: Optional[tuple[str, str]] = None
-    owner_password: str = ""
-    session_token: str = ""
+    credentials: Optional[tuple[str, str]] = field(default=None, repr=False)
+    owner_password: str = field(default="", repr=False)
+    session_token: str = field(default="", repr=False)
     status: Optional[MinerStatus] = None
     pools: list[PoolConfig] = field(default_factory=list)
     boards: list[dict] = field(default_factory=list)
@@ -168,6 +173,20 @@ class Miner:
     # routers / NAS / printers also listen on 80/22. Discovery filters on
     # this so non-miners stop showing up as "Bitmain" rows.
     confirmed_miner: bool = False
+    # Independent, successfully authenticated transports. Keep credentials
+    # as the legacy last-success tuple for existing SSH callers; discovering
+    # a stock miner's non-root SSH account must not lose its HTTP login.
+    http_credentials: Optional[tuple[str, str]] = field(default=None, repr=False)
+    ssh_credentials: Optional[tuple[str, str]] = field(default=None, repr=False)
+
+    # Independent answers from the current discovery pass, before later
+    # protocols or port heuristics replace the displayed firmware.
+    origin_observations: dict[str, str] = field(default_factory=dict)
+
+    def observe_firmware(self, surface: str, firmware: FirmwareType) -> None:
+        self.origin_observations[surface] = firmware.value
+        if firmware != FirmwareType.UNKNOWN:
+            self.firmware = firmware
 
     @property
     def has_http(self) -> bool:
@@ -196,6 +215,7 @@ class Miner:
             "make": self.make.value,
             "model": self.model,
             "firmware": self.firmware.value,
+            "origin_observations": dict(self.origin_observations),
             "firmware_version": self.firmware_version,
             "ports_open": self.ports_open,
             "hostname": self.hostname,

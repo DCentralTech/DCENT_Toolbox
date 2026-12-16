@@ -213,7 +213,7 @@ def test_create_install_plan_accept_bcb100_kwarg_flows(monkeypatch):
 
     plan = asyncio.run(
         create_install_plan(
-            Miner(ip="10.0.0.250"),
+            Miner(ip="203.0.113.250"),
             package=None,
             accept_bcb100_passthrough_lab=True,
         )
@@ -234,7 +234,7 @@ def test_create_install_plan_bcb100_dry_run_evidence_gap(monkeypatch):
     monkeypatch.setattr(installer, "_try_ssh_connect", _session)
 
     plan = asyncio.run(
-        create_install_plan(Miner(ip="10.0.0.250"), package=None)
+        create_install_plan(Miner(ip="203.0.113.250"), package=None)
     )
     assert plan.board_family == "bcb100"
     assert plan.bcb100_passthrough_lab_accepted is False

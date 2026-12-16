@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""CLI tests for ``dcent k230 fingerprint`` (no real hardware)."""
+"""CLI tests for K230 fingerprinting and offline package inspection."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import pytest
 
 from dcent_toolbox.cli.commands import k230 as k230_cmd
 from dcent_toolbox.core import k230_fingerprint as fp
+from dcent_toolbox.core.k230_aup import K230AupItemSpec, build_k230_aup
 from dcent_toolbox.transport.k230_kburn import K230Kburn, KBurnMockDevice
 
 
@@ -123,6 +124,44 @@ def test_parser_exposes_fingerprint_plan_and_fund_link():
     help_text = subparsers.choices["k230"].format_help()
     assert "fingerprint" in help_text
     assert "https://d-central.tech/fund/" in help_text
+
+
+@pytest.mark.parametrize("hardware_tag", ["KM1v2_X3_AC_LT", "KM1v1_X4_HY"])
+def test_inspect_aup_reports_exact_package_identity(tmp_path, monkeypatch, capsys, hardware_tag):
+    path = tmp_path / "stock.aup"
+    raw = build_k230_aup(
+        [K230AupItemSpec("linux", b"linux", (0xE00000, 0x800000), (0x1600000, 0x800000))],
+        hardware_tag=hardware_tag,
+        software_tag="MM319",
+    )
+    path.write_bytes(raw)
+    parser = argparse.ArgumentParser()
+    k230_cmd.register(parser.add_subparsers())
+    args = parser.parse_args([
+        "k230", "inspect-aup", str(path), "--hardware-tag", hardware_tag, "--software-tag", "MM319",
+    ])
+    args.output_format = "json"
+
+    def forbidden():
+        raise AssertionError("package inspection must not open USB")
+
+    monkeypatch.setattr(k230_cmd, "_open_transport", forbidden)
+    assert args.func(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["hardware_tag"] == hardware_tag
+    assert report["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert report["verification_scope"] == "payload_integrity"
+    assert report["payloads"][0]["nand_offset_b"] == "0x01600000"
+    assert report["payloads"][0]["sha256"] == hashlib.sha256(b"linux").hexdigest()
+
+    args.hardware_tag = "Q_MM1v1_X1"
+    assert args.func(args) == 2
+    assert "hardware_tag mismatch" in json.loads(capsys.readouterr().out)["error"]
+
+    args.hardware_tag = hardware_tag
+    path.write_bytes(raw[:-1] + b"y")
+    assert args.func(args) == 2
+    assert "payload SHA-256 mismatch" in json.loads(capsys.readouterr().out)["error"]
 
 
 def test_bundled_readback_loader_matches_pinned_hash():

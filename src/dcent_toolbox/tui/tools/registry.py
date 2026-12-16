@@ -368,6 +368,7 @@ async def stream_tool(
     import json
     from dataclasses import asdict
 
+    loop = asyncio.get_running_loop()
     queue: asyncio.Queue[Any] = asyncio.Queue()
     _SENTINEL: object = object()
 
@@ -384,7 +385,9 @@ async def stream_tool(
                 on_log=on_log,
             )
         finally:
-            await queue.put(_SENTINEL)
+            # A worker can have queued its last on_log callback on this loop
+            # even though its result is ready. Publish the sentinel after it.
+            loop.call_soon(queue.put_nowait, _SENTINEL)
 
     task = asyncio.create_task(_runner())
 

@@ -34,6 +34,10 @@ def test_exact_held_cv_variant_inventory_is_model_scoped(inventory) -> None:
     }
 
     assert observed == {
+        ("Antminer S19 (88)", "1.2.6-rc5", "cv"),
+        ("Antminer S19 (126)", "1.2.6-rc5", "cv"),
+        ("Antminer S19J", "1.2.6-rc5", "cv"),
+        ("Antminer S19j+", "1.2.6-rc5", "cv"),
         ("Antminer S19k Pro", "1.2.6", "cv"),
         ("Antminer S19 XP", "1.2.6", "cv"),
         ("Antminer S19 XP", "1.2.7", "cv"),
@@ -49,6 +53,10 @@ def test_exact_held_cv_variant_inventory_is_model_scoped(inventory) -> None:
         for item in inventory.runtime_artifacts
     )
     assert {item.model_key for item in inventory.runtime_artifacts} == {
+        "s19-88",
+        "s19-126",
+        "s19j",
+        "s19j-plus",
         "s19kpro",
         "s19xp",
         "t21",
@@ -69,7 +77,12 @@ def test_shared_helpers_are_proven_but_do_not_create_executor_inheritance(
             evidence.SHARED_BOOT_HELPER_SHA256,
             evidence.SHARED_BOOTOS_SHA256,
             evidence.SHARED_UPDATEOS_SHA256,
-        )
+        ),
+        (
+            evidence.SHARED_BOOT_HELPER_SHA256,
+            "89efcb62882d6d7c2a5f000fb982b6f57a01932da323a1ecf7619e0792d989a3",
+            "c082f5fd41d953958a5f0d0136cf0d039ec6910edac6f625cb7f3f89183463a6",
+        ),
     }
     rendered = json.dumps(inventory.to_dict()).lower()
     assert "do not authorize inheritance" in rendered
@@ -236,6 +249,47 @@ def test_top_level_hash_mismatch_refuses_before_archive_interpretation(
 
     with pytest.raises(Cv1835VariantEvidenceError, match="SHA256 mismatch"):
         evidence._inspect_runtime_profile(tmp_path, profile)
+
+
+def test_vnishfarm_runtime_rows_carry_no_recovery_components_or_authority(inventory) -> None:
+    runtime = {item.model: item for item in inventory.runtime_artifacts if item.version == "1.2.6-rc5"}
+    coverage = {item.model: item for item in inventory.model_coverage}
+    assert len(runtime) == 4
+    assert len({row.archive_sha256 for row in runtime.values()}) == 4
+    assert len({row.overlay_sha256 for row in runtime.values()}) == 4
+    assert len({row.fw_info_sha256 for row in runtime.values()}) == 4
+    for model, artifact in runtime.items():
+        row = coverage[model]
+        assert row.runtime_artifact_ids == (artifact.evidence_id,)
+        assert row.recovery_bundle_ids == ()
+        assert row.recovery_planning_ceiling == "no exact model-scoped CV1835 recovery bundle held"
+        assert artifact.install_type == "nand"
+        assert artifact.platform == "cv"
+        assert artifact.physical_board_identity_proven is False
+        assert artifact.runtime_execution_authorized is False
+
+
+@pytest.mark.parametrize("wanted,crossed", (
+    ("s19-88", "s19-126"), ("s19-126", "s19-88"),
+    ("s19-88", "s19j-plus"), ("s19j-plus", "s19-88"),
+    ("s19-126", "s19j-plus"), ("s19j-plus", "s19-126"),
+    ("s19j", "s19j-plus"), ("s19j-plus", "s19j"),
+))
+def test_genuine_vnishfarm_cv_sibling_fails_archive_pin_and_model(wanted, crossed):
+    profiles = {profile.model_key: profile for profile in evidence._RUNTIME_PROFILES
+                if profile.version == "1.2.6-rc5"}
+    profile, sibling = profiles[wanted], profiles[crossed]
+    assert evidence.inspect_cv1835_runtime_archive(
+        REPO_ROOT / profile.relative_path, profile.evidence_id,
+    ).model_key == wanted
+    swapped = replace(profile, relative_path=sibling.relative_path)
+    with pytest.raises(Cv1835VariantEvidenceError, match="SHA256 mismatch"):
+        evidence.inspect_cv1835_runtime_archive(REPO_ROOT / sibling.relative_path, profile.evidence_id)
+    # Exercise the independent identity guard with all genuine sibling byte pins.
+    swapped = replace(swapped, archive_sha256=sibling.archive_sha256, overlay_sha256=sibling.overlay_sha256,
+                      fw_info_sha256=sibling.fw_info_sha256)
+    with pytest.raises(Cv1835VariantEvidenceError, match="fw-info identity mismatch"):
+        evidence._inspect_runtime_profile(REPO_ROOT, swapped)
 
 
 def test_cimg_parser_refuses_length_and_label_mismatch() -> None:

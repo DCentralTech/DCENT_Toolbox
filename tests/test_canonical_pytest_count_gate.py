@@ -9,7 +9,7 @@ def test_canonical_pytest_count_manifest_pins_windows_command() -> None:
     manifest = load_manifest(Path("scripts/canonical_pytest_count.json"))
 
     assert command_from_manifest(manifest) == ["py", "-3", "-m", "pytest"]
-    assert manifest["cwd"] == "the toolbox"
+    assert manifest["cwd"] == "projects/dcent-toolbox"
     assert manifest["recorded_date"] == "2026-07-05"
 
 

@@ -68,7 +68,7 @@ def versions():
     root = Path(__file__).resolve().parents[3]
     cards = {}
     for version, dirname in ((15, "c43-checkpoint15-reviewed-v1"), (18, "c43-checkpoint18-reviewed-v2")):
-        base = root / "dcentos/output" / dirname
+        base = root / "projects/dcentos/output" / dirname
         cards[version] = {target: base / target / "dcentos-sd.img" for target in media.TARGETS}
         if not all(path.is_file() for path in cards[version].values()):
             pytest.skip("held actual reviewed C43 card15/card18 images unavailable in standalone checkout")

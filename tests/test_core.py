@@ -18,7 +18,7 @@ from dcent_toolbox.utils.targets import resolve_targets
 # ── Version ──────────────────────────────────────────────────────────────────
 
 def test_version():
-    assert __version__ == "2.5.0"
+    assert __version__ == "2.6.0"
 
 
 # ── Miner Model ─────────────────────────────────────────────────────────────

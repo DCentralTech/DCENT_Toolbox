@@ -79,7 +79,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "targets",
         nargs="+",
         help=(
-            "Target IP(s), CIDR range (e.g. 10.0.0.0/24), IP range "
+            "Target IP(s), CIDR range (e.g. 203.0.113.0/24), IP range "
             "(e.g. 192.168.1.100-120), or path to a text/CSV file with "
             "one target per line."
         ),
@@ -116,7 +116,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--deep",
         action="store_true",
         help=(
-            "Run the deep VNish probe (EEPROM dump, config files). Slow; "
+            "Run the deep VNish probe (qualified EEPROM headers and config files). Slow; "
             "only meaningful against VNish firmware."
         ),
     )

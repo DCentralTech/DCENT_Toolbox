@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -76,6 +78,132 @@ def test_profiles_are_model_specific_but_pin_one_recovery_boot_chain() -> None:
     )
     assert all(profile.evidence_archive_sha256 for profile in media.AM1_LEGACY_TARGETS.values())
     assert len({profile.evidence_source for profile in media.AM1_LEGACY_TARGETS.values()}) == 4
+
+
+def test_s9d_archive_composition_and_readback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = _bundle(tmp_path, monkeypatch)
+    boot = (bundle / "BOOT.BIN").read_bytes()
+    (bundle / "BOOT.BIN").unlink()
+    donor = tmp_path / "s9d.zip"
+    sibling = tmp_path / "t9plus.zip"
+    for path, model in ((donor, "S9 Dual"), (sibling, "T9+")):
+        with ZipFile(path, "w") as archive:
+            archive.writestr("BOOT.bin", boot)
+            archive.writestr("model.txt", model)
+    monkeypatch.setitem(
+        media.AM1_LEGACY_TARGETS,
+        "am1-s9d",
+        replace(
+            media.AM1_LEGACY_TARGETS["am1-s9d"],
+            evidence_archive_sha256=hashlib.sha256(donor.read_bytes()).hexdigest(),
+        ),
+    )
+
+    output = tmp_path / "s9d.img"
+    with pytest.raises(media.Am1LegacyExternalMediaError, match="recovery archive SHA256"):
+        media.build_am1_legacy_external_media(
+            "am1-s9d", bundle, output, recovery_archive=sibling, image_size_mb=32
+        )
+    assert not output.exists()
+    built = media.build_am1_legacy_external_media(
+        "am1-s9d", bundle, output, recovery_archive=donor, image_size_mb=32
+    )
+    assert built["fat_payload_sha256"]["BOOT.bin"] == media.RECOVERY_BOOT_SHA256
+    assert built["source_analysis"]["recovery_archive"]["integrity_state"] == "verified"
+    assert built["external_media_write_authorized"] is False
+    assert built["operator_boot_authorized"] is False
+
+    moved = output.rename(tmp_path / "delivered.img")
+    kwargs = {"recovery_archive": donor, "expected_image_sha256": built["image_sha256"]}
+    verified = media.verify_am1_s9d_external_media(moved, **kwargs)
+    assert verified["fat_payload_sha256"] == built["fat_payload_sha256"]
+    assert verified["state"] == "s9d-host-artifact-verified"
+    with pytest.raises(media.Am1LegacyExternalMediaError, match="image SHA256"):
+        media.verify_am1_s9d_external_media(
+            moved, recovery_archive=donor, expected_image_sha256="0" * 64
+        )
+    with pytest.raises(media.Am1LegacyExternalMediaError, match="recovery archive SHA256"):
+        media.verify_am1_s9d_external_media(
+            moved, **{**kwargs, "recovery_archive": sibling}
+        )
+
+    # A freshly hashed image still needs every exact first-party file.
+    raw = moved.read_bytes()
+    payload = (bundle / "uImage").read_bytes()
+    assert raw.count(payload) == 1
+    edited = raw.replace(payload, payload[:-1] + b"x")
+    moved.write_bytes(edited)
+    with pytest.raises(media.Am1LegacyExternalMediaError, match="uImage SHA256"):
+        media.verify_am1_s9d_external_media(
+            moved, recovery_archive=donor, expected_image_sha256=hashlib.sha256(edited).hexdigest()
+        )
+
+
+def test_t9plus_recovery_zip_supplies_boot_without_manual_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = _bundle(tmp_path, monkeypatch)
+    boot = bundle / "BOOT.BIN"
+    donor = tmp_path / "t9plus.zip"
+    with ZipFile(donor, "w") as archive:
+        archive.writestr("BOOT.bin", boot.read_bytes())
+        archive.writestr("bin/BOOT.bin", b"other role")
+    boot.unlink()
+    profile = media.AM1_LEGACY_TARGETS["am1-t9plus"]
+    monkeypatch.setitem(
+        media.AM1_LEGACY_TARGETS,
+        profile.board_target,
+        replace(profile, evidence_archive_sha256=hashlib.sha256(donor.read_bytes()).hexdigest()),
+    )
+
+    analysis = media.analyze_am1_legacy_bundle(
+        profile.board_target, bundle, recovery_archive=donor
+    )
+    assert analysis.artifact_build_authorized
+    assert analysis.recovery_archive.integrity_state == "verified"
+    assert analysis.artifacts[0].path.endswith("!BOOT.bin")
+
+
+def test_t9plus_stock_layout_build_and_readback_use_exact_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundle = _bundle(tmp_path, monkeypatch)
+    loose_boot = bundle / "BOOT.BIN"
+    boot = loose_boot.read_bytes()
+    loose_boot.unlink()
+    archive_path = tmp_path / "t9+0-SD-20Tools.zip"
+    with ZipFile(archive_path, "w") as archive:
+        archive.writestr("BOOT.bin", b"ambiguous basename")
+        archive.writestr("t9+/BOOT.bin", boot)
+        archive.writestr("t9+/bin/BOOT.bin", b"installer role")
+    archive_sha = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    profile = media.AM1_LEGACY_TARGETS["am1-t9plus"]
+    monkeypatch.setitem(
+        media.AM1_LEGACY_TARGETS,
+        profile.board_target,
+        replace(profile, alternate_recovery_zips=((archive_sha, "t9+/BOOT.bin"),)),
+    )
+    image = tmp_path / "t9plus.img"
+    built = media.build_am1_legacy_external_media(
+        profile.board_target, bundle, image, recovery_archive=archive_path, image_size_mb=32
+    )
+    assert built["source_analysis"]["artifacts"][0]["path"].endswith("!t9+/BOOT.bin")
+    assert built["source_analysis"]["recovery_archive"]["expected_sha256"] == archive_sha
+    assert built["operator_boot_authorized"] is False
+    assert built["external_media_write_authorized"] is False
+    readback = media.verify_am1_legacy_external_media(
+        profile.board_target, image, recovery_archive=archive_path, expected_image_sha256=built["image_sha256"]
+    )
+    assert readback["state"] == "t9plus-host-artifact-verified"
+    assert readback["boot_container"]["sha256"] == media.RECOVERY_BOOT_SHA256
+    assert readback["boot_container"]["path"].endswith("!t9+/BOOT.bin")
+    assert readback["fat_payload_sha256"] == built["fat_payload_sha256"]
+    with pytest.raises(media.Am1LegacyExternalMediaError, match="S9 Dual recovery archive SHA256"):
+        media.verify_am1_s9d_external_media(
+            image, recovery_archive=archive_path, expected_image_sha256=built["image_sha256"]
+        )
 
 
 @pytest.mark.parametrize("target", sorted(media.AM1_LEGACY_TARGETS))

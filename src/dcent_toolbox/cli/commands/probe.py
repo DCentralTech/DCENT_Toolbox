@@ -297,7 +297,7 @@ def run(args: argparse.Namespace) -> None:
             continue
         data = r.data if isinstance(r.data, dict) else {}
         vnish_data = data.get("vnish") or {}
-        eeprom_count = len(vnish_data.get("eeprom_data", [])) if vnish_data else 0
+        eeprom_count = len(vnish_data.get("eeprom", vnish_data.get("eeprom_data", {}))) if vnish_data else 0
         config_count = len(vnish_data.get("config_files", [])) if vnish_data else 0
         deep_diag = data.get("deep_diag") or {}
         health_score = deep_diag.get("health_score") if deep_diag else None
@@ -307,7 +307,7 @@ def run(args: argparse.Namespace) -> None:
             probe_state = PROBE_STATE_VNISH_DATA
             proof_scope = PROBE_PROOF_TARGET_OBSERVED_VNISH_DATA
             detail = (
-                f"VNish: {eeprom_count} EEPROM(s), {config_count} config(s); "
+                f"VNish: {eeprom_count} EEPROM header(s), {config_count} config(s); "
                 f"deep_diag health_score={health_score}/100. "
                 f"Caveat: {PROBE_OBSERVATION_CAVEAT}."
             )
@@ -315,7 +315,7 @@ def run(args: argparse.Namespace) -> None:
             probe_state = PROBE_STATE_VNISH_DATA
             proof_scope = PROBE_PROOF_TARGET_OBSERVED_VNISH_DATA
             detail = (
-                f"VNish: {eeprom_count} EEPROM(s), {config_count} config(s). "
+                f"VNish: {eeprom_count} EEPROM header(s), {config_count} config(s). "
                 f"Caveat: {PROBE_OBSERVATION_CAVEAT}."
             )
         elif deep_diag:
@@ -334,6 +334,8 @@ def run(args: argparse.Namespace) -> None:
                 "probe attempted; rerun with --deep-diag for hardware "
                 f"diagnostics. Caveat: {PROBE_OBSERVATION_CAVEAT}."
             )
+        if vnish_data.get("eeprom_observations"):
+            detail += " " + " ".join(vnish_data["eeprom_observations"])
         rows.append(_probe_row(
             ip=miner.ip,
             success=True,

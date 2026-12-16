@@ -89,10 +89,13 @@ class ArgPromptModal(ModalScreen[Optional[dict[str, Any]]]):
         self,
         tool_title: str,
         args: Sequence[ArgSpec],
+        *,
+        preserve_optional_defaults: bool = True,
     ) -> None:
         super().__init__(classes="arg-prompt")
         self._tool_title = tool_title
         self._args: list[ArgSpec] = list(args)
+        self._preserve_optional_defaults = preserve_optional_defaults
         # name -> widget
         self._widgets: dict[str, Any] = {}
         self._error_label: Static | None = None
@@ -221,7 +224,7 @@ class ArgPromptModal(ModalScreen[Optional[dict[str, Any]]]):
                 continue
             if value is not None:
                 out[arg.name] = value
-            elif not arg.required and arg.default is not None:
+            elif self._preserve_optional_defaults and not arg.required and arg.default is not None:
                 # Preserve default for optional fields the user cleared.
                 out[arg.name] = arg.default
         return (None if errors else out), errors

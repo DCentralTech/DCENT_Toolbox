@@ -39,7 +39,7 @@ def test_exact_ui_row_and_guide_do_not_inherit_s9_parser_or_selector(target):
     context = {"targets": ["fixture"], "contexts": {"fixture": {"board_target": target, "family": "am1"}}}
     text = SdCardStep.render(context)
     assert "bm1391 prepare --board-target " + target in text
-    assert "--payload <prepared/dcentos-sd.img>" in text
+    assert "--payload <image.img>" in text and "its .img.sig beside it" in text
     assert "qualified_full_candidate=true" in text
     assert "S9i/S9j" not in text and "JP4" not in text and "move the jumper back" not in text
     guide = get_jumper_guide(target)
@@ -58,7 +58,18 @@ def test_structural_or_non_boolean_qualification_cannot_reach_writer(monkeypatch
     monkeypatch.setattr(sd_first_install, "validate_bm1391_image", lambda path, target: {"qualified_full_candidate": qualified})
     monkeypatch.setattr(sd_first_install, "write_sdcard", forbid)
     monkeypatch.setattr(sd_first_install, "validate_native_am1_image", forbid)
-    result = sd_first_install.plan_sd_first_install("am1-s15", payload_path=tmp_path / "candidate.img",
+    # SD-VALIDATE (2026-11-03): plan_sd_first_install reads the signed
+    # current-media schema FIRST; a bare path with no sidecar manifest now
+    # fails that reader with a raw missing-manifest error instead of ever
+    # reaching the mocked historical validator. Give the fixture a minimal
+    # non-current sidecar so the planner defers to the historical validator
+    # leg this test actually targets (the qualification gate itself).
+    candidate = tmp_path / "candidate.img"
+    candidate.write_bytes(b"candidate-bytes")
+    (tmp_path / "candidate.img.manifest.json").write_text(
+        '{"schema": "dcentos.historical-native30/v1"}', encoding="utf-8"
+    )
+    result = sd_first_install.plan_sd_first_install("am1-s15", payload_path=candidate,
                                                   device="fixture-card", dry_run=False, yes=True)
     assert result["sd_first_state"] == "payload_invalid"
     assert "qualified_full_candidate=true" in result["message"]

@@ -271,7 +271,17 @@ def _print_scan_envelope(
         # Table-mode only — JSON/CSV envelopes stay clean.
         print_doctor_next_step(console, [m.ip for m in miners])
     else:
-        console.print("[yellow]No miners found. Check network range and connectivity.[/yellow]")
+        console.print(
+            "[yellow]No miners found on this range. What happened: the scan "
+            "finished, but no device answered.[/yellow]"
+        )
+        console.print(
+            "[yellow]→ What to try: make sure you scanned YOUR subnet "
+            "(find it with `ip a` on Linux/macOS or `ipconfig` on Windows, "
+            "then e.g. `dcent scan --range 192.168.1.0/24`); check the miner "
+            "is powered on (fans spinning) and on the same network as this "
+            "computer.[/yellow]"
+        )
         hint = next_step_hint("scan", error_kind="no_miners_found")
         if hint:
             console.print(f"[dim]hint:[/dim] {hint}")

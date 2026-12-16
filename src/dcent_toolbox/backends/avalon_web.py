@@ -19,9 +19,13 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+import hashlib
 from html.parser import HTMLParser
 import ipaddress
-from typing import Awaitable, Callable, Mapping
+import os
+from pathlib import Path
+import ssl
+from typing import AsyncIterator, Awaitable, Callable, Mapping
 from urllib.parse import urlencode
 
 import httpx
@@ -32,6 +36,10 @@ from dcent_toolbox.core.miner import PoolConfig
 RFC1918_REJECTION = "Rejected request from RFC1918 IP to public server address "
 LUCI_API_ALLOW = "W:127.0.0.1,R:0/0"
 RAW_REBOOT = b"ascset|0,reboot,0"
+AVALON_SDK_HTTPS_PORT = 8443
+AVALON_SDK_OTA_ENDPOINT = "/api/v1/system/ota"
+AVALON_SDK_AUP_MAX_BYTES = 128 * 1024 * 1024
+AVALON_SDK_STREAM_CHUNK_BYTES = 256 * 1024
 
 
 @dataclass(frozen=True)
@@ -42,6 +50,322 @@ class AvalonWebResult:
     contacted: bool
     message: str
     warnings: tuple[str, ...] = ()
+    auth_denied: bool = False
+
+
+def is_sdk_nano3s_version(version: Mapping[str, object]) -> bool:
+    """Match the SDK's Nano 3S identity and its distinct version fields."""
+    return (
+        version.get("MODEL") == "Nano3s"
+        and version.get("HWTYPE") == "N_MM1v1_X1"
+        and version.get("SWTYPE") == "MM319"
+        and bool(version.get("AvalonMiner"))
+        and bool(version.get("FWVERSION"))
+        and str(version.get("UPAPI")) == "2"
+    )
+
+
+def _sdk_tls_context(pem: str) -> ssl.SSLContext:
+    """Validate the chain and the exact peer certificate before HTTP on every connection."""
+    if pem.count("-----BEGIN CERTIFICATE-----") != 1 or "PRIVATE KEY" in pem:
+        raise ValueError("expected one certificate")
+    pinned = ssl.PEM_cert_to_DER_cert(pem.strip())
+
+    def confirm(peer: bytes) -> None:
+        if peer != pinned:
+            raise ssl.SSLCertVerificationError("peer differs from the pinned Nano 3S certificate")
+
+    class PinnedObject(ssl.SSLObject):
+        def do_handshake(self) -> None:
+            super().do_handshake()
+            confirm(self.getpeercert(binary_form=True))
+
+    class PinnedSocket(ssl.SSLSocket):
+        def do_handshake(self, block: bool = False) -> None:
+            super().do_handshake(block)
+            confirm(self.getpeercert(binary_form=True))
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    context.load_verify_locations(cadata=pinned)
+    context.sslobject_class = PinnedObject
+    context.sslsocket_class = PinnedSocket
+    return context
+
+
+def _pool_save_message(note: object) -> str:
+    if note == "saved; waiting for usable pool work":
+        return "Pools saved. Waiting for usable work and confirmation from the safety controller."
+    if note == "saved; takes effect after the device restarts":
+        return "Pools saved. They take effect when the miner restarts."
+    return "Pools saved."
+
+
+async def sdk_post(
+    host: str,
+    path: str,
+    credentials: tuple[str, str] | None,
+    fields: dict[str, str],
+    *,
+    form: bool = False,
+) -> AvalonWebResult:
+    """Send one authorized management request using the miner's pinned PEM."""
+    if credentials is None or not all(credentials):
+        return AvalonWebResult(False, False, "Nano 3S SDK web credentials are required.",
+                               auth_denied=True)
+    pem_path = os.environ.get("DCENT_AVALON_SDK_CERT")
+    if not pem_path:
+        return AvalonWebResult(False, False, "Set DCENT_AVALON_SDK_CERT to the miner's PEM certificate.")
+    try:
+        pem = Path(pem_path).read_text(encoding="ascii")
+        context = _sdk_tls_context(pem)
+    except (OSError, ValueError):
+        return AvalonWebResult(False, False, "Cannot load the pinned Nano 3S certificate.")
+
+    try:
+        base_url = httpx.URL(scheme="https", host=host, port=8443)
+        async with httpx.AsyncClient(
+            base_url=base_url, verify=context, timeout=8.0, follow_redirects=False, trust_env=False,
+        ) as client:
+            response = await client.post("/api/v1/token", json={
+                "command": "token", "user": credentials[0], "password": credentials[1],
+            })
+            if response.status_code in (401, 403, 429):
+                return AvalonWebResult(False, True, "Nano 3S token request refused.", auth_denied=True)
+            response.raise_for_status()
+            try:
+                token = response.json()["Token"][0]["Token"]
+                if not isinstance(token, str) or not token:
+                    raise ValueError("empty token")
+            except (KeyError, IndexError, TypeError, ValueError):
+                return AvalonWebResult(False, True, "Nano 3S returned an invalid token reply.",
+                                       auth_denied=True)
+            body = {"data": fields} if form else {"json": fields}
+            try:
+                response = await client.post(f"/api/v1/{path}", headers={"Token": token}, **body)
+            except httpx.RequestError:
+                return AvalonWebResult(False, True, "Nano 3S request outcome is unknown.")
+            if response.status_code in (401, 403, 429):
+                return AvalonWebResult(False, True, "Nano 3S authorization refused.", auth_denied=True)
+            if response.is_success:
+                try:
+                    result = response.json()
+                    ok = result["result"] == "ok" if form else result["STATUS"][0]["STATUS"] == "S"
+                except (KeyError, IndexError, TypeError, ValueError):
+                    return AvalonWebResult(False, True, "Nano 3S returned an invalid management reply.")
+                if ok:
+                    message = (_pool_save_message(result.get("note")) if form
+                               else "Nano 3S command acknowledged.")
+                    return AvalonWebResult(True, True, message)
+            return AvalonWebResult(False, True, f"Nano 3S request refused (HTTP {response.status_code}).")
+    except httpx.HTTPStatusError as exc:
+        return AvalonWebResult(False, True, f"Nano 3S token request returned HTTP {exc.response.status_code}.")
+    except (httpx.RequestError, httpx.InvalidURL):
+        return AvalonWebResult(False, False, "Could not reach Nano 3S over pinned HTTPS.")
+
+
+async def _stream_aup_chunks(
+    source: Path | bytes,
+    *,
+    chunk_size: int = AVALON_SDK_STREAM_CHUNK_BYTES,
+) -> AsyncIterator[bytes]:
+    """Yield bounded chunks for streaming HTTPS .aup OTA uploads."""
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        raw = bytes(source)
+        for pos in range(0, len(raw), chunk_size):
+            yield raw[pos : pos + chunk_size]
+        return
+    with Path(source).open("rb") as handle:
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            yield chunk
+
+
+def _sha256_aup_source(source: Path | bytes) -> tuple[str, int]:
+    """Compute (sha256_hex, size_bytes) for a local .aup path or bytes buffer."""
+    digest = hashlib.sha256()
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        raw = bytes(source)
+        if not raw or len(raw) > AVALON_SDK_AUP_MAX_BYTES:
+            raise ValueError(
+                f"AUP payload size {len(raw)} is outside 1..{AVALON_SDK_AUP_MAX_BYTES} bytes"
+            )
+        digest.update(raw)
+        return digest.hexdigest(), len(raw)
+    path = Path(source)
+    size = path.stat().st_size
+    if size <= 0 or size > AVALON_SDK_AUP_MAX_BYTES:
+        raise ValueError(
+            f"AUP file {path} size {size} is outside 1..{AVALON_SDK_AUP_MAX_BYTES} bytes"
+        )
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest(), size
+
+
+async def sdk_upload_aup(
+    host: str,
+    aup_source: str | Path | bytes,
+    credentials: tuple[str, str] | None,
+    *,
+    filename: str = "update.aup",
+    port: int = AVALON_SDK_HTTPS_PORT,
+    endpoint: str = AVALON_SDK_OTA_ENDPOINT,
+    pem_path: str | Path | None = None,
+    timeout: float = 180.0,
+    client: httpx.AsyncClient | None = None,
+) -> AvalonWebResult:
+    """Stream an ``.aup`` OTA image to a resident Nano 3S SDK over pinned HTTPS :8443.
+
+    Uses the same pinned-leaf TLS context (:func:`_sdk_tls_context`) and
+    ``/api/v1/token`` bearer flow as :func:`sdk_post`, then streams the ``.aup``
+    body in 256 KiB chunks with ``Content-Length``, ``X-Content-SHA256``, and
+    ``X-Filename`` headers so large firmware blobs never double-buffer in RAM.
+    """
+    if credentials is None or not all(credentials):
+        return AvalonWebResult(
+            False,
+            False,
+            "Nano 3S SDK web credentials are required for HTTPS .aup OTA.",
+            auth_denied=True,
+        )
+
+    source_obj: Path | bytes = (
+        aup_source if isinstance(aup_source, (bytes, bytearray, memoryview)) else Path(aup_source)
+    )
+    if isinstance(source_obj, Path):
+        filename = source_obj.name or filename
+    try:
+        aup_sha256, aup_size = _sha256_aup_source(source_obj)
+    except (OSError, ValueError) as exc:
+        return AvalonWebResult(False, False, f"Invalid .aup payload: {exc}")
+
+    context: ssl.SSLContext | None = None
+    if client is None:
+        resolved_pem = str(pem_path) if pem_path else os.environ.get("DCENT_AVALON_SDK_CERT", "")
+        if not resolved_pem:
+            return AvalonWebResult(
+                False,
+                False,
+                "Set DCENT_AVALON_SDK_CERT (or pass --avalon-sdk-cert) to the miner's pinned PEM certificate.",
+            )
+        try:
+            pem = Path(resolved_pem).read_text(encoding="ascii")
+            context = _sdk_tls_context(pem)
+        except (OSError, ValueError):
+            return AvalonWebResult(False, False, "Cannot load the pinned Nano 3S certificate.")
+
+    owned = client is None
+    session = client or httpx.AsyncClient(
+        base_url=httpx.URL(scheme="https", host=host, port=port),
+        verify=context,
+        timeout=httpx.Timeout(connect=10.0, read=timeout, write=timeout, pool=10.0),
+        follow_redirects=False,
+        trust_env=False,
+    )
+    try:
+        try:
+            token_resp = await session.post(
+                "/api/v1/token",
+                json={
+                    "command": "token",
+                    "user": credentials[0],
+                    "password": credentials[1],
+                },
+            )
+        except (httpx.RequestError, httpx.InvalidURL):
+            return AvalonWebResult(
+                False,
+                False,
+                f"Could not reach Nano 3S SDK HTTPS OTA endpoint on :{_http_host(host)}:{port}.",
+            )
+        if token_resp.status_code in (401, 403, 429):
+            return AvalonWebResult(
+                False, True, "Nano 3S token request refused.", auth_denied=True
+            )
+        if token_resp.status_code >= 400:
+            return AvalonWebResult(
+                False,
+                True,
+                f"Nano 3S token request returned HTTP {token_resp.status_code}.",
+            )
+        try:
+            token = token_resp.json()["Token"][0]["Token"]
+            if not isinstance(token, str) or not token:
+                raise ValueError("empty token")
+        except (KeyError, IndexError, TypeError, ValueError):
+            return AvalonWebResult(
+                False,
+                True,
+                "Nano 3S returned an invalid token reply.",
+                auth_denied=True,
+            )
+
+        headers = {
+            "Token": token,
+            "Content-Type": "application/octet-stream",
+            "Content-Length": str(aup_size),
+            "X-Content-SHA256": aup_sha256,
+            "X-Filename": filename,
+        }
+        try:
+            upload_resp = await session.post(
+                endpoint,
+                headers=headers,
+                content=_stream_aup_chunks(source_obj),
+            )
+        except httpx.RequestError:
+            return AvalonWebResult(
+                False,
+                True,
+                "Nano 3S .aup upload outcome is unknown (connection interrupted during or after stream).",
+                warnings=("unknown_after_upload",),
+            )
+
+        if upload_resp.status_code in (401, 403, 429):
+            return AvalonWebResult(
+                False, True, "Nano 3S OTA authorization refused.", auth_denied=True
+            )
+        if upload_resp.is_success:
+            try:
+                body = upload_resp.json()
+            except ValueError:
+                body = {}
+            ok = (
+                body.get("result") == "ok"
+                or (
+                    isinstance(body.get("STATUS"), list)
+                    and body["STATUS"]
+                    and body["STATUS"][0].get("STATUS") == "S"
+                )
+                or not body
+            )
+            if ok:
+                return AvalonWebResult(
+                    True,
+                    True,
+                    f"Nano 3S SDK HTTPS .aup OTA accepted ({aup_size} bytes, sha256={aup_sha256[:16]}…).",
+                )
+            return AvalonWebResult(
+                False,
+                True,
+                f"Nano 3S SDK rejected .aup OTA payload: {body}",
+            )
+        return AvalonWebResult(
+            False,
+            True,
+            f"Nano 3S SDK .aup OTA returned HTTP {upload_resp.status_code}.",
+        )
+    finally:
+        if owned:
+            await session.aclose()
 
 
 @dataclass(frozen=True)

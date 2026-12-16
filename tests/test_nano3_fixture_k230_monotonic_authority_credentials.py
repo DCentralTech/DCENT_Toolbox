@@ -373,6 +373,7 @@ def test_installed_public_artifact_tamper_refuses(
     raw = path.read_bytes()
     _make_writable(path)
     path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+    os.chmod(path, certificate.mode)
     with pytest.raises(
         credentials.Nano3FixtureK230MonotonicAuthorityCredentialError,
         match="hash differs",

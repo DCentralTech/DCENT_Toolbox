@@ -348,8 +348,10 @@ def test_usb_flash_official_signed_verifies_with_baked_default_no_env(tmp_path, 
 
 
 def test_usb_flash_lab_override_allows_raw_bin_with_loud_warning(tmp_path, monkeypatch, capsys):
+    raw_bytes = b"\xE9" + b"\x00" * 4095
     raw = tmp_path / "stock-axeos.bin"
-    raw.write_bytes(b"\xE9" + b"\x00" * 4095)
+    raw.write_bytes(raw_bytes)
+    ds_scope = f"ds-install-v2@COM9@unverified@unknown@usb-factory@{hashlib.sha256(raw_bytes).hexdigest()}"
 
     async def fake_usb_flash(*args, **kwargs):
         return True, "Firmware image written via esptool; boot verification pending"
@@ -361,7 +363,12 @@ def test_usb_flash_lab_override_allows_raw_bin_with_loud_warning(tmp_path, monke
     )
 
     args = _usb_args(
-        raw, output_format="json", dry_run=False, yes=True, accept_unsigned_esp_lab_only=True
+        raw,
+        output_format="json",
+        dry_run=False,
+        yes=True,
+        accept_unsigned_esp_lab_only=True,
+        accept_ds4432u_risk=[ds_scope],
     )
     flash_cmd._usb_flash(flash_cmd.Console(), args, "COM9", fmt="json", dry_run=False)
 
@@ -398,8 +405,10 @@ def test_usb_flash_elf_gated_without_flag(tmp_path, capsys):
 
 
 def test_usb_flash_elf_allowed_with_flag_warns(tmp_path, monkeypatch, capsys):
+    elf_bytes = b"\x7fELF" + b"\x00" * (64 * 1024)
     elf = tmp_path / "dcentaxe.elf"
-    elf.write_bytes(b"\x7fELF" + b"\x00" * (64 * 1024))
+    elf.write_bytes(elf_bytes)
+    ds_scope = f"ds-install-v2@COM9@unverified@unknown@usb-factory@{hashlib.sha256(elf_bytes).hexdigest()}"
 
     async def fake_usb_flash(*args, **kwargs):
         return True, "Firmware image written via espflash; boot verification pending"
@@ -407,7 +416,12 @@ def test_usb_flash_elf_allowed_with_flag_warns(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("dcent_toolbox.transport.esptool_flash.usb_flash", fake_usb_flash)
 
     args = _usb_args(
-        elf, output_format="json", dry_run=False, yes=True, accept_elf_dev=True
+        elf,
+        output_format="json",
+        dry_run=False,
+        yes=True,
+        accept_elf_dev=True,
+        accept_ds4432u_risk=[ds_scope],
     )
     flash_cmd._usb_flash(flash_cmd.Console(), args, "COM9", fmt="json", dry_run=False)
 
@@ -602,8 +616,10 @@ def test_build_flash_elf_gated_without_flag(tmp_path, monkeypatch, capsys):
 def test_build_flash_raw_bin_with_override_proceeds_with_warning(tmp_path, monkeypatch, capsys):
     from dcent_toolbox.cli.commands import build_flash as bf
 
+    raw_bytes = b"\xE9" + b"\x00" * 4095
     raw = tmp_path / "stock-axeos.bin"
-    raw.write_bytes(b"\xE9" + b"\x00" * 4095)
+    raw.write_bytes(raw_bytes)
+    ds_scope = f"ds-install-v2@COM9@unverified@unknown@usb-factory@{hashlib.sha256(raw_bytes).hexdigest()}"
 
     called = {"flash": False}
 
@@ -620,7 +636,10 @@ def test_build_flash_raw_bin_with_override_proceeds_with_warning(tmp_path, monke
 
     bf.run(
         _build_flash_args(
-            firmware=raw, yes=True, accept_unsigned_esp_lab_only=True
+            firmware=raw,
+            yes=True,
+            accept_unsigned_esp_lab_only=True,
+            accept_ds4432u_risk=[ds_scope],
         )
     )
 
@@ -633,8 +652,10 @@ def test_build_flash_raw_bin_with_override_proceeds_with_warning(tmp_path, monke
 def test_build_flash_elf_with_flag_proceeds_with_warning(tmp_path, monkeypatch, capsys):
     from dcent_toolbox.cli.commands import build_flash as bf
 
+    elf_bytes = b"\x7fELF" + b"\x00" * (64 * 1024)
     elf = tmp_path / "dcentaxe.elf"
-    elf.write_bytes(b"\x7fELF" + b"\x00" * (64 * 1024))
+    elf.write_bytes(elf_bytes)
+    ds_scope = f"ds-install-v2@COM9@unverified@unknown@usb-factory@{hashlib.sha256(elf_bytes).hexdigest()}"
 
     called = {"flash": False}
 
@@ -645,7 +666,14 @@ def test_build_flash_elf_with_flag_proceeds_with_warning(tmp_path, monkeypatch, 
     monkeypatch.setattr("dcent_toolbox.transport.esptool_flash.usb_flash", fake_usb_flash)
     _neutralize_post_flash_reset(monkeypatch)
 
-    bf.run(_build_flash_args(firmware=elf, yes=True, accept_elf_dev=True))
+    bf.run(
+        _build_flash_args(
+            firmware=elf,
+            yes=True,
+            accept_elf_dev=True,
+            accept_ds4432u_risk=[ds_scope],
+        )
+    )
 
     captured = capsys.readouterr()
     assert called["flash"] is True

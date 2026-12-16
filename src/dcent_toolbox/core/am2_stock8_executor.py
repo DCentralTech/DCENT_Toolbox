@@ -77,7 +77,11 @@ def executable_stock8_members(path: Path, target: str) -> tuple[dict[str, bytes]
         raise Am2FirstInstallError("stock8 capsule lacks an executable recovery input") from error
     files["stage1.sh"] = members[contract.STAGE1_MEMBER]
     validate_stock8_files(files, target)
-    validate_runtime_rootfs(files["rootfs"], target, report.version)
+    if getattr(report, "hardware_recipe", "board-default") == "board-default":
+        validate_runtime_rootfs(files["rootfs"], target, report.version)
+    else:
+        verified = validate_runtime_rootfs(files["rootfs"], target, report.version, recipe=report.hardware_recipe)
+        files["first-boot.sha256"] = verified["first_boot_config_sha256"].encode("ascii")
     return files, digest
 
 
@@ -170,7 +174,10 @@ def execute_am2_stock8_first_install(inputs: Am2Stock8Inputs, transport: Am2Targ
             or not re.fullmatch(r"[0-9a-f]{64}", inputs.recovery_sha256)
             or _file_sha(inputs.recovery_image) != inputs.recovery_sha256):
         raise Am2FirstInstallError("externally pinned physical recovery image required")
-    files["dcentrald.toml"] = validate_first_install_config(inputs.config)
+    from .am2_first_install_executor import _starter_binding
+    files["dcentrald.toml"] = validate_first_install_config(inputs.config, **_starter_binding(files))
+    if "first-boot.sha256" in files:
+        raise Am2FirstInstallError("XIL first install requires independent live PSU topology before deployment")
     session_path.parent.mkdir(parents=True, exist_ok=True)
     scope = uuid.uuid4().hex
     work = "/tmp/dcent-am2-stock8-" + scope
@@ -188,8 +195,11 @@ def execute_am2_stock8_first_install(inputs: Am2Stock8Inputs, transport: Am2Targ
     _atomic_json(session_path, session)
     try:
         transport.open()
+        from .am2_first_install_executor import refuse_braiins_2610
+        observed_map = transport.read_file("/proc/mtd")
+        refuse_braiins_2610(observed_map.decode("ascii"))
         if (transport.read_file("/sys/class/net/eth0/address").decode().strip() != inputs.mac
-                or transport.read_file("/proc/mtd") != PROC_MTD):
+                or observed_map != PROC_MTD):
             raise Am2FirstInstallError("live stock unit/map differs from full backup")
         serial = transport.read_file("/config/sn", 4096)
         if derive_stock8_hwid(serial, inputs.mac) != inputs.hwid:
@@ -262,6 +272,8 @@ def resume_am2_stock8_first_install(session_path: Path, transport: Am2TargetTran
         use_recovery_client_key(session_path, session, transport)
     try:
         transport.open()
+        from .am2_first_install_executor import refuse_braiins_2610
+        refuse_braiins_2610(transport.read_file("/proc/mtd", 16384).decode("ascii"))
         if transport.read_file("/sys/class/net/eth0/address").decode().strip() != session["mac"]:
             raise Am2FirstInstallError("stock8 resumed unit identity differs")
         script = "/usr/sbin/dcent-stock-stage2" if recovery_boot else directory + "/stage1.sh"

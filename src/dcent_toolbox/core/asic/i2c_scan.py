@@ -1,17 +1,7 @@
 # SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""I²C bus scan engine — SSH-orchestrated `i2cdetect`.
-
-The standalone `tools/i2c_scanner.py` runs on the miner itself (it needs
-`/dev/i2c-N` + smbus). For toolbox usage we run `i2cdetect -y <bus>` over
-SSH against a live target and decode the resulting matrix locally using
-the canonical Antminer/Bitmain I²C device map sourced from the
-standalone tool.
-
-READ-only: every SSH command is a `which`/`ls`/`i2cdetect -y`. No
-i2c writes, no PIC commands.
-"""
+"""Inventory kernel-registered I²C clients over SSH without probing the bus."""
 
 from __future__ import annotations
 
@@ -20,6 +10,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable
 
+from dcent_toolbox.core.hardware_probe import I2C_INVENTORY, registered_i2c_clients
 from dcent_toolbox.transport.ssh import ssh_command
 
 
@@ -199,102 +190,24 @@ async def scan_target(
     timeout: float = 10.0,
     ssh: SshInvoker | None = None,
 ) -> I2CScanResult:
-    """Run `i2cdetect -y <bus>` over SSH and decode the matrix.
-
-    Args:
-        ip: target miner IP.
-        user/password: SSH credentials (use empty password for key auth
-            via existing keychain / ssh-agent paths).
-        buses: bus numbers to scan; defaults to 0..7 inclusive.
-        timeout: per-SSH-command timeout in seconds.
-        ssh: optional SSH invoker (for tests). Defaults to
-            `dcent_toolbox.transport.ssh.ssh_command`.
-
-    Returns:
-        I2CScanResult — every bus is in `.buses` even on failure;
-        absent or errored buses surface in `.notes` and per-bus `.error`.
-    """
+    """List registered clients. Their addresses do not establish chip identity."""
     invoker = ssh or ssh_command
-    bus_list = list(buses) if buses is not None else list(range(0, 8))
-
-    notes: list[str] = []
-    bus_map: dict[int, I2CBusResult] = {}
-
-    # First, sanity-check that i2cdetect is on the target.
-    probe_cmd = "command -v i2cdetect 2>/dev/null || which i2cdetect 2>/dev/null"
-    probe_out = await invoker(ip, user, password, probe_cmd, timeout)
-    detect_path: str | None = None
-    if probe_out is None:
-        notes.append("i2cdetect presence check failed (transport error)")
-    else:
-        probe_clean = probe_out.strip()
-        if probe_clean:
-            detect_path = probe_clean
-        else:
-            notes.append(
-                "i2cdetect not found in PATH on target — most Antminer "
-                "stock images carry it in /usr/sbin; consider running "
-                "with PATH including /usr/sbin"
-            )
-
+    bus_list = list(buses) if buses is not None else list(range(8))
+    listing = await invoker(ip, user, password, I2C_INVENTORY, timeout)
+    clients = registered_i2c_clients(listing or "")
+    bus_map = {}
     for bus in bus_list:
-        out = await invoker(
-            ip,
-            user,
-            password,
-            (
-                "PATH=$PATH:/usr/sbin:/sbin i2cdetect -y "
-                f"{bus} 2>&1 || true"
-            ),
-            timeout,
-        )
-        if out is None:
-            bus_map[bus] = I2CBusResult(
-                bus=bus,
-                addresses=[],
-                detect_output="",
-                devices=[],
-                error="ssh command failed",
-            )
-            continue
-        # i2cdetect returns non-zero (and a "Could not open file" error) when
-        # the bus does not exist on the target — capture that distinct state.
-        err = None
-        lower = out.lower()
-        if "could not open" in lower or "no such" in lower:
-            err = out.strip().splitlines()[0] if out.strip() else "bus unavailable"
-            bus_map[bus] = I2CBusResult(
-                bus=bus,
-                addresses=[],
-                detect_output=out,
-                devices=[],
-                error=err,
-            )
-            continue
-        addrs = parse_i2cdetect_output(out)
-        devices = []
-        for a in addrs:
-            dev_type, desc = identify_device(a)
-            devices.append(
-                I2CDeviceHit(
-                    bus=bus,
-                    addr=a,
-                    addr_hex=f"0x{a:02X}",
-                    device_type=dev_type,
-                    description=desc,
-                )
-            )
-        bus_map[bus] = I2CBusResult(
-            bus=bus,
-            addresses=addrs,
-            detect_output=out,
-            devices=devices,
-            error=None,
-        )
+        addresses = sorted(clients.get(bus, []))
+        devices = [I2CDeviceHit(bus, addr, f"0x{addr:02X}", DEV_UNKNOWN, "Kernel-registered client")
+                   for addr in addresses]
+        error = None
+        if listing is None:
+            error = "ssh command failed"
+        elif bus not in clients:
+            error = "bus absent from kernel inventory"
+        bus_map[bus] = I2CBusResult(bus, addresses, "", devices, error)
 
-    buses_present = sorted(
-        b for b, r in bus_map.items() if r.error is None and r.addresses
-    )
+    buses_present = sorted(bus for bus in bus_map if bus in clients)
 
     return I2CScanResult(
         target=ip,
@@ -302,8 +215,7 @@ async def scan_target(
         buses_scanned=bus_list,
         buses_present=buses_present,
         buses=bus_map,
-        raw_detect_path_check=detect_path,
-        notes=notes,
+        notes=["Passive kernel inventory. Unregistered devices are unobserved."],
     )
 
 

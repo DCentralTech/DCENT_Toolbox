@@ -11,7 +11,7 @@ from dcent_toolbox.core.miner import Miner
 
 
 def test_backup_nand_plan_does_not_contact_miner(monkeypatch):
-    miners = [Miner(ip="10.0.0.20")]
+    miners = [Miner(ip="203.0.113.20")]
     monkeypatch.setattr(backup_cmd, "get_targets", lambda args: miners)
 
     async def fail_detect(*_a, **_k):
@@ -28,12 +28,12 @@ def test_backup_nand_plan_does_not_contact_miner(monkeypatch):
     backup_cmd._run_nand(args, console)
     out = console.export_text()
     assert "No SSH" in out or "no NAND write" in out.lower() or "partition-map" in out
-    assert "10.0.0.20" in out
+    assert "203.0.113.20" in out
     assert "--yes" not in out
 
 
 def test_backup_nand_plan_json_envelope_has_no_contact(monkeypatch, capsys):
-    miners = [Miner(ip="10.0.0.20")]
+    miners = [Miner(ip="203.0.113.20")]
     monkeypatch.setattr(backup_cmd, "get_targets", lambda args: miners)
 
     async def fail_detect(*_a, **_k):
@@ -43,7 +43,7 @@ def test_backup_nand_plan_json_envelope_has_no_contact(monkeypatch, capsys):
     args = argparse.Namespace(dry_run=True, password=None, output_format="json")
     backup_cmd._run_nand(args, backup_cmd.Console(record=True, force_terminal=False))
     payload = json.loads(capsys.readouterr().out)
-    assert payload["results"][0]["ip"] == "10.0.0.20"
+    assert payload["results"][0]["ip"] == "203.0.113.20"
     assert payload["results"][0]["success"] is True
     assert payload["results"][0]["proof_ladder_state"] == "dry_run_ready"
     assert payload["results"][0]["proof_scope"] == "not_target_contacted"
@@ -73,7 +73,7 @@ def test_tui_backup_nand_plan_only_does_not_ssh(monkeypatch):
 
     result = asyncio.run(
         _run_backup_nand(
-            targets=["10.0.0.20"],
+            targets=["203.0.113.20"],
             args={},
             plan_only=True,
             on_log=None,
@@ -134,7 +134,7 @@ def test_tui_click_requires_confirm_backup_nand_not_info():
 
 
 def test_backup_save_plan_does_not_contact_or_write(monkeypatch, tmp_path):
-    miners = [Miner(ip="10.0.0.20")]
+    miners = [Miner(ip="203.0.113.20")]
     monkeypatch.setattr(backup_cmd, "get_targets", lambda args: miners)
 
     async def fail_detect(*_a, **_k):
@@ -167,7 +167,7 @@ def test_tui_backup_save_plan_only_does_not_ssh(monkeypatch):
     monkeypatch.setattr(cli_backup, "_is_bitaxe", fail_detect)
     result = asyncio.run(
         _run_backup_save(
-            targets=["10.0.0.20"],
+            targets=["203.0.113.20"],
             args={"output_dir": "backups"},
             plan_only=True,
             on_log=None,
@@ -207,7 +207,7 @@ def test_after_args_diagnose_and_save_push_confirm():
 
     for spec in (_DIAGNOSE_SPEC, _BACKUP_SAVE_SPEC):
         host = _Host()
-        MainScreen._after_args(host, spec, ["10.0.0.20"], {})  # type: ignore[arg-type]
+        MainScreen._after_args(host, spec, ["203.0.113.20"], {})  # type: ignore[arg-type]
         assert host.direct == [], spec.name
         assert isinstance(host.app.pushed[0], ProofLadderConfirm), spec.name
 
@@ -237,7 +237,7 @@ def test_after_args_backup_nand_pushes_confirm_not_direct():
             self.direct.append(spec.name)
 
     host = _Host()
-    MainScreen._after_args(host, _BACKUP_NAND_SPEC, ["10.0.0.20"], {})  # type: ignore[arg-type]
+    MainScreen._after_args(host, _BACKUP_NAND_SPEC, ["203.0.113.20"], {})  # type: ignore[arg-type]
     assert host.direct == []
     assert len(host.app.pushed) == 1
     assert isinstance(host.app.pushed[0], ProofLadderConfirm)
@@ -272,7 +272,7 @@ def test_after_fleet_args_backup_nand_does_not_live_read():
     orig = fleet_mod._run_fleet_read
     fleet_mod._run_fleet_read = _fake_read
     try:
-        _after_fleet_args(host, _BACKUP_NAND_SPEC, ["10.0.0.20"], {})
+        _after_fleet_args(host, _BACKUP_NAND_SPEC, ["203.0.113.20"], {})
     finally:
         fleet_mod._run_fleet_read = orig
     assert host.read == []
@@ -283,6 +283,6 @@ def test_after_fleet_args_backup_nand_does_not_live_read():
 def test_backup_nand_plan_flag_parses():
     parser = argparse.ArgumentParser()
     backup_cmd.register(parser.add_subparsers())
-    ns = parser.parse_args(["backup", "nand", "10.0.0.20", "--plan"])
+    ns = parser.parse_args(["backup", "nand", "203.0.113.20", "--plan"])
     assert ns.backup_action == "nand"
     assert ns.dry_run is True

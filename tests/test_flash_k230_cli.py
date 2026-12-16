@@ -128,6 +128,25 @@ def _nano3_rootfs_kdimg_file(tmp_path: Path) -> Path:
     return path
 
 
+def _nano3s_backup_args(tmp_path: Path) -> dict[str, str]:
+    """Write valid Nano 3S config backup manifest + restore-verified full receipt."""
+    manifest = tmp_path / "nano3s-backup-manifest.json"
+    manifest.write_text(json.dumps({"etc/avalon.conf": "a" * 64}), encoding="utf-8")
+    receipt = tmp_path / "nano3s-full-backup-receipt.json"
+    receipt.write_text(
+        json.dumps({
+            "backup_sha256": "b" * 64,
+            "restored_sha256": "b" * 64,
+            "restore_verified": True,
+        }),
+        encoding="utf-8",
+    )
+    return {
+        "backup_manifest": str(manifest),
+        "full_backup_receipt": str(receipt),
+    }
+
+
 def _k230_args(firmware: Path | None, **overrides) -> argparse.Namespace:
     base = dict(
         firmware=str(firmware) if firmware else None,
@@ -1196,6 +1215,7 @@ def test_untrusted_loader_is_rejected_before_usb_contact(
         dry_run=False,
         yes=True,
         k230_loader=str(loader),
+        **_nano3s_backup_args(tmp_path),
     )
     flash_cmd._k230_flash(flash_cmd.Console(), args, "nano3s", fmt="json", dry_run=False)
     row = _last_row(capsys)
@@ -1291,7 +1311,7 @@ def test_probe_only_never_flashes_even_with_yes(tmp_path, capsys, monkeypatch):
 def test_full_flash_with_yes_earns_upload_accepted(tmp_path, capsys, monkeypatch):
     fw = _kdimg_file(tmp_path)
     tp, dev = _mock_attested_brom_flash(monkeypatch)
-    args = _k230_args(fw, dry_run=False, yes=True)
+    args = _k230_args(fw, dry_run=False, yes=True, **_nano3s_backup_args(tmp_path))
     rc = flash_cmd._k230_flash(
         flash_cmd.Console(), args, "nano3s", fmt="json", dry_run=False
     )
@@ -1383,7 +1403,7 @@ def test_nano3_runtime_policy_blocks_real_executor_before_ledger_or_erase(
 def test_explicit_erase_data_adds_model_fallback(tmp_path, capsys, monkeypatch):
     fw = _kdimg_file(tmp_path)
     _tp, dev = _mock_attested_brom_flash(monkeypatch)
-    args = _k230_args(fw, dry_run=False, yes=True, erase_data=True)
+    args = _k230_args(fw, dry_run=False, yes=True, erase_data=True, **_nano3s_backup_args(tmp_path))
     flash_cmd._k230_flash(flash_cmd.Console(), args, "nano3s", fmt="json", dry_run=False)
     row = _last_row(capsys)
     assert row["success"] is True
@@ -1400,7 +1420,7 @@ def test_destructive_flash_refuses_unattested_running_loader(
 ):
     fw = _kdimg_file(tmp_path)
     _tp, dev = _mock_transport(monkeypatch, mode="loader")
-    args = _k230_args(fw, dry_run=False, yes=True)
+    args = _k230_args(fw, dry_run=False, yes=True, **_nano3s_backup_args(tmp_path))
     flash_cmd._k230_flash(flash_cmd.Console(), args, "nano3s", fmt="json", dry_run=False)
     row = _last_row(capsys)
     assert row["success"] is False
@@ -1415,7 +1435,7 @@ def test_brom_device_requires_loader_file(tmp_path, capsys, monkeypatch):
     _mock_transport(monkeypatch, mode="brom")
     # No --k230-loader and no bundled loader on disk.
     monkeypatch.setattr(flash_cmd, "find_loader_file", lambda *a, **k: None)
-    args = _k230_args(fw, dry_run=False, yes=True)
+    args = _k230_args(fw, dry_run=False, yes=True, **_nano3s_backup_args(tmp_path))
     flash_cmd._k230_flash(flash_cmd.Console(), args, "nano3s", fmt="json", dry_run=False)
     row = _last_row(capsys)
     assert row["success"] is False

@@ -147,7 +147,7 @@ class PsuClass(str, Enum):
 # topol.conf ``"version"`` arrays per memory rules + RE deliverables.
 # APW12 SMBus FW range from §4.1
 # (decimal 113..119 == 0x71..0x77). APW12+ FW IDs from W11.4 catalog
-#. Apw121215a am2 dsPIC FW
+# . Apw121215a am2 dsPIC FW
 # IDs from (0x82/0x89/0x8A whitelisted
 # production; 0x86 is the corruption / bootloader echo state).
 APW12_SMBUS_FW_VERSIONS: frozenset[int] = frozenset(

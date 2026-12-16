@@ -830,7 +830,7 @@ def plan_whatsminer_first_install(
             name="Phase-0 UART recon witness",
             state="blocked_until_witnessed",
             plan_command=(
-                "dcentos-whatsminer/tools/uart_capture.py "
+                "projects/dcentos-whatsminer/tools/uart_capture.py "
                 "(bench, operator-gated)"
             ),
             gate=(

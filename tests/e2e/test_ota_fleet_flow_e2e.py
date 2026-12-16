@@ -26,7 +26,9 @@ fail closed), both through the full entrypoint.
 from __future__ import annotations
 
 import argparse
+import io
 import json
+import tarfile
 
 import pytest
 
@@ -103,6 +105,20 @@ def _patch_package(monkeypatch, package: _Package) -> None:
     )
 
 
+async def _recorded_ladder_present(miner) -> str:
+    """These post-flash fixtures model targets with a working fallback ladder."""
+    return ota.LADDER_POSTURE_PRESENT
+
+
+def _write_valid_tar(path) -> None:
+    """Write a minimal valid tar archive so real _artifact_ioc_preflight runs cleanly."""
+    with tarfile.open(path, "w") as tf:
+        data = b"recorded-sysupgrade-bytes"
+        info = tarfile.TarInfo("sysupgrade-am2/README")
+        info.size = len(data)
+        tf.addfile(info, io.BytesIO(data))
+
+
 def _fleet_args(pkg_path, **overrides) -> argparse.Namespace:
     ns = argparse.Namespace(
         output_format="json",
@@ -115,6 +131,7 @@ def _fleet_args(pkg_path, **overrides) -> argparse.Namespace:
         yes=True,
         concurrency=2,
         password="root",
+        _ladder_probe_fn=_recorded_ladder_present,
     )
     for k, v in overrides.items():
         setattr(ns, k, v)
@@ -138,10 +155,10 @@ def test_fleet_ota_expected_version_observed_only_on_telemetry_match(
     tmp_path, monkeypatch, capsys
 ):
     pkg_file = tmp_path / "sysupgrade-am2-s19jpro-zynq.tar"
-    pkg_file.write_bytes(b"recorded-sysupgrade-bytes")
+    _write_valid_tar(pkg_file)
     manifest = _Manifest(version="1.4.0", board_target="am2-s19jpro-zynq", model="Antminer S19j Pro")
     _patch_package(monkeypatch, _Package(manifest))
-    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.25")])
+    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="203.0.113.25")])
 
     async def _create_plan(miner, package, **kwargs):
         return _Plan(outcome="supported")
@@ -156,7 +173,7 @@ def test_fleet_ota_expected_version_observed_only_on_telemetry_match(
     # Drive the REAL _observe_dcentos_telemetry by recording the HTTP body it
     # parses — telemetry that MATCHES the manifest.
     async def _recorded_http(url, timeout=5.0, headers=None):
-        assert "10.0.0.25" in url and "/api/system/info" in url
+        assert "203.0.113.25" in url and "/api/system/info" in url
         return dcentos_system_info(
             version="1.4.0", model="Antminer S19j Pro", board_target="am2-s19jpro-zynq"
         )
@@ -187,10 +204,10 @@ def test_fleet_ota_telemetry_mismatch_stays_flash_verified(tmp_path, monkeypatch
     be promoted to expected_version_observed — honesty contract through the
     full entrypoint."""
     pkg_file = tmp_path / "sysupgrade-am2.tar"
-    pkg_file.write_bytes(b"x")
+    _write_valid_tar(pkg_file)
     manifest = _Manifest(version="1.4.0", board_target="am2-s19jpro-zynq", model="Antminer S19j Pro")
     _patch_package(monkeypatch, _Package(manifest))
-    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.25")])
+    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="203.0.113.25")])
 
     async def _create_plan(miner, package, **kwargs):
         return _Plan(outcome="supported")
@@ -230,10 +247,10 @@ def test_fleet_ota_unreadable_telemetry_stays_flash_verified(tmp_path, monkeypat
     """Telemetry that can't be read keeps the result at flash_verified — a
     real flash is never downgraded, and a version is never fabricated."""
     pkg_file = tmp_path / "sysupgrade-am2.tar"
-    pkg_file.write_bytes(b"x")
+    _write_valid_tar(pkg_file)
     manifest = _Manifest(version="1.4.0", board_target="am2-s19jpro-zynq", model="Antminer S19j Pro")
     _patch_package(monkeypatch, _Package(manifest))
-    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.25")])
+    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="203.0.113.25")])
 
     async def _create_plan(miner, package, **kwargs):
         return _Plan(outcome="supported")
@@ -271,10 +288,10 @@ def test_fleet_ota_failed_flash_is_fail_closed_original_slot_active(
     tmp_path, monkeypatch, capsys
 ):
     pkg_file = tmp_path / "sysupgrade-am2.tar"
-    pkg_file.write_bytes(b"x")
+    _write_valid_tar(pkg_file)
     manifest = _Manifest(version="1.4.0", board_target="am2-s19jpro-zynq", model="Antminer S19j Pro")
     _patch_package(monkeypatch, _Package(manifest))
-    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.25")])
+    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="203.0.113.25")])
 
     async def _create_plan(miner, package, **kwargs):
         return _Plan(outcome="supported")
@@ -313,10 +330,10 @@ def test_fleet_ota_blocked_plan_refuses_before_any_flash(tmp_path, monkeypatch, 
     """A planner gate that fires BEFORE any write is reported fail-closed
     (no slot touched) and never reaches execute_install."""
     pkg_file = tmp_path / "sysupgrade-am2.tar"
-    pkg_file.write_bytes(b"x")
+    _write_valid_tar(pkg_file)
     manifest = _Manifest(version="1.4.0", board_target="am2-s19jpro-zynq", model="Antminer S19j Pro")
     _patch_package(monkeypatch, _Package(manifest))
-    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.25")])
+    monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="203.0.113.25")])
 
     async def _create_blocked(miner, package, **kwargs):
         return _Plan(blocked=True, outcome="evidence-gap", blockers=["gate 8a: unsigned package"])
@@ -345,11 +362,11 @@ def test_fleet_ota_blocked_plan_refuses_before_any_flash(tmp_path, monkeypatch, 
 
 def test_fleet_ota_batch_mixed_outcomes(tmp_path, monkeypatch, capsys):
     pkg_file = tmp_path / "sysupgrade-am2.tar"
-    pkg_file.write_bytes(b"x")
+    _write_valid_tar(pkg_file)
     manifest = _Manifest(version="1.4.0", board_target="am2-s19jpro-zynq", model="Antminer S19j Pro")
     _patch_package(monkeypatch, _Package(manifest))
-    good = Miner(ip="10.0.0.25")
-    bad = Miner(ip="10.0.0.26")
+    good = Miner(ip="203.0.113.25")
+    bad = Miner(ip="203.0.113.26")
     monkeypatch.setattr(ota, "get_targets", lambda args: [good, bad])
 
     async def _create_plan(miner, package, **kwargs):
@@ -379,11 +396,11 @@ def test_fleet_ota_batch_mixed_outcomes(tmp_path, monkeypatch, capsys):
     rows = _run_fleet_entrypoint(monkeypatch, capsys, args)
 
     by_ip = {r["ip"]: r for r in rows}
-    assert by_ip["10.0.0.25"]["ota_state"] == ota.OTA_STATE_EXPECTED_VERSION_OBSERVED
-    assert by_ip["10.0.0.25"]["success"] is True
-    assert by_ip["10.0.0.26"]["ota_state"] == ota.OTA_STATE_FAILED
-    assert by_ip["10.0.0.26"]["success"] is False
-    assert by_ip["10.0.0.26"]["rollback_state"] == "not_flashed_original_slot_active"
+    assert by_ip["203.0.113.25"]["ota_state"] == ota.OTA_STATE_EXPECTED_VERSION_OBSERVED
+    assert by_ip["203.0.113.25"]["success"] is True
+    assert by_ip["203.0.113.26"]["ota_state"] == ota.OTA_STATE_FAILED
+    assert by_ip["203.0.113.26"]["success"] is False
+    assert by_ip["203.0.113.26"]["rollback_state"] == "not_flashed_original_slot_active"
 
 
 if __name__ == "__main__":

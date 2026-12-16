@@ -44,7 +44,7 @@ class _FakeMiner:
 class _DeviceFleetDataSource:
     """Two-miner source with no rescan/add_target seam (mock-like)."""
 
-    def __init__(self, names=("10.0.0.10 · S19j Pro", "10.0.0.11 · S21")):
+    def __init__(self, names=("203.0.113.10 · S19j Pro", "203.0.113.11 · S21")):
         self._devices = [_FakeMiner(n) for n in names]
 
     def devices(self):
@@ -243,7 +243,7 @@ def test_fleet_ops_menu_has_nav_entries_for_map_and_matrix():
         FleetOpsMenu,
     )
 
-    menu = FleetOpsMenu(all_targets=["10.0.0.10"])
+    menu = FleetOpsMenu(all_targets=["203.0.113.10"])
     # Build the option list and confirm the nav ids are present.
     ol = menu._build_option_list()
     ids = {opt.id for opt in ol._options}
@@ -442,7 +442,7 @@ async def test_command_palette_initial_query_prefilters():
 def test_device_menu_has_common_tasks_shortlist():
     from dcent_toolbox.tui.widgets.device_menu import DeviceActionMenu
 
-    menu = DeviceActionMenu(targets=["10.0.0.10"])
+    menu = DeviceActionMenu(targets=["203.0.113.10"])
     ol = menu._build_option_list()
     ids = {opt.id for opt in ol._options}
     # The COMMON TASKS header + at least one common:: row.
@@ -453,7 +453,7 @@ def test_device_menu_has_common_tasks_shortlist():
 def test_device_menu_common_row_resolves_to_same_spec():
     from dcent_toolbox.tui.widgets.device_menu import DeviceActionMenu
 
-    menu = DeviceActionMenu(targets=["10.0.0.10"])
+    menu = DeviceActionMenu(targets=["203.0.113.10"])
     menu._build_option_list()
     common_ids = [
         i for i in menu._option_to_spec if i.startswith("common::")
@@ -476,7 +476,7 @@ async def test_quick_find_jumps_cursor_to_match():
     async with app.run_test() as pilot:
         await pilot.pause()
         screen = app.screen
-        # Jump to the second miner (10.0.0.11 / S21).
+        # Jump to the second miner (203.0.113.11 / S21).
         idx = screen._jump_to_match("S21")
         assert idx == 1
         assert screen._devices_table.cursor_row == 1

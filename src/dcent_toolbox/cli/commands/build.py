@@ -26,6 +26,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import getpass
+import os
+import tempfile
+import warnings
 import io
 import json
 from pathlib import Path
@@ -100,6 +104,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Show plan only; do not write packages to disk",
     )
+    p.add_argument(
+        "--prompt-cleaner-password", action="store_true",
+        help="Prompt privately for the replacement password when building the cleaner package",
+    )
     p.set_defaults(func=run)
 
 
@@ -154,7 +162,10 @@ def _print_envelope(
     if build_state == BUILD_STATE_DRY_RUN_READY:
         console.print("[bold cyan]Build plan (dry-run)[/bold cyan]\n")
         for row in rows:
-            console.print(f"  [yellow]Would build:[/yellow] {row['name']}")
+            if row["package_state"] == "input_required":
+                console.print(f"  [yellow]Input required:[/yellow] {row['name']} — {row['detail']}")
+            else:
+                console.print(f"  [yellow]Would build:[/yellow] {row['name']}")
         console.print(f"\n[dim]No files would be written; planned output: {output_dir}/[/dim]")
         return
     console.print("[bold cyan]Building DCENTos Web Packages[/bold cyan]\n")
@@ -177,15 +188,20 @@ def run(args: argparse.Namespace) -> None:
         rows = [
             _package_row(
                 name=name,
-                package_state=BUILD_STATE_DRY_RUN_READY,
+                package_state=(
+                    "input_required" if builder is build_vnish_cleaner_payload
+                    else BUILD_STATE_DRY_RUN_READY
+                ),
                 size_bytes=0,
                 output_path=str(output_dir / name),
                 detail=(
+                    "Supply the replacement password with --prompt-cleaner-password."
+                    if builder is build_vnish_cleaner_payload else
                     f"Plan only; would build {name} via the in-tree payload "
                     f"builder. Caveat on execute: {BUILD_OBSERVATION_CAVEAT}."
                 ),
             )
-            for name, _ in DEFAULT_PACKAGES
+            for name, builder in DEFAULT_PACKAGES
         ]
         _print_envelope(
             console,
@@ -195,7 +211,7 @@ def run(args: argparse.Namespace) -> None:
             output_dir=str(output_dir),
             rows=rows,
             detail=(
-                f"Plan only; would build {len(DEFAULT_PACKAGES)} package(s). "
+                f"Plan only; examined {len(DEFAULT_PACKAGES)} package(s). "
                 "No files would be written."
             ),
         )
@@ -206,9 +222,25 @@ def run(args: argparse.Namespace) -> None:
     rows: list[dict[str, object]] = []
     for name, builder in DEFAULT_PACKAGES:
         try:
-            data = builder()
             path = output_dir / name
-            path.write_bytes(data)
+            if builder is build_vnish_cleaner_payload:
+                if not getattr(args, "prompt_cleaner_password", False):
+                    raise ValueError("Cleaner requires --prompt-cleaner-password")
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    password = getpass.getpass("Replacement password for the cleaner package: ")
+                data = builder(new_password=password)
+                # The archive contains the replacement secret. Publish with private permissions.
+                tmp = tempfile.NamedTemporaryFile(dir=output_dir, delete=False)
+                try:
+                    with tmp:
+                        tmp.write(data)
+                    os.replace(tmp.name, path)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
+            else:
+                data = builder()
+                path.write_bytes(data)
             rows.append(_package_row(
                 name=name,
                 package_state=PACKAGE_STATE_BUILT,

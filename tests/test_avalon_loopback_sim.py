@@ -23,8 +23,11 @@ from dataclasses import replace
 import pytest
 
 from dcent_toolbox.backends import avalon
+from dcent_toolbox.core.board_catalog import install_target_state_for_board_target, lookup_by_model
+from dcent_toolbox.core.miner import Miner
 from dcent_toolbox.simulators import MockCgminerServer, default_profile
 from dcent_toolbox.simulators.profiles import DeviceProfile
+from dcent_toolbox.transport.cgminer_api import cgminer_command, get_version
 
 
 def _writable_avalon() -> DeviceProfile:
@@ -93,6 +96,42 @@ async def test_ascset_refused_on_read_only_avalon_profile():
 
     assert outcome.status == avalon.OP_API_NOT_ALLOWED
     assert outcome.device_contact is True
+
+
+@pytest.mark.parametrize(("target", "prod", "model", "hwtype", "build", "stats_key"), [
+    ("avalon-q-k230", "Avalon Q", "Q", "Q_MM1v1_X1", "25052801_14a19a2", "MM ID0:Summary"),
+    ("avalon-mini3", "Avalon Mini3", "Mini3", "M_MM1v1_X1", "25061801_6cfb09a", "MM ID0"),
+])
+@pytest.mark.asyncio
+async def test_canaan_stock_loopback_model_identity_stays_read_only(
+    monkeypatch, target, prod, model, hwtype, build, stats_key,
+):
+    async with MockCgminerServer(default_profile(target)) as srv:
+        reply = await get_version(srv.host, port=srv.port)
+        assert reply is not None
+        row = reply["VERSION"][0]
+        assert (row["PROD"], row["MODEL"], row["HWTYPE"], row["SWTYPE"]) == (
+            prod, model, hwtype, "MM319",
+        )
+        assert row["CGVERSION"] == build and "BMMiner" not in row
+        stats = await cgminer_command(srv.host, "estats", port=srv.port)
+        assert stats_key in stats["STATS"][0]
+
+        monkeypatch.setattr(avalon, "AVALON_API_PORT", srv.port)
+        backend = avalon.AvalonBackend()
+        miner = await backend.get_info(Miner(ip=srv.host))
+        assert lookup_by_model(miner.model).board_target == target
+        assert not backend._uses_sdk(miner)
+        assert install_target_state_for_board_target(target) == "disabled_coming_later"
+        status = await backend.get_status(miner)
+        assert status.accepted == 0 and status.hashrate_ghs == 0
+        assert status.boards == [{"id": stats_key.removesuffix(":Summary"), "hashrate_ghs": 0.0}]
+        assert ("estats", None) in srv.requests
+
+        contacted, reply = await avalon._send_ascset_pipe(srv.host, avalon.encode_reboot(), port=srv.port)
+        assert contacted
+        outcome = avalon._outcome_from_reply("reboot", reply, contacted=contacted)
+        assert outcome.status == avalon.OP_API_NOT_ALLOWED
 
 
 @pytest.mark.asyncio

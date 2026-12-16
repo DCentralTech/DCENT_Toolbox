@@ -219,8 +219,21 @@ def test_exact_seven_mtd_cards_never_offer_six_mtd_writer(family, target, identi
     assert identity in ' '.join(card.prerequisites)
     assert 'mtd5=config' in ' '.join(card.prerequisites)
     assert 'mtd6=nvdata' in ' '.join(card.prerequisites)
-    assert ('prepare_sd_fit.py' if family == 'am3-aml-s19jpro' else 'dcent package') in ' '.join(card.prerequisites)
+    assert ('dcent sdcard classic-native prepare' if family == 'am3-aml-s19jpro'
+            else 'dcent package') in ' '.join(card.prerequisites)
     assert 'unfinished' in ' '.join(card.contraindications)
+
+
+@pytest.mark.parametrize(("canonical", "family"), [
+    ("am3-s19jpro-aml", "am3-aml-s19jpro"),
+    ("am3-s19jproa", "am3-aml-s19jproa"),
+])
+def test_fingerprinted_classic_and_a126_targets_get_exact_install_cards(canonical, family):
+    exact = classify_routes(RouteContext(family=canonical, firmware_type="stock"))
+    legacy = classify_routes(RouteContext(family=family, firmware_type="stock"))
+    assert len(exact) == len(legacy) == 1
+    assert exact[0].route_key == legacy[0].route_key
+    assert exact[0].prerequisites == legacy[0].prerequisites
 
 
 def test_am3_aml_replacement_is_salvage_tier():
@@ -316,7 +329,7 @@ def test_am3_x19xp_is_visible_but_has_no_executor_route(family, route_id):
 def test_am3_aml_78_target_contraindicated():
     ctx = RouteContext(
         family="am3-aml-s21",
-        host="192.168.1.78",
+        host="203.0.113.78",
         has_root_ssh=True,
         artifact_state="restore_verified",
     )

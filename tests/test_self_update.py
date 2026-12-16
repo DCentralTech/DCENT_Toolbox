@@ -19,9 +19,9 @@ KEY = Ed25519PrivateKey.from_private_bytes(bytes([73]) * 32)  # throwaway test k
 PUBLIC = KEY.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
 
-def payload():
+def payload(version="2.6.0"):
     return {"schema": 1, "product": "DCENT_TOOLBOX", "release_channel": "beta", "source_commit": "a" * 40,
-        "targets": [{"platform_target": target, "version": "2.6.0", "minimum_version": "2.0.0",
+        "targets": [{"platform_target": target, "version": version, "minimum_version": "2.0.0",
                      "release_channel": "beta", "artifact_kind": kind, "sha256": "b" * 64,
                      "url": f"https://releases.example.invalid/{target}.bin", "size": 4096}
                     for target, kind in update.PLATFORMS.items()]}
@@ -126,11 +126,11 @@ def test_cli_runs_real_parser_refuses_unsigned_and_requires_complete_explicit_tr
     parser = argparse.ArgumentParser()
     cli.register(parser.add_subparsers())
     source, key = tmp_path / "feed.json", tmp_path / "key.hex"
-    key.write_text(PUBLIC.hex()); source.write_bytes(signed())
+    key.write_text(PUBLIC.hex()); source.write_bytes(signed(payload("2.7.0")))
     monkeypatch.setattr(update, "platform_target", lambda: "windows-x86_64")
     args = parser.parse_args(["self-update", "--check", "--feed-file", str(source), "--public-key", str(key), "--channel", "beta"])
     assert args.func(args) == 0
-    assert "Verified Toolbox 2.6.0" in capsys.readouterr().out
+    assert "Verified Toolbox 2.7.0" in capsys.readouterr().out
     source.write_bytes(json.dumps(payload()).encode())
     assert args.func(args) == 2
     assert "refused" in capsys.readouterr().err
@@ -153,7 +153,7 @@ def test_absent_packaged_policy_and_ambient_values_never_fetch(monkeypatch):
 def test_top_level_cli_json_flag_returns_the_verified_structured_result(tmp_path, monkeypatch, capsys, position):
     from dcent_toolbox.cli.app import main
     source, key = tmp_path / "feed.json", tmp_path / "key.hex"
-    source.write_bytes(signed())
+    source.write_bytes(signed(payload("2.7.0")))
     key.write_bytes(PUBLIC.hex().encode())
     monkeypatch.setattr(update, "platform_target", lambda: "windows-x86_64")
     arguments = ["self-update", "--check", "--feed-file", str(source),

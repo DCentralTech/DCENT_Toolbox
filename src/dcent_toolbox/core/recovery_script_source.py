@@ -51,7 +51,7 @@ def _regular_bytes(path: Path) -> bytes:
 
 def read_pinned_recovery_script(root: Path, relative_script: str) -> PinnedRecoveryScript:
     """Read one exact registered script and every independently pinned helper."""
-    prefix = "dcentos/"
+    prefix = "projects/dcentos/"
     source_name = prefix + relative_script
     bindings = [item for item in EXTERNAL_RECOVERY_SCRIPT_BINDINGS
                 if item.script_path == source_name]

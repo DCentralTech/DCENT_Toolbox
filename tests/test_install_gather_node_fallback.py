@@ -121,7 +121,7 @@ def test_installer_gather_node_fallback_resolves_dot25(monkeypatch):
 
     plan = asyncio.run(
         create_install_plan(
-            Miner(ip="10.0.0.25"),
+            Miner(ip="203.0.113.25"),
             package=_am2_s19j_package(),
         )
     )
@@ -131,7 +131,7 @@ def test_installer_gather_node_fallback_resolves_dot25(monkeypatch):
         "installer GATHER must fall back to the SHARED "
         "gather_state_via_node_fallback when paramiko upload EOFErrors"
     )
-    assert node_calls[0][0] == "10.0.0.25"
+    assert node_calls[0][0] == "203.0.113.25"
 
     assert plan.source_firmware == "dcentos"
     assert plan.board_family == "am2"
@@ -191,7 +191,7 @@ def test_installer_gather_prefers_paramiko_when_it_works(monkeypatch):
 
     plan = asyncio.run(
         create_install_plan(
-            Miner(ip="10.0.0.25"),
+            Miner(ip="203.0.113.25"),
             package=_am2_s19j_package(),
         )
     )
@@ -238,7 +238,7 @@ def test_installer_gather_fail_closed_when_both_transports_fail(monkeypatch):
 
     plan = asyncio.run(
         create_install_plan(
-            Miner(ip="10.0.0.25"),
+            Miner(ip="203.0.113.25"),
             package=_am2_s19j_package(),
         )
     )
@@ -275,7 +275,7 @@ def test_shared_node_fallback_returns_none_on_transport_failure(monkeypatch):
 
     out = asyncio.run(
         preflight.gather_state_via_node_fallback(
-            "10.0.0.25", "root", "dcentral", timeout=5.0
+            "203.0.113.25", "root", "dcentral", timeout=5.0
         )
     )
     assert out is None
@@ -307,7 +307,7 @@ def test_shared_node_fallback_returns_none_on_nonzero_exit(monkeypatch):
 
     out = asyncio.run(
         preflight.gather_state_via_node_fallback(
-            "10.0.0.25", "root", "dcentral", timeout=5.0
+            "203.0.113.25", "root", "dcentral", timeout=5.0
         )
     )
     assert out is None

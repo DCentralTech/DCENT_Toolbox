@@ -65,7 +65,7 @@ class RouteStep:
                 "board identity, then re-open the wizard."
             )
         chosen = state.get("chosen_route_key")
-        if chosen is None and plans:
+        if chosen is None and plans and not state.get("choose_route_explicitly"):
             chosen = plans[0].route_key
             state["chosen_route_key"] = chosen
         lines: list[str] = [

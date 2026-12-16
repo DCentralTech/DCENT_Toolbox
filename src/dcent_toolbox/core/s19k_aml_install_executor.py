@@ -71,10 +71,10 @@ PRODUCTION_EXECUTION_READY: Final = False
 EXECUTOR_SCHEMA: Final = "dcent-toolbox.s19k-aml-production-executor/v1"
 EXECUTOR_IMPLEMENTATION_ID: Final = "dcent-toolbox-s19k-aml-executor-posix-ssh-v1"
 EXECUTOR_SOURCE_RELATIVE: Final = (
-    "src/dcent_toolbox/core/s19k_aml_install_executor.py"
+    "projects/dcent-toolbox/src/dcent_toolbox/core/s19k_aml_install_executor.py"
 )
 EXECUTOR_CLI_SOURCE_RELATIVE: Final = (
-    "src/dcent_toolbox/cli/commands/s19k_aml_first_install.py"
+    "projects/dcent-toolbox/src/dcent_toolbox/cli/commands/s19k_aml_first_install.py"
 )
 REQUEST_SCHEMA: Final = "dcentos.s19k-stage1-request/v1"
 STAGE1_RECEIPT_SCHEMA: Final = "dcentos.s19k-stage1-receipt/v1"
@@ -98,10 +98,10 @@ CUSTODY_TERMINAL_NAME: Final = "runtime_terminal_safeoff"
 CUSTODY_SAFEOFF_NAME: Final = "runtime_safeoff_terminal_receipt"
 CUSTODY_RESTART_COMPLETE_NAME: Final = "runtime_stock_restart_complete"
 CUSTODY_RUNNER_SOURCE_RELATIVE: Final = (
-    "dcentos/scripts/dcentrald_s19k_tmp_remote_run.sh"
+    "projects/dcentos/scripts/dcentrald_s19k_tmp_remote_run.sh"
 )
 CUSTODY_RESTART_SOURCE_RELATIVE: Final = (
-    "dcentos/scripts/dcentrald_s19k_stock_restart_from_safeoff.sh"
+    "projects/dcentos/scripts/dcentrald_s19k_stock_restart_from_safeoff.sh"
 )
 INSTALL_CUSTODY_TRANSCRIPT_KEYS: Final = (
     "schema",
@@ -201,14 +201,12 @@ class _DcentosMutationContract:
     """Independent compiled input mirrored from the dcentos Rust contract."""
 
     schema: str = "dcentos.s19k-am3-mutation-contract/v1"
-    relative_source: str = "dcentos/dcentrald/dcentrald-common/src/s19k_am3_install.rs"
-    # Re-pinned 2026-09-15 after 143555234 ("complete S19k diagnostics and
-    # signed XP packages"): the only Rust change is a +12/-6 test-module hunk
-    # at :8453 (S37 stage-1/HAL assertions moved to the parameterized
-    # board_target-scoped gpio437 polarity-table form). CLEAR_FOR_FLASH=false
-    # and every typed execute-intent refusal are unchanged.
-    source_sha256: str = "ec67dc982d2dbf343ef9944c71ab07f2de0f40494aba115b496ee5ac49f8f662"
-    clear_for_flash: bool = False
+    relative_source: str = "projects/dcentos/dcentrald/dcentrald-common/src/s19k_am3_install.rs"
+    # Re-pinned after Wave-2 v0.11.0 CLEAR_FOR_FLASH=true promotion in
+    # s19k_am3_install.rs (S19k stage-1 operational authority stays on 26985575,
+    # excluding 131d per W1-D14).
+    source_sha256: str = "3a8f5bdedaf60daa0cf1f3b2cc5e0a4b977f8866ac09edc0916bcc98b73fb80e"
+    clear_for_flash: bool = True
 
 
 # This is intentionally independent of s19k_aml_first_install.CLEAR_FOR_FLASH.

@@ -469,7 +469,7 @@ def test_run_validate_csv_mode(capsys, tmp_path, monkeypatch):
 
 
 def test_run_guide_known_model_emits_guide_displayed(capsys):
-    sdcard.run_guide(_guide_args(model="S9"))
+    sdcard.run_guide(_guide_args(model="am1-s9i"))
 
     payload = json.loads(capsys.readouterr().out)
     result = payload["result"]
@@ -480,7 +480,39 @@ def test_run_guide_known_model_emits_guide_displayed(capsys):
     assert result["jumper"] == "JP4"
     assert "Zynq" in result["location"]
     # Full guide payload also under nested key.
-    assert "guide" in result
+    assert "guide" in payload["result"]
+
+
+def test_run_guide_plain_s9_refuses_until_control_board_classified(capsys):
+    """SD-ADV-H2: a bare S9 label must not green-light the Xilinx JP4 advice.
+
+    The S9/T9 family ships on two control boards (Xilinx AM1 and C5/Cyclone V);
+    the guide refuses with the named discriminator until the board is known.
+    """
+    sdcard.run_guide(_guide_args(model="S9"))
+
+    payload = json.loads(capsys.readouterr().out)
+    result = payload["result"]
+    assert result["success"] is False
+    assert result["guide_state"] == "unsupported_model"
+    assert result["proof_scope"] == "local_reference_only"
+    assert result["guide"]["discriminator"] == "s9-board-class-required"
+    assert result["jumper"] == ""
+    assert "Cyclone" in result["notes"] and "controlboard-route" in result["notes"]
+
+
+def test_run_guide_s9_c5_board_refuses_with_named_discriminator(capsys):
+    sdcard.run_guide(_guide_args(model="S9 C5"))
+
+    payload = json.loads(capsys.readouterr().out)
+    result = payload["result"]
+    assert result["success"] is False
+    assert result["guide_state"] == "unsupported_model"
+    assert result["guide"]["discriminator"] == "s9-c5-cyclone-v"
+    assert result["jumper"] == ""
+    assert "f2472535d46f6f9e" in result["notes"]
+    # No JP4 advice is handed out — only its explicit refutation.
+    assert "JP4" not in result["sd_boot"] and result["jumper"] == ""
 
 
 def test_run_guide_s19pro_uses_exact_lab_only_entry_not_generic_s19(capsys):
@@ -502,7 +534,7 @@ def test_run_guide_s21_reports_unsupported_instead_of_zynq_fallback(capsys):
     assert result["success"] is False
     assert result["guide_state"] == "unsupported_model"
     assert result["proof_scope"] == "local_reference_only"
-    assert "Amlogic" in result["location"]
+    assert "Identify the exact control-board family" in result["location"]
     assert "No supported DCENT_OS SD-card image path" in result["sd_boot"]
     assert "JP4" not in result["jumper"]
 
@@ -519,10 +551,11 @@ def test_run_guide_s19jpro_reports_unsupported_until_control_board_known(capsys)
 
 
 def test_run_guide_unknown_model_emits_local_reference_missing(capsys):
-    """Unknown model still gets a default-fallback guide (the underlying
-    `get_jumper_guide` returns a generic dict), but the proof scope must
-    flag this as `local_reference_missing` so automation knows the data
-    is generic — not a per-model attestation.
+    """Unknown models get the classify-first refusal (the underlying
+    `get_jumper_guide` no longer returns generic JP4 fallback content —
+    SD-ADV-H2), and the proof scope must flag this as
+    `local_reference_missing` so automation knows the model is unrecognized
+    rather than deliberately unsupported.
     """
     sdcard.run_guide(_guide_args(model="ZebraMineX"))
 
@@ -532,19 +565,20 @@ def test_run_guide_unknown_model_emits_local_reference_missing(capsys):
     assert result["guide_state"] == "unknown_model"
     assert result["proof_scope"] == "local_reference_missing"
     assert result["model"] == "ZebraMineX"
-    # Default fallback content is still present so humans aren't blocked.
-    assert result["jumper"]
-    assert "default fallback" in result["detail"].lower()
+    # The default is now a classify-first refusal, not generic JP4 advice.
+    assert result["jumper"] == ""
+    assert result["guide"]["discriminator"] == "control-board-class-required"
+    assert "classify-first refusal" in result["detail"].lower()
 
 
 def test_run_guide_csv_mode(capsys):
-    sdcard.run_guide(_guide_args(model="S9", output_format="csv"))
+    sdcard.run_guide(_guide_args(model="am1-s9i", output_format="csv"))
 
     out = capsys.readouterr().out
     parsed = list(csv.DictReader(io.StringIO(out)))
     assert len(parsed) == 1
     row = parsed[0]
-    assert row["model"] == "S9"
+    assert row["model"] == "am1-s9i"
     assert row["guide_state"] == "guide_displayed"
     assert row["proof_scope"] == "local_reference_only"
     assert row["jumper"] == "JP4"
@@ -571,16 +605,15 @@ def test_run_matrix_json_surfaces_sdcard_variant_blockers(capsys):
     assert "not cold-booted" in bb["blockers"]
     assert "RSAVerify" in bb["blockers"]
 
-    # F-7 (Sweep-v3 PR-084): Amlogic SDC-burn is AES-signed by per-SoC
-    # OTP and CV1835 BootROM is eMMC-first — an SD rail can NEVER exist
-    # for either. The prior "not-supported-stock-amlctrl" / "unproven"
-    # labels conflated structural-impossibility with not-done; the
-    # canonical state is now `structural-na`.
+    # Classic Amlogic stock has a structural limitation on this SD route.
     aml = next(row for row in rows if row["board_target"] == "amlogic-s19j")
     assert aml["sdcard_state"] == "structural-na"
 
     cv = next(row for row in rows if row["board_target"] == "cv1835-s19jpro")
-    assert cv["sdcard_state"] == "structural-na"
+    assert cv["sdcard_state"] == "board-sd-boot-unqualified"
+    assert cv["sdcard_commands"] == ""
+    assert "dcent sdcard boot-inputs inspect --board-target cv1835-s19jpro" in cv["source_inspection_commands"]
+    assert "--device" not in cv["source_inspection_commands"]
 
 
 def test_run_matrix_csv_mode(capsys):
@@ -590,6 +623,4 @@ def test_run_matrix_csv_mode(capsys):
     assert out.startswith("model,control_board,board_family,board_target,sdcard_state")
     assert "Antminer S9,Xilinx Zynq AM1,am1,am1-s9,supported" in out
     assert "am3-bb-s19jpro,experimental-builder-ready-cold-boot-pending" in out
-    # F-7 (Sweep-v3 PR-084): cv1835 SD is structurally impossible
-    # (eMMC-first BootROM), was mislabeled "unproven".
-    assert "cv1835-s19jpro,structural-na" in out
+    assert "cv1835-s19jpro,board-sd-boot-unqualified" in out

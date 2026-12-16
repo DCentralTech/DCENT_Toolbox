@@ -13,14 +13,28 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import re
 import tempfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from dcent_toolbox.core.miner import Miner
-from dcent_toolbox.core.amlogic_window_geometry import six_mtd_write_guard
+from dcent_toolbox.core.amlogic_window_geometry import (
+    NAND_PAGE_BYTES,
+    amlogic_window_badblock_capacity_function,
+    clean_amlogic_window_function,
+    recovery_flag_eb_guard_function,
+    seven_mtd_write_guard,
+    six_mtd_write_guard,
+)
 from dcent_toolbox.core.credentials import get_credentials
+from dcent_toolbox.core.staging_preflight import (
+    build_df_probe,
+    evaluate_remote_staging,
+)
 from dcent_toolbox.transport.http import http_get_json
 from dcent_toolbox.transport.ssh import (
     find_node_tool,
@@ -33,6 +47,7 @@ from dcent_toolbox.utils.logging import log
 # the Amlogic rootfs window / AM2 full-NAND devices can't drift across the ~6
 # files that reference them (re-exported here under their existing names).
 from dcent_toolbox.core.nand_layout import (
+    AMLOGIC_RECOVERY_FLAG_OFFSET_HEX,
     AMLOGIC_ROOTFS_ERASE_BLOCKS,
     AMLOGIC_ROOTFS_MTD,
     AMLOGIC_ROOTFS_OFFSET_HEX,
@@ -44,12 +59,26 @@ from dcent_toolbox.core.nand_layout import (
 from dcent_toolbox.core.verify_admission import looks_like_t21
 # Fail-closed sentinel for the destructive Amlogic rootfs-window flash. `ssh_command`
 # (-> _paramiko_exec) returns decoded stdout and does NOT inspect recv_exit_status(), so a
-# non-zero remote exit on `flash_erase`/`nandwrite` yields a string, not None — the bare
+# non-zero remote exit on erase or program yields a string, not None — the bare
 # `if result is None` guard would miss it. Chaining `&& echo <sentinel>` makes the writer
-# announce success only when the full erase+write chain returned 0; the caller requires the
+# announce success only when erase, write and staging cleanup returned 0; the caller requires the
 # sentinel before treating the flash as attempted-successfully. Mirrors the
 # DCENT_TARGET_SYSUPGRADE_FAIL / recv_exit_status discipline used elsewhere in this module.
 _AMLOGIC_FLASH_OK_SENTINEL = "DCENT_AMLOGIC_FLASH_OK"
+_AMLOGIC_ARM_OK_SENTINEL = "DCENT_AMLOGIC_RECOVERY_ARM_OK"
+_AMLOGIC_RECOVERY_FLAG_INSTALLED = 0x01
+AMLOGIC_WINDOW_PENDING = "amlogic-window-pending.json"
+_AMLOGIC_INDETERMINATE = (
+    "Amlogic window outcome is unknown. Keep power on and do not retry or reboot. "
+    "Confirm the writer has stopped and obtain an independent window readback "
+    "before resolving the pending transaction in this artifact directory."
+)
+_AMLOGIC_DUMP_OK_SENTINEL = "DCENT_AMLOGIC_DUMP_OK"
+_AMLOGIC_PAGE_CHOICES = "|".join(map(str, NAND_PAGE_BYTES))
+_AMLOGIC_WINDOW_PAGE_SIZE = (
+    "page=$(cat /sys/class/mtd/mtd5/writesize) || exit 1; "
+    f'case "$page" in {_AMLOGIC_PAGE_CHOICES}) ;; *) exit 1;; esac; '
+)
 AM2_FULL_NAND_MANIFEST = "am2_full_nand_backup_manifest.json"
 _MTD_DEVICE_RE = re.compile(r"^/dev/mtd\d+$")
 T21_AMLOGIC_POLICY_REFUSAL = (
@@ -64,6 +93,14 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _crc32_file(path: Path) -> str:
+    crc = 0
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            crc = zlib.crc32(chunk, crc)
+    return f"{crc & 0xFFFFFFFF:08x}"
 
 
 def _validate_amlogic_image(image_path: Path) -> tuple[Path, int]:
@@ -159,7 +196,7 @@ def _am2_board_target_for_miner(miner: Miner) -> str:
     resolved — never fabricates a foreign-family SKU.
 
     # Historical note: pre-2026-05-17 this hardcoded "am2-s17" for every am2
-    # unit, which mislabelled XIL S19j Pro units (lab unit/.109) and made the
+    # unit, which mislabelled XIL S19j Pro units (lab units) and made the
     # manifest board_target self-referential so the inspector could never catch
     # a real cross-target artifact. The bare miner.model path is intentionally
     # accepted only when it canonicalises to an am2-* target — a raw "Antminer
@@ -298,6 +335,8 @@ def inspect_amlogic_artifact_state(miner: Miner, artifact_dir: Path) -> tuple[st
     if _refuse_t21_amlogic_window(miner):
         return "mismatch", T21_AMLOGIC_POLICY_REFUSAL
     artifact_dir = Path(artifact_dir)
+    if os.path.lexists(artifact_dir / AMLOGIC_WINDOW_PENDING):
+        return "mismatch", _AMLOGIC_INDETERMINATE
     backup_manifest = artifact_dir / "manifest.json"
     write_manifest = artifact_dir / "write_manifest.json"
     restore_manifest = artifact_dir / "restore_manifest.json"
@@ -308,6 +347,8 @@ def inspect_amlogic_artifact_state(miner: Miner, artifact_dir: Path) -> tuple[st
         backup_data = json.loads(backup_manifest.read_text(encoding="utf-8"))
     except Exception:
         return "mismatch", "Artifact manifest is unreadable; ignoring it for safety."
+    if not isinstance(backup_data, dict):
+        return "mismatch", "Artifact manifest must be a JSON object."
 
     expected = _amlogic_identity(miner)
     if backup_data.get("miner_ip") and backup_data.get("miner_ip") != expected["miner_ip"]:
@@ -320,9 +361,21 @@ def inspect_amlogic_artifact_state(miner: Miner, artifact_dir: Path) -> tuple[st
     if restore_manifest.is_file():
         try:
             restore_data = json.loads(restore_manifest.read_text(encoding="utf-8"))
-            if restore_data.get("match") is True:
-                return "restore_verified", "A verified restore path exists for this exact miner."
-        except Exception:
+            if isinstance(restore_data, dict) and restore_data.get("match") is True:
+                digest = backup_data.get("backup_sha256")
+                backup, backup_size = _validate_amlogic_image(artifact_dir / "backup.uimage")
+                readback, readback_size = _validate_amlogic_image(artifact_dir / "restore_readback.uimage")
+                if (
+                    restore_data.get("miner_ip") == backup_data.get("miner_ip") == expected["miner_ip"]
+                    and restore_data.get("board_target") == backup_data.get("board_target") == expected["board_target"]
+                    and _normalize_mac(restore_data.get("mac")) == _normalize_mac(backup_data.get("mac"))
+                    and restore_data.get("expected_sha256") == restore_data.get("actual_sha256") == digest
+                    and type(restore_data.get("size")) is int
+                    and restore_data.get("size") == readback_size == backup_size
+                    and _sha256_file(backup) == digest == _sha256_file(readback)
+                ):
+                    return "restore_verified", "The current backup matches the verified restore on this miner."
+        except (OSError, ValueError):
             pass
 
     if write_manifest.is_file():
@@ -1796,9 +1849,10 @@ async def backup_full_config(
         return False
     user, pwd = auth
 
-    # Create tar of config directory
+    # Create tar of effective config directories (including DCENT_OS /data and /etc paths)
     tar_cmd = (
         "tar czf /tmp/dcent_config_backup.tar.gz "
+        "/data/dcentrald.toml /data/network/ /etc/dcentrald.toml /etc/dcentos/ "
         "/config/ /etc/hostname /etc/network/ "
         "/etc/bosminer.toml /etc/dcentos-version "
         "/etc/bos_version /etc/default/dropbear "
@@ -1818,12 +1872,47 @@ async def backup_full_config(
         return False
 
     import base64
+    import io
+    import tarfile
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
         raw = base64.b64decode(b64_data.strip())
+        member_hashes: dict[str, str] = {}
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                extracted = tf.extractfile(member)
+                if extracted is None:
+                    continue
+                body = extracted.read()
+                if body:
+                    norm_name = member.name.lstrip("./")
+                    member_hashes[norm_name] = hashlib.sha256(body).hexdigest()
+        if not member_hashes:
+            log.warning(f"{miner.ip}: Downloaded config backup archive contained no regular files")
+            return False
+        if miner.firmware == FirmwareType.DCENTOS and not (
+            "data/dcentrald.toml" in member_hashes or "etc/dcentrald.toml" in member_hashes
+        ):
+            log.warning(f"{miner.ip}: DCENT_OS config backup archive missing effective dcentrald.toml")
+            return False
         out_file = output_dir / f"config_backup_{miner.ip.replace('.', '_')}.tar.gz"
         out_file.write_bytes(raw)
-        log.info(f"{miner.ip}: Config backup saved to {out_file} ({len(raw)} bytes)")
+        receipt = {
+            "ip": miner.ip,
+            "firmware": miner.firmware.value,
+            "archive_path": str(out_file),
+            "archive_sha256": hashlib.sha256(raw).hexdigest(),
+            "size_bytes": len(raw),
+            "member_sha256": member_hashes,
+            "verified": True,
+        }
+        Path(str(out_file) + ".receipt.json").write_text(
+            json.dumps(receipt, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        log.info(f"{miner.ip}: Config backup saved to {out_file} ({len(raw)} bytes, {len(member_hashes)} files)")
     except Exception as e:
         log.warning(f"{miner.ip}: Backup download failed: {e}")
         return False
@@ -1853,7 +1942,20 @@ async def probe_amlogic_rootfs_window(
         "cat /etc/bos_version 2>/dev/null || true; "
         "echo '=== storage ==='; "
         "cat /proc/mtd; "
-        "for f in /sys/class/mtd/mtd5/erasesize /sys/class/mtd/mtd5/size /sys/class/mtd/mtd5/name; do [ -f \"$f\" ] && echo \"$f=$(cat $f)\"; done; "
+        "for d in /sys/class/mtd/mtd[0-9]*; do "
+        "[ -d \"$d\" ] || continue; "
+        "dcent_mtd_index=${d##*/}; dcent_mtd_index=${dcent_mtd_index#mtd}; "
+        "case \"$dcent_mtd_index\" in ''|*[!0-9]*) continue;; esac; "
+        "for f in \"$d\"/name \"$d\"/type \"$d\"/size \"$d\"/erasesize "
+        "\"$d\"/writesize \"$d\"/oobsize \"$d\"/offset "
+        "\"$d\"/ecc_strength \"$d\"/ecc_step_size "
+        "\"$d\"/device/name \"$d\"/device/manufacturer \"$d\"/device/model "
+        "\"$d\"/device/id \"$d\"/device/modalias; do "
+        "[ -r \"$f\" ] || continue; "
+        "dcent_mtd_value=$(cat \"$f\" 2>/dev/null) || continue; "
+        "printf '%s=%s\\n' \"$f\" \"$dcent_mtd_value\"; done; done; "
+        "echo '=== nand identification ==='; "
+        "dmesg 2>/dev/null | grep -Ei 'nand|mtd|winbond|W29N01HV|ecc' | tail -100 || true; "
         "echo '=== runtime ==='; "
         "grep -E 'PSU|temperature|Share ACCEPTED|ERROR|WARN' /tmp/dcentrald.log 2>/dev/null | tail -100 || true"
     )
@@ -2174,6 +2276,75 @@ async def capture_runtime_deploy_evidence(
     }
 
 
+def _amlogic_remote_image_path() -> str:
+    return f"/tmp/dcentos-amlogic-{uuid4().hex}.uimage"
+
+
+def _amlogic_command_completed(output: str | None, sentinel: str) -> bool:
+    return (output or "").strip().splitlines()[-1:] == [sentinel]
+
+
+async def _remove_amlogic_staging(miner: Miner, user: str, pwd: str, remote: str) -> None:
+    try:
+        removed = await ssh_command(miner.ip, user, pwd, f"rm -f {remote}", timeout=30.0)
+    except Exception:
+        removed = None
+    if removed is None:
+        log.warning(f"{miner.ip}: could not confirm removal of Amlogic temporary file {remote}")
+
+
+async def _capture_amlogic_window(
+    miner: Miner, user: str, pwd: str, length: str | int, destination: Path,
+    *, verify_erased_padding: bool = False,
+) -> tuple[str, int] | None:
+    """Read a fixed flash extent using bad-block-skipping nanddump and verify page rounding."""
+    requested = int(length, 0) if isinstance(length, str) else length
+    if not 0 < requested <= AMLOGIC_ROOTFS_WINDOW_BYTES:
+        return None
+    remote = _amlogic_remote_image_path()
+    command = (
+        f"{amlogic_window_badblock_capacity_function(requested)}"
+        f"{six_mtd_write_guard()} && dcent_amlogic_window_capacity || exit 1; "
+        f"{_AMLOGIC_WINDOW_PAGE_SIZE}"
+        f'bytes=$(( ({requested} + page - 1) / page * page )); '
+        f'[ "$bytes" -le {AMLOGIC_ROOTFS_WINDOW_BYTES} ] && '
+        f"nanddump --bb=skipbad --omitoob -s {AMLOGIC_ROOTFS_OFFSET_HEX} -l \"$bytes\" "
+        f"-q -f {remote} {AMLOGIC_ROOTFS_MTD} && dcent_amlogic_window_capacity && "
+        f"printf '{_AMLOGIC_DUMP_OK_SENTINEL} %s\\n' \"$page\""
+    )
+    try:
+        result = await ssh_command(miner.ip, user, pwd, command, timeout=300.0)
+        last_line = (result or "").strip().splitlines()[-1:]
+        reported = (
+            re.fullmatch(f"{_AMLOGIC_DUMP_OK_SENTINEL} ({_AMLOGIC_PAGE_CHOICES})", last_line[0])
+            if last_line else None
+        )
+        if reported is None:
+            return None
+        page = int(reported[1])
+        rounded = (requested + page - 1) // page * page
+        with tempfile.TemporaryDirectory(prefix=".amlogic-dump-", dir=destination.parent) as stage:
+            partial = Path(stage) / "capture.uimage"
+            if not await ssh_download(miner.ip, user, pwd, remote, partial, timeout=300.0):
+                return None
+            if partial.is_symlink() or not partial.is_file():
+                return None
+            if partial.stat().st_size != rounded:
+                return None
+            if rounded != requested:
+                with partial.open("r+b") as capture:
+                    if verify_erased_padding:
+                        capture.seek(requested)
+                        if capture.read() != b"\xff" * (rounded - requested):
+                            return None
+                    capture.truncate(requested)
+            digest = _sha256_file(partial)
+            partial.replace(destination)
+            return digest, requested
+    finally:
+        await _remove_amlogic_staging(miner, user, pwd, remote)
+
+
 async def backup_amlogic_rootfs_window(
     miner: Miner,
     output_dir: Path,
@@ -2187,24 +2358,17 @@ async def backup_amlogic_rootfs_window(
         return None
     user, pwd = auth
 
+    if os.path.lexists(output_dir / AMLOGIC_WINDOW_PENDING):
+        log.error(_AMLOGIC_INDETERMINATE)
+        return None
     output_dir.mkdir(parents=True, exist_ok=True)
     await probe_amlogic_rootfs_window(miner, output_dir, password=password)
 
-    remote_backup = "/tmp/amlogic_backup.uimage"
-    dump_cmd = (
-        f"nanddump --bb=skipbad -s {AMLOGIC_ROOTFS_OFFSET_HEX} -l {AMLOGIC_ROOTFS_WINDOW_HEX} "
-        f"-q -f {remote_backup} {AMLOGIC_ROOTFS_MTD}"
-    )
-    result = await ssh_command(miner.ip, user, pwd, dump_cmd, timeout=300.0)
-    if result is None:
-        return None
-
     backup_path = output_dir / "backup.uimage"
-    if not await ssh_download(miner.ip, user, pwd, remote_backup, backup_path, timeout=300.0):
+    captured = await _capture_amlogic_window(miner, user, pwd, AMLOGIC_ROOTFS_WINDOW_HEX, backup_path)
+    if captured is None:
         return None
-
-    await ssh_command(miner.ip, user, pwd, f"rm -f {remote_backup}", timeout=30.0)
-    backup_sha = hashlib.sha256(backup_path.read_bytes()).hexdigest()
+    backup_sha, backup_size = captured
     manifest = {
         **_amlogic_identity(miner),
         "mtd": AMLOGIC_ROOTFS_MTD,
@@ -2220,7 +2384,7 @@ async def backup_amlogic_rootfs_window(
         "backup_path": str(backup_path),
         "manifest_path": str(manifest_path),
         "sha256": backup_sha,
-        "size": backup_path.stat().st_size,
+        "size": backup_size,
     }
 
 
@@ -2239,30 +2403,183 @@ async def readback_amlogic_rootfs_window(
     user, pwd = auth
 
     image_path, image_size = _validate_amlogic_image(image_path)
+    expected_sha = _sha256_file(image_path)
+    expected_crc32 = _crc32_file(image_path)
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    remote_readback = "/tmp/dcentos_readback.uimage"
-    dump_cmd = (
-        f"nanddump --bb=skipbad -s {AMLOGIC_ROOTFS_OFFSET_HEX} -l {image_size} "
-        f"-q -f {remote_readback} {AMLOGIC_ROOTFS_MTD}"
-    )
-    result = await ssh_command(miner.ip, user, pwd, dump_cmd, timeout=300.0)
-    if result is None:
-        return None
-
     readback_path = output_dir / "readback.uimage"
-    if not await ssh_download(miner.ip, user, pwd, remote_readback, readback_path, timeout=300.0):
+    captured = await _capture_amlogic_window(miner, user, pwd, image_size, readback_path)
+    if captured is None:
         return None
-    await ssh_command(miner.ip, user, pwd, f"rm -f {remote_readback}", timeout=30.0)
-
-    expected_sha = hashlib.sha256(image_path.read_bytes()).hexdigest()
-    actual_sha = hashlib.sha256(readback_path.read_bytes()).hexdigest()
+    actual_sha, actual_size = captured
+    actual_crc32 = _crc32_file(readback_path)
     return {
         "readback_path": str(readback_path),
         "expected_sha256": expected_sha,
         "actual_sha256": actual_sha,
-        "match": expected_sha == actual_sha,
-        "size": readback_path.stat().st_size,
+        "expected_crc32": expected_crc32,
+        "actual_crc32": actual_crc32,
+        "match": (
+            expected_sha == actual_sha
+            and expected_crc32 == actual_crc32
+            and image_size == actual_size
+        ),
+        "size": actual_size,
+    }
+
+
+async def _refuse_amlogic_tmp_staging(
+    miner: Miner,
+    user: str,
+    pwd: str,
+    required_bytes: int,
+) -> bool:
+    """F-05 staging preflight for the Amlogic /tmp rootfs-window routes.
+
+    Reserve space for both the staged image and its readback before upload.
+    An unreadable probe or insufficient free space stops the operation.
+    """
+    probe = await ssh_command(
+        miner.ip, user, pwd, build_df_probe("/tmp"), timeout=30.0,
+    )
+    refusal = evaluate_remote_staging(probe, "/tmp", required_bytes)
+    if refusal is not None:
+        log.error(f"{miner.ip}: {refusal}")
+        return True
+    return False
+
+
+async def _flash_amlogic_window(
+    miner: Miner, user: str, pwd: str, source: Path, size: int, expected_sha: str,
+    pending: Path,
+) -> bool:
+    if os.path.lexists(pending):
+        log.error(_AMLOGIC_INDETERMINATE)
+        return False
+    max_page = max(NAND_PAGE_BYTES)
+    staging_bytes = (size + max_page - 1) // max_page * max_page
+    if not 0 < size <= AMLOGIC_ROOTFS_WINDOW_BYTES:
+        return False
+    if await _refuse_amlogic_tmp_staging(miner, user, pwd, 2 * staging_bytes):
+        return False
+    remote = _amlogic_remote_image_path()
+    uploaded = False
+    try:
+        uploaded = await ssh_upload(miner.ip, user, pwd, source, remote, timeout=300.0)
+    finally:
+        if not uploaded:
+            await _remove_amlogic_staging(miner, user, pwd, remote)
+    if not uploaded:
+        return False
+
+    # Let the executing shell own cleanup after the destructive command begins.
+    # An SSH timeout alone cannot establish that the writer has exited.
+    # Use bad-block-safe `nandwrite -p` (auto-pads partial pages with 0xFF and
+    # skips factory bad blocks) behind the 6-MTD geometry guard and bad-block
+    # capacity preflight — NEVER raw `dd` directly onto `/dev/mtd5`.
+    flash_cmd = (
+        f"trap 'rm -f {remote}' 0; "
+        f"{amlogic_window_badblock_capacity_function(size)}"
+        f"{six_mtd_write_guard()} || exit 1; "
+        f"{_AMLOGIC_WINDOW_PAGE_SIZE}"
+        f'pages=$(( ({size} + page - 1) / page )); '
+        'bytes=$(( pages * page )); '
+        f'[ "$bytes" -le {AMLOGIC_ROOTFS_WINDOW_BYTES} ] || exit 1; '
+        f"[ -f {remote} ] && [ ! -L {remote} ] && "
+        f"staged_size=$(wc -c < {remote}) && [ \"$staged_size\" -eq {size} ] && "
+        f"staged_sha=$(sha256sum < {remote}) && [ \"$staged_sha\" = '{expected_sha}  -' ] || exit 1; "
+        "dcent_amlogic_window_capacity && "
+        f"flash_erase {AMLOGIC_ROOTFS_MTD} {AMLOGIC_ROOTFS_OFFSET_HEX} {AMLOGIC_ROOTFS_ERASE_BLOCKS} && "
+        f"nandwrite -p -s {AMLOGIC_ROOTFS_OFFSET_HEX} {AMLOGIC_ROOTFS_MTD} {remote} && "
+        "dcent_amlogic_window_capacity && "
+        f"rm -f {remote} && "
+        f"echo {_AMLOGIC_FLASH_OK_SENTINEL}"
+    )
+    try:
+        with pending.open("x", encoding="utf-8") as journal:
+            json.dump({**_amlogic_identity(miner), "expected_sha256": expected_sha,
+                       "size": size, "outcome": "indeterminate"}, journal)
+            journal.flush()
+            os.fsync(journal.fileno())
+        if hasattr(os, "O_DIRECTORY"):
+            parent_fd = os.open(pending.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(parent_fd)
+            finally:
+                os.close(parent_fd)
+    except OSError:
+        await _remove_amlogic_staging(miner, user, pwd, remote)
+        log.error(_AMLOGIC_INDETERMINATE)
+        return False
+    try:
+        result = await ssh_command(miner.ip, user, pwd, flash_cmd, timeout=300.0)
+    except (TimeoutError, OSError):
+        result = None
+    if not _amlogic_command_completed(result, _AMLOGIC_FLASH_OK_SENTINEL):
+        log.error(_AMLOGIC_INDETERMINATE)
+        return False
+    return True
+
+
+async def _arm_amlogic_recovery_flag(
+    miner: Miner,
+    user: str,
+    pwd: str,
+    *,
+    flag_byte: int = _AMLOGIC_RECOVERY_FLAG_INSTALLED,
+    set_firstboot: bool = True,
+) -> dict | None:
+    """Atomically arm the Amlogic recovery flag (0x01 at mtd5+0x04D00000) and firstboot=1.
+
+    Must be called ONLY after the rootfs window write and SHA-256 + CRC32 readback
+    have succeeded (commit-last law). Fails closed on any erase/write/readback or
+    fw_setenv error.
+    """
+    if not 0 <= flag_byte <= 0xFF:
+        raise ValueError(f"invalid recovery flag byte: {flag_byte!r}")
+    flag_octal = f"\\{flag_byte:03o}"
+    flag_hex2 = f"{flag_byte:02x}"
+    flag_tmp = f"/tmp/dcentos-amlogic-flag-{uuid4().hex}.bin"
+    rb_tmp = f"/tmp/dcentos-amlogic-flag-rb-{uuid4().hex}.bin"
+    firstboot_step = (
+        "fw_setenv firstboot 1 && "
+        'fb_val=$(fw_printenv -n firstboot 2>/dev/null || '
+        'fw_printenv firstboot 2>/dev/null | sed "s/^firstboot=//") && '
+        '[ "$fb_val" = "1" ] && '
+        if set_firstboot
+        else ""
+    )
+    arm_cmd = (
+        f"trap 'rm -f {flag_tmp} {rb_tmp}' 0; "
+        f"{recovery_flag_eb_guard_function()}"
+        f"{six_mtd_write_guard()} && dcent_recovery_flag_eb_clean || exit 1; "
+        f"{_AMLOGIC_WINDOW_PAGE_SIZE}"
+        f"printf '{flag_octal}' > {flag_tmp} && "
+        f"flash_erase {AMLOGIC_ROOTFS_MTD} {AMLOGIC_RECOVERY_FLAG_OFFSET_HEX} 1 && "
+        f"nandwrite -p -s {AMLOGIC_RECOVERY_FLAG_OFFSET_HEX} {AMLOGIC_ROOTFS_MTD} {flag_tmp} && "
+        f"nanddump --bb=skipbad --omitoob -s {AMLOGIC_RECOVERY_FLAG_OFFSET_HEX} -l \"$page\" "
+        f"-q -f {rb_tmp} {AMLOGIC_ROOTFS_MTD} && "
+        f'rb_byte=$(LC_ALL=C od -An -tx1 -N1 {rb_tmp} | tr -d " \\t\\n\\r") && '
+        f'[ "$rb_byte" = "{flag_hex2}" ] && '
+        f"{firstboot_step}"
+        f"rm -f {flag_tmp} {rb_tmp} && "
+        f"echo {_AMLOGIC_ARM_OK_SENTINEL}"
+    )
+    try:
+        result = await ssh_command(miner.ip, user, pwd, arm_cmd, timeout=120.0)
+    except (TimeoutError, OSError):
+        result = None
+    if not _amlogic_command_completed(result, _AMLOGIC_ARM_OK_SENTINEL):
+        log.error(
+            f"{miner.ip}: failed to arm Amlogic recovery flag 0x{flag_hex2} at "
+            f"{AMLOGIC_RECOVERY_FLAG_OFFSET_HEX} + firstboot=1; do not reboot."
+        )
+        return None
+    return {
+        "recovery_flag_armed": True,
+        "recovery_flag_offset": AMLOGIC_RECOVERY_FLAG_OFFSET_HEX,
+        "recovery_flag_value": f"0x{flag_hex2}",
+        "firstboot_armed": bool(set_firstboot),
     }
 
 
@@ -2282,56 +2599,48 @@ async def restore_amlogic_rootfs_window(
     artifact_dir = Path(artifact_dir)
     backup_path = artifact_dir / "backup.uimage"
     backup_path, backup_size = _validate_amlogic_image(backup_path)
-    remote_restore = "/tmp/amlogic_restore.uimage"
-    if not await ssh_upload(miner.ip, user, pwd, backup_path, remote_restore, timeout=300.0):
-        return None
-
-    flash_cmd = (
-        f"{six_mtd_write_guard()} && "
-        f"flash_erase {AMLOGIC_ROOTFS_MTD} {AMLOGIC_ROOTFS_OFFSET_HEX} {AMLOGIC_ROOTFS_ERASE_BLOCKS} && "
-        f"nandwrite -p -s {AMLOGIC_ROOTFS_OFFSET_HEX} {AMLOGIC_ROOTFS_MTD} {remote_restore} && "
-        f"echo {_AMLOGIC_FLASH_OK_SENTINEL}"
-    )
-    result = await ssh_command(miner.ip, user, pwd, flash_cmd, timeout=300.0)
-    # Fail closed: ssh_command does not surface remote exit status, so require the OK sentinel
-    # (only echoed when erase+write both returned 0) before proceeding to readback.
-    if result is None or _AMLOGIC_FLASH_OK_SENTINEL not in result:
-        return None
-
-    remote_readback = "/tmp/amlogic_restore_readback.uimage"
-    dump_cmd = (
-        f"nanddump --bb=skipbad -s {AMLOGIC_ROOTFS_OFFSET_HEX} -l {backup_size} "
-        f"-q -f {remote_readback} {AMLOGIC_ROOTFS_MTD}"
-    )
-    result = await ssh_command(miner.ip, user, pwd, dump_cmd, timeout=300.0)
-    if result is None:
+    expected_sha = _sha256_file(backup_path)
+    expected_crc32 = _crc32_file(backup_path)
+    pending = artifact_dir / AMLOGIC_WINDOW_PENDING
+    if not await _flash_amlogic_window(miner, user, pwd, backup_path, backup_size, expected_sha, pending):
         return None
 
     readback_path = artifact_dir / "restore_readback.uimage"
-    if not await ssh_download(miner.ip, user, pwd, remote_readback, readback_path, timeout=300.0):
+    captured = await _capture_amlogic_window(
+        miner, user, pwd, backup_size, readback_path, verify_erased_padding=True,
+    )
+    if captured is None:
         return None
-    await ssh_command(miner.ip, user, pwd, f"rm -f {remote_restore} {remote_readback}", timeout=30.0)
-
-    expected_sha = hashlib.sha256(backup_path.read_bytes()).hexdigest()
-    actual_sha = hashlib.sha256(readback_path.read_bytes()).hexdigest()
+    actual_sha, actual_size = captured
+    actual_crc32 = _crc32_file(readback_path)
     restore_manifest = {
         **_amlogic_identity(miner),
         "artifact_dir": str(artifact_dir),
         "expected_sha256": expected_sha,
         "actual_sha256": actual_sha,
-        "match": expected_sha == actual_sha,
-        "size": readback_path.stat().st_size,
+        "expected_crc32": expected_crc32,
+        "actual_crc32": actual_crc32,
+        "match": (
+            expected_sha == actual_sha
+            and expected_crc32 == actual_crc32
+            and backup_size == actual_size
+        ),
+        "size": actual_size,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
     restore_manifest_path = artifact_dir / "restore_manifest.json"
     restore_manifest_path.write_text(json.dumps(restore_manifest, indent=2), encoding="utf-8")
+    if restore_manifest["match"]:
+        pending.unlink()
     return {
         "readback_path": str(readback_path),
         "manifest_path": str(restore_manifest_path),
         "expected_sha256": expected_sha,
         "actual_sha256": actual_sha,
-        "match": expected_sha == actual_sha,
-        "size": readback_path.stat().st_size,
+        "expected_crc32": expected_crc32,
+        "actual_crc32": actual_crc32,
+        "match": restore_manifest["match"],
+        "size": actual_size,
     }
 
 
@@ -2340,8 +2649,13 @@ async def write_amlogic_rootfs_window(
     image_path: Path,
     artifact_dir: Path,
     password: str | None = None,
+    *,
+    arm_recovery_flag: bool = True,
 ) -> dict | None:
-    """Write a lab candidate image into the Amlogic rootfs window and verify readback."""
+    """Write a candidate image into the Amlogic rootfs window via nandwrite -p,
+    verify SHA-256 + CRC32 readback, and atomically arm recovery flag 0x01 at
+    0x04D00000 + firstboot=1 before reboot.
+    """
     if _refuse_t21_amlogic_window(miner):
         return None
     auth = await _resolve_ssh_auth(miner, password)
@@ -2350,63 +2664,78 @@ async def write_amlogic_rootfs_window(
     user, pwd = auth
 
     image_path, image_size = _validate_amlogic_image(image_path)
+    expected_sha = _sha256_file(image_path)
+    expected_crc32 = _crc32_file(image_path)
     artifact_dir = Path(artifact_dir)
     backup_path = artifact_dir / "backup.uimage"
     manifest_path = artifact_dir / "manifest.json"
     if not backup_path.is_file() or not manifest_path.is_file():
         raise FileNotFoundError("artifact_dir must contain backup.uimage and manifest.json")
 
-    remote_image = "/tmp/dcentos_candidate.uimage"
-    if not await ssh_upload(miner.ip, user, pwd, image_path, remote_image, timeout=300.0):
-        return None
-
-    flash_cmd = (
-        f"{six_mtd_write_guard()} && "
-        f"flash_erase {AMLOGIC_ROOTFS_MTD} {AMLOGIC_ROOTFS_OFFSET_HEX} {AMLOGIC_ROOTFS_ERASE_BLOCKS} && "
-        f"nandwrite -p -s {AMLOGIC_ROOTFS_OFFSET_HEX} {AMLOGIC_ROOTFS_MTD} {remote_image} && "
-        f"echo {_AMLOGIC_FLASH_OK_SENTINEL}"
-    )
-    result = await ssh_command(miner.ip, user, pwd, flash_cmd, timeout=300.0)
-    # Fail closed: ssh_command does not surface remote exit status, so require the OK sentinel
-    # (only echoed when erase+write both returned 0) before proceeding to readback.
-    if result is None or _AMLOGIC_FLASH_OK_SENTINEL not in result:
-        return None
-
-    remote_readback = "/tmp/dcentos_write_readback.uimage"
-    dump_cmd = (
-        f"nanddump --bb=skipbad -s {AMLOGIC_ROOTFS_OFFSET_HEX} -l {image_size} "
-        f"-q -f {remote_readback} {AMLOGIC_ROOTFS_MTD}"
-    )
-    result = await ssh_command(miner.ip, user, pwd, dump_cmd, timeout=300.0)
-    if result is None:
+    pending = artifact_dir / AMLOGIC_WINDOW_PENDING
+    if not await _flash_amlogic_window(miner, user, pwd, image_path, image_size, expected_sha, pending):
         return None
 
     readback_path = artifact_dir / "write_readback.uimage"
-    if not await ssh_download(miner.ip, user, pwd, remote_readback, readback_path, timeout=300.0):
+    captured = await _capture_amlogic_window(
+        miner, user, pwd, image_size, readback_path, verify_erased_padding=True,
+    )
+    if captured is None:
         return None
-    await ssh_command(miner.ip, user, pwd, f"rm -f {remote_image} {remote_readback}", timeout=30.0)
+    actual_sha, actual_size = captured
+    actual_crc32 = _crc32_file(readback_path)
+    matched = (
+        expected_sha == actual_sha
+        and expected_crc32 == actual_crc32
+        and image_size == actual_size
+    )
 
-    expected_sha = hashlib.sha256(image_path.read_bytes()).hexdigest()
-    actual_sha = hashlib.sha256(readback_path.read_bytes()).hexdigest()
+    arm_info: dict = {
+        "recovery_flag_armed": False,
+        "recovery_flag_offset": AMLOGIC_RECOVERY_FLAG_OFFSET_HEX,
+        "recovery_flag_value": f"0x{_AMLOGIC_RECOVERY_FLAG_INSTALLED:02x}",
+        "firstboot_armed": False,
+    }
+    if matched and arm_recovery_flag:
+        armed = await _arm_amlogic_recovery_flag(
+            miner,
+            user,
+            pwd,
+            flag_byte=_AMLOGIC_RECOVERY_FLAG_INSTALLED,
+            set_firstboot=True,
+        )
+        if armed is None:
+            return None
+        arm_info = armed
+
     write_manifest = {
         **_amlogic_identity(miner),
         "image_path": str(image_path),
         "artifact_dir": str(artifact_dir),
         "expected_sha256": expected_sha,
         "actual_sha256": actual_sha,
-        "match": expected_sha == actual_sha,
-        "size": image_size,
+        "expected_crc32": expected_crc32,
+        "actual_crc32": actual_crc32,
+        "match": matched,
+        "expected_size": image_size,
+        "size": actual_size,
+        **arm_info,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
     write_manifest_path = artifact_dir / "write_manifest.json"
     write_manifest_path.write_text(json.dumps(write_manifest, indent=2), encoding="utf-8")
+    if write_manifest["match"]:
+        pending.unlink()
     return {
         "readback_path": str(readback_path),
         "manifest_path": str(write_manifest_path),
         "expected_sha256": expected_sha,
         "actual_sha256": actual_sha,
-        "match": expected_sha == actual_sha,
-        "size": readback_path.stat().st_size,
+        "expected_crc32": expected_crc32,
+        "actual_crc32": actual_crc32,
+        "match": write_manifest["match"],
+        "size": actual_size,
+        **arm_info,
     }
 
 
@@ -2468,7 +2797,7 @@ TARGET_SYSUPGRADE_WRITE_TIMEOUT_S = 900.0
 # does NOT exist on a BraiinsOS source unit (the lab unit log:
 # `sh: dcent_sysupgrade: not found`). It was never a real binary — the
 # PROVEN DCENT_OS am2 A/B NAND writer is the repo script
-# dcentos/br2_external_dcentos/board/zynq/am2-s19jpro/
+#   dcentos/br2_external_dcentos/board/zynq/am2-s19jpro/
 #       rootfs-overlay/usr/sbin/sysupgrade        (the "am2-s19j" variant)
 # The writer is the sole deployed boot-environment authority. Its live
 # selector update uses libubootenv's redundant-copy-aware ``fw_setenv``;
@@ -4183,6 +4512,23 @@ async def write_target_sysupgrade(
         user, pwd = auth
         txp.user, txp.pwd = user, pwd
     try:
+        # Step 0 — Staging preflight (adversarial campaign F-05). The
+        # tarball lands at /tmp/dcentos-sysupgrade.tar; packages over the
+        # single-transfer ceiling reassemble from chunks that COEXIST with
+        # the reassembled file, and the on-target sysupgrade workspace
+        # (SYSUPGRADE_WORKSPACE_ROOT="/tmp") extracts the package members
+        # while the tarball is still present — so the honest requirement
+        # is 2x the package plus headroom for the runner + verify JSON.
+        # Refuses with exact numbers BEFORE any upload; fails closed when
+        # the probe is unreadable.
+        _staging_probe = await txp.command(build_df_probe("/tmp"), 60.0)
+        _staging_refusal = evaluate_remote_staging(
+            _staging_probe, "/tmp", 2 * image_size + 16 * 1024 * 1024,
+        )
+        if _staging_refusal is not None:
+            log.error(f"{miner.ip}: {_staging_refusal}")
+            return None
+
         # Step 1 — Upload the sysupgrade tarball through the resolved
         # transport. First op: probes stateless, else pins the Node
         # session for the rest of THIS sequence.
@@ -4636,3 +4982,297 @@ async def write_target_sysupgrade(
         # Always release the single resolved Node session (if any). A
         # no-op for stateless mode (no session was ever built).
         txp.close()
+
+
+# =============================================================================
+# 7-MTD Amlogic A113D Pre-Install Backup (mtd0..mtd5 + /dev/nand_env + UBIFS)
+# and Deterministic Stock Revert (ZERO raw writes to mtd0..mtd5!)
+# =============================================================================
+
+
+async def backup_amlogic_7mtd_pre_install(
+    miner: Miner,
+    output_dir: Path,
+    password: str | None = None,
+) -> dict | None:
+    """Back up `mtd0..mtd5`, 64 KiB CRC32 `/dev/nand_env`, and `mtd6` UBIFS metadata
+    from a live 7-MTD Amlogic A113D miner before any staging into `ubi0:nvdada_log`.
+
+    Strict mutual-exclusion invariant: refuses 6-MTD Braiins units (`mtd5=system`)
+    via `seven_mtd_write_guard()`. Never writes to `mtd0..mtd5` or reformats `mtd6`.
+    """
+    from dcent_toolbox.core.amlogic_7mtd_install import (
+        AML_7MTD_BACKUP_KIND,
+        AML_7MTD_BACKUP_MANIFEST_NAME,
+        AML_7MTD_BACKUP_SCHEMA_VERSION,
+        AML_7MTD_NAND_ENV_DEV,
+        AML_7MTD_NAND_ENV_LEN,
+        AML_7MTD_UBI_LEB_SIZE,
+        AML_7MTD_UBI_MIN_IO_SIZE,
+        AML_7MTD_UBI_MTD_NUM,
+        AML_7MTD_UBI_VOLUME_NAME,
+        Aml7MtdError,
+        inspect_7mtd_backup_artifact,
+        parse_nand_env_blob,
+    )
+    from dcent_toolbox.core.amlogic_window_geometry import SEVEN_MTD_ROWS
+
+    if _refuse_t21_amlogic_window(miner):
+        return None
+    auth = await _resolve_ssh_auth(miner, password)
+    if not auth:
+        return None
+    user, pwd = auth
+
+    output_dir = Path(output_dir)
+    mtd_dir = output_dir / "mtd_backup"
+    mtd_dir.mkdir(parents=True, exist_ok=True)
+
+    # Step 1: Strictly verify live 7-MTD /proc/mtd layout (refuses 6-MTD!).
+    guard_out = await ssh_command(
+        miner.ip,
+        user,
+        pwd,
+        f"{seven_mtd_write_guard()} && cat /proc/mtd && echo DCENT_7MTD_GUARD_OK",
+        timeout=30.0,
+    )
+    if not _amlogic_command_completed(guard_out, "DCENT_7MTD_GUARD_OK"):
+        log.error(
+            f"{miner.ip}: live /proc/mtd failed 7-MTD guard (refusing 6-MTD or unknown layout)"
+        )
+        return None
+    proc_mtd_lines = (guard_out or "").strip().splitlines()[:-1]
+    proc_mtd_path = output_dir / "proc_mtd.txt"
+    proc_mtd_path.write_text("\n".join(proc_mtd_lines) + "\n", encoding="utf-8")
+
+    # Step 2: Capture read-only NAND dumps of protected partitions mtd0..mtd5.
+    partition_rows: list[dict] = []
+    for idx, (part_name, declared_size) in enumerate(SEVEN_MTD_ROWS[:6]):
+        dev = f"/dev/mtd{idx}"
+        remote_tmp = f"/tmp/dcent-7mtd-mtd{idx}-{uuid4().hex}.bin"
+        local_name = f"mtd{idx}_{part_name}.padbad.bin"
+        local_path = mtd_dir / local_name
+        dump_cmd = (
+            f"{seven_mtd_write_guard()} && "
+            f"nanddump --bb=padbad --omitoob -q -f {remote_tmp} {dev} && "
+            f"echo {_AMLOGIC_DUMP_OK_SENTINEL}"
+        )
+        try:
+            dump_out = await ssh_command(miner.ip, user, pwd, dump_cmd, timeout=300.0)
+            if not _amlogic_command_completed(dump_out, _AMLOGIC_DUMP_OK_SENTINEL):
+                log.error(f"{miner.ip}: nanddump failed for {dev} ({part_name})")
+                return None
+            if not await ssh_download(miner.ip, user, pwd, remote_tmp, local_path, timeout=300.0):
+                log.error(f"{miner.ip}: download failed for {dev} ({part_name})")
+                return None
+        finally:
+            await _remove_amlogic_staging(miner, user, pwd, remote_tmp)
+
+        if not local_path.is_file() or local_path.is_symlink():
+            return None
+        actual_size = local_path.stat().st_size
+        if actual_size != declared_size:
+            log.error(
+                f"{miner.ip}: {dev} backup size {actual_size} != declared {declared_size}"
+            )
+            return None
+        partition_rows.append(
+            {
+                "dev": dev,
+                "name": part_name,
+                "path": f"mtd_backup/{local_name}",
+                "declared_size": declared_size,
+                "size_bytes": actual_size,
+                "sha256": _sha256_file(local_path),
+                "ok": True,
+            }
+        )
+
+    # Step 3: Capture 64 KiB /dev/nand_env and verify ISO-HDLC CRC32 + fw_printenv text.
+    env_remote = f"/tmp/dcent-7mtd-env-{uuid4().hex}.bak"
+    env_local = output_dir / "nand_env.bak"
+    env_cmd = (
+        f"{seven_mtd_write_guard()} && "
+        f"dd if={AML_7MTD_NAND_ENV_DEV} of={env_remote} bs={AML_7MTD_NAND_ENV_LEN} count=1 2>/dev/null && "
+        f"echo {_AMLOGIC_DUMP_OK_SENTINEL}"
+    )
+    try:
+        env_out = await ssh_command(miner.ip, user, pwd, env_cmd, timeout=60.0)
+        if not _amlogic_command_completed(env_out, _AMLOGIC_DUMP_OK_SENTINEL):
+            log.error(f"{miner.ip}: failed to dump {AML_7MTD_NAND_ENV_DEV}")
+            return None
+        if not await ssh_download(miner.ip, user, pwd, env_remote, env_local, timeout=60.0):
+            return None
+    finally:
+        await _remove_amlogic_staging(miner, user, pwd, env_remote)
+
+    if not env_local.is_file() or env_local.stat().st_size != AML_7MTD_NAND_ENV_LEN:
+        log.error(f"{miner.ip}: nand_env.bak size mismatch")
+        return None
+    env_bytes = env_local.read_bytes()
+    try:
+        parsed_env = parse_nand_env_blob(env_bytes)
+    except Aml7MtdError as exc:
+        log.error(f"{miner.ip}: nand_env.bak CRC32/parse verification failed: {exc}")
+        return None
+    env_sha = hashlib.sha256(env_bytes).hexdigest()
+
+    fw_text = await ssh_command(miner.ip, user, pwd, "fw_printenv 2>/dev/null || true", timeout=30.0)
+    (output_dir / "fw_printenv.txt").write_text(fw_text or "", encoding="utf-8")
+
+    # Step 4: Capture and validate mtd6 UBI0 / ubi0:nvdada_log metadata via pure POSIX sh
+    # (stock/VNish A113D is BusyBox Linux without python3).
+    ubifs_probe_cmd = (
+        'if [ ! -d /sys/class/ubi/ubi0 ]; then '
+        'command -v ubiattach >/dev/null 2>&1 && ubiattach -m 6 -d 0 >/dev/null || exit 1; '
+        'fi; '
+        'for kv in '
+        'mtd_num:/sys/class/ubi/ubi0/mtd_num '
+        'volumes_count:/sys/class/ubi/ubi0/volumes_count '
+        'ro_mode:/sys/class/ubi/ubi0/ro_mode '
+        'min_io_size:/sys/class/ubi/ubi0/min_io_size '
+        'leb_size:/sys/class/ubi/ubi0/eraseblock_size '
+        'volume_name:/sys/class/ubi/ubi0_0/name '
+        'volume_type:/sys/class/ubi/ubi0_0/type '
+        'corrupted:/sys/class/ubi/ubi0_0/corrupted '
+        'reserved_ebs:/sys/class/ubi/ubi0_0/reserved_ebs; do '
+        'k=${kv%%:*}; p=${kv#*:}; '
+        'v=$(cat "$p" 2>/dev/null | tr -d "\\r\\n" || true); '
+        'printf "%s=%s\\n" "$k" "$v"; '
+        'done'
+    )
+    ubifs_raw = await ssh_command(miner.ip, user, pwd, ubifs_probe_cmd, timeout=30.0)
+    parsed_kv: dict[str, str] = {}
+    for line in (ubifs_raw or "").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            parsed_kv[k.strip()] = v.strip()
+    try:
+        ubifs_meta = {
+            "mtd_num": parsed_kv.get("mtd_num", ""),
+            "volumes_count": parsed_kv.get("volumes_count", ""),
+            "ro_mode": parsed_kv.get("ro_mode", ""),
+            "min_io_size": int(parsed_kv.get("min_io_size") or 0),
+            "leb_size": int(parsed_kv.get("leb_size") or 0),
+            "volume_name": parsed_kv.get("volume_name", ""),
+            "volume_type": parsed_kv.get("volume_type", ""),
+            "corrupted": int(parsed_kv.get("corrupted") if parsed_kv.get("corrupted", "") != "" else 1),
+            "reserved_ebs": int(parsed_kv.get("reserved_ebs") or 0),
+        }
+    except ValueError:
+        log.error(f"{miner.ip}: unreadable UBI0/UBIFS metadata")
+        return None
+    if (
+        str(ubifs_meta.get("mtd_num", "")) != str(AML_7MTD_UBI_MTD_NUM)
+        or ubifs_meta.get("volume_name") != AML_7MTD_UBI_VOLUME_NAME
+        or int(ubifs_meta.get("leb_size", 0)) != AML_7MTD_UBI_LEB_SIZE
+        or int(ubifs_meta.get("min_io_size", 0)) != AML_7MTD_UBI_MIN_IO_SIZE
+        or int(ubifs_meta.get("corrupted", 1)) != 0
+        or str(ubifs_meta.get("ro_mode", "1")) != "0"
+    ):
+        log.error(f"{miner.ip}: UBI0 metadata failed 7-MTD mtd6 ubi0:nvdada_log verification")
+        return None
+
+    ubifs_meta_path = output_dir / "ubifs_metadata.json"
+    ubifs_meta_path.write_text(json.dumps(ubifs_meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    board_target = (getattr(miner.platform, "board_target", "") or "").strip() or _amlogic_identity(miner)["board_target"]
+    manifest = {
+        "schema_version": AML_7MTD_BACKUP_SCHEMA_VERSION,
+        "kind": AML_7MTD_BACKUP_KIND,
+        "layout": "7mtd",
+        "readback_verified": True,
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+        "miner": {
+            "miner_ip": miner.ip,
+            "model": miner.model,
+            "mac": miner.mac,
+            "firmware": getattr(miner.firmware, "value", str(miner.firmware)),
+            "firmware_version": miner.firmware_version,
+            "board_target": board_target,
+        },
+        "partitions": partition_rows,
+        "nand_env": {
+            "dev": AML_7MTD_NAND_ENV_DEV,
+            "path": "nand_env.bak",
+            "size_bytes": AML_7MTD_NAND_ENV_LEN,
+            "crc32_ok": True,
+            "sha256": env_sha,
+            "stock_bootcmd": parsed_env.get("dcent_stock_bootcmd") or parsed_env.get("bootcmd", ""),
+        },
+        "ubifs_metadata": ubifs_meta,
+    }
+    manifest_path = output_dir / AML_7MTD_BACKUP_MANIFEST_NAME
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    ok, reason = inspect_7mtd_backup_artifact(
+        output_dir,
+        expected_mac=miner.mac or None,
+        expected_board_target=board_target,
+    )
+    if not ok:
+        log.error(f"{miner.ip}: self-check of 7-MTD backup artifact failed: {reason}")
+        return None
+
+    return {
+        "artifact_dir": str(output_dir),
+        "manifest_path": str(manifest_path),
+        "nand_env_path": str(env_local),
+        "ubifs_metadata_path": str(ubifs_meta_path),
+        "partitions_backed_up": [row["dev"] for row in partition_rows],
+        "layout": "7mtd",
+        "readback_verified": True,
+    }
+
+
+def inspect_amlogic_7mtd_backup_state(miner: Miner, artifact_dir: Path) -> tuple[str, str]:
+    """Inspect a 7-MTD pre-install backup artifact directory for this miner."""
+    from dcent_toolbox.core.amlogic_7mtd_install import (
+        AML_7MTD_BACKUP_MANIFEST_NAME,
+        inspect_7mtd_backup_artifact,
+    )
+
+    artifact_dir = Path(artifact_dir)
+    if not (artifact_dir / AML_7MTD_BACKUP_MANIFEST_NAME).is_file():
+        return "none", "No 7-MTD Amlogic pre-install backup artifact is present."
+    board_target = (getattr(miner.platform, "board_target", "") or "").strip() or None
+    ok, msg = inspect_7mtd_backup_artifact(
+        artifact_dir,
+        expected_mac=miner.mac or None,
+        expected_board_target=board_target,
+    )
+    return ("backup_verified", msg) if ok else ("mismatch", msg)
+
+
+async def revert_amlogic_7mtd_to_stock(
+    miner: Miner,
+    artifact_dir: Path | None = None,
+    password: str | None = None,
+    *,
+    clean_slots: bool = True,
+) -> dict | None:
+    """Deterministically revert a 7-MTD Amlogic miner to stock (`fw_setenv bootcmd \"$dcent_stock_bootcmd\"`)
+    and clean staged UBIFS slots under `/mnt/dcentos-nvdata/dcentos/native-boot/`.
+    """
+    from dcent_toolbox.core.amlogic_7mtd_install import (
+        Aml7MtdError,
+        revert_7mtd_nvdata_to_stock,
+    )
+
+    if _refuse_t21_amlogic_window(miner):
+        return None
+    auth = await _resolve_ssh_auth(miner, password)
+    if not auth:
+        return None
+    user, pwd = auth
+    try:
+        return await revert_7mtd_nvdata_to_stock(
+            miner,
+            user=user,
+            password=pwd,
+            artifact_dir=artifact_dir,
+            clean_slots=clean_slots,
+        )
+    except Aml7MtdError as exc:
+        log.error(f"{miner.ip}: 7-MTD stock revert failed: {exc}")
+        return None

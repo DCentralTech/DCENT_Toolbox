@@ -177,6 +177,15 @@ class RetainedNativeData:
                 position += length
         return result
 
+    def _reserved_inodes(self):
+        for number in set(range(1,11))-{2,8}:
+            inode = self.inode(number)
+            if any(inode[:8]) or any(inode[20:128]):
+                raise ValueError("retained reserved inode contains unexpected allocation")
+
+    def _summary(self, number):
+        return self.content(number)[0]
+
     def inspect(self):
         journal, contents = self.content(8)
         if journal['kind'] != 0x8000 or journal['bytes'] != 4*1024*1024 or journal['nlink'] != 1:
@@ -186,17 +195,14 @@ class RetainedNativeData:
         journal_features = struct.unpack_from('>III',contents,36)
         if struct.unpack_from('>II',contents,28) != (0,0) or journal_features not in ((0,0,0),(0,1,0)) or contents[48:64] != uuid.UUID(self.identity).bytes or struct.unpack_from('>I',contents,64)[0] != 1:
             raise ValueError("retained journal state/features/identity differ")
-        for number in set(range(1,11))-{2,8}:
-            inode = self.inode(number)
-            if any(inode[:8]) or any(inode[20:128]):
-                raise ValueError("retained reserved inode contains unexpected allocation")
+        self._reserved_inodes()
         queue = [(b'',2,2)]
         directories, references, inventory = set(), {}, {}
         while queue:
             path, number, parent = queue.pop()
             if len(path) > 4096 or path.count(b'/') > 64 or len(inventory) >= 32768:
                 raise ValueError("retained namespace traversal bound exceeded")
-            row, _content = self.content(number)
+            row = self._summary(number)
             references[number] = references.get(number,0)+1
             inventory[path.hex()] = {'inode': number, **row}
             if row['kind'] != 0x4000:
@@ -209,7 +215,7 @@ class RetainedNativeData:
                 raise ValueError("retained directory parent/self identity differs")
             child_dirs = 0
             for name,(child,kind) in entries.items():
-                observed,_ = self.content(child)
+                observed = self._summary(child)
                 if {0x4000:2,0x8000:1,0xA000:7}[observed['kind']] != kind or child == 8:
                     raise ValueError("retained directory inode type differs")
                 child_dirs += kind == 2
@@ -221,7 +227,7 @@ class RetainedNativeData:
         if set(references) | set(range(1,11)) != self.allocated_inodes:
             raise ValueError("retained allocated inode is unreachable")
         for number,count in references.items():
-            row,_ = self.content(number)
+            row = self._summary(number)
             if row['kind'] != 0x4000 and row['nlink'] != count:
                 raise ValueError("retained hardlink count differs")
         if set(self.used) != self.allocated_blocks:

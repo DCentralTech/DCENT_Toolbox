@@ -492,7 +492,7 @@ def _workspace_root() -> Path:
     candidates = (Path.cwd(), Path(__file__).resolve(), *Path(__file__).resolve().parents)
     for candidate in candidates:
         if (candidate / "knowledge-base").is_dir() and (
-            candidate / "the toolbox"
+            candidate / "projects/dcent-toolbox"
         ).is_dir():
             return candidate
     raise WhatsminerAsicdipError("workspace root containing held evidence was not found")

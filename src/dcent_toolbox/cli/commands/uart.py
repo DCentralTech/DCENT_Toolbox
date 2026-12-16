@@ -91,8 +91,26 @@ def _emit(args: argparse.Namespace, payload: dict, table_fn) -> None:
 
 # ── uart list-ports ──────────────────────────────────────────────────────────
 def run_list_ports(args: argparse.Namespace) -> int:
-    result = serial_discovery.discover()
-    payload = result.to_dict()
+    timeout = getattr(args, "wait_for_adapter", None)
+    status = 0
+    if timeout is None:
+        payload = serial_discovery.discover().to_dict()
+    else:
+        try:
+            attached = serial_discovery.wait_for_new_adapters(timeout)
+        except (RuntimeError, ValueError) as error:
+            payload = {"ports": [], "state": "unavailable", "summary": str(error)}
+            status = 2
+        else:
+            result = serial_discovery.SerialDiscoveryResult(attached, attached, True)
+            payload = result.to_dict()
+            payload["state"] = "adapter_attached" if attached else "timed_out"
+            if attached:
+                names = ", ".join(port.device for port in attached)
+                payload["summary"] = f"New USB-to-UART adapter ports: {names}"
+            else:
+                payload["summary"] = "No new USB-to-UART adapter appeared before the timeout."
+                status = 1
     payload["classification"] = "Developer Preview"
 
     def render(console, data, as_csv=False):
@@ -106,8 +124,10 @@ def run_list_ports(args: argparse.Namespace) -> int:
                     p["is_dcentral_cable"],
                 ])
             sys.stdout.write(buf.getvalue())
+            if status:
+                print(data["summary"], file=sys.stderr)
             return
-        console.print(f"[bold]{data['summary']}[/bold]")
+        console.print(data["summary"], style="bold", markup=False)
         if not data["ports"]:
             return
         t = Table(title="Serial ports")
@@ -123,7 +143,7 @@ def run_list_ports(args: argparse.Namespace) -> int:
         console.print(t)
 
     _emit(args, payload, render)
-    return 0
+    return status
 
 
 # ── uart identify ────────────────────────────────────────────────────────────
@@ -455,6 +475,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     sub = p.add_subparsers(dest="uart_command", metavar="<subcommand>")
 
     lp = sub.add_parser("list-ports", help="List serial ports; flag USB-UART cables")
+    lp.add_argument(
+        "--wait-for-adapter", type=int, metavar="SECONDS",
+        help="Wait for a USB-UART adapter plugged in after launch (1–120 seconds).",
+    )
     _add_format_flags(lp)
     lp.set_defaults(func=run_list_ports)
 

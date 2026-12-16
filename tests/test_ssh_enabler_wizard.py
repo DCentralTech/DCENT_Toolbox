@@ -368,7 +368,7 @@ def _confirm_authorise_for_test(wizard: SshEnablerWizard) -> None:
     drive the state transition directly via this helper instead.
     """
     target = wizard.state.get("target")
-    if target == "192.168.1.78":
+    if target == "203.0.113.78":
         count = wizard.state.get("double_y_count", 0) + 1
         wizard.state["double_y_count"] = count
         if count < 2:
@@ -391,9 +391,9 @@ def test_wizard_confirm_step_requires_authorise():
 
 
 def test_wizard_evidence_gap_host_requires_double_y():
-    fp = _fp_zynq_with_all_zynq_unlocks(ip="192.168.1.78")
+    fp = _fp_zynq_with_all_zynq_unlocks(ip="203.0.113.78")
     matrix = classify_routes(fp)
-    w = SshEnablerWizard(initial_target="192.168.1.78")
+    w = SshEnablerWizard(initial_target="203.0.113.78")
     w.state["matrix"] = matrix
     w.state["chosen_method"] = METHOD_PRE_JULY
     w._step_idx = STEP_ORDER.index(STEP_CONFIRM)
@@ -657,7 +657,7 @@ def test_action_authorise_78_double_y_precondition_blocks_modal(monkeypatch):
     reaches 2) is allowed to open the canonical ProofLadderConfirm.
     The modal path cannot bypass the double-Y precondition.
     """
-    w = _confirm_wizard("192.168.1.78")
+    w = _confirm_wizard("203.0.113.78")
     app = _FakeApp()
     monkeypatch.setattr(type(w), "app", property(lambda self: app))
 
@@ -681,7 +681,7 @@ def test_action_authorise_78_modal_carries_evidence_gap_warning(monkeypatch):
     evidence-gap banner — defence-in-depth on top of the wizard's
     double-Y precondition.
     """
-    w = _confirm_wizard("192.168.1.78")
+    w = _confirm_wizard("203.0.113.78")
     app = _FakeApp()
     monkeypatch.setattr(type(w), "app", property(lambda self: app))
 
@@ -699,7 +699,7 @@ def test_action_authorise_no_app_falls_back_but_78_still_gated(monkeypatch):
     monkeypatch.setattr(
         SshEnablerWizard, "_run_execute", lambda self: None, raising=True
     )
-    w = _confirm_wizard("192.168.1.78")
+    w = _confirm_wizard("203.0.113.78")
     # SshEnablerWizard.app raises NoActiveAppError with no harness →
     # _open_proof_ladder_confirm hits the except branch.
 

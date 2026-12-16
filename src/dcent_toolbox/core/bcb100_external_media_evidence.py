@@ -7,8 +7,8 @@ The held BCB100 open-hardware source proves that the production board has a
 4 GB eMMC, an SD socket, and selects SD after inserting a card and resetting
 from a working eMMC boot.  The held ``bos-build`` configuration and README
 prove distinct ``ii1`` SD/eMMC outputs and the vendor's manual eMMC write
-topology.  They do not contain the bootable bytes, BSP sources, trusted output
-hashes, or a power-loss-safe rollback contract.
+topology. An optional published eMMC package establishes the boot components
+for two revisions. The SD-specific BSP and field rollback contract remain open.
 
 This module inventories those local sources from already-held files.  It does
 not clone repositories, build firmware, execute helpers, contact a device, or
@@ -25,6 +25,7 @@ from pathlib import Path
 import stat
 from typing import Optional
 
+from dcent_toolbox.core.bcb100_braiins_package import analyze_braiins_bcb100_emmc
 from dcent_toolbox.core.dcentos_install_matrix import policy_for
 
 __all__ = [
@@ -38,6 +39,7 @@ __all__ = [
 
 BCB100_BOARD_TARGET = "bcb100-s19jpro"
 MAX_SOURCE_BYTES = 32 * 1024 * 1024
+MAX_BRAIINS_PACKAGE_BYTES = 64 * 1024 * 1024
 
 _BCB100_README = Path("research/repos/BCB100/README.md")
 _BCB100_IPC2581 = Path(
@@ -79,12 +81,12 @@ _IRREVERSIBLE_MANUFACTURING_STEPS = (
 )
 
 _MISSING_BOOT_CONTRACT = (
-    "openwrt: exact stm32mp15/ii1 DEVICE_sd and DEVICE_emmc image recipes and generated partition-table implementation",
-    "bos-packages: boot-stm32mp15_ii1 package source and its install/provisioning scripts",
-    "arm-trusted-firmware-stm: exact ii1/BCB100 TF-A board port, DDR configuration, and first-stage boot placement",
-    "u-boot-stm: exact ii1/BCB100 defconfig, device tree, environment, and SD/eMMC boot commands",
-    "linux-stm: exact ii1/BCB100 kernel config and device tree",
-    "repository-pinned bootable image bytes or a release manifest with trusted hashes",
+    "openwrt: join the ii1 DEVICE_sd and DEVICE_emmc image recipes to generated release media",
+    "bos-packages: join boot-stm32mp15_ii1 package source to the exact installed boot script",
+    "arm-trusted-firmware-stm: join the TF-A source revision and board configuration to the release first stage",
+    "u-boot-stm: join the U-Boot source revision, board configuration and boot environment to release bytes",
+    "linux-stm: join the ii1 kernel source revision, config and device tree to release bytes",
+    "exact ii1 SD disk bytes with an independently published digest",
     "a target-witnessed, power-loss-safe transaction and recovery/rollback contract for the documented eMMC write topology",
     "a source-pinned recovery procedure binding BOOT0/BOOT1/BOOT2 states, reset, UART or USB mode, electrical level, baud, and connector orientation",
 )
@@ -126,6 +128,7 @@ class Bcb100ExternalMediaAnalysis:
     blockers: tuple[str, ...]
     matrix_external_media_authorization: str
     matrix_external_media_write_allowed: bool
+    braiins_emmc_package: dict | None = None
     artifact_generation_authorized: bool = False
     external_media_write_authorized: bool = False
     persistent_storage_write_authorized: bool = False
@@ -135,10 +138,15 @@ class Bcb100ExternalMediaAnalysis:
     network_contact: str = "none"
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        report = asdict(self)
+        if self.braiins_emmc_package is None:
+            del report["braiins_emmc_package"]
+        return report
 
 
-def _read_regular_source(root: Path, relative: Path, role: str) -> tuple[bytes, Bcb100SourceEvidence]:
+def _read_regular_source(
+    root: Path, relative: Path, role: str, *, max_bytes: int = MAX_SOURCE_BYTES
+) -> tuple[bytes, Bcb100SourceEvidence]:
     path = root / relative
     try:
         path_identity = os.stat(path, follow_symlinks=False)
@@ -152,7 +160,7 @@ def _read_regular_source(root: Path, relative: Path, role: str) -> tuple[bytes, 
         raise Bcb100EvidenceError(f"{role} must be a regular file")
     if path_identity.st_nlink != 1:
         raise Bcb100EvidenceError(f"{role} must not be multiply linked")
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     try:
@@ -169,9 +177,9 @@ def _read_regular_source(root: Path, relative: Path, role: str) -> tuple[bytes, 
             raise Bcb100EvidenceError(f"{role} must not be multiply linked")
         if (path_identity.st_dev, path_identity.st_ino) != (before.st_dev, before.st_ino):
             raise Bcb100EvidenceError(f"{role} path identity changed before inspection")
-        if before.st_size > MAX_SOURCE_BYTES:
+        if before.st_size > max_bytes:
             raise Bcb100EvidenceError(
-                f"{role} exceeds the {MAX_SOURCE_BYTES} byte inspection limit"
+                f"{role} exceeds the {max_bytes} byte inspection limit"
             )
         digest = hashlib.sha256()
         chunks: list[bytes] = []
@@ -181,16 +189,19 @@ def _read_regular_source(root: Path, relative: Path, role: str) -> tuple[bytes, 
             if not chunk:
                 break
             total += len(chunk)
-            if total > MAX_SOURCE_BYTES:
+            if total > max_bytes:
                 raise Bcb100EvidenceError(f"{role} grew beyond its inspection limit")
             digest.update(chunk)
             chunks.append(chunk)
         after = os.fstat(descriptor)
-        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
+        if total != before.st_size or (
+            before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns
+        ) != (
             after.st_dev,
             after.st_ino,
             after.st_size,
             after.st_mtime_ns,
+            after.st_ctime_ns,
         ):
             raise Bcb100EvidenceError(f"{role} changed while it was inspected")
     finally:
@@ -216,6 +227,7 @@ def analyze_bcb100_held_corpus(
     workspace_root: Path,
     *,
     board_target: str = BCB100_BOARD_TARGET,
+    braiins_emmc: Path | None = None,
 ) -> Bcb100ExternalMediaAnalysis:
     """Inventory exact held BCB100 sources and return a no-write plan."""
 
@@ -333,12 +345,24 @@ def analyze_bcb100_held_corpus(
             "matrix unexpectedly grants BCB100 external-media writes while the boot contract is incomplete"
         )
 
+    package = None
+    if braiins_emmc is not None:
+        artifact = Path(braiins_emmc)
+        raw, _ = _read_regular_source(
+            artifact.parent, Path(artifact.name), "Braiins BCB100 eMMC package",
+            max_bytes=MAX_BRAIINS_PACKAGE_BYTES,
+        )
+        try:
+            package = analyze_braiins_bcb100_emmc(raw)
+        except ValueError as exc:
+            raise Bcb100EvidenceError(str(exc)) from exc
+
     missing = _MISSING_BOOT_CONTRACT + tuple(
-        f"held bootstrap dependency repository is absent: research/repos/{name}"
+        f"held bootstrap dependency repository is absent: knowledge-base/repos/{name}"
         for name in missing_repositories
     )
     blockers = (
-        "The held BOS README defines artifact names and a manual eMMC write topology, but the absent BSP repositories still hide the generated partition-table implementation and exact boot bytes.",
+        "This comparison still needs a build-matched ii1 SD release and a target boot witness.",
         "No held bytes bind a DCENT_OS root filesystem to the exact ii1 boot chain.",
         "The documented manufacturing flow includes OTP and one-time eMMC operations and is not a rollback-safe field installer.",
         "The independent hardware-enablement matrix denies BCB100 external-media writes.",
@@ -348,8 +372,14 @@ def analyze_bcb100_held_corpus(
         control_board="BRR_CB_P03_REV_A1_1-STM32MP157",
         soc="STM32MP157CAB3",
         state="held-corpus-boot-contract-incomplete",
-        proof_scope="local-held-bcb100-source-inventory-only",
-        proof_ceiling="hardware-build-and-manual-write-topology-evidence",
+        proof_scope=(
+            "local-bcb100-source-and-published-emmc-package-inventory"
+            if package else "local-held-bcb100-source-inventory-only"
+        ),
+        proof_ceiling=(
+            "published-emmc-components-and-declared-board-revisions"
+            if package else "hardware-build-and-manual-write-topology-evidence"
+        ),
         boot_source_default="emmc-source-documented",
         sd_boot_selection="insert-sd-then-reset-source-documented",
         emmc_capacity="4GB-source-documented",
@@ -376,8 +406,8 @@ def analyze_bcb100_held_corpus(
             "debug_uart_nets": "held-ipc2581-source",
             "boot_strap_nets": "held-ipc2581-source",
             "recovery_operational_contract": "missing",
-            "boot_chain_bytes": "missing",
-            "device_tree": "missing",
+            "boot_chain_bytes": "published-emmc-package-hash-matched" if package else "missing",
+            "device_tree": "two-emmc-fip-revisions-parsed" if package else "missing",
             "media_partition_layout": "write-topology-documented-generated-layout-source-missing",
             "emmc_provisioning_semantics": "manual-manufacturing-flow-documented-field-rollback-missing",
             "boot_witness": "not_observed",
@@ -386,6 +416,7 @@ def analyze_bcb100_held_corpus(
         blockers=blockers,
         matrix_external_media_authorization=row.external_media_authorization,
         matrix_external_media_write_allowed=row.external_media_write_allowed,
+        braiins_emmc_package=package,
     )
 
 

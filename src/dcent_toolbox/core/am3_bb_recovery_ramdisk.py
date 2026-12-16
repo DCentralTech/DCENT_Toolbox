@@ -15,6 +15,8 @@ INITTAB = b"# Recovery PID1 only reaps children; no rcS, shell, reboot, or minin
 LIMIT = 96*1024*1024
 METADATA = "etc/dcentos/recovery-runtime.json"
 HELPER = "usr/sbin/am3-bb-nand-window"
+MAPPED_HELPER = "usr/sbin/am3-bb-mapped-capture"
+MAPPED_OWNER_LEAF = "dcent_toolbox/core/am3_bb_mapped_capture_owner.py"
 
 
 def unique_object(pairs):
@@ -63,7 +65,12 @@ class GzipReader:
         return result
 
 
-def inspect_runtime(compressed: bytes, *, expected_helper_sha256: str | None = None) -> dict:
+def inspect_runtime(compressed: bytes, *, expected_helper_sha256: str | None = None,
+                    expected_mapped_owner_sha256: str | None = None,
+                    expected_mapped_helper_sha256: str | None = None) -> dict:
+    paired_expectation = expected_mapped_owner_sha256 is not None or expected_mapped_helper_sha256 is not None
+    if paired_expectation and (expected_mapped_owner_sha256 is None or expected_mapped_helper_sha256 is None):
+        raise ValueError("both mapped owner and helper expectations are required")
     if not 0 < len(compressed) <= 64*1024*1024:
         raise ValueError("bounded recovery gzip input required")
     reader = GzipReader(compressed)
@@ -157,5 +164,38 @@ def inspect_runtime(compressed: bytes, *, expected_helper_sha256: str | None = N
                 raise ValueError("recovery source path has an aliased parent")
     if expected_helper_sha256 is not None and files["/"+HELPER] != expected_helper_sha256:
         raise ValueError("recovery helper differs from the signed transition helper")
+    # Observe the one fixed owner/helper pair; filenames or a self-consistent
+    # unpinned manifest do not establish reviewed capture code or a caller.
+    owner_names = [name for name in entries if name == MAPPED_OWNER_LEAF or name.endswith("/"+MAPPED_OWNER_LEAF)]
+    if len(owner_names) > 1:
+        raise ValueError("mapped capture owner leaf is ambiguous")
+    expected_owner = service_names[0][1:].rsplit("/", 1)[0]+"/am3_bb_mapped_capture_owner.py"
+    owner_name = owner_names[0] if owner_names else None
+    owner_key = "/"+owner_name if owner_name is not None else None
+    helper_key = "/"+MAPPED_HELPER
+    present = bool(owner_names or MAPPED_HELPER in entries or helper_key in files)
+    complete = (owner_name == expected_owner and owner_key in files and
+                MAPPED_HELPER in entries and helper_key in files and
+                bool(entries[owner_name]["mode"] & stat.S_IRUSR) and
+                entries[MAPPED_HELPER]["mode"] & (stat.S_IRUSR | stat.S_IXUSR) == (stat.S_IRUSR | stat.S_IXUSR))
+    if paired_expectation and not complete:
+        raise ValueError("mapped capture owner/helper pair absent, incomplete or not owner-readable/executable")
+    pins_verified = False
+    if paired_expectation:
+        for name in (owner_name, MAPPED_HELPER):
+            parts = name.split("/")
+            for count in range(1, len(parts)):
+                parent = entries.get("/".join(parts[:count]))
+                if parent is not None and not parent["mode"] & stat.S_IXUSR:
+                    raise ValueError("mapped capture parent lacks owner search permission")
+        if (files[owner_key] != expected_mapped_owner_sha256 or
+                files[helper_key] != expected_mapped_helper_sha256):
+            raise ValueError("mapped capture owner/helper expected pins differ")
+        pins_verified = True
     return {"schema": PROFILE, "cpio_bytes": reader.total, "cpio_entries": len(entries),
-            "helper_sha256": files["/"+HELPER], "reviewed_startup": True, "automatic_installation": False}
+            "helper_sha256": files["/"+HELPER], "reviewed_startup": True, "automatic_installation": False,
+            "mapped_capture": {"present": present, "complete": bool(complete), "pins_verified": pins_verified,
+                               "expected_pins_supplied": paired_expectation, "owner_path": owner_key,
+                               "owner_sha256": entries[owner_name]["sha256"] if owner_name is not None else None,
+                               "helper_sha256": entries[MAPPED_HELPER]["sha256"] if MAPPED_HELPER in entries else None,
+                               "service_routed": False, "write_authorized": False, "durable_backup": False}}

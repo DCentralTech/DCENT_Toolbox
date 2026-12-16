@@ -36,6 +36,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import select
 import socket
 import struct
@@ -53,6 +54,8 @@ BUFFER_SIZE = 8192
 DEFAULT_LISTEN_PORT = 3333
 DIRECTION_MINER = "MINER->POOL"
 DIRECTION_POOL = "POOL->MINER"
+BENCH_CAPTURE_SCHEMA = "dcentos-stratum-v1-bench-events/v1"
+JOB_DIFFICULTY_LIMIT = 4096
 
 
 # ---------------------------------------------------------------------------
@@ -238,11 +241,47 @@ class StratumDecoder:
 # Statistics tracker
 # ---------------------------------------------------------------------------
 
+class BenchCapture:
+    """Write a local share-outcome stream without Stratum credentials or payloads."""
+
+    def __init__(self, path):
+        self.file = open(path, "x", encoding="utf-8", buffering=1, opener=self._open_private)
+        self.sequence = 0
+        self.valid = True
+
+    @staticmethod
+    def _open_private(path, flags):
+        return os.open(path, flags, 0o600)
+
+    def record(self, event, **fields):
+        if not self.valid:
+            return
+        self.sequence += 1
+        row = dict(event=event, sequence=self.sequence, unix_ms=time.time_ns() // 1_000_000)
+        try:
+            self.file.write(json.dumps(row | fields, allow_nan=False) + "\n")
+        except OSError as error:
+            self.valid = False
+            print(f"[PROXY] Benchmark capture write failed: {error}", file=sys.stderr)
+
+    def close(self, complete):
+        seal = complete and self.sequence > 0
+        if seal:
+            self.record("end")
+        try:
+            self.file.close()
+        except OSError as error:
+            self.valid = False
+            print(f"[PROXY] Benchmark capture close failed: {error}", file=sys.stderr)
+        return seal and self.valid
+
+
 class ProxyStats:
     """Track mining statistics from proxied traffic."""
 
-    def __init__(self):
+    def __init__(self, capture=None):
         self.start_time = time.time()
+        self.capture = capture
 
         # Connection info
         self.worker_name = None
@@ -256,10 +295,12 @@ class ProxyStats:
         self.shares_accepted = 0
         self.shares_rejected = 0
         self.share_times = []           # timestamps of accepted shares
-        self.share_difficulties = []    # difficulties at time of acceptance
+        self.share_difficulties = []    # accepted shares with known assigned difficulty
 
         # Difficulty
         self.current_difficulty = 1.0
+        self._assigned_difficulty = None
+        self._job_difficulties = {}
         self.difficulty_history = []    # (timestamp, difficulty)
 
         # Jobs
@@ -275,8 +316,9 @@ class ProxyStats:
         self.total_bytes_pool = 0
 
         # Pending request tracking (to match submit responses)
-        self._pending_submits = {}  # msg_id -> timestamp
+        self._pending_submits = {}  # msg_id -> (local share number, assigned difficulty)
         self._pending_methods = {}  # msg_id -> method name
+        self._capture_requests = {}  # retain RPC IDs that could collide with a share
 
     def on_miner_message(self, msg, raw_bytes):
         """Process a message from the miner."""
@@ -284,13 +326,27 @@ class ProxyStats:
         self.total_bytes_miner += len(raw_bytes)
 
         if not msg:
+            if self.capture:
+                self.capture.valid = False
             return
 
         method = msg.get('method')
         params = msg.get('params')
         msg_id = msg.get('id')
+        valid_id = type(msg_id) in (int, str)
+        collision = valid_id and msg_id in self._pending_methods
+        if self.capture and self.capture.valid and method and valid_id:
+            prior_method = self._capture_requests.get(msg_id)
+            if prior_method and 'mining.submit' in (prior_method, method):
+                self.capture.valid = False
+            self._capture_requests[msg_id] = method
 
-        if method and msg_id:
+        if collision and (method == 'mining.submit' or msg_id in self._pending_submits):
+            # A reply cannot be assigned to either of two concurrent requests with this ID.
+            self._pending_submits.pop(msg_id, None)
+            if self.capture:
+                self.capture.valid = False
+        if method and valid_id:
             self._pending_methods[msg_id] = method
 
         if method == 'mining.subscribe' and params:
@@ -301,8 +357,12 @@ class ProxyStats:
 
         elif method == 'mining.submit':
             self.shares_submitted += 1
-            if msg_id:
-                self._pending_submits[msg_id] = time.time()
+            if self.capture:
+                self.capture.record("submit", share=self.shares_submitted)
+            if valid_id and not collision:
+                job_id = params[1] if isinstance(params, list) and len(params) >= 2 else None
+                difficulty = self._job_difficulties.get(job_id) if isinstance(job_id, str) else None
+                self._pending_submits[msg_id] = (self.shares_submitted, difficulty)
 
         elif method == 'mining.configure' and params:
             pass  # Tracked from pool response
@@ -313,6 +373,8 @@ class ProxyStats:
         self.total_bytes_pool += len(raw_bytes)
 
         if not msg:
+            if self.capture:
+                self.capture.valid = False
             return
 
         method = msg.get('method')
@@ -325,32 +387,54 @@ class ProxyStats:
         if method == 'mining.notify' and params and len(params) >= 9:
             self.jobs_received += 1
             self.last_job_time = time.time()
-            self.job_ids.add(params[0])
             if params[8]:  # clean_jobs
                 self.clean_jobs_count += 1
+                self._job_difficulties.clear()
+            if isinstance(params[0], str):
+                self.job_ids.add(params[0])
+                self._job_difficulties.pop(params[0], None)
+                self._job_difficulties[params[0]] = self._assigned_difficulty
+                if len(self._job_difficulties) > JOB_DIFFICULTY_LIMIT:
+                    del self._job_difficulties[next(iter(self._job_difficulties))]
 
-        elif method == 'mining.set_difficulty' and params:
-            new_diff = float(params[0])
-            self.difficulty_history.append((time.time(), new_diff))
-            self.current_difficulty = new_diff
+        elif method == 'mining.set_difficulty':
+            try:
+                new_diff = float(params[0]) if params and type(params[0]) is not bool else 0
+            except (OverflowError, TypeError, ValueError):
+                new_diff = 0
+            self._assigned_difficulty = new_diff if 0 < new_diff < math.inf else None
+            if self._assigned_difficulty is not None:
+                self.difficulty_history.append((time.time(), new_diff))
+                self.current_difficulty = new_diff
 
         elif method == 'mining.set_version_mask' and params:
             self.version_rolling_mask = int(params[0], 16)
 
         # Responses to our (miner's) requests
-        if msg_id is not None:
+        if not method and type(msg_id) in (int, str):
             req_method = self._pending_methods.pop(msg_id, None)
 
             if msg_id in self._pending_submits:
-                submit_time = self._pending_submits.pop(msg_id)
-                latency = time.time() - submit_time
+                share, difficulty = self._pending_submits.pop(msg_id)
 
-                if result is True:
+                if result is True and error is None:
                     self.shares_accepted += 1
                     self.share_times.append(time.time())
-                    self.share_difficulties.append(self.current_difficulty)
-                elif error or result is False:
+                    if difficulty is not None:
+                        self.share_difficulties.append(difficulty)
+                    if self.capture:
+                        self.capture.record("outcome", share=share, kind="accepted", credit=difficulty)
+                elif result is True:
+                    # A success accompanied by an error is not a settled outcome.
+                    if self.capture:
+                        self.capture.valid = False
+                elif error is not None or result is False:
                     self.shares_rejected += 1
+                    if self.capture:
+                        code = (error[0] if isinstance(error, list) and error else
+                                error.get("code") if isinstance(error, dict) else None)
+                        kind = "stale" if type(code) is int and code == 21 else "rejected"
+                        self.capture.record("outcome", share=share, kind=kind, credit=None)
 
             elif req_method == 'mining.subscribe':
                 if isinstance(result, list) and len(result) >= 3:
@@ -368,21 +452,12 @@ class ProxyStats:
 
         hashrate = (shares * difficulty * 2^32) / time_seconds
         """
-        if len(self.share_times) < 2:
+        elapsed = time.time() - self.start_time
+        if (len(self.share_times) < 2 or len(self.share_times) != len(self.share_difficulties)
+                or self.share_times[-1] <= self.share_times[0] or elapsed <= 0):
             return 0.0
 
-        # Use all accepted shares
-        time_span = self.share_times[-1] - self.share_times[0]
-        if time_span <= 0:
-            return 0.0
-
-        # Weight by difficulty at each share
-        total_work = sum(d * (2**32) for d in self.share_difficulties)
-        # We have N shares spanning time_span, but the first share's
-        # time contribution is from session start (or first share)
-        # Use (N-1) intervals for N shares, or total work / elapsed
-        hashrate = total_work / (time.time() - self.start_time)
-        return hashrate
+        return sum(self.share_difficulties) * (2**32) / elapsed
 
     def format_hashrate(self, hr):
         """Format hashrate with SI prefix."""
@@ -435,7 +510,10 @@ class ProxyStats:
                 t = time.strftime('%H:%M:%S', time.localtime(ts))
                 lines.append(f"    [{t}] -> {diff}")
 
-        if hr > 0:
+        unknown = self.shares_accepted - len(self.share_difficulties)
+        if unknown:
+            lines.append(f"\n  Accepted shares with unknown assigned difficulty: {unknown}")
+        elif hr > 0:
             lines.append(f"\n  Est. hashrate:   {self.format_hashrate(hr)}")
 
         if self.version_rolling_mask:
@@ -516,7 +594,7 @@ class StratumProxy:
     """
 
     def __init__(self, listen_port, pool_host, pool_port,
-                 log_file=None, quiet=False, debug=False):
+                 log_file=None, quiet=False, debug=False, bench_capture=None):
         self.listen_port = listen_port
         self.pool_host = pool_host
         self.pool_port = pool_port
@@ -524,6 +602,9 @@ class StratumProxy:
 
         self.logger = ProxyLogger(log_file=log_file, quiet=quiet)
         self.stats = ProxyStats()
+        self.bench_capture = bench_capture
+        self.capture_complete = False
+        self.capture_sealed = False
         self.decoder = StratumDecoder()
 
         self.server_sock = None
@@ -538,18 +619,28 @@ class StratumProxy:
     def start(self):
         """Start the proxy: listen for miner, connect to pool, relay."""
         try:
+            if self.bench_capture is not None:
+                self.stats.capture = BenchCapture(self.bench_capture)
             self._listen()
             self._accept_miner()
             self._connect_pool()
+            if self.stats.capture:
+                self.stats.capture.record("start", schema=BENCH_CAPTURE_SCHEMA)
             self._relay_loop()
         except KeyboardInterrupt:
+            self.capture_complete = False
             print("\n[PROXY] Interrupted by user")
         except Exception as e:
+            self.capture_complete = False
             print(f"\n[PROXY] Error: {e}")
             if self.debug:
                 traceback.print_exc()
         finally:
             self._shutdown()
+        if self.bench_capture is not None:
+            if not self.capture_sealed:
+                print("[PROXY] Benchmark capture is incomplete", file=sys.stderr)
+            return self.capture_sealed
 
     def _listen(self):
         """Create listening socket for miner connections."""
@@ -586,6 +677,11 @@ class StratumProxy:
         while self.running:
             try:
                 readable, _, exceptional = select.select(sockets, [], sockets, 1.0)
+            except KeyboardInterrupt:
+                # Only seal an operator stop at a relay boundary.
+                self.capture_complete = True
+                print("\n[PROXY] Interrupted by user")
+                break
             except (ValueError, OSError):
                 break
 
@@ -595,10 +691,10 @@ class StratumProxy:
                 elif sock is self.pool_sock:
                     self._read_from_pool()
 
-            for sock in exceptional:
+            if exceptional:
+                self.capture_complete = False
                 print("[PROXY] Socket exception, shutting down")
                 self.running = False
-                break
 
     def _read_from_miner(self):
         """Read data from miner, decode messages, forward to pool."""
@@ -611,6 +707,8 @@ class StratumProxy:
 
         if not data:
             print("[PROXY] Miner closed connection")
+            if self.running:
+                self.capture_complete = True
             self.running = False
             return
 
@@ -627,15 +725,16 @@ class StratumProxy:
             summary, details, msg = self.decoder.decode(raw, DIRECTION_MINER)
             self.logger.log(DIRECTION_MINER, summary, details,
                             raw=raw if self.debug else None)
-            self.stats.on_miner_message(msg, line)
 
             # Forward to pool (preserve original bytes + newline)
             try:
                 self.pool_sock.sendall(line + b'\n')
             except (ConnectionError, OSError):
                 print("[PROXY] Pool connection lost while forwarding")
+                self.capture_complete = False
                 self.running = False
                 return
+            self.stats.on_miner_message(msg, line)
 
     def _read_from_pool(self):
         """Read data from pool, decode messages, forward to miner."""
@@ -643,11 +742,14 @@ class StratumProxy:
             data = self.pool_sock.recv(BUFFER_SIZE)
         except (ConnectionError, OSError):
             print("[PROXY] Pool disconnected")
+            self.capture_complete = False
             self.running = False
             return
 
         if not data:
             print("[PROXY] Pool closed connection")
+            if self.running:
+                self.capture_complete = True
             self.running = False
             return
 
@@ -671,6 +773,7 @@ class StratumProxy:
                 self.miner_sock.sendall(line + b'\n')
             except (ConnectionError, OSError):
                 print("[PROXY] Miner connection lost while forwarding")
+                self.capture_complete = False
                 self.running = False
                 return
 
@@ -693,6 +796,10 @@ class StratumProxy:
                     pass
 
         self.logger.close()
+        if self.stats.capture:
+            self.capture_sealed = self.stats.capture.close(
+                self.capture_complete and not self.miner_buffer and not self.pool_buffer
+            )
         print("[PROXY] Shutdown complete")
 
 
@@ -1018,6 +1125,34 @@ def run_tests():
         print(f"  FAIL: shares_rejected = {stats.shares_rejected}")
         all_pass = False
 
+    # A forwarded difficulty applies to the next job, and a clean job
+    # must not rewrite the target of an already submitted share.
+    print("\n[Job difficulty] Vardiff with out-of-order results:")
+    affinity = ProxyStats()
+    affinity.on_pool_message({"method": "mining.set_difficulty", "params": [256]}, b'{}')
+    affinity.on_pool_message(notify, b'{}')
+    affinity.on_pool_message({"method": "mining.set_difficulty", "params": [1024]}, b'{}')
+    old_job = {"id": 0, "method": "mining.submit", "params": ["worker", "job_2"]}
+    affinity.on_miner_message(old_job, b'{}')
+    new_job_params = ["new", *notify["params"][1:8], True]
+    affinity.on_pool_message({"method": "mining.notify", "params": new_job_params}, b'{}')
+    affinity.on_miner_message(old_job | {"id": "0", "params": ["worker", "new"]}, b'{}')
+    affinity.on_pool_message({"id": "0", "result": True}, b'{}')
+    affinity.on_pool_message({"id": 0, "result": True}, b'{}')
+    affinity.on_pool_message({"id": 0, "result": True}, b'{}')
+    if affinity.share_difficulties == [1024, 256] and affinity.shares_accepted == 2:
+        print("  PASS: both job targets survive the change and duplicate ACK")
+    else:
+        print(f"  FAIL: accepted targets = {affinity.share_difficulties}")
+        all_pass = False
+    affinity.on_miner_message(old_job, b'{}')
+    affinity.on_pool_message({"id": 0, "result": True}, b'{}')
+    if affinity.shares_accepted == 3 and affinity.estimate_hashrate() == 0:
+        print("  PASS: accepted work for a cleared job remains unknown")
+    else:
+        print("  FAIL: accepted work for a cleared job was given a difficulty")
+        all_pass = False
+
     # -----------------------------------------------------------------------
     # Test 13: Difficulty history
     # -----------------------------------------------------------------------
@@ -1245,6 +1380,7 @@ Tracked statistics:
                         help='Upstream pool URL: stratum+tcp://host:port')
     parser.add_argument('--log', type=str, default=None,
                         help='Log file path (append mode)')
+    parser.add_argument('--bench-capture', help='Create a private benchmark share-outcome JSONL file')
     parser.add_argument('--quiet', action='store_true',
                         help='Suppress stdout output (log to file only)')
     parser.add_argument('--debug', action='store_true',
@@ -1277,8 +1413,10 @@ Tracked statistics:
         log_file=args.log,
         quiet=args.quiet,
         debug=args.debug,
+        bench_capture=args.bench_capture,
     )
-    proxy.start()
+    if proxy.start() is False:
+        sys.exit(1)
 
 
 if __name__ == '__main__':

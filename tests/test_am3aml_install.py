@@ -234,7 +234,7 @@ def test_operator_ssh_route_selected_for_serviceable_unit():
 
 # ── signal collection across source shapes ──────────────────────────────────
 def test_classify_from_detector_miner_object():
-    miner = Miner(ip="192.168.1.78", firmware=FirmwareType.STOCK_BITMAIN)
+    miner = Miner(ip="203.0.113.78", firmware=FirmwareType.STOCK_BITMAIN)
     miner.model = "Antminer S21"
     miner.platform = PlatformProfile(
         board_family="amlogic",
@@ -288,9 +288,9 @@ def test_require_supported_returns_plan_on_supported_board():
 def test_later_milestone_stubs_refuse_to_run(stub):
     # C1 performs NO install/flash/write — later milestones are clearly stubbed.
     with pytest.raises(NotImplementedError):
-        stub("192.168.1.78")
+        stub("203.0.113.78")
 
 
 def test_vendor_sd_preparation_is_a_local_analyzer_not_a_live_stub():
     with pytest.raises((ValueError, OSError)):
-        prepare_vendor_sd_recovery("192.168.1.78")
+        prepare_vendor_sd_recovery("203.0.113.78")

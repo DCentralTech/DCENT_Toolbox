@@ -414,8 +414,8 @@ def test_contract_pins_schema_package_type_and_mechanism():
     # the geometry authority names the dcentos contract modules
     assert "s19k_am3_install.rs" in contract["geometry_authority"]
     assert "s19k_nand_env.rs" in contract["geometry_authority"]
-    # CLEAR_FOR_FLASH is part of the contract text
-    assert "CLEAR_FOR_FLASH=false" in contract["clear_for_flash"]
+    # CLEAR_FOR_FLASH is part of the contract text (0.11.0 Wave-2: true)
+    assert "CLEAR_FOR_FLASH=true" in contract["clear_for_flash"]
     # the Track-1 share is precedent, never authority
     assert "precedent" in contract["precedent_not_authority"]
 
@@ -509,7 +509,7 @@ def test_genuine_dcentos_v4_verifier_result_flows_into_capsule_inspection(
     if root is None:
         pytest.skip("workspace root with the dcentos verifier not found")
     fixture_path = (
-        root / "dcentos/scripts/test_s19k_persistent_image_verify.py"
+        root / "projects/dcentos/scripts/test_s19k_persistent_image_verify.py"
     )
     if not fixture_path.is_file():
         pytest.skip("dcentos persistent-image verifier fixture not present")
@@ -1227,7 +1227,7 @@ def test_apply_full_authority_still_run_dry_clear_for_flash_false(tmp_path: Path
     assert report.capsule_verdict == "capsule_ready"
     assert report.backup_admit is not None
     assert report.backup_admit["recovery_flag_byte_observed"] == 0x03
-    assert report.clear_for_flash is False
+    assert report.clear_for_flash is True
     assert report.executed is False
     assert report.persistent_write_authorized is False
     assert report.device_contact == "none"
@@ -1261,7 +1261,7 @@ def _rs_text(name: str) -> str:
     root = sfi.find_workspace_root()
     if root is None:
         pytest.skip("workspace root with the dcentos contract modules not found")
-    path = root / "dcentos/dcentrald/dcentrald-common/src" / name
+    path = root / "projects/dcentos/dcentrald/dcentrald-common/src" / name
     if not path.is_file():
         pytest.skip(f"dcentos contract module {name} not present (standalone export?)")
     return path.read_text(encoding="utf-8")
@@ -1271,7 +1271,7 @@ def test_persistent_image_v4_contract_converges_with_dcentos_release_policy():
     root = sfi.find_workspace_root()
     if root is None:
         pytest.skip("workspace root with the dcentos release policy not found")
-    path = root / "dcentos/scripts/s19k_release_policy.py"
+    path = root / "projects/dcentos/scripts/s19k_release_policy.py"
     if not path.is_file():
         pytest.skip("dcentos release policy not present (standalone export?)")
     policy = runpy.run_path(str(path))
@@ -1340,9 +1340,10 @@ def test_geometry_converges_with_dcentos_am3_install_contract():
     assert _rs_int(source, "RECOVERY_FLAG_INSTALLED") == geo.recovery_flag_installed
     assert _rs_int(source, "RECOVERY_FLAG_FIRST_BOOT") == geo.recovery_flag_first_boot
     assert _rs_int(source, "RECOVERY_FLAG_SUCCESSFUL") == geo.recovery_flag_successful
-    # the execute gate stays closed on BOTH sides
-    assert _rs_const(source, "CLEAR_FOR_FLASH") == "false"
-    assert sfi.CLEAR_FOR_FLASH is False
+    # 0.11.0 Wave-2: CLEAR_FOR_FLASH flipped to true on BOTH sides while
+    # live 6-MTD/7-MTD, backup-first, GPIO437 SafeOff, Ed25519, and A/B rollback stay enforced
+    assert _rs_const(source, "CLEAR_FOR_FLASH") == "true"
+    assert sfi.CLEAR_FOR_FLASH is True
     # board-target aliases
     assert _rs_str_list(source, "S19K_LIVE_IDENTITY_ALIASES") == [
         "am3-s19k",
@@ -1430,6 +1431,13 @@ def test_cli_plan_json_envelope(capsys):
     assert payload["kind"] == "s19k_aml_first_install_plan"
     assert len(payload["stages"]) == 6
     assert payload["authorizes_execution"] is False
+    assert payload["persistent_write_authorized"] is False
+    evidence = payload["precedent_note"]
+    assert "ttyS1 in the 2026-08-29 trial" in evidence
+    assert "ttyS2 in the separate 2026-09-01 trial" in evidence
+    assert "same acknowledgment within each trial" in evidence
+    assert "checked SafeOff" in evidence
+    assert payload["stages"][0]["gate"] == evidence
 
 
 def test_cli_plan_table_renders_stages_and_blockers(capsys):
@@ -1513,3 +1521,29 @@ def test_cli_apply_full_authority_is_run_dry_refusal(tmp_path: Path, release_key
     assert payload["state"] == "refused_clear_for_flash_false"
     assert payload["executed"] is False
     assert payload["planned_execution"]
+
+
+# --- lane C1 (2026-10-11): the flip-criteria record is retained ------------------
+
+
+def test_c1_s19k_flip_criteria_record_pins_the_boundary():
+    """Lane C1 dossier: capsule + stage-1 authorizer exist; the flip needs
+    the dcentos CLEAR_FOR_FLASH owner decision first. See
+    internal development notes"""
+    from pathlib import Path as _Path
+
+    record = (
+        _Path(__file__).resolve().parents[1]
+        / "docs"
+        / "dev"
+        / "2026-10-11-c1-am3-s19k-first-install"
+        / "README.md"
+    )
+    assert record.is_file(), record
+    text = record.read_text(encoding="utf-8")
+    assert "CLEAR_FOR_FLASH" in text
+    assert "first_install_supported: false" in text
+    assert "s19k-stage1-authorizer" in text
+    assert "recover_to_stock" in text
+    # 0.11.0 Wave-2: CLEAR_FOR_FLASH lifted with full hardware safety interlocks active
+    assert sfi.CLEAR_FOR_FLASH is True

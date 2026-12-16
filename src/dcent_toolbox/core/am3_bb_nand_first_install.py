@@ -156,7 +156,7 @@ _SOURCES: dict[str, _SourceSpec] = {
         dialect_proven=True,
         dialect_note=(
             "live /proc/mtd evidence from the lab unit unit "
-            ": LuxOS itself "
+            "(reference_am3_bb_luxos_79_nand_layout): LuxOS itself "
             "boots its rootfs from mtd11, proving the nvdata window "
             "hosts a bootable OS on this exact board class"
         ),

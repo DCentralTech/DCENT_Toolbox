@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shlex
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -31,6 +32,9 @@ from dcent_toolbox.core.flash_readiness import (
     FlashReadinessRow,
     build_flash_readiness,
 )
+from dcent_toolbox.core.install_methods import canonical_install_policy_target
+from dcent_toolbox.core.install_package import MAX_INSTALL_ARCHIVE_SIZE
+from dcent_toolbox.core.published_sysupgrade import has_published_sysupgrade_pair, published_sysupgrade_target
 from dcent_toolbox.core.s19k_honesty import is_s19k_board_target
 
 
@@ -127,7 +131,7 @@ def _package_family(text: str) -> str:
         return "am1"
     if "xil3" in base or "sysupgrade-am2" in base or "am2-s19j" in base:
         return "am2"
-    if base.startswith("dcentos-sysupgrade-am3") or "amlogic" in base:
+    if base.startswith(("dcentos-sysupgrade-am3", "dcentos_aml3_")) or "amlogic" in base:
         return "amlogic"
     if base.startswith("amlogic-") or base.startswith("am3-s") or base.startswith("am3-t"):
         return "amlogic"
@@ -159,6 +163,8 @@ def _is_customer_dcentos_package(name: str) -> bool:
     if lower.startswith("dcentos-amlogic-") and lower.endswith(".bin"):
         return False
     if lower.startswith("dcentos-sysupgrade-") and lower.endswith(".tar"):
+        return True
+    if published_sysupgrade_target(name):
         return True
     if lower.startswith("dcentos_xil") and lower.endswith(".tar"):
         return True
@@ -421,8 +427,10 @@ def locate_signed_artifact(
         )
 
     expected = expected_filenames_for_board(board)
+    package_board = canonical_install_policy_target(board)
     board_bucket = _sku_bucket(board)
     matches: list[dict[str, str]] = []
+    published_matches: list[dict[str, str]] = []
     refused: list[dict[str, str]] = []
     if roots:
         for path in _iter_candidate_files(roots):
@@ -454,25 +462,36 @@ def locate_signed_artifact(
                     }
                 )
                 continue
-            if not any(_name_matches_expected(name, exp) for exp in expected):
+            published_pair = published_sysupgrade_target(name) == package_board and has_published_sysupgrade_pair(path)
+            if not published_pair and not any(_name_matches_expected(name, exp) for exp in expected):
                 continue
             try:
+                size = path.stat().st_size
+                if published_pair and (path.is_symlink() or not 0 < size <= MAX_INSTALL_ARCHIVE_SIZE):
+                    continue
                 digest = _sha256_file(path)
-                size = str(path.stat().st_size)
             except OSError:
                 continue
-            matches.append(
-                {
-                    "path": str(path),
-                    "filename": name,
-                    "sha256": digest,
-                    "bytes": size,
-                }
-            )
+            match = {"path": str(path), "filename": name, "sha256": digest, "bytes": str(size)}
+            if published_pair:
+                match["detached_release_pair"] = "present"
+            (published_matches if published_pair else matches).append(match)
+
+    if published_matches:
+        expected = tuple(dict.fromkeys((*expected, *(item["filename"] for item in published_matches))))
+        matches = published_matches + matches
+    if len(published_matches) > 1:
+        return ArtifactLocateResult(
+            status=ARTIFACT_STATUS_AMBIGUOUS, board_target=board, board_family=family,
+            expected_filenames=expected, search_roots=root_text, matches=tuple(matches),
+            refused=tuple(refused), next_action="dcent package inspect <exact-archive.tar>",
+            reason="Multiple published archive pairs match this exact board. Select the intended archive.",
+            customer_writable=writable, capability_status=status, capability=profile,
+        )
 
     if matches:
         first = matches[0]["path"]
-        inspect = f"dcent package inspect {first}"
+        inspect = f"dcent package inspect {shlex.quote(first)}"
         reason = f"Local file matches the expected {board} package name."
         if is_s19k_board_target(board):
             reason += " S19k remains lab-only; inspect does not authorize a write."

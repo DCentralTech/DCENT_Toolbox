@@ -104,6 +104,7 @@ def resume_case(tmp_path):
         anchor = ex._sha(request)
         target = FileReceiptTransport(tmp_path / "target-files", phase, script, anchor)
         target.store("/sys/class/net/eth0/address", b"02:00:00:00:00:01\n")
+        target.store("/proc/mtd", ex.PROC_MTD)
         target.store(script, stage2 if recovery else stage1)
         target.store(request_path, request)
         session = tmp_path / "session.json"

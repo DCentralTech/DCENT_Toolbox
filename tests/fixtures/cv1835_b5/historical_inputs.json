@@ -1,0 +1,222 @@
+{
+  "j-nopic": {
+    "board": "cv1835-s19jpro-nopic",
+    "configuration": "s19j-pro-nopic-cv1835-qemu-idle",
+    "directory": "cv1835-s19jpro-nopic-prepared",
+    "files": {
+      "cv1835-sdboot-media.img": {
+        "bytes": 17825792,
+        "sha256": "fc36f2635efffee029f1b9ef44c34c0aa603f5ed447cfdc3e61f28920909443a"
+      },
+      "qemu-model-control.dtb": {
+        "bytes": 1049984,
+        "sha256": "dbbfcc5b93cdc41dfe8ca69eb3ba13afb04af436824a13e163a0fceadb5e57be"
+      },
+      "qemu-model-u-boot.bin": {
+        "bytes": 1527176,
+        "sha256": "99a9791824fb236d03dc116da73b794832d5516e731f292f4338503d3d2e7cb6"
+      }
+    },
+    "fit": {
+      "bytes": 14764738,
+      "sha256": "da87374c17cd3283cb152a7f725af367bc63ba9b034884b9481b3e6e988012ec"
+    },
+    "guest_dtb": {
+      "bytes": 7451,
+      "sha256": "066d8d7692ecacb58aa1a2210a5f2f9de2289ff3168b0e5495f7e08e2384a2f3"
+    },
+    "historical_observations": {
+      "qmp.json": {
+        "path": "firmware-continuation-20261122/cvitek-nopic-qualified/cv1835-s19jpro-nopic-installed-cold/COLD.qmp.json",
+        "sha256": "86d9dacf3932beb96f87153535a00a6a3a05b26a2ca64e5c4a156650fbc14620"
+      },
+      "serial": {
+        "path": "firmware-continuation-20261122/cvitek-nopic-qualified/cv1835-s19jpro-nopic-installed-cold/COLD.serial",
+        "sha256": "4db9061419dcc87d625ddcf83a9386b22f307fd6e5da18872182271d11dcf563"
+      }
+    },
+    "pid1": {
+      "bytes": 597928,
+      "sha256": "11651da8fdc0bdb672406624f5462a16db39fb9e297225e1a200296b5b9fe320"
+    },
+    "sealed": false,
+    "source_receipt": "firmware-continuation-20261122/cvitek-nopic-qualified/cv1835-s19jpro-nopic-prepared/QEMU-MODEL.json",
+    "source_receipt_sha256": "d4ab4b120ecabd02f07c6bb7c9125232d03cdcef420f8f1f86dccba098346941"
+  },
+  "k-nopic": {
+    "board": "cv1835-s19kpro-nopic",
+    "configuration": "s19k-pro-nopic-cv1835-qemu-idle",
+    "directory": "cv1835-s19kpro-nopic-prepared",
+    "files": {
+      "cv1835-sdboot-media.img": {
+        "bytes": 17825792,
+        "sha256": "8e8f0208a1d0ef5b94f2c5328b73f245e8feae1e77239d57734a737fb68e8683"
+      },
+      "qemu-model-control.dtb": {
+        "bytes": 1049984,
+        "sha256": "bfd5ba532b0976f03313a1d58b87e0d6d96aab5c06d2570f02b3b1619549e65e"
+      },
+      "qemu-model-u-boot.bin": {
+        "bytes": 1527176,
+        "sha256": "99a9791824fb236d03dc116da73b794832d5516e731f292f4338503d3d2e7cb6"
+      }
+    },
+    "fit": {
+      "bytes": 14765274,
+      "sha256": "cfc565ccacf42aaf9732d71013bba2616a11db20c06ea005b0725026a4e4d9b8"
+    },
+    "guest_dtb": {
+      "bytes": 7451,
+      "sha256": "c6a8ce595b332eb1903a83b6ebe392bf398ff2f72245c8cd16e25f469c1e06dd"
+    },
+    "historical_observations": {
+      "qmp.json": {
+        "path": "firmware-continuation-20261122/cvitek-nopic-qualified/cv1835-s19kpro-nopic-installed-cold/COLD.qmp.json",
+        "sha256": "684dcd45189c2e3164fe9bbe9a0755ea749d9971b4044dadcf25039e7f3813c5"
+      },
+      "serial": {
+        "path": "firmware-continuation-20261122/cvitek-nopic-qualified/cv1835-s19kpro-nopic-installed-cold/COLD.serial",
+        "sha256": "db6673fbfc8610c7c3c69eb9a7c2481f76d935843c433b96734db216ceb5c935"
+      }
+    },
+    "pid1": {
+      "bytes": 597928,
+      "sha256": "7082cb5640bdd5cda568915a147b2cc92ddc43f66ea9d6e0a99d041891f8f4be"
+    },
+    "sealed": false,
+    "source_receipt": "firmware-continuation-20261122/cvitek-nopic-qualified/cv1835-s19kpro-nopic-prepared/QEMU-MODEL.json",
+    "source_receipt_sha256": "33a34faca694904ce91c61b223695ec1c17dceb332d80b840a381d579011a3b8"
+  },
+  "plus-nopic": {
+    "board": "cv1835-s19jpro-plus-nopic",
+    "configuration": "s19j-pro-plus-nopic-cv1835-qemu-idle",
+    "directory": "cv1835-s19jpro-plus-nopic-prepared",
+    "files": {
+      "cv1835-sdboot-media.img": {
+        "bytes": 17825792,
+        "sha256": "b1236ff8e2d779542e3eb8a799ee50184765289f70d3d3e1580ec8e11fc17090"
+      },
+      "qemu-model-control.dtb": {
+        "bytes": 1049984,
+        "sha256": "f01ff7133ca84d2ba6da67d8e50bb0e0cb4fa74258eae2f641655edebf4c83cc"
+      },
+      "qemu-model-u-boot.bin": {
+        "bytes": 1527176,
+        "sha256": "99a9791824fb236d03dc116da73b794832d5516e731f292f4338503d3d2e7cb6"
+      }
+    },
+    "fit": {
+      "bytes": 14764794,
+      "sha256": "109c6e1165ff05258cde89491d2f03b07a86d27d6f804d12ee37fbddc534d0ea"
+    },
+    "guest_dtb": {
+      "bytes": 7455,
+      "sha256": "3fb922f5d6261cc2cbe674e3a977ac82753f8704996df3e536587cb1bd96a559"
+    },
+    "historical_observations": {
+      "qmp.json": {
+        "path": "firmware-continuation-20261122/cvitek-nopic-qualified/cv1835-s19jpro-plus-nopic-installed-cold/COLD.qmp.json",
+        "sha256": "40a4f0b2b1cd57cef9cdd13d65faf63b1c5fb3d07447f869860ab3ac2bd472af"
+      },
+      "serial": {
+        "path": "firmware-continuation-20261122/cvitek-nopic-qualified/cv1835-s19jpro-plus-nopic-installed-cold/COLD.serial",
+        "sha256": "dd9d76cd25d458a1c9bce907da4c272226a8ba43f3bcc35ad20aa8fcc460efb1"
+      }
+    },
+    "pid1": {
+      "bytes": 597928,
+      "sha256": "12112b1479d9b6ae6598c85d15476363a6e739fa04d89afe2a0d77e79c6b6407"
+    },
+    "sealed": false,
+    "source_receipt": "firmware-continuation-20261122/cvitek-nopic-qualified/cv1835-s19jpro-plus-nopic-prepared/QEMU-MODEL.json",
+    "source_receipt_sha256": "efa5d03773a89e3f061fc6e654aa2dfda2eae886f52fc4e47ad3fa99cd357dc2"
+  },
+  "pro-a": {
+    "board": "cv1835-s19jproa",
+    "configuration": "s19j-pro-a-cv1835-qemu-idle",
+    "directory": "a126-model",
+    "files": {
+      "cv1835-sdboot-media.img": {
+        "bytes": 17825792,
+        "sha256": "540994eb0d0de301f249722b30b88b02ef8bec2c06d492161d83426836325957"
+      },
+      "qemu-model-control.dtb": {
+        "bytes": 1049984,
+        "sha256": "431843286f7f951aaf2d9588227522c8c1acd1cb82b71bcc5af6b5bcf8d20f5f"
+      },
+      "qemu-model-u-boot.bin": {
+        "bytes": 1527176,
+        "sha256": "99a9791824fb236d03dc116da73b794832d5516e731f292f4338503d3d2e7cb6"
+      }
+    },
+    "fit": {
+      "bytes": 14796482,
+      "sha256": "694552315a09068820ed05a2d638fefa299eea3b5eac12b8fd92706e30147c31"
+    },
+    "guest_dtb": {
+      "bytes": 7447,
+      "sha256": "b45c7b0dbdf98e7d546a28c10f1e461b73abebc023d1bb56d91dd3fdfa0cd1a3"
+    },
+    "historical_observations": {
+      "qmp.json": {
+        "path": "firmware-continuation-20261119/s19j-pro-a-cvitek-shared-carrier/a126.qmp.json",
+        "sha256": "22d16d31ba8c468987d06ed784044ae940da32313abceda0f530aa2473e8208a"
+      },
+      "serial": {
+        "path": "firmware-continuation-20261119/s19j-pro-a-cvitek-shared-carrier/a126.serial",
+        "sha256": "444b14faa446931133d0393744209dc59f232bb19af0865623ba9c7f10b47592"
+      }
+    },
+    "pid1": {
+      "bytes": 597928,
+      "sha256": "e82c7a3336ec6142ce49adc863e63561c516b29572519f657bb347f2e3a092e6"
+    },
+    "sealed": true,
+    "source_receipt": "firmware-continuation-20261119/s19j-pro-a-cvitek-shared-carrier/a126-build.json",
+    "source_receipt_sha256": "02975c6d4b8779e94d20184fc0c011158a2ea39a2bf914b9b7fd4102a6108d3b"
+  },
+  "retail-j": {
+    "board": "cv1835-s19jpro",
+    "configuration": "s19j-pro-cv1835-qemu-idle",
+    "directory": "s19jp-model",
+    "files": {
+      "cv1835-sdboot-media.img": {
+        "bytes": 17825792,
+        "sha256": "5fd5992907390f8f5eda1cd27ad8f7b47c4bb29dd11d4aa1ac4142e6019905d1"
+      },
+      "qemu-model-control.dtb": {
+        "bytes": 1049984,
+        "sha256": "9c73624d7bf164774b77bbd2608e5db015953a05574728cd2b15b439f20153c5"
+      },
+      "qemu-model-u-boot.bin": {
+        "bytes": 1527176,
+        "sha256": "99a9791824fb236d03dc116da73b794832d5516e731f292f4338503d3d2e7cb6"
+      }
+    },
+    "fit": {
+      "bytes": 14796430,
+      "sha256": "79fb7a18f37ac10ce7eb93ee3bedee856dca5c51c381c30d46c48950974dce43"
+    },
+    "guest_dtb": {
+      "bytes": 7443,
+      "sha256": "e6b24bf1751ab72a6c1c7bf799dd6bbea100e83b54af8f95a11d50d1fe037f87"
+    },
+    "historical_observations": {
+      "qmp.json": {
+        "path": "firmware-continuation-20261119/s19j-pro-a-cvitek-shared-carrier/s19jp.qmp.json",
+        "sha256": "304d692cd449347e47036a6db463649d58dca6a2663e0ff548252c0b4749658c"
+      },
+      "serial": {
+        "path": "firmware-continuation-20261119/s19j-pro-a-cvitek-shared-carrier/s19jp.serial",
+        "sha256": "f19b2b0667c267e9663d364001554fb73eec532e5e45944b58504e2496b798c4"
+      }
+    },
+    "pid1": {
+      "bytes": 597928,
+      "sha256": "6d2df81f212fa339bbd4c9f5ee06c9e49405f4d6d9bd7f427ef32321899b376a"
+    },
+    "sealed": true,
+    "source_receipt": "firmware-continuation-20261119/s19j-pro-a-cvitek-shared-carrier/s19jp-build.json",
+    "source_receipt_sha256": "b24662a9dde19d27966340f69b936803564b05a74ace050bfd03624b0cd646f3"
+  }
+}

@@ -13,7 +13,7 @@ from dcent_toolbox.core.miner import FirmwareType, Miner, MinerMake, PlatformPro
 
 def _bitmain(model: str, **kwargs) -> Miner:
     return Miner(
-        ip="10.0.0.25",
+        ip="203.0.113.25",
         make=MinerMake.BITMAIN,
         model=model,
         firmware=FirmwareType.STOCK_BITMAIN,
@@ -57,7 +57,16 @@ def test_sync_s19_base_is_not_s19_pro():
 
 
 def test_sync_unique_s19_pro_writes_catalog_id():
+    # S19 Pro now ships across AM2 Zynq, AM3-BB, and CV1835 control boards;
+    # model string alone must stay ambiguous (G16) until hardware evidence
+    # uniquely identifies the controller family.
+    ambiguous = _bitmain("Antminer S19 Pro")
+    _sync_platform_basics(ambiguous)
+    assert ambiguous.platform.board_target == ""
+    assert ambiguous.platform.board_family in ("", "unknown")
+
     miner = _bitmain("Antminer S19 Pro")
+    miner.platform.evidence.append("get_system_info.cgi:xilinx-4")
     _sync_platform_basics(miner)
     assert miner.platform.board_target == "am2-s19pro"
     assert miner.platform.board_family == "am2"
@@ -88,7 +97,11 @@ def test_apply_clears_poisoned_s19k_marketing_target():
     from dcent_toolbox.core.device_capabilities import _canonicalize_known_target
 
     assert _canonicalize_known_target("Antminer S19k Pro") == ""
-    assert _canonicalize_known_target("am3-s19k") == "amlogic-s19k"
+    # cd241cbff law: EXACT registered S19k image ids (am3-s19k/am3-s19kpro)
+    # retain their own policy keys — only controller-only/legacy labels
+    # (e.g. am3-aml-s19kpro) collapse to the amlogic-s19k controller class.
+    assert _canonicalize_known_target("am3-s19k") == "am3-s19k"
+    assert _canonicalize_known_target("am3-s19kpro") == "am3-s19kpro"
     assert _canonicalize_known_target("am3-aml-s19kpro") == "amlogic-s19k"
     assert _canonicalize_known_target("cv1835-s19kpro") == "cv1835-s19kpro"
 

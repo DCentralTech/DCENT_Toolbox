@@ -246,7 +246,7 @@ class UartPinout:
 # deferred lab unit SD cold-boot unblock; the Zynq + Amlogic rows support the
 # universal bricked-board rescue. Pin order follows the documented
 # "GND, TX, RX, VCC" 4-pin convention near the SoC; J1 detail mirrors
-#.
+# .
 UART_PINOUT_TABLE: dict[UartBoardClass, UartPinout] = {
     UartBoardClass.AM335X_BB18: UartPinout(
         board_class=UartBoardClass.AM335X_BB18,

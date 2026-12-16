@@ -1,0 +1,159 @@
+{
+  "image_patches": [
+    {
+      "hex": "80feffff0efeffff0008000000f80100",
+      "offset": 446
+    },
+    {
+      "hex": "55aa",
+      "offset": 510
+    },
+    {
+      "hex": "000000000000000000000000020404000200020000008000000000000008000000f8010000000000000000000000000000000000000046415431362020200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000055aa",
+      "offset": 1048576
+    }
+  ],
+  "manifest": {
+    "board_target": "am3-s19jpro-aml",
+    "entry": {
+      "boot_selector_changed": false,
+      "bootloader_authenticates_guard": false,
+      "burn_slot_used": false,
+      "console_forces_verify_yes_before_autoscr": true,
+      "insertion_only_boot_proven": false,
+      "outer_autoscr_crc": "verify absent (-1) or enabled (1); verify=no (0) disables it",
+      "physical_boot_witnessed": false,
+      "resident_recovery_entry_required": true,
+      "trusted_verified_media_required": true,
+      "vendor_outer_fatload_bounded": false
+    },
+    "image": {
+      "bytes": 67108864,
+      "name": "native-sd.img",
+      "sha256": "f07f8744e21a4f685672d54b887c27e253771ede8a13d8b39c44f26f7f96467d"
+    },
+    "kernel": {
+      "bytes": 14960648,
+      "sha256": "d5013ac9f545df3b0792ea2cd8902b51e323bbb6f73ff0fea17bbee9f6157fe6"
+    },
+    "native_boot": {
+      "authenticated_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "board_target": "am3-s19jpro-aml",
+      "boot_selector_changed": false,
+      "bootloader_authenticates_guard": false,
+      "copy_directory": "/dcentos/native-boot/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "held_bl33": {
+        "bytes": 923584,
+        "sha256": "103c64d90f72fffeb1a79d0133c656a31eecff959fd1502e0c302adc66f6711e"
+      },
+      "members": {
+        "Image": {
+          "bytes": 14960648,
+          "sha256": "d5013ac9f545df3b0792ea2cd8902b51e323bbb6f73ff0fea17bbee9f6157fe6"
+        }
+      },
+      "package": {
+        "bytes": 12,
+        "sha256": "23a844e9698699a706587ea8e717b67f9edb40f64d369255881c68a2ac38defa"
+      },
+      "physical_boot_witnessed": false,
+      "schema": "dcentos.classic-native-boot/v1",
+      "source_dtb": {
+        "bytes": 20945,
+        "sha256": "540c1770543d9620e106ea4287c2a534f5efd85c912e97d6be6295930506b257"
+      },
+      "source_package_signature_verified": true,
+      "version": "TEST-consumer-metadata-fixture"
+    },
+    "native_sd": {
+      "board_target": "am3-s19jpro-aml",
+      "entry_contract": {
+        "authenticated_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "boot_selector_changed": false,
+        "bootloader_authenticates_guard": false,
+        "burn_slot_used": false,
+        "console_forces_verify_yes_before_autoscr": true,
+        "files": {
+          "DCENT-CLASSIC-README.txt": {
+            "bytes": 24,
+            "sha256": "69eac22f5a4ebe8ea2ed026821d89c0458dd031cd0de578a64eb8437d47f3697"
+          },
+          "DCENT-CONSOLE.cmd": {
+            "bytes": 13,
+            "sha256": "9ae53f586dc1e5fd13034687ec43c62052142abce4b3063189294548741796b6"
+          },
+          "aml_autoscript": {
+            "bytes": 200,
+            "sha256": "6d9c54dee5660c46886f32d80e57e9dd0ffa57ee0cd2a762b036d9c8e0c3a33a"
+          },
+          "dcentos/native-boot/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Image": {
+            "bytes": 14960648,
+            "sha256": "d5013ac9f545df3b0792ea2cd8902b51e323bbb6f73ff0fea17bbee9f6157fe6"
+          },
+          "dcentos/native-boot/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/NATIVE_BOOT.json": {
+            "bytes": 1018,
+            "sha256": "3d9b04f22e372bd4330f343edb21579db6ea5c502ab8fa6d580465529d3ca5e4"
+          },
+          "dcentos/native-boot/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/boot-guard.bin": {
+            "bytes": 24,
+            "sha256": "286e191ebf005b0bc337933b8288580b43d2370b1389a3bfda22009f79954b97"
+          },
+          "dcentos/native-boot/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/boot-sd.scr": {
+            "bytes": 200,
+            "sha256": "6d9c54dee5660c46886f32d80e57e9dd0ffa57ee0cd2a762b036d9c8e0c3a33a"
+          },
+          "dcentos/native-boot/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/boot-ubifs.scr": {
+            "bytes": 24,
+            "sha256": "df3618770bb6f68e20e286d63e6e2daafe0cbdd37b3a6dc4dba7cc4c3b61e2b1"
+          },
+          "dcentos/native-boot/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/final.dtb": {
+            "bytes": 19,
+            "sha256": "8662c9183c8e0c4261837e2abe3c0f495df5569afd6a6b12b53162adcb3057da"
+          },
+          "dcentos/native-boot/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ramdisk.uimage": {
+            "bytes": 24,
+            "sha256": "36d0b80c0a4d1267148081381cc55647f10769263db939c69fbd78f0d47d816d"
+          }
+        },
+        "insertion_only_boot_proven": false,
+        "native_report": {
+          "bytes": 1018,
+          "sha256": "3d9b04f22e372bd4330f343edb21579db6ea5c502ab8fa6d580465529d3ca5e4"
+        },
+        "outer_autoscr_crc": "verify absent (-1) or enabled (1); verify=no (0) disables it",
+        "physical_boot_witnessed": false,
+        "resident_recovery_entry_required": true,
+        "root_script_bytes": 200,
+        "root_script_max_bytes": 65535,
+        "trusted_verified_media_required": true,
+        "vendor_outer_fatload_bounded": false
+      },
+      "image": {
+        "bytes": 67108864,
+        "sha256": "f07f8744e21a4f685672d54b887c27e253771ede8a13d8b39c44f26f7f96467d"
+      },
+      "mtools_complete_readback": true,
+      "schema": "dcentos.classic-native-sd/v1"
+    },
+    "purpose": "classic-resident-recovery-native-boot",
+    "release_source": {
+      "qualification_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "role_source_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "source_manifest_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    "resident_bl33": {
+      "bytes": 923584,
+      "sha256": "103c64d90f72fffeb1a79d0133c656a31eecff959fd1502e0c302adc66f6711e"
+    },
+    "schema": "dcentos.classic-native-sd-release/v1",
+    "source_dtb": {
+      "bytes": 20945,
+      "sha256": "540c1770543d9620e106ea4287c2a534f5efd85c912e97d6be6295930506b257"
+    },
+    "version": "TEST-consumer-metadata-fixture"
+  },
+  "public_key_hex": "c55834eab9e7b29a8842eeaa57e8e491e91a3686c16bb3933e4e786b5c09ce47",
+  "purpose": "Synthetic FAT geometry used by the Toolbox native acceptance test",
+  "signature_hex": "3b512e305d990bb8d6da9a889a3e80cac29c5857799509bec8543663d3e39a169c398b24ab64afd76fb022c065c61d402a68a8a78d4dbb7ac463df6589061e00"
+}

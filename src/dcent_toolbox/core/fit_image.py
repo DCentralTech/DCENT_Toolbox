@@ -231,6 +231,7 @@ def _embedded_image(
     node: FdtNode,
     *,
     address_cells: int,
+    require_hashes: bool = True,
 ) -> tuple[FitEmbeddedImageEvidence, tuple[str, ...]]:
     properties = _properties(node)
     if not _COMMON_IMAGE_PROPERTIES <= properties.keys():
@@ -283,7 +284,7 @@ def _embedded_image(
         )
 
     hash_nodes = _children(document, node.path)
-    if not hash_nodes or len(hash_nodes) > MAX_INTEGRITY_NODES:
+    if (require_hashes and not hash_nodes) or len(hash_nodes) > MAX_INTEGRITY_NODES:
         raise FitImageError("FIT embedded image has no bounded hash-node set")
     hashes: list[FitHashEvidence] = []
     hash_paths: list[str] = []
@@ -589,6 +590,48 @@ def analyze_fit_image(raw: bytes) -> FitImageEvidence:
         raise FitImageError(f"FIT FDT structure is invalid: {exc}") from exc
 
 
+def inspect_single_role_fit(raw: bytes, role: str) -> FitEmbeddedImageEvidence:
+    """Inspect the bounded single-role FIT layout carried by ePIC's Xilinx SWU.
+
+    The outer update manifest supplies both FIT digests. This layout has no
+    in-FIT hash or signature, and the returned evidence describes the payload.
+    """
+    if type(raw) is not bytes or role not in {"kernel", "ramdisk"}:
+        raise FitImageError("Expected immutable kernel or ramdisk FIT bytes")
+    limit = 32 * 1024 * 1024
+    image_path = f"/images/{role}"
+    config_path = "/configurations/def-conf"
+    try:
+        document = parse_fdt(raw, limits=FdtLimits(
+            max_total_bytes=limit, max_property_bytes=limit, max_depth=4,
+            max_nodes=8, max_properties=24, max_reservations=1,
+        ))
+    except FdtFormatError as exc:
+        raise FitImageError(f"FIT FDT structure is invalid: {exc}") from exc
+    expected_paths = {"/", "/images", image_path, "/configurations", config_path}
+    if document.header.total_size != len(raw) or {node.path for node in document.nodes} != expected_paths:
+        raise FitImageError("Single-role FIT node layout differs")
+    root = document.require_node("/")
+    _require_property_contract(root, _ROOT_PROPERTIES, "FIT root")
+    properties = _properties(root)
+    _u32(properties["timestamp"], "FIT root timestamp")
+    _ascii_string(properties["description"], "FIT root description")
+    if _u32(properties["#address-cells"], "FIT root #address-cells") != 1:
+        raise FitImageError("Single-role FIT needs one address cell")
+    _require_property_contract(document.require_node("/images"), set(), "FIT images")
+    configurations = document.require_node("/configurations")
+    _require_property_contract(configurations, {"default"}, "FIT configurations")
+    configuration = document.require_node(config_path)
+    _require_property_contract(configuration, {"description", role}, "FIT configuration")
+    if configurations.property("default") != b"def-conf\0" or configuration.property(role) != role.encode() + b"\0":
+        raise FitImageError("Single-role FIT configuration reference differs")
+    _ascii_string(document.require_property(config_path, "description"), "FIT configuration description")
+    image, _ = _embedded_image(document, document.require_node(image_path), address_cells=1, require_hashes=False)
+    if image.image_type != role or image.architecture != "arm":
+        raise FitImageError("Single-role FIT image type or architecture differs")
+    return image
+
+
 __all__ = [
     "FitConfigurationEvidence",
     "FitEmbeddedImageEvidence",
@@ -597,4 +640,5 @@ __all__ = [
     "FitImageEvidence",
     "FitSignatureEvidence",
     "analyze_fit_image",
+    "inspect_single_role_fit",
 ]

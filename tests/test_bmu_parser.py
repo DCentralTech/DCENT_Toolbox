@@ -379,6 +379,8 @@ def test_bmu_partition_stride_is_0xAC(tmp_path):
     assert PARTITION_TABLE_STRIDE == 0xAC
 
     container = parse_bmu(fixture)
+    fixture.unlink()
+    assert parse_bmu(fixture, snapshot=blob) == container
     assert container.header.part_count == 3
     assert [p.variant_name for p in container.partitions] == [
         "zynq7007_BHB42XXX",

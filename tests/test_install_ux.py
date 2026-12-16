@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import shlex
 
 from dcent_toolbox.core.install_ux import (
     build_homer_plan,
@@ -163,10 +164,28 @@ def test_sd_instructions_s9_full_sequence():
     joined = " ".join(steps).lower()
     assert "download" in joined              # get the image
     assert "sha256" in joined                # verify
-    assert ("etcher" in joined or "sdcard write" in joined)  # write
+    assert "sdcard install --board-target am1-s9" in joined  # write
     assert "sdcard guide --model s9" in joined  # exact jumper (single source)
     assert "insert" in joined and "boots dcent_os" in joined  # insert + boot
     assert "move the jumper back" in joined  # revert/recovery
+
+
+def test_sd_instructions_raw_image_writer_uses_cli_syntax(monkeypatch):
+    from dcent_toolbox.cli.commands import sdcard
+    from dcent_toolbox.core import install_methods, install_ux
+
+    monkeypatch.setattr(install_ux, "classify", lambda target, method:
+                        install_methods.MethodClassification(
+                            target, method, install_methods.MethodClass.PUBLIC_BETA_SUPPORTED, "fixture"))
+    commands = "\n".join(sd_card_instructions("am1-s11")).split("`")[1::2]
+    command = next(command for command in commands if command.startswith("dcent sdcard write "))
+    parser = argparse.ArgumentParser()
+    sdcard.register(parser.add_subparsers())
+    args = parser.parse_args(shlex.split(command)[1:])
+    assert args.img_path == "<file.img>"
+    assert args.device == "<sd-device>"
+    assert args.expected_sha256 == "<published-sha256>"
+    assert args.verify is True
 
 
 def test_sd_instructions_unwitnessed_lab_media_is_not_operator_guidance():

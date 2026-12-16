@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Canaan / Avalon backend — CGMiner JSON-RPC :4028 reads + ascset writes.
+"""Canaan Avalon management over CGMiner, legacy web forms and SDK HTTPS.
 
 This backend speaks the AvalonMiner CGMiner-API surface documented in
 research/avalon/CANAAN_ECOSYSTEM_RE.md §1 and mirrors the
@@ -20,17 +20,16 @@ Transport facts (CANAAN_ECOSYSTEM_RE.md §1 "API transport semantics"):
 - Replies are a CGMiner STATUS envelope. ``Code=119`` = ascset OK,
   ``Code=120`` = ascset error; connection refused/timeout = unreachable.
 
-Auth model: NONE at the protocol level. cgminer 4028 is fire-and-forget on the
-LAN (no nonce/HMAC), so write-op outcomes derive from TCP reachability + the
-STATUS Code, not from any token. We never silently return a bare bool — every
-write returns a structured :class:`OpOutcome` so the caller knows *why* a write
-did or did not take.
+The Nano 3S Linux SDK serves read-only commands on port 4028 and uses a
+token over HTTPS for management writes. Legacy ascset outcomes derive from
+TCP reachability and the STATUS reply. State changes return an OpOutcome.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import struct
 import time
@@ -42,8 +41,11 @@ from dcent_toolbox.backends import register_backend
 from dcent_toolbox.backends.avalon_web import (
     AvalonWebResult,
     direct_credentials,
+    is_sdk_nano3s_version,
     probe_luci,
     reboot_luci,
+    sdk_post,
+    sdk_upload_aup,
     send_raw_reboot,
     set_direct_pools,
     set_luci_led,
@@ -57,6 +59,7 @@ from dcent_toolbox.core.miner import (
     PoolConfig,
 )
 from dcent_toolbox.transport.cgminer_api import (
+    cgminer_command,
     get_pools as api_get_pools,
     get_stats,
     get_summary,
@@ -237,6 +240,8 @@ def _outcome_from_web(op: str, result: AvalonWebResult) -> OpOutcome:
 
     if result.ok:
         status = OP_SUCCESS
+    elif result.auth_denied:
+        status = OP_AUTH_DENIED
     elif result.contacted:
         status = OP_API_NOT_ALLOWED
     else:
@@ -763,7 +768,11 @@ def parse_avalon_version_fields(version_obj: dict[str, Any] | None) -> AvalonVer
         swtype=str(version_obj.get("SWTYPE", "")).strip(),
         dna=str(version_obj.get("DNA", "")).strip(),
         upapi=upapi,
-        version=str(version_obj.get("VERSION", version_obj.get("VERION", ""))).strip(),
+        version=str(
+            version_obj.get("FWVERSION") or version_obj.get("VERSION")
+            or version_obj.get("VERION") or version_obj.get("CGVERSION")
+            or version_obj.get("LVERSION") or ""
+        ).strip(),
         prod=str(version_obj.get("PROD", "")).strip(),
     )
 
@@ -771,7 +780,7 @@ def parse_avalon_version_fields(version_obj: dict[str, Any] | None) -> AvalonVer
 @register_backend(
     FirmwareType.STOCK_CANAAN,
     backend_id="canaan",
-    transports=("cgminer-rpc", "http-form", "luci"),
+    transports=("cgminer-rpc", "http-form", "luci", "https-sdk"),
     capabilities=(
         "detect",
         "inventory",
@@ -797,6 +806,20 @@ class AvalonBackend:
 
     vendor = "canaan"
 
+    @staticmethod
+    def _uses_sdk(miner: Miner) -> bool:
+        return getattr(miner, "avalon_management_backend", None) == "sdk-nano3s"
+
+    async def _sdk_write(
+        self, miner: Miner, op: str, path: str, fields: dict[str, str], *, form: bool = False,
+    ) -> OpOutcome:
+        credentials = miner.http_credentials
+        if credentials is None and miner.owner_password:
+            credentials = ("admin", miner.owner_password)
+        return _outcome_from_web(op, await sdk_post(
+            miner.ip, path, credentials, fields, form=form,
+        ))
+
     # -- reads --------------------------------------------------------------
 
     async def get_info(self, miner: Miner) -> Miner:
@@ -809,7 +832,6 @@ class AvalonBackend:
             prod = v.get("PROD", "")
             model = v.get("MODEL", "")
             miner.model = (str(prod) or str(model) or miner.model).strip()
-            miner.firmware_version = str(v.get("VERSION", v.get("SWTYPE", ""))).strip()
             mac = str(v.get("MAC", "")).strip()
             if mac:
                 miner.mac = mac
@@ -819,11 +841,16 @@ class AvalonBackend:
             # shared Miner dataclass has no slots) and surfaced structurally via
             # get_upgrade_info().
             info = parse_avalon_version_fields(v)
+            miner.firmware_version = info.version or info.swtype
             miner.avalon_hwtype = info.hwtype
             miner.avalon_swtype = info.swtype
             miner.avalon_dna = info.dna
             miner.avalon_upapi = info.upapi
-        if miner.has_http:
+            if is_sdk_nano3s_version(v):
+                miner.avalon_management_backend = "sdk-nano3s"
+            elif self._uses_sdk(miner):
+                miner.avalon_management_backend = ""
+        if miner.has_http and not self._uses_sdk(miner):
             # Read-only management-surface classification.  HiveON carries two
             # independent Avalon drivers; retaining the result prevents a
             # later write from guessing between incompatible form contracts.
@@ -853,7 +880,12 @@ class AvalonBackend:
             status.hw_errors = int(self._num(s, "Hardware Errors", 0))
             status.uptime = int(self._num(s, "Elapsed", 0))
 
-        stats = await get_stats(miner.ip, port=AVALON_API_PORT)
+        stats = None
+        if miner.model.strip().casefold() in {"avalon q", "avalon mini3", "avalon mini 3"}:
+            # Canaan documents estats as the Q and Mini 3 device telemetry verb.
+            stats = await cgminer_command(miner.ip, "estats", port=AVALON_API_PORT)
+        if not isinstance(stats, dict) or not stats.get("STATS"):
+            stats = await get_stats(miner.ip, port=AVALON_API_PORT)
         self._fill_stats_telemetry(stats, status)
         return status
 
@@ -877,40 +909,106 @@ class AvalonBackend:
         for entry in stat_list:
             if not isinstance(entry, dict):
                 continue
+            summary = entry.get("MMID0Summary")
+            if isinstance(summary, dict) and self._fill_sdk_telemetry(summary, status):
+                return
             for key, value in entry.items():
                 if not (isinstance(key, str) and key.startswith("MM ID")):
                     continue
                 if not isinstance(value, str):
                     continue
                 bracketed = self._parse_bracketed(value)
-                tmax = bracketed.get("TMax")
-                if tmax is not None:
-                    status.temps.append(float(tmax[0]))
+                tmax = self._bracket_number(bracketed, "TMax")
+                if tmax is not None and tmax > -273:
+                    status.temps.append(tmax)
                 for fan_key in ("Fan1", "Fan2", "Fan3", "Fan4"):
-                    fan = bracketed.get(fan_key)
-                    if fan is not None:
-                        rpm = int(float(fan[0]))
-                        if rpm > 0:
-                            status.fan_speeds.append(rpm)
-                ps = bracketed.get("PS")
-                if ps and len(ps) >= 5:
-                    # PS[err v_ctrl v_hash i_out p_out v_set] — p_out is index 4.
-                    try:
-                        status.power_w = float(ps[4])
-                    except (ValueError, IndexError):
-                        pass
-                mghs = bracketed.get("MGHS")
-                board = {"id": key}
-                if mghs:
-                    board["hashrate_ghs"] = float(mghs[0])
-                if tmax is not None:
-                    board["temp"] = float(tmax[0])
+                    fan = self._bracket_number(bracketed, fan_key)
+                    if fan is not None and fan >= 1:
+                        status.fan_speeds.append(int(fan))
+                # PS[err v_ctrl v_hash i_out p_out ...] reports PSU output power.
+                power = self._bracket_number(bracketed, "PS", index=4)
+                if power is not None and power >= 0:
+                    status.power_w = power
+                mghs = self._bracket_number(bracketed, "MGHS")
+                board = {"id": key.removesuffix(":Summary")}
+                if mghs is not None and mghs >= 0:
+                    board["hashrate_ghs"] = mghs
+                if tmax is not None and tmax > -273:
+                    board["temp"] = tmax
                 boards.append(board)
 
         if boards:
             # Stored on the status object so callers that inspect per-board
             # data see it; Miner.boards is populated by the caller from get_info.
             status.boards = boards
+
+    @staticmethod
+    def _bracket_number(fields: dict[str, list[str]], key: str, index: int = 0) -> float | None:
+        values = fields.get(key)
+        if values is None or index >= len(values):
+            return None
+        try:
+            value = float(values[index])
+        except ValueError:
+            return None
+        return value if math.isfinite(value) else None
+
+    @staticmethod
+    def _fill_sdk_telemetry(summary: dict[str, Any], status: MinerStatus) -> bool:
+        """Read Canaan SDK's nested Sysinfo/Hashinfo response."""
+        sysinfo = summary.get("Sysinfo")
+        hashinfo = summary.get("Hashinfo")
+        if not isinstance(sysinfo, dict) or not isinstance(hashinfo, dict):
+            return False
+
+        def number(value: Any) -> float | None:
+            if type(value) not in (int, float):
+                return None
+            try:
+                normalized = float(value)
+            except OverflowError:
+                return None
+            return normalized if math.isfinite(normalized) else None
+
+        def sensor_temp(value: Any) -> float | None:
+            temp = number(value)
+            # The SDK reports -273 when ASIC temperature is unavailable.
+            return temp if temp is not None and temp > -273 else None
+
+        temp = sensor_temp(hashinfo.get("TMax"))
+        if temp is not None:
+            status.temps.append(temp)
+        for key in ("Fan1", "Fan2", "Fan3", "Fan4"):
+            fan = number(sysinfo.get(key))
+            if fan is not None and fan > 0:
+                status.fan_speeds.append(int(fan))
+        ps = sysinfo.get("PS")
+        if isinstance(ps, list) and len(ps) >= 5:
+            power = number(ps[4])
+            if power is not None and power >= 0:
+                status.power_w = power
+        rates = hashinfo.get("MGHS")
+        temps = hashinfo.get("MTmax")
+        hb_info = summary.get("HBinfo")
+        boards = []
+        if isinstance(hb_info, dict):
+            for index in range(4):
+                key = f"HB_{index}_Info"
+                if key not in hb_info:
+                    continue
+                board = {"id": key}
+                if isinstance(rates, list) and index < len(rates):
+                    rate = number(rates[index])
+                    if rate is not None and rate >= 0:
+                        board["hashrate_ghs"] = rate
+                if isinstance(temps, list) and index < len(temps):
+                    board_temp = sensor_temp(temps[index])
+                    if board_temp is not None:
+                        board["temp"] = board_temp
+                boards.append(board)
+        if boards:
+            status.boards = boards
+        return True
 
     @staticmethod
     def _parse_bracketed(text: str) -> dict[str, list[str]]:
@@ -971,6 +1069,15 @@ class AvalonBackend:
         """
         normalized = key.lower().strip()
         if normalized in ("workmode", "work_mode", "mode"):
+            if self._uses_sdk(miner):
+                reply = await cgminer_command(miner.ip, "ascset", "0,workmode,get")
+                status = _extract_status(reply)
+                if status and status.get("Code") == ASCSET_INFO_CODE:
+                    match = re.fullmatch(
+                        r"ASC 0 set info: workmode ([0-2])", str(status.get("Msg", "")),
+                    )
+                    return match.group(1) if match else None
+                return None
             _, reply = await _send_ascset_pipe(
                 miner.ip,
                 "ascset|0,workmode,255",
@@ -984,6 +1091,8 @@ class AvalonBackend:
                     return wm[0]
             return None
         if normalized in ("led",):
+            if self._uses_sdk(miner):
+                return None
             _, reply = await _send_ascset_pipe(miner.ip, "ascset|0,led,255")
             status = _extract_status(reply) if reply else None
             if status:
@@ -997,11 +1106,11 @@ class AvalonBackend:
             v = self._first(version, "VERSION")
             if isinstance(v, dict):
                 field_map = {
-                    "version": "VERSION",
-                    "firmware_version": "VERSION",
                     "model": "PROD",
                     "mac": "MAC",
                 }
+                if normalized in ("version", "firmware_version"):
+                    return parse_avalon_version_fields(v).version or None
                 return str(v.get(field_map[normalized], "")) or None
             return None
         return None
@@ -1083,6 +1192,19 @@ class AvalonBackend:
     async def set_pools_op(self, miner: Miner, pools: list[PoolConfig]) -> OpOutcome:
         """Select the evidence-backed web path, or the API-only fallback."""
 
+        if self._uses_sdk(miner):
+            if not 1 <= len(pools) <= 3 or any(not (pool.url and pool.worker) for pool in pools):
+                return OpOutcome(OP_UNSUPPORTED, "Provide one to three pools with URL and worker.",
+                                 op="set_pools")
+            fields = {}
+            slots = pools + [PoolConfig()] * (3 - len(pools))
+            for index, pool in enumerate(slots, 1):
+                fields.update({
+                    f"pool{index}": pool.url, f"worker{index}": pool.worker,
+                    f"passwd{index}": pool.password,
+                })
+            return await self._sdk_write(miner, "set_pools", "pools", fields, form=True)
+
         management = str(getattr(miner, "avalon_management_backend", "")).casefold()
         if not management and miner.has_http:
             management = "luci" if await probe_luci(miner.ip) else "direct"
@@ -1094,6 +1216,10 @@ class AvalonBackend:
         return await self.set_primary_pool_ascset_op(miner, pools)
 
     async def reboot_op(self, miner: Miner) -> OpOutcome:
+        if self._uses_sdk(miner):
+            return await self._sdk_write(miner, "reboot", "system/reboot", {
+                "command": "reboot", "parameter": "0",
+            })
         management = str(getattr(miner, "avalon_management_backend", "")).casefold()
         if not management and miner.has_http:
             management = "luci" if await probe_luci(miner.ip) else "direct"
@@ -1129,6 +1255,9 @@ class AvalonBackend:
         return _outcome_from_reply("reboot", reply, contacted=contacted)
 
     async def set_led_op(self, miner: Miner, on: bool) -> OpOutcome:
+        if self._uses_sdk(miner):
+            return OpOutcome(OP_UNSUPPORTED, "Use the Nano 3S SDK web UI for LED settings.",
+                             op="set_led")
         management = str(getattr(miner, "avalon_management_backend", "")).casefold()
         if not management and miner.has_http:
             management = "luci" if await probe_luci(miner.ip) else "direct"
@@ -1142,6 +1271,13 @@ class AvalonBackend:
         return _outcome_from_reply("set_led", reply, contacted=contacted)
 
     async def set_workmode_op(self, miner: Miner, mode: int) -> OpOutcome:
+        if self._uses_sdk(miner):
+            if mode not in (0, 1, 2):
+                return OpOutcome(OP_UNSUPPORTED, "Nano 3S work mode must be 0, 1, or 2.",
+                                 op="set_workmode")
+            return await self._sdk_write(miner, "set_workmode", "mode", {
+                "command": "workmode", "parameter": str(mode),
+            })
         contacted, reply = await _send_ascset_pipe(miner.ip, encode_workmode(mode))
         return _outcome_from_reply("set_workmode", reply, contacted=contacted)
 
@@ -1183,6 +1319,9 @@ class AvalonBackend:
         )
 
     async def set_hashpower_op(self, miner: Miner, value: int) -> OpOutcome:
+        if self._uses_sdk(miner):
+            return OpOutcome(OP_UNSUPPORTED, "Use a Nano 3S work mode to control hash power.",
+                             op="set_hashpower")
         contacted, reply = await _send_ascset_pipe(miner.ip, encode_hashpower(value))
         return _outcome_from_reply("set_hashpower", reply, contacted=contacted)
 
@@ -1243,6 +1382,26 @@ class AvalonBackend:
         per-action operator authorization at the CLI layer, like every other
         flash path in this toolbox).
         """
+        if self._uses_sdk(miner):
+            if not confirm:
+                return OpOutcome(
+                    status=OP_UNSUPPORTED,
+                    message=(
+                        f"Nano 3S SDK HTTPS .aup OTA is a destructive operator-gated "
+                        f"upload to https://{miner.ip}:8443/api/v1/system/ota "
+                        f"({len(payload)} bytes, version={version}); pass confirm=True "
+                        f"with explicit operator authorization and pinned DCENT_AVALON_SDK_CERT."
+                    ),
+                    op="firmware_upgrade",
+                    device_contact=False,
+                )
+            web_res = await sdk_upload_aup(
+                miner.ip,
+                payload,
+                miner.credentials,
+                filename=f"nano3s-{version or 'update'}.aup",
+            )
+            return _outcome_from_web("firmware_upgrade", web_res)
         eff_api = api_ver
         if eff_api <= 0:
             eff_api = upapi_ver if upapi_ver else 1
@@ -1296,6 +1455,9 @@ class AvalonBackend:
         if normalized in ("workmode", "work_mode", "mode"):
             return await self.set_workmode_op(miner, self._as_int(value))
         if normalized in ("worklevel", "work_level"):
+            if self._uses_sdk(miner):
+                return OpOutcome(OP_UNSUPPORTED, "Use a Nano 3S work mode.",
+                                 op="set_config")
             contacted, reply = await _send_ascset_pipe(
                 miner.ip,
                 encode_worklevel(self._as_int(value)),

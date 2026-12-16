@@ -9,9 +9,6 @@
 # Keep this list in sync with the "shipping tree" leak gate in
 # tests/test_public_docs_no_internal_leak.py.
 
-# --- Agent / internal build context (never public) ---
-CLAUDE.md export-ignore
-AGENTS.md export-ignore
 
 # --- Internal process / campaign / RE docs (private monorepo only) ---
 docs/dev/ export-ignore

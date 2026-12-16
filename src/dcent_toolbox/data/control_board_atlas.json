@@ -1,0 +1,334 @@
+{
+  "schema_version": 1,
+  "source": "projects/dcentos/dcentrald/dcentrald-common/src/control_board_desc.rs",
+  "admissions_source": "projects/dcentos/dcentrald/dcentrald-common/src/board_desc.rs",
+  "generated_from_git_head": "53ed00b2c43fa67739a1cd4a9b9a1cc83185c29f",
+  "generated_utc": "2026-12-15T19:11:37+00:00",
+  "seam_note": "boot_rail is RESERVED for the bootloader-atlas lane's boot-rail authority table (dcentrald-common control_board_desc.rs descriptors, in flight on a parallel branch as of 2026-10-15). It is null until that lane lands; install-rail classifications in the Toolbox come from the generated hardware-enablement matrix, never from this seam.",
+  "row_count": 15,
+  "service_entry_count": 95,
+  "boards": [
+    {
+      "id": "xilinx-zynq-7010-am1",
+      "constructor": "xilinx_zynq_7010_am1",
+      "soc": "Xilinx Zynq-7010 (XC7Z010), dual-core Cortex-A9 @ 766 MHz",
+      "ram_class": "Mb512",
+      "boot_media": "NandWithSd",
+      "install_channels": [
+        "SD_SWAP",
+        "TOOLBOX_FLASH"
+      ],
+      "serves": [
+        "am1-s9",
+        "am1-s9i",
+        "am1-s9j",
+        "am1-s9d",
+        "am1-s9-hydro",
+        "am1-t9",
+        "am1-t9plus",
+        "am1-r4",
+        "am1-s11"
+      ],
+      "evidence_tier": "T4Witnessed",
+      "evidence": "T4-witnessed live S9 fleet — first proven DCENT_OS port, sustained cold-boot mining since 2026-04-19; T1-corpus held research corpus (Zynq-7010, NAND ~10 partitions, triple-redundant BOOT.bin); subtype strings S9/S9_BHB09001 (dcentrald-hal platform/subtype.rs); R4 carrier class from held Antminer-R4-xilinx-vnish-3.8.6-asicdip.tar (AM1_R4_UNCONFIRMED_DATUMS, T2-held); S9 Hydro am1 class per held 2019-09-20 bmminer sha256 81b89d08…ac85 (T2-held); am1-s11 registered am1 Zynq (one corpus comment groups S11 with the 7007 class — open gap)",
+      "boot_rail": null
+    },
+    {
+      "id": "xilinx-zynq-c43",
+      "constructor": "xilinx_zynq_c43",
+      "soc": "Xilinx Zynq am1-class (exact part not separately evidenced)",
+      "ram_class": "Unevidenced",
+      "boot_media": "NandWithSd",
+      "install_channels": [
+        "NOT_YET"
+      ],
+      "serves": [
+        "am1-s9se",
+        "am1-s9k"
+      ],
+      "evidence_tier": "T2Held",
+      "evidence": "T2-held C43 stock fabric independently pinned in docs/dev/2026-09-07-antminer-beta-execution/evidence/r03/implementation.md (exact C43 BM1393 executor, its own MMIO + work codec — never the Braiins ABI); board_desc am1_s9se/am1_s9k rows; SD media writable (r03), onboard install stays separate",
+      "boot_rail": null
+    },
+    {
+      "id": "xilinx-zynq-bm1391",
+      "constructor": "xilinx_zynq_bm1391",
+      "soc": "Xilinx Zynq am1-class (exact part not separately evidenced)",
+      "ram_class": "Unevidenced",
+      "boot_media": "NandWithSd",
+      "install_channels": [
+        "NOT_YET"
+      ],
+      "serves": [
+        "am1-s15",
+        "am1-t15"
+      ],
+      "evidence_tier": "T2Held",
+      "evidence": "T2-held S15/T15 stock flat-FPGA mappings (December-2019 variant, PHYSICAL_BASE 0x40000000, BITSTREAM_SHA256 pinned) in docs/dev/2026-09-07-antminer-beta-execution/evidence/r04/ and dcentrald-hal stock_bm1391.rs; S15/T15 factory profiles (S15 72-chip / T15 60-chip) registered am1 Zynq; boot media SETTLED ATLAS-UNKNOWNS 2026-10-15: the held S15/T15 packages flash a Zynq BOOT.bin chain to raw NAND (stock runme.sh nandwrite mtd0 BOOT.bin@0/dtb@0x1A00000/uImage@0x2000000 + uramdisk to mtd1[+mtd4], byte-identical to the C43 law) and the shared BOOT.bin (sha256 e6b85d66…, the pinned BM1391_SHARED_BOOT_BIN) U-Boot dispatches modeboot via a boot-mode GPIO (nandboot/nandboot_sd); the held S15 guide names the controller 'Ctrl_C43' V1.2011 SoC XC7Z007S — guide-only, its 60-chip geometry conflicts with the exact 72-chip S15 release, so the identity is NOT projected (bm1391_carrier_profile.rs law)",
+      "boot_rail": null
+    },
+    {
+      "id": "bitmain-bm1880-s9k",
+      "constructor": "bitmain_bm1880_s9k",
+      "soc": "Bitmain Sophon BM1880, RISC-V rv64 (riscv-pk machine firmware; \\\n                  bitmain,pinctrl-bm1880 / bitmain,bm1880-sd DT nodes)",
+      "ram_class": "Unevidenced",
+      "boot_media": "Nand",
+      "install_channels": [
+        "NOT_YET"
+      ],
+      "serves": [
+        "am1-s9k"
+      ],
+      "evidence_tier": "T2Held",
+      "evidence": "T2-held public S9k stock package asicminingsupplies/s9k-om-20191213/fw/runme.sh — dual-arch dispatch on /proc/cpuinfo rv64 (flash_riscv) vs ARMv7 (flash_arm → the C43 law); the rv64 path burns fw-1880-201912131001.tar.gz (bl1.bin 30,592 B @mtd0 0x40000 + backup @0x60000; bl2.bin 24,845,684 B @0x80000 with a vector.bin boot vector at 0x0 and 0x20000 around skipped bad blocks). bl2 strings: init_first_hart, riscv,clint0, riscv,debug-013, PLIC, built from riscv-pk at A8_buildenv/riscv-firmware; DT nodes bitmain,pinctrl-bm1880, bitmain,bm1880-sd, bitmain,uart1..11-mux. Serves the same retail S9k as the C43 board — an S9k unit is ONE of the two. No board number observed; no recovery entry evidenced; no DCENT rail reaches it",
+      "boot_rail": null
+    },
+    {
+      "id": "xilinx-zynq-7007s-am2",
+      "constructor": "xilinx_zynq_7007s_am2",
+      "soc": "Xilinx Zynq-7007S, single-core Cortex-A9 @ 667 MHz",
+      "ram_class": "Mb228To512",
+      "boot_media": "NandWithSd",
+      "install_channels": [
+        "SD_SWAP",
+        "TOOLBOX_FLASH"
+      ],
+      "serves": [
+        "am2-s17p",
+        "am2-s17plus",
+        "am2-t17",
+        "am2-t17plus",
+        "am2-s17e",
+        "am2-t17e",
+        "am2-s19",
+        "am2-s19i",
+        "am2-s19a",
+        "am2-s19apro",
+        "am2-s19plus",
+        "am2-s19pro",
+        "am2-s19proa",
+        "am2-s19j",
+        "am2-s19j-classic",
+        "am2-s19-hydro",
+        "am2-s19pro-hydro",
+        "am2-s19pro-plus-hydro",
+        "am2-s19pro-hydro-120",
+        "am2-s19xp-hydro",
+        "am2-s19xp-plus-hydro",
+        "am2-s19exp-hydro",
+        "am2-s21-hydro",
+        "am2-s21xp-hydro",
+        "am2-s21xp-hydro-hv",
+        "am2-s21plus-hydro",
+        "am2-s21plus-hydro-hv",
+        "am2-s21e-hydro",
+        "am2-s21e-xp-hydro",
+        "am2-t19",
+        "am2-t19-hydro",
+        "am2-t19pro-hydro",
+        "am2-u3s21exph",
+        "am3-s19-88",
+        "am3-s19k",
+        "am3-s19kpro",
+        "am3-s19xp",
+        "am3-t21"
+      ],
+      "evidence_tier": "T4Witnessed",
+      "evidence": "T4-witnessed live XIL S19j Pro units lab units (sustained mining, persistent flash 2026-05-17) + S17-class fleet; T1-corpus held research corpus (Zynq-7007S, NAND dual UBI slots); memory rule reference_dcentos_am1_vs_am2_zynq_soc_mapping; T2-held merge-release partitions zynq7007_NBS1902 / zynq7007_BHB42601 / zynq7007_BHB42801; S21 Hydro processor ZYNQ7007 per held topol.conf (sha256 66ee4e64…1e69); U3S21EXPH held FR-1.76 .bmu + factory jig; cross-carrier: held vendor packages awesome-{t21,s19kpro,s19xp,s19-xil}-xil-nand-v1.2.6 in held research corpus; T2-held acquisition merges (2026-10-14 firmware-acquisition F9, sha256-pinned in docs/dev/2026-10-14-firmware-acquisition/MANIFEST.tsv): zynq7007_BHB42XXX byte-identical in the S19j+ and S19j Pro-A 2022-12-26 builds (partition sha256 e6c5ecda…) vs the newer 2023-06 S19j Pro+ build (062db27a…; its zynq topol enumerates 16 machine configs — one more than the 2022-12 builds' identical 15 — adding exactly BHB42612 4x120 to the Pro+ 120/ch class); S19j Pro-A adds zynq7007_BHB42601_A (an '_A' board-revision record); S19j+ adds zynq7007_BHB42701 (BB+Zynq only, no AML/CV records for that board); S21e Hyd. adds zynq7007_HHB70801 (the 708-generation hydro pair's Zynq half, FR-1.42 sha256 4c834358…)",
+      "boot_rail": null
+    },
+    {
+      "id": "amlogic-axg-bhb42",
+      "constructor": "amlogic_axg_bhb42",
+      "soc": "Amlogic S905-family / Meson-AXG A113-class, quad Cortex-A53",
+      "ram_class": "Unevidenced",
+      "boot_media": "EmmcWithSpiNor",
+      "install_channels": [
+        "NOT_YET"
+      ],
+      "serves": [
+        "am3-s19jpro-aml",
+        "am3-s19jproa",
+        "am3-s19jproplus",
+        "am3-s19jplus",
+        "am3-s19jxp",
+        "am3-s19xp",
+        "am3-s19-88",
+        "am3-s19-126"
+      ],
+      "evidence_tier": "T2Held",
+      "evidence": "T2-held S19j-Pro merge-release partitions AMLCtrl_BHB42XXX + AMLCtrl_BHB42601 (re-armada-2026-04-25/bitmain-stock-s19jpro-findings.md) and S19 merge-release partition AMLCtrl_BHB42801 (wave-8 s19-refresh-rows lane); T1-corpus held research corpus (Amlogic S905 family, eMMC + SPI NOR, AES/OTP android boot.img, PIC1704 at 0x20 — NOT NoPic); held vendor packages awesome-{s19jpro,s19jpro-a,s19j-plus,s19j-xp,s19xp,s19-88,s19-126}-aml-nand-v1.2.6 in firmware-archive/; T2-held acquisition merge (2026-10-14 firmware-acquisition F9): the S19j Pro-A 2022-12-26 build adds AMLCtrl_BHB42601_A (an '_A' board-revision record)",
+      "boot_rail": null
+    },
+    {
+      "id": "amlogic-axg-bhb56",
+      "constructor": "amlogic_axg_bhb56",
+      "soc": "Amlogic Meson-AXG A113D-class (conf_platform 0x0811 AXG)",
+      "ram_class": "Unevidenced",
+      "boot_media": "NandWithSd",
+      "install_channels": [
+        "NOT_YET"
+      ],
+      "serves": [
+        "am3-s19k",
+        "am3-s19kpro"
+      ],
+      "evidence_tier": "T4Witnessed",
+      "evidence": "T4-witnessed live stock S19k unit lab unit — BHB56902 EEPROM [0x05,0x11] + catalog + live evidence all identify NoPic BM1366; T1-corpus subtype AMLCtrl_BHB56xxx → NoPic (dcentrald-hal platform/subtype.rs) and toolbox AMLOGIC_AXG_CONTROL_BOARD=BHB56xx (board_catalog.py); T2-held extraction held vendor extraction (fw-info platform aml install_type nand; board boots RAW NAND; aml_upgrade_package platform 0x0811 AXG; SD burn kit)",
+      "boot_rail": null
+    },
+    {
+      "id": "amlogic-bhb68-s21",
+      "constructor": "amlogic_bhb68_s21",
+      "soc": "Amlogic S905D3-class (AXG family; S21++ android-boot carrier)",
+      "ram_class": "Unevidenced",
+      "boot_media": "NandWithSd",
+      "install_channels": [
+        "NOT_YET"
+      ],
+      "serves": [
+        "am3-s21",
+        "am3-s21pro",
+        "am3-s21xp",
+        "amlogic-s21plus",
+        "amlogic-s21proplus",
+        "amlogic-s21plusplus",
+        "amlogic-s21imm",
+        "amlogic-s21xpimm",
+        "amlogic-s21ehydro",
+        "am3-t21",
+        "am3-s19xp-plus"
+      ],
+      "evidence_tier": "T4Witnessed",
+      "evidence": "T4-witnessed live S21 .135 (am3-aml, NoPic TAS5782M kernel DAC — feedback_s21_nopic_no_gpio_reset.md; PSU 0=ON,1=OFF software SoT 2026-09-07); T2-held held research corpus (NAND mtd boot + aml_autoscript SD burn decode 2026-05-16) and held S21 production Enable/Disable call chains; T1-corpus subtype AMLCtrl_BHB68xxx → NoPic; T2-held packages awesome-{s21,s21plus,s21pro,s21xp,t21}-aml + VNish s21-imm/s21ehydro aml pkgs; S21++/Pro+ AXG-class android-boot carrier (frontier-re.md, MEDIUM — board revision open); cross-family: held vnishru-s19xp-plus-aml-nand (sha256 a94ee8c3…2a06) hwscan BHB68707/09 per 2026-10-13-s19xp-single-vendor-decision.md; T2-held acquisition merge (2026-10-14 firmware-acquisition F3/F9): AMLCtrl_H6HB70801 — the 708-generation hydro pair's AML half (FR-1.42(251016-S21e Hyd.).bmu, sha256 4c834358…ba660, serving the amlogic-s21ehydro sku this row already lists)",
+      "boot_rail": null
+    },
+    {
+      "id": "amlogic-h6hb83-s23",
+      "constructor": "amlogic_h6hb83_s23",
+      "soc": "Amlogic AXG-class (S23-generation android-boot carrier)",
+      "ram_class": "Unevidenced",
+      "boot_media": "NandWithSd",
+      "install_channels": [
+        "NOT_YET"
+      ],
+      "serves": [
+        "amlogic-s23",
+        "amlogic-u3s23h"
+      ],
+      "evidence_tier": "T2Held",
+      "evidence": "T2-held contract-verified stock BMUs (acquisition-20261018): FR-1.29(260819-S23 Hyd.).bmu sha256 68423441fc33b5b21e74aa190c64d5d5d5b93be134e9a1b7495c071bcf37fdea carrying carrier identity AMLCtrl_H6HB83XXX (miner_type_hash 0x97605662F4CB290B, preimage-registered 2026-11-01) and FR-1.38(260817-U3S23H).bmu sha256 96167bab69098e80d942be1a8e3d9d336b2156bdb0a2eae26407219e5eb1326f carrying AMLCtrl_H1HB83XXX (0x630BD9942133E403); both bodies aml-android-boot AXG-class with nested AMLSECU 0x905 metadata (s23-admission decode, round-4/5); no live unit ever contacted — board-side contracts (registry key, PSU chain, GPIO polarities) untraced",
+      "boot_rail": null
+    },
+    {
+      "id": "amlogic-u2l9h-carrier",
+      "constructor": "amlogic_u2l9h_carrier",
+      "soc": "Amlogic AXG-class (U2L9H VNish-corpus DTB `amlogic, axg`, \\\n                  amlogic-dt-id `axg_s400_v03sbr`; board generation/class \\\n                  unevidenced)",
+      "ram_class": "Unevidenced",
+      "boot_media": "Nand",
+      "install_channels": [
+        "NOT_YET"
+      ],
+      "serves": [
+        "amlogic-u2l9h"
+      ],
+      "evidence_tier": "T2Held",
+      "evidence": "T2-held competitor corpus (acquisition-20260915): vnishru-u2l9h-aml-nand-v1.3.5.tar.gz sha256 2b0e5c13f24dd6d875eddb75d9d4d1de59a42732067ef64693a860c13723fa3e (22,504,222 B, re-hashed at registration); carrier held-byte-proven Amlogic AXG-class by the package's own devicetree.dtb (md5 31d1afa4.. verified against the package fw.md5 manifest; 4 serial aliases) + fw-info.json platform=aml install_type=nand; VNish aml/cv/xil board-suffix law cross-verifies on 30+ held packages; official product-tree row U2L9H under LTC+DOGE Scrypt (both held listAlgorithm dumps) — no unit ever contacted, no Bitmain stock package exists publicly (manuals only)",
+      "boot_rail": null
+    },
+    {
+      "id": "microbt-cb6",
+      "constructor": "microbt_cb6",
+      "soc": "Microbt CB6 class (Allwinner H616 sun50iw9p1, quad Cortex-A53, \\\n                  aarch64; the held-unit M60S_VK10 lineage)",
+      "ram_class": "Unevidenced",
+      "boot_media": "Unevidenced",
+      "install_channels": [
+        "NOT_YET"
+      ],
+      "serves": [
+        "whatsminer-m60s"
+      ],
+      "evidence_tier": "T2Held",
+      "evidence": "T2-held identity records: the 2025 stock CSV roster (66 M60-family rows) + INI [M60VK20]/[M60VK40] binning + the held lab unit M60S_VK10 (never contacted, gate G-A); SoC = Allwinner H616 held-byte-proven by the DTB/boot0/TOC1 corpus (WHATSMINER-SCOPE §2.1) — no Rockchip anywhere in the corpus (the pre-2026-11 'RK-class' label was drift); the SD boot order is tractable-now per the scope verdict but no boot/install receipt exists — rails NONE",
+      "boot_rail": null
+    },
+    {
+      "id": "ti-am335x-bbctrl",
+      "constructor": "ti_am335x_bbctrl",
+      "soc": "TI AM335x Sitara, single-core Cortex-A8 @ 1 GHz",
+      "ram_class": "Mb512",
+      "boot_media": "NandWithSd",
+      "install_channels": [
+        "NOT_YET"
+      ],
+      "serves": [
+        "am3-bb",
+        "am3-bb-s19jpro",
+        "am3-s19-88"
+      ],
+      "evidence_tier": "T4Witnessed",
+      "evidence": "T4-witnessed live lab unit LuxOS BB S19j Pro on S19J_IO_BOARD_V2_0 (fw=0x89 dsPICs 0x20-0x22, accepted shares 2026-05-13); T1-corpus held research corpus (AM335x, NAND ~12 partitions + SD FAT loader alt path); T2-held merge-release partitions BBCtrl_BHB42XXX/BHB42601/BHB42801 + dev-kit BBCtrl_rootfs /etc/subtype + vendor packages awesome-{s19jpro,s19j,s19-88}-bb-nand-v1.2.6; RAM 512 MB T0-public (BeagleBone Black class); T2-held acquisition merges (2026-10-14 firmware-acquisition F9): S19j Pro-A adds BBCtrl_BHB42601_A ('_A' revision record) and S19j+ adds BBCtrl_BHB42701 (BB+Zynq only); the 2023-06 S19j Pro+ merge DROPS the BBCtrl record entirely (AML/CV/Zynq only) — the S19-family BB control board exits the merge set by 2023-06 (observed exit, not a retirement claim)",
+      "boot_rail": null
+    },
+    {
+      "id": "cvitek-cv1835-cvctrl",
+      "constructor": "cvitek_cv1835_cvctrl",
+      "soc": "Cvitek CV1835, quad Cortex-A53 (ARM32 userspace via COMPAT)",
+      "ram_class": "Unevidenced",
+      "boot_media": "Emmc",
+      "install_channels": [
+        "NOT_YET"
+      ],
+      "serves": [
+        "cv1835-s19jpro",
+        "cv1835-s19kpro",
+        "cv1835-s19xp",
+        "cv1835-s19jxp",
+        "cv1835-t21",
+        "cv1835-s21plus-hydro",
+        "cv1835-u3s19xph",
+        "cv1835-u3s19xpplush",
+        "am3-s19-88",
+        "am3-s19k",
+        "am3-s19kpro",
+        "am3-s19xp",
+        "am3-t21"
+      ],
+      "evidence_tier": "T2Held",
+      "evidence": "T2-held S19j-Pro merge partition CVCtrl_BHB42XXX + dev-kit CVCtrl_rootfs /etc/subtype + S19 merge CVCtrl partition + vendor packages awesome-{s19jpro,s19j,s19kpro,s19xp,t21}-cv-nand-v1.2.6; T1-corpus held research corpus (CV1835, eMMC 7-partition GPT, no A/B; SD install structurally impossible); S19K-PRO-RE-CONSOLIDATION.md cv row (CV1835 eMMC-first, sd2nand-cvctrl); U3S19XP+/H settled by held FR-1.4 .bmu (cv1835-u3s19xpplush row)",
+      "boot_rail": null
+    },
+    {
+      "id": "stm32mp15-bcb100",
+      "constructor": "stm32mp15_bcb100",
+      "soc": "ST STM32MP157CAB3, dual Cortex-A7 (no Bitmain FPGA)",
+      "ram_class": "Unevidenced",
+      "boot_media": "EmmcWithSd",
+      "install_channels": [
+        "NOT_YET"
+      ],
+      "serves": [
+        "bcb100-s19jpro"
+      ],
+      "evidence_tier": "T1Corpus",
+      "evidence": "T1-corpus held research corpus (STM32MP157CAB3, four hashboard connectors, microSD, bos-build OpenWrt stm32mp15/ii1 eMMC + SD image outputs); registry bcb100-s19jpro row is management-only lab class — no held unit",
+      "boot_rail": null
+    },
+    {
+      "id": "canaan-k230-nano3s",
+      "constructor": "canaan_k230_nano3s",
+      "soc": "Canaan Kendryte K230D SiP, dual-core RISC-V C908 (Linux ~800 MHz + \\\n                  RT-Smart 1.6 GHz); on-package SiP RAM 112 MiB per the TNA report — \\\n                  single-source, not projected",
+      "ram_class": "Unevidenced",
+      "boot_media": "Nand",
+      "install_channels": [
+        "NOT_YET"
+      ],
+      "serves": [
+        "avalon-nano3s"
+      ],
+      "evidence_tier": "T2Held",
+      "evidence": "T2-held whole-device stock sources (NANO3-NANO3S-GAPMAP section 1.1/section 3.3): the 3S stock USB_UP.AUP sha 9c6d602d.. + the whole-device Avalon_Nano3s_release_Udisk aup.img b3101f2d.. pin the NANO3S_IMAGE_MAP (SPL/uboot/env/rtt/linux/rootfs/app/data on a Winbond W25N02KW 256 MiB SPI-NAND — no SD-card route exists on either K230 device); the TNA-OS v0.4.7 ELF (2b45dd11..) + the nano-mujina board string h1_f1_v1_nano3s_3197S pin the 12x A3197S chain; our KBURN maskrom USB rail (29F1:0230, READ_LBA readback) is mechanism-proven LIVE on the sibling Nano 3 non-S unit and desk-pinned for the 3S — but no 3S unit exists in the fleet (docs/PROJECT_LOG.md:19913) and no 3S-geometry DCENT image has ever booted (gapmap G2); every install rail bench-gated — rails NONE",
+      "boot_rail": null
+    }
+  ]
+}

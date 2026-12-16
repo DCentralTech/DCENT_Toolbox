@@ -325,7 +325,7 @@ def test_run_set_target_unreachable_emits_target_unreachable(capsys, monkeypatch
 
 
 def test_dcentos_fan_set_refuses_before_ssh(monkeypatch):
-    miner = Miner(ip="10.0.0.25", firmware=FirmwareType.DCENTOS)
+    miner = Miner(ip="203.0.113.25", firmware=FirmwareType.DCENTOS)
 
     async def fail_ssh(*args, **kwargs):
         raise AssertionError("DCENT_OS fan set must refuse before SSH")
@@ -340,7 +340,7 @@ def test_dcentos_fan_set_refuses_before_ssh(monkeypatch):
 
 
 def test_dcentos_fan_auto_refuses_before_ssh(monkeypatch):
-    miner = Miner(ip="10.0.0.25", firmware=FirmwareType.DCENTOS)
+    miner = Miner(ip="203.0.113.25", firmware=FirmwareType.DCENTOS)
 
     async def fail_ssh(*args, **kwargs):
         raise AssertionError("DCENT_OS fan auto must refuse before SSH")

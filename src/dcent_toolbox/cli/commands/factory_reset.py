@@ -20,11 +20,11 @@ Gating model (DOUBLE GATE):
 
 Plus a hard refusal list:
 
-- ``192.168.1.74`` and ``192.168.1.139`` (retired am2 Zynq units —
+- ``203.0.113.74`` and ``203.0.113.139`` (retired am2 Zynq units —
   factory-reset can't fix a corrupted hb2 EEPROM, and the operator's
   active bench workflow leaves these as recovery-procedure references
   only).
-- ``192.168.1.78`` (stock-Amlogic evidence-gap target) refused
+- ``203.0.113.78`` (stock-Amlogic evidence-gap target) refused
   unless ``--accept-evidence-gap-target`` is also explicit.
 
 Per-firmware command surface (best-effort):
@@ -82,8 +82,8 @@ PROOF_SCOPE_BLOCKED_BY_GATE = "blocked_by_gate"
 
 # Hard refusal list — see `the DCENT_OS firmware repo § RETIRED UNITS`.
 RETIRED_IPS: frozenset[str] = frozenset({
-    "192.168.1.74",
-    "192.168.1.139",
+    "203.0.113.74",
+    "203.0.113.139",
 })
 
 # Evidence-gap targets — non-retired but require explicit gate flag.
@@ -138,7 +138,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help=(
             "Lab override: allow factory-reset on known evidence-gap "
-            "targets (e.g. 192.168.1.78). Retired units (.74/lab unit) "
+            "targets (e.g. 203.0.113.78). Retired units (lab units) "
             "remain blocked even with this flag."
         ),
     )

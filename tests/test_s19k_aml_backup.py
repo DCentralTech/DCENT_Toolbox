@@ -243,7 +243,7 @@ def test_packaged_backup_bundle_is_byte_exact_to_canonical_dcentos() -> None:
         assert packaged.read_bytes() == canonical.read_bytes()
         assert packaged.stat().st_size == expected_bytes
         assert backup._sha256_file(packaged) == expected_sha256
-    assert sum(item[1] for item in backup.BACKUP_BUNDLE_MEMBERS) == 142261
+    assert sum(item[1] for item in backup.BACKUP_BUNDLE_MEMBERS) == 149288
 
 
 def test_backup_plan_locks_exact_variant_and_backup_only_argv(tmp_path: Path) -> None:
@@ -623,7 +623,7 @@ def test_first_install_plan_uses_wheel_command_without_restore_claim() -> None:
     assert stage.order == 4
     assert stage.name == "physical backup capture + dry-run rollback walk"
     assert stage.plan_command.startswith("dcent s19k-aml-first-install backup ")
-    assert "dcentos" not in stage.plan_command
+    assert "projects/dcentos" not in stage.plan_command
     assert "--execute-read-only-backup" in stage.plan_command
     assert "physical backup candidate only" in stage.gate
     assert "independently witnessed stock-recovery rehearsal receipt" in stage.gate

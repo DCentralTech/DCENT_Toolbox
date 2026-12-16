@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import ast
 import hashlib
 import inspect
@@ -341,7 +343,8 @@ def test_all_action_authority_and_all_semantic_inference_stay_false() -> None:
             **constructor_values,
             authority=object(),  # type: ignore[arg-type]
         )
-    with pytest.raises(ValueError, match="init=False"):
+    replace_error = TypeError if sys.version_info >= (3, 13) else ValueError
+    with pytest.raises(replace_error, match="init=False"):
         replace(result, authority=object())  # type: ignore[arg-type]
     assert result.units_inferred is False
     assert result.defaults_inferred is False

@@ -91,7 +91,7 @@ def test_detect_firmware_http_identifies_stock_bitmain_beaglebone(monkeypatch):
     monkeypatch.setattr("dcent_toolbox.core.detector.get_version", _none)
     monkeypatch.setattr("dcent_toolbox.core.detector.ssh_command", _none)
 
-    miner = asyncio.run(detect_firmware(Miner(ip="192.168.1.79")))
+    miner = asyncio.run(detect_firmware(Miner(ip="203.0.113.79")))
 
     assert miner.firmware == FirmwareType.STOCK_BITMAIN
     assert miner.platform.board_family == "am3-bb"
@@ -125,7 +125,7 @@ def test_detect_firmware_http_s19j_xilinx4_is_am2_not_s19k(monkeypatch):
     monkeypatch.setattr("dcent_toolbox.core.detector.get_version", _none)
     monkeypatch.setattr("dcent_toolbox.core.detector.ssh_command", _none)
 
-    miner = asyncio.run(detect_firmware(Miner(ip="10.0.0.25")))
+    miner = asyncio.run(detect_firmware(Miner(ip="203.0.113.25")))
     assert miner.firmware == FirmwareType.STOCK_BITMAIN
     assert miner.platform.board_family == "am2"
     assert miner.platform.board_target == "am2-s19jpro-zynq"
@@ -158,7 +158,7 @@ def test_detect_firmware_http_s9_xilinx314_is_am1(monkeypatch):
     monkeypatch.setattr("dcent_toolbox.core.detector.get_version", _none)
     monkeypatch.setattr("dcent_toolbox.core.detector.ssh_command", _none)
 
-    miner = asyncio.run(detect_firmware(Miner(ip="10.0.0.36")))
+    miner = asyncio.run(detect_firmware(Miner(ip="203.0.113.36")))
     assert miner.platform.board_family == "am1"
     assert miner.platform.board_target == "am1-s9"
     assert "http:/cgi-bin/get_system_info.cgi:xilinx-3.14" in miner.platform.evidence
@@ -185,7 +185,7 @@ def test_sku_from_devdetails_live_s19k_shape():
 
 
 def test_detect_braiins_dt_amlogic_recovers_s19k_from_devdetails(monkeypatch):
-    """Live .88: DT_MODEL=Amlogic must not wipe SKU; 4028 Model wins."""
+    """Live lab unit: DT_MODEL=Amlogic must not wipe SKU; 4028 Model wins."""
 
     async def _check_port(_ip: str, port: int) -> bool:
         return port in (22, 80, 4028)
@@ -212,6 +212,7 @@ def test_detect_braiins_dt_amlogic_recovers_s19k_from_devdetails(monkeypatch):
             }
         return {"VERSION": [{"BOSer": "boser-buildroot 0.1.0-db69f9bc"}]}
 
+    monkeypatch.setattr("dcent_toolbox.core.detector._btminer_get_version", _none)
     monkeypatch.setattr("dcent_toolbox.core.detector.check_port", _check_port)
     monkeypatch.setattr("dcent_toolbox.core.detector.http_get_json", _none)
     monkeypatch.setattr("dcent_toolbox.core.detector.http_get", _none)
@@ -219,7 +220,7 @@ def test_detect_braiins_dt_amlogic_recovers_s19k_from_devdetails(monkeypatch):
     monkeypatch.setattr("dcent_toolbox.core.detector.ssh_command", _ssh_command)
     monkeypatch.setattr("dcent_toolbox.core.detector.cgminer_command", _cgminer)
 
-    miner = asyncio.run(detect_firmware(Miner(ip="192.168.1.88")))
+    miner = asyncio.run(detect_firmware(Miner(ip="192.0.2.88")))
     assert miner.firmware == FirmwareType.BRAIINSOS
     assert miner.model == "Antminer S19k Pro"
     assert miner.platform.board_family == "amlogic"
@@ -250,7 +251,7 @@ def test_detect_firmware_http_s19k_generic_xilinx_is_not_am2(monkeypatch):
     monkeypatch.setattr("dcent_toolbox.core.detector.get_version", _none)
     monkeypatch.setattr("dcent_toolbox.core.detector.ssh_command", _none)
 
-    miner = asyncio.run(detect_firmware(Miner(ip="192.168.1.78")))
+    miner = asyncio.run(detect_firmware(Miner(ip="203.0.113.78")))
     assert miner.platform.board_target == ""
     assert miner.platform.board_family in ("", "unknown")
     assert "s21" not in miner.platform.board_target
@@ -299,7 +300,7 @@ def test_detect_firmware_http_classifies_dcentos_axeos_compat_info(monkeypatch):
     monkeypatch.setattr("dcent_toolbox.core.detector.get_version", _none)
     monkeypatch.setattr("dcent_toolbox.core.detector.ssh_command", _none)
 
-    miner = asyncio.run(detect_firmware(Miner(ip="192.168.1.100")))
+    miner = asyncio.run(detect_firmware(Miner(ip="203.0.113.100")))
 
     assert miner.firmware == FirmwareType.DCENTOS
     assert miner.firmware != FirmwareType.BITAXE
@@ -330,7 +331,7 @@ def test_detect_firmware_ssh_identifies_luxos_s19jpro_beaglebone(monkeypatch):
     monkeypatch.setattr("dcent_toolbox.core.detector.get_version", _none)
     monkeypatch.setattr("dcent_toolbox.core.detector.ssh_command", _ssh_command)
 
-    miner = Miner(ip="192.168.1.79")
+    miner = Miner(ip="203.0.113.79")
     miner.model = "Antminer S19j Pro"
     miner = asyncio.run(detect_firmware(miner))
 
@@ -525,13 +526,14 @@ def test_detect_bare_cgminer_does_not_force_bitmain_make(monkeypatch):
     async def _version(_ip: str, **_kwargs):
         return {"VERSION": [{"CGMiner": "4.11.1", "API": "3.7"}]}
 
+    monkeypatch.setattr("dcent_toolbox.core.detector.cgminer_command", _none_factory())
     monkeypatch.setattr("dcent_toolbox.core.detector.check_port", _check_port)
     monkeypatch.setattr("dcent_toolbox.core.detector.http_get_json", _none_factory())
     monkeypatch.setattr("dcent_toolbox.core.detector.http_get", _none_factory())
     monkeypatch.setattr("dcent_toolbox.core.detector.get_version", _version)
     monkeypatch.setattr("dcent_toolbox.core.detector.ssh_command", _none_factory())
 
-    miner = asyncio.run(detect_firmware(Miner(ip="192.168.1.92")))
+    miner = asyncio.run(detect_firmware(Miner(ip="192.0.2.92")))
 
     # Confirmed mining API, but the make is NOT falsely set to Bitmain.
     assert miner.confirmed_miner is True
@@ -655,7 +657,7 @@ def test_detect_braiinsos_s9_zynq_dt_model_is_am1(monkeypatch):
     monkeypatch.setattr("dcent_toolbox.core.detector.get_version", _none_factory())
     monkeypatch.setattr("dcent_toolbox.core.detector.ssh_command", _ssh_command)
 
-    miner = asyncio.run(detect_firmware(Miner(ip="192.168.1.135")))
+    miner = asyncio.run(detect_firmware(Miner(ip="203.0.113.135")))
 
     assert miner.firmware == FirmwareType.BRAIINSOS
     assert miner.model == "AntMiner S9 Miner Control Board"
@@ -676,6 +678,7 @@ def test_detect_probes_whatsminer_v3_port_4433(monkeypatch):
     async def _btminer(_ip: str, timeout: float = 5.0):
         return {"STATUS": "S", "Msg": {"fw_ver": "v3", "model": "M66S"}}
 
+    monkeypatch.setattr("dcent_toolbox.backends.whatsminer_v3.probe_v3_device_info", _none_factory())
     monkeypatch.setattr("dcent_toolbox.core.detector.check_port", _check_port)
     monkeypatch.setattr("dcent_toolbox.core.detector.http_get_json", _none_factory())
     monkeypatch.setattr("dcent_toolbox.core.detector.http_get", _none_factory())
@@ -683,7 +686,7 @@ def test_detect_probes_whatsminer_v3_port_4433(monkeypatch):
     monkeypatch.setattr("dcent_toolbox.core.detector._btminer_get_version", _btminer)
     monkeypatch.setattr("dcent_toolbox.core.detector.ssh_command", _none_factory())
 
-    miner = asyncio.run(detect_firmware(Miner(ip="192.168.1.97")))
+    miner = asyncio.run(detect_firmware(Miner(ip="192.0.2.97")))
 
     assert 4433 in seen_ports  # the new V3 port is probed
     assert 443 in seen_ports
@@ -819,7 +822,7 @@ def test_detect_s19k_ssh_amlogic_writes_catalog_id_not_s21(monkeypatch):
         "SOC=amlogic",
     ]))
     miner = asyncio.run(detect_firmware(Miner(
-        ip="192.168.1.78",
+        ip="203.0.113.78",
         model="Antminer S19k Pro",
     )))
     assert miner.platform.board_family == "amlogic"
@@ -835,7 +838,7 @@ def test_detect_s19j_ssh_generic_zynq_is_not_am2(monkeypatch):
         "SOC=zynq",
     ]))
     miner = asyncio.run(detect_firmware(Miner(
-        ip="10.0.0.25",
+        ip="203.0.113.25",
         model="Antminer S19j Pro",
     )))
     assert miner.platform.board_target == ""

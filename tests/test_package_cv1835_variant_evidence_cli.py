@@ -24,7 +24,11 @@ def test_cv1835_variant_inventory_cli_is_no_contact_json(capsys) -> None:
     assert payload["recovery_write_authorized"] is False
     covered = {row["model"] for row in payload["model_coverage"]}
     assert covered == {
+        "Antminer S19 (88)",
+        "Antminer S19 (126)",
         "Antminer S19 Pro",
+        "Antminer S19J",
+        "Antminer S19j+",
         "Antminer S19j XP",
         "Antminer S19k Pro",
         "Antminer S19 XP",
@@ -32,6 +36,10 @@ def test_cv1835_variant_inventory_cli_is_no_contact_json(capsys) -> None:
         "Antminer T21",
         "Antminer S21",
     }
+    for row in payload["model_coverage"]:
+        if row["model"] in {"Antminer S19 (88)", "Antminer S19 (126)", "Antminer S19J", "Antminer S19j+"}:
+            assert len(row["runtime_artifact_ids"]) == 1
+            assert row["recovery_bundle_ids"] == []
 
 
 def test_cv1835_variant_inventory_cli_refuses_missing_corpus(tmp_path, capsys) -> None:

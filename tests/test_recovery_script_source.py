@@ -21,7 +21,7 @@ def checkout(tmp_path, monkeypatch):
     binding = next(item for item in source.EXTERNAL_RECOVERY_SCRIPT_BINDINGS
                    if item.binding_id == "external-revert-script.am2-xil")
     fixture = replace(binding, source_sha256s=tuple(
-        ("dcentos/" + name, hashlib.sha256(data).hexdigest)
+        ("projects/dcentos/" + name, hashlib.sha256(data).hexdigest())
         for name, data in files.items()))
     monkeypatch.setattr(source, "EXTERNAL_RECOVERY_SCRIPT_BINDINGS", (fixture,))
     return root, files
@@ -92,6 +92,6 @@ def test_real_companion_dependency_closure_matches_registry():
     if not root.is_dir():
         pytest.skip("companion source checkout absent")
     for binding in source.EXTERNAL_RECOVERY_SCRIPT_BINDINGS:
-        relative = binding.script_path.removeprefix("dcentos/")
+        relative = binding.script_path.removeprefix("projects/dcentos/")
         result = source.read_pinned_recovery_script(root, relative)
         assert relative in dict(result.files)

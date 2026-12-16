@@ -123,7 +123,7 @@ expert audit → 243 findings → per-file verify-then-fix):
   needs quarantining. Its remaining wall-clock cost is deferred out of the
   default fast lane behind a `slow` marker (full CI runs it).
 
-### Safety (2026-05-22 multi-agent review wave)
+### Safety (2026-05-22 security review)
 
 - **`dcent fan set` / `dcent fan auto` now require `--yes` to write.**
   Both perform live fan-PWM writes and previously executed with no
@@ -256,7 +256,7 @@ expert audit → 243 findings → per-file verify-then-fix):
 
 ## [2.5.0] — 2026-05-15/16 — capability expansion + TUI polish
 
-- **Capability expansion** (multi-agent, 1 day): `dcent
+- **Capability expansion**: `dcent
   doctor`, `sdcard write`, `install --list-routes/--route`, `help
   <topic>`, `ssh`, `env-vars`, particles logo/boot splash; 18 TUI
   wizards + S99verify V1–V14 tab + verify-mining terminal proof;

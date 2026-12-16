@@ -11,6 +11,8 @@ shell out to the AM2 builder script). Subcommands:
 - `sdcard am2-build` — wrapper for the AM2 lab SD builder script.
 - `sdcard xilinx-dcent` — exact Xilinx boot-codec + DCENT ramdisk media.
 - `sdcard am2-drill` — guarded AM2 SD/recovery drill.
+- `sdcard boot-inputs` — authenticated ordinary Hydro stock boot inputs.
+- `sdcard devices` — observe local removable and USB disk paths.
 
 `sdcard build` / `sdcard validate` / `sdcard guide`:
 - proof scope `local_artifact_only` for clean local processing,
@@ -30,25 +32,32 @@ import asyncio
 import csv
 import io
 import json
+import shlex
 import subprocess
 import sys
 import tempfile
+import time
+from dataclasses import asdict
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import (
     BarColumn, Progress, TextColumn, TimeRemainingColumn, TransferSpeedColumn,
 )
 from rich.table import Table
+from rich.text import Text
 
 from dcent_toolbox.cli.error_handler import next_step_hint
+from dcent_toolbox.core.config_migration import POOL_SOURCE_FIRMWARES
 from dcent_toolbox.core.flash_readiness import build_flash_readiness
 from dcent_toolbox.core.am1_legacy_external_media import (
     AM1_LEGACY_TARGETS,
     Am1LegacyExternalMediaError,
     analyze_am1_legacy_bundle,
     build_am1_legacy_external_media,
+    verify_am1_legacy_external_media,
 )
 from dcent_toolbox.core.am1_sibling_external_media import (
     Am1SiblingExternalMediaError,
@@ -69,8 +78,11 @@ from dcent_toolbox.core.am2_xilinx_recovery import (
 )
 from dcent_toolbox.core.bm1391_sd_media import prepare_bm1391_media
 from dcent_toolbox.core.c43_native_image import prepare_c43_media
+from dcent_toolbox.core.sdcard_devices import (
+    DeviceDiscoveryError, DeviceDiscoveryTimeout, DeviceSelectionError, discover_sdcard_devices,
+)
 from dcent_toolbox.core.sdcard_writer import (
-    WriteResult, emit_manifest, write_sdcard,
+    WriteResult, detect_platform, emit_manifest, full_image_readback_verified, write_sdcard,
 )
 from dcent_toolbox.core.vnish_sd_builder import (
     BuildOutcome,
@@ -78,6 +90,7 @@ from dcent_toolbox.core.vnish_sd_builder import (
     VnishFamily,
     build_from_vnish,
     list_skus,
+    repo_root_from_here,
 )
 from dcent_toolbox.unlocks.sd_card_builder import (
     build_sd_image, validate_boot_files, get_jumper_guide,
@@ -165,6 +178,7 @@ _MATRIX_FIELDNAMES = (
     "board_target",
     "sdcard_state",
     "sdcard_commands",
+    "source_inspection_commands",
     "artifacts",
     "blockers",
     "next_steps",
@@ -226,6 +240,18 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     sub = p.add_subparsers(dest="sdcard_action", help="SD card action")
+    from . import sdcard_bb_model, sdcard_boot_inputs, sdcard_cvitek_nopic_model, sdcard_entropy, sdcard_epic_umc, sdcard_s19_nopic_model, sdcard_s19_pro_plus_hydro_model, sdcard_s19xpplus_model, sdcard_s23_amlogic_bundle, sdcard_s23_hydro_model, sdcard_s23e_model
+    sdcard_bb_model.register(sub)
+    sdcard_boot_inputs.register(sub)
+    sdcard_cvitek_nopic_model.register(sub)
+    sdcard_entropy.register(sub)
+    sdcard_epic_umc.register(sub)
+    sdcard_s19_pro_plus_hydro_model.register(sub)
+    sdcard_s19_nopic_model.register(sub)
+    sdcard_s19xpplus_model.register(sub)
+    sdcard_s23e_model.register(sub)
+    sdcard_s23_hydro_model.register(sub)
+    sdcard_s23_amlogic_bundle.register(sub)
 
     build_p = sub.add_parser("build", help="Build bootable SD card image")
     build_p.add_argument("boot_dir", help="Directory containing BOOT.bin + image.ub")
@@ -237,6 +263,18 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="Target model (S9; S19-family routes are exact-variant/lab-specific)",
     )
     build_p.add_argument("--size", "-s", type=int, default=64, help="Image size in MB (default: 64)")
+    build_p.add_argument(
+        "--allow-unpinned-boot",
+        dest="allow_unpinned_boot",
+        default=None,
+        metavar="BOOT_FILE",
+        help=(
+            "SD-ADV-H3 pin law: targets outside the SHA-pinned AM1/S9 boot set "
+            "are refused at the door. Pass the exact staged boot file name "
+            "(BOOT.bin or BOOT.BIN) to deliberately admit one named unpinned "
+            "boot chain for a lab build."
+        ),
+    )
     build_p.set_defaults(func=run_build)
 
     validate_p = sub.add_parser("validate", help="Validate boot files for SD card")
@@ -252,11 +290,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
 
     am1_artifact_p = sub.add_parser(
         "am1-artifact",
-        help="Analyze/build an exact S9i/S9j/S9D/T9+ host SD artifact",
+        help="Analyze/build an exact S9i/S9j/S9D/T9+ host SD artifact or verify S9D/T9+ readback",
         description=(
-            "Verify one exact AM1 sibling boot bundle and optionally build a new "
-            "regular-file FAT image. This never writes removable media, authorizes "
-            "operator boot, or mutates miner NAND."
+            "Verify one exact AM1 sibling boot bundle, build a new regular-file FAT image, "
+            "or recheck a S9 Dual or T9+ image against its independently retained SHA256."
         ),
     )
     am1_artifact_p.add_argument(
@@ -267,12 +304,24 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     am1_artifact_p.add_argument(
         "--bundle",
-        required=True,
-        help="Directory containing the exact pinned BOOT/uEnv/bitstream/kernel/DTB/ramdisk",
+        help="Directory containing the exact payloads and, without a recovery ZIP, BOOT.bin",
+    )
+    am1_artifact_mode = am1_artifact_p.add_mutually_exclusive_group()
+    am1_artifact_mode.add_argument(
+        "--output",
+        help="Build a new regular .img file",
+    )
+    am1_artifact_mode.add_argument(
+        "--verify-image",
+        help="Reopen an ordinary S9 Dual or T9+ .img file and verify each FAT payload",
     )
     am1_artifact_p.add_argument(
-        "--output",
-        help="New regular .img path; omit for hash/magic analysis only",
+        "--recovery-archive",
+        help="Exact S9 Dual VNish 3.8.6, T9+ VNish 3.9, or T9+ SD-20Tools ZIP supplying BOOT.bin",
+    )
+    am1_artifact_p.add_argument(
+        "--image-sha256",
+        help="Independently retained full-image SHA256 used with --verify-image",
     )
     am1_artifact_p.add_argument(
         "--size",
@@ -369,6 +418,78 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     native_p.add_argument("--output", help="New host output directory; omit to review without creating files")
     native_p.set_defaults(func=run_native_zynq)
 
+    classic_p = sub.add_parser(
+        "classic-native", help="Verify or prepare a signed prebuilt Classic S19j Pro recovery-entry card",
+        description=("Authenticate the complete prebuilt Classic native card and optionally create a new host copy. "
+                     "No compiler, donor extraction or mtools is required. Enter the exact resident recovery/update "
+                     "SD path; insertion-only boot is unproven and stock boot selection is preserved."),
+    )
+    classic_p.add_argument("operation", choices=("prepare", "recovery"))
+    classic_p.add_argument("--board-target", default="am3-s19jpro-aml", choices=("am3-s19jpro-aml",))
+    classic_p.add_argument("--image", required=True, help="Classic release ZIP, signed native-sd.img, or their release folder")
+    classic_p.add_argument("--output", help="Fresh host output directory (Linux); omit to authenticate in place")
+    classic_p.add_argument("--output-format", choices=("table", "json", "csv"), default="table")
+    classic_p.set_defaults(func=run_classic_native)
+
+    modern_p = sub.add_parser(
+        "modern-native", help="Verify or copy a signed prebuilt S21 DEVELOPMENT managed card",
+        description=("Authenticate the whole prebuilt S21 card and optionally create a new host copy. "
+                     "No compiler, donor extraction or mtools is required. This exact DEVELOPMENT recipe "
+                     "uses a disposable TEST model key; physical SD entry remains unqualified."),
+    )
+    modern_p.add_argument("operation", choices=("prepare", "recovery"))
+    modern_p.add_argument("--board-target", default="am3-s21", choices=("am3-s21",))
+    modern_p.add_argument("--image", required=True, help="Prebuilt managed-sd.img and its signed envelope sidecars, or their folder")
+    modern_p.add_argument("--output", help="Fresh host output directory; omit to authenticate in place")
+    modern_p.add_argument("--output-format", choices=("table", "json", "csv"), default="table")
+    modern_p.set_defaults(func=run_modern_native)
+
+    first_p = sub.add_parser(
+        "first-boot", help="Prepare pool and network settings in a signed native SD image",
+        description="Import operator pools/network into a fresh separate data partition. Signed firmware and mining-disabled defaults are preserved. No card is written.",
+    )
+    from dcent_toolbox.core.current_sd_install import TARGETS as current_install_targets
+    from dcent_toolbox.core.installer import canonical_external_media_target
+    first_p.add_argument("--board-target", required=True, type=canonical_external_media_target,
+                         choices=sorted(current_install_targets))
+    first_p.add_argument("--image", required=True,
+                         help=("Pristine signed native .img, signed ZIP, or a release folder "
+                               "containing the exact board and channel image or .img.zip"))
+    first_p.add_argument("--release-version", help="Expected release version. Defaults to the authenticated version.")
+    first_p.add_argument("--release-channel", choices=("beta", "stable"), default="beta")
+    first_p.add_argument("--pools", help="Source firmware configuration file; only pool endpoints are imported")
+    first_p.add_argument("--source-firmware", choices=POOL_SOURCE_FIRMWARES, default="stock")
+    first_network = first_p.add_mutually_exclusive_group()
+    first_network.add_argument("--network", help="S40 IP/MASK/GW/DNS data or stock network.conf")
+    first_network.add_argument("--dhcp", action="store_true", help="Explicitly select DHCP on first boot")
+    first_p.add_argument("--network-format", choices=("static", "stock"), default="static")
+    first_p.add_argument("--output", help="New host output directory; omit to review without creating files")
+    first_p.add_argument("--output-format", choices=("table", "json", "csv"), default=argparse.SUPPRESS)
+    first_p.set_defaults(func=run_first_boot)
+
+    current_p = sub.add_parser(
+        "current-native", help="Inspect, copy, update or recover signed current native SD image files",
+        description="Use the signed current release's exact version/channel and board target. Updates preserve operator data from a clean offline snapshot. These operations prepare ordinary host files; no card is written.",
+    )
+    current_p.add_argument("operation", choices=("inspect", "prepare", "update", "recovery-copy"))
+    current_p.add_argument("--board-target", required=True, type=canonical_external_media_target,
+                           choices=sorted(current_install_targets))
+    current_p.add_argument("--image", required=True,
+                           help=("Signed native .img, signed ZIP, or a release folder "
+                                 "containing the exact board and channel image or .img.zip"))
+    current_p.add_argument("--release-version", help="Expected release version. Defaults to the authenticated version.")
+    current_p.add_argument("--release-channel", choices=("beta", "stable"), default="beta")
+    current_p.add_argument("--current-image", help="Clean offline full-card snapshot; update only")
+    current_p.add_argument("--output", help="Output folder; use --resume for an existing output")
+    current_p.add_argument("--dry-run", action="store_true", help="Review inputs without preparing output files")
+    current_p.add_argument("--resume", action="store_true", help="Continue a signed prepare, update or recovery-copy")
+    current_p.add_argument("--expected-image-sha256",
+                           help="Independently recorded digest of the signed image inside any supplied ZIP; required for resume")
+    current_p.add_argument("--expected-snapshot-selection-sha256",
+                           help="Independently recorded prior MBR and DATA digest from update review; required to resume update")
+    current_p.add_argument("--output-format", choices=("table", "json", "csv"), default=argparse.SUPPRESS)
+    current_p.set_defaults(func=run_current_native)
+
     am2_build_p = sub.add_parser(
         "am2-build",
         help="Build a matrix-authorized AM2 S17 Pro/S19 Pro/S19j Pro SD image",
@@ -378,6 +499,13 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         choices=("am2-s17p", "am2-s17plus", "am2-t17", "am2-t17plus", "am2-s19pro", "am2-s19j"),
         default=None,
         help="Exact AM2 board target (default: am2-s19pro for compatibility)",
+    )
+    am2_build_p.add_argument(
+        "--repo-root",
+        dest="am2_repo_root",
+        type=Path,
+        default=None,
+        help="Builder workspace containing projects/dcentos (no automatic download)",
     )
     am2_build_p.add_argument("--rootfs", help="S17-family/S19 Pro current squashfs input")
     am2_build_p.add_argument("--runtime", help="S17-family/S19 Pro current ARMv7 dcentrald")
@@ -528,18 +656,62 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     am3bb_stage_p.add_argument("--output-dir", required=True, help="Local directory for extracted payload files")
     am3bb_stage_p.set_defaults(func=run_am3_bb_stage)
 
+    aml_burn_p = sub.add_parser(
+        "aml-burn",
+        help="Compose the Amlogic vendor-window SD auto-burn card (SD-ADV-C1)",
+        description=(
+            "Host-side producer for the Amlogic AXG SD auto-burn card (the "
+            "install-parity rail SD-ADV-C1 closed). The card rides the STOCK "
+            "U-Boot SD-recovery/burn window exactly like VNish's 2-step "
+            "cards: held, SHA-pinned vendor burn inputs (aml_sdc_burn.ini + "
+            "aml_sdc_burn.UBOOT.ENC + the Bitmain stock "
+            "aml_upgrade_package_enc.img) at the FAT root. The window only "
+            "burns platform-key-encrypted packages (ROM OTP-AES wall), so "
+            "the DCENT payload NEVER rides the burn slot: the card burns "
+            "the STOCK image and DCENT_OS is applied post-install only by "
+            "a network rail the target's storage profile admits "
+            "(SD-ADV-M6; per-target — see --list: no burn-card target has "
+            "an admitted DCENT persistent writer today). Plan-only without "
+            "--output; "
+            "--output composes a deterministic FAT16 .img (exclusive "
+            "create, independently verified). For a stock-only image, "
+            "retain the original composer receipt and use dcent recovery "
+            "amlogic-stock-card-readback after transfer. The device burn "
+            "stays the gated operator act."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  dcent sdcard aml-burn --list\n"
+            "  dcent sdcard aml-burn am3-s19xp\n"
+            "  dcent sdcard aml-burn --help\n\n"
+            "Support DCENT development: https://d-central.tech/fund/\n"
+        ),
+    )
+    aml_burn_p.add_argument("target", nargs="?", default=None, help="AML board target (see --list for composition and vendor recovery routes)")
+    aml_burn_p.add_argument("--output", "-o", default=None, help="Output .img path; compose (plan-only when omitted)")
+    aml_burn_p.add_argument("--accept-s19xp-stock-erase", action="store_true",
+                            help="Acknowledge the S19 XP bootloader and full-flash erase")
+    aml_burn_p.add_argument("--confirm-model", help="Type the model read from the physical miner")
+    aml_burn_p.add_argument("--confirm-board-revision", help="Type the revision read from the physical controller")
+    aml_burn_p.add_argument("--stock-archive", default=None, help="Held Bitmain stock recovery archive (default: workspace corpus lookup)")
+    aml_burn_p.add_argument("--capsule", default=None, help="Optional DCENT sysupgrade capsule to carry as post-install payload (model-matched admission)")
+    aml_burn_p.add_argument("--list", dest="list_targets", action="store_true", help="List every public AML target's burn-card admissibility")
+    aml_burn_p.add_argument("--output-format", choices=("table", "json"), default="table", help="Output format")
+    aml_burn_p.set_defaults(func=run_aml_burn)
+
     write_p = sub.add_parser(
         "write",
-        help="Raw-write a built SD image to a physical disk (Windows/Linux/macOS)",
+        help="Write a raw SD image or signed Classic release ZIP (Windows/Linux/macOS)",
         description=(
             "Cross-platform raw SD-card writer. Windows: diskpart-offline + "
             "PhysicalDriveN binary write. Linux: dd bs=4M conv=fsync. macOS: "
             "diskutil unmountDisk + dd to /dev/rdiskN. Refuses oversized "
             "devices (>256 GB) without --yes; refuses OS-disk writes entirely. "
+            "Signed Classic release ZIPs are authenticated and require full readback. "
             "JSON/CSV output reports state only; it never bypasses these gates."
         ),
     )
-    write_p.add_argument("img_path", help="Path to the .img file to write")
+    write_p.add_argument("img_path", help="Path to a raw .img or signed Classic release ZIP")
     write_p.add_argument(
         "--device", required=True,
         help=(
@@ -549,13 +721,20 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     write_p.add_argument(
         "--no-verify", dest="verify", action="store_false", default=True,
-        help="Skip post-write SHA256 sample verify (default: verify)",
+        help="Skip full-image post-write SHA256 verification (default: verify every image byte)",
     )
     write_p.add_argument(
         "--yes", dest="write_yes", action="store_true",
         help=(
             "Acknowledge the oversized-device gate (>256 GB). This does not "
             "override OS-disk refusal."
+        ),
+    )
+    write_p.add_argument(
+        "--historical-recovery", dest="historical_recovery", action="store_true",
+        help=(
+            "Explicitly authorize writing a known superseded Drop-1 image digest "
+            "for intentional historical recovery only."
         ),
     )
     write_p.add_argument(
@@ -576,7 +755,19 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     write_p.add_argument(
         "--dry-run", action="store_true",
-        help="Validate inputs, emit the plan, do not write",
+        help="Validate the local image and preview the write",
+    )
+    write_p.add_argument(
+        "--check-device", action="store_true",
+        help="Require a whole writable SD or USB candidate and check the image fit using host disk metadata",
+    )
+    write_p.add_argument(
+        "--stock-evidence", type=Path, metavar="FILE",
+        help="Use saved controller and hashboard observations for a stock Amlogic BHB42601 Classic ZIP. Requires --stock-bmu.",
+    )
+    write_p.add_argument(
+        "--stock-bmu", type=Path, metavar="FILE",
+        help="Verify the original Bitmain BMU with --stock-evidence. Enables the whole-device check.",
     )
     write_p.add_argument(
         "--manifest", default=None,
@@ -584,19 +775,44 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     write_p.set_defaults(func=run_write)
 
+    devices_p = sub.add_parser(
+        "devices", help="Find raw paths for local SD cards and USB storage",
+        description="List whole-device candidates from read-only host disk metadata.",
+    )
+    devices_p.add_argument(
+        "--wait-for-card", type=int, metavar="SECONDS",
+        help="Wait 1–120 seconds for media after taking a baseline. Insert it when prompted.",
+    )
+    devices_p.add_argument("--for-readback", action="store_true", help="Include write-protected media for a read-only card check.")
+    devices_p.set_defaults(func=run_devices)
+
+    readback_p = sub.add_parser(
+        "verify-card", help="Read back a prepared card against the signed Classic release ZIP",
+        description="Authenticate the Classic ZIP and compare every image byte on the selected card read-only.",
+    )
+    readback_p.add_argument("release", type=Path, help="Publisher's signed Classic release ZIP")
+    readback_p.add_argument("--device", required=True, help="Whole raw path from sdcard devices --for-readback")
+    readback_p.add_argument("--stock-evidence", type=Path, metavar="FILE",
+                            help="Saved stock Amlogic BHB42601 controller and hashboard observations")
+    readback_p.add_argument("--stock-bmu", type=Path, metavar="FILE",
+                            help="Original Bitmain BMU, authenticated together with --stock-evidence")
+    readback_p.set_defaults(func=run_verify_card)
+
     install_p = sub.add_parser(
         "install",
         help="Write exact native beta SD media or inspect vendor-derived candidates",
         description=(
-            "Native am1-s9 builds/writes DCENT_OS SD media. S9i/S9j and C43 S9 SE/S9k consume the "
-            "complete current variant .img and its matching manifest through --payload. "
-            "The legacy --from-vnish xil-class byte-splice remains quarantined; "
-            "use `dcent sdcard xilinx-dcent` for the exact decoded/re-encoded "
-            "BOOT.BIN RSA-bypass path. Exact am3-bb-s19jpro uses the hash-pinned Phase 2G "
-            "Experimental builder and remains cold-boot-unwitnessed; aml-class refuses with a "
-            "structural impossibility message (R3-4 closure); cv1835-class "
-            "refuses (eMMC-first, no SD boot path). All VNish source images "
-            "are SHA256-pinned; fail-closed on mismatch."
+            "Native am1-s9 builds DCENT_OS SD media. Other admitted native AM1/AM2 targets "
+            "accept a published .img with its detached .img.sig or a complete native bundle through "
+            "--payload. If no version is supplied, the signed runtime manifest supplies it. Use --dry-run to inspect "
+            "locally before selecting a removable device. Legacy vendor-image splices remain "
+            "analysis-only; `dcent sdcard xilinx-dcent` owns its separate exact Xilinx route. "
+            "Exact am3-bb-s19jpro uses the Experimental builder with separate lab acknowledgement. "
+            "Exact am3-s19jpro-aml verifies or copies a signed Classic Amlogic card as ordinary files. "
+            "Exact am3-s21 verifies a signed Amlogic management image for local review. "
+            "Exact am2-s23e-u2h, am2-s19pro-hydro and am2-u3s21exph verify and export authenticated stock build inputs. "
+            "Amlogic, CV1835 and legacy donors have no admitted splice/write contract in this "
+            "consumer. Use `dcent board-advisor` to inspect other exact-board routes."
         ),
     )
     install_p.add_argument(
@@ -613,14 +829,27 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         "--list",
         dest="from_vnish_list",
         action="store_true",
-        help="List VNish evidence SKUs, analysis modes, and SHA256 pins.",
+        help=("List exact local input routes and VNish evidence SKUs. "
+              "CSV lists donor evidence. Use sdcard matrix for board readiness."),
     )
     install_p.add_argument(
         "--payload", "--firmware",
         dest="payload",
         default=None,
         help=(
-            "For am1-s9i/am1-s9j/am1-s9se/am1-s9k and native AM2 targets: current .img or its build directory, with sidecar manifest. "
+            "For native AM1/AM2, use the current .img, its build folder, or a release folder "
+            "containing the exact model and channel image or .img.zip. "
+            "Keep the manifest or detached signature and other sidecars beside the image. "
+            "A published image and its detached signature can also be supplied together in one ZIP. "
+            "For am3-s19jpro-aml: signed native-sd.img and its manifest and signature, or their directory. "
+            "For am3-s21: original signed pair or prepared management directory. For a separate configured "
+            ".img or refresh directory, also supply --signed-base. "
+            "For am3-bb-s19jpro: a first-party BBCtrl development .img or signed RAM recovery .img. "
+            "For bcb100-s19jpro: a qualified default or P03 A1.2 diagnostic .img for verification or local copy. "
+            "For bmm100 or bmm101: a model-bound diagnostic .img for verification or local copy. "
+            "For am2-s19-88: original December 2022 Bitmain S19 merge BMU for local BHB42801 boot inputs. "
+            "For am2-s23e-u2h: original public FR-1.8 stock BMU. "
+            "For am2-s19pro-hydro and am2-u3s21exph: the exact original stock BMU for local boot inputs. "
             "Otherwise DCENT_OS payload to splice in place of VNish's update.image.gz "
             "(legacy xil-class analysis only), or the signed am3-bb-s19jpro SD payload "
             "tar for the exact Experimental BB builder. XIL payloads must "
@@ -630,9 +859,14 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     install_p.add_argument(
+        "--signed-base", default=None,
+        help=("Original signed S21 management .img or its directory for a configured --payload. "
+              "Keep the detached .img.sig beside its image."),
+    )
+    install_p.add_argument(
         "--output", "-o",
         default=None,
-        help="Output .img path (xil-class only).",
+        help="Output .img for XIL analysis or a new directory for Classic, S21, BBCtrl, BCB100 or S23e U2H files.",
     )
     install_p.add_argument(
         "--skip-payload-magic-check",
@@ -651,7 +885,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "Board target for native S9 media or offline vendor-artifact "
             "analysis. Exact native AM1/AM2 targets may use --device once their generated media policy admits it; this legacy XIL surface remains "
             "analysis-only (use `sdcard xilinx-dcent` for Experimental media); "
-            "exact am3-bb-s19jpro is lab-gated; aml/cv1835 are structurally refused."
+            "exact am3-bb-s19jpro is lab-gated; aml/cv1835 donors have no admitted splice here."
         ),
     )
     install_p.add_argument(
@@ -659,7 +893,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         dest="sd_device",
         default=None,
         help=(
-            "Physical raw SD device for native am1-s9 or explicitly lab-gated "
+            "Physical raw SD device for admitted native AM1/AM2 images or explicitly lab-gated "
             "exact am3-bb-s19jpro media "
             "(\\\\.\\PhysicalDriveN / /dev/sdX / /dev/rdiskN). Omit to only "
             "build the .img. Legacy VNish XIL splice lanes refuse this option; "
@@ -689,8 +923,29 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "closed vendor boot blob and cold boot still unwitnessed."
         ),
     )
-    install_p.add_argument("--release-version", help="Expected signed current native image version (checked against the actual daemon)")
-    install_p.add_argument("--release-channel", choices=("beta", "stable"), default="beta")
+    install_p.add_argument("--release-version", help="Require a specific signed native version. Omit to use the version from the signed runtime manifest.")
+    install_p.add_argument("--release-channel", choices=("beta", "stable", "experimental", "lab-preview"), default="beta")
+    install_p.add_argument("--accept-risk", action="store_true",
+                           help="Acknowledge the displayed exact-board SD trial risk.")
+    install_p.add_argument(
+        "--historical-recovery", dest="historical_recovery", action="store_true",
+        help=(
+            "Explicitly authorize writing a known superseded Drop-1 image digest "
+            "for intentional historical recovery only."
+        ),
+    )
+    install_p.add_argument(
+        "--donor-boot-bin", dest="donor_boot_bin", default=None, metavar="PATH",
+        help=(
+            "User-supplied stock-signed Zynq-7000 donor boot.bin for AM2 boards "
+            "with RSA_EN eFuse burned (EFUSE_STATUS 0xF800D010 bit 0x400)."
+        ),
+    )
+    install_p.add_argument("--hashboard-selector", help="Exact installed selector for a signed SD trial.")
+    install_p.add_argument("--resume", action="store_true",
+                           help="Continue an ordinary BBCtrl image copy in its existing --output directory.")
+    install_p.add_argument("--expected-image-sha256",
+                           help="Independently recorded whole-image SHA-256 from the BBCtrl review, required for --resume.")
     install_p.set_defaults(func=run_install)
 
     p.set_defaults(func=lambda args: p.print_help())
@@ -802,7 +1057,14 @@ def run_build(args: argparse.Namespace) -> None:
         return
 
     try:
-        result = build_sd_image(boot_dir, output, target_model=model, image_size_mb=size_mb)
+        unpinned = getattr(args, "allow_unpinned_boot", None)
+        result = build_sd_image(
+            boot_dir,
+            output,
+            target_model=model,
+            image_size_mb=size_mb,
+            **({"allow_unpinned_boot": unpinned} if unpinned else {}),
+        )
     except FileNotFoundError as e:
         row = _build_row(
             boot_dir=str(boot_dir),
@@ -1093,12 +1355,13 @@ def run_guide(args: argparse.Namespace) -> None:
     fmt = getattr(args, "output_format", "table")
     model = args.model
 
-    # `get_jumper_guide` returns a default-fallback dict for unknown models
-    # — distinguish "explicit JUMPER_GUIDE entry" from "default fallback"
-    # by checking whether the returned model name maps to a known table key.
+    # `get_jumper_guide` refuses unknown models with a classify-first
+    # discriminator (SD-ADV-H2) — distinguish "unrecognized model" from a
+    # named unsupported-model discriminator so automation can tell a
+    # data gap from a deliberate board-class refusal.
     from dcent_toolbox.unlocks.sd_card_builder import JUMPER_GUIDE
     guide = get_jumper_guide(model)
-    if guide.get("supported") is False:
+    if guide.get("supported") is False and guide.get("discriminator") != "control-board-class-required":
         row = _guide_row(
             model=model,
             success=False,
@@ -1130,9 +1393,9 @@ def run_guide(args: argparse.Namespace) -> None:
             sd_boot=guide.get("sd_boot", ""),
             notes=guide.get("notes", ""),
             detail=(
-                f"No explicit guide for model '{model}'. Default fallback "
-                f"returned ({guide.get('jumper', 'unknown jumper')}). "
-                f"Caveat: {SDCARD_GUIDE_CAVEAT}."
+                f"No explicit guide for model '{model}'. The classify-first "
+                f"refusal was returned (no selector advice exists for an "
+                f"unrecognized label). Caveat: {SDCARD_GUIDE_CAVEAT}."
             ),
         )
         _print_guide_envelope(console, fmt=fmt, row=row, guide=dict(guide))
@@ -1164,18 +1427,38 @@ def run_guide(args: argparse.Namespace) -> None:
 def run_am1_artifact(args: argparse.Namespace) -> int:
     fmt = getattr(args, "output_format", "table")
     try:
-        if args.output:
+        verify_path = getattr(args, "verify_image", None)
+        expected_sha = getattr(args, "image_sha256", None)
+        archive_path = getattr(args, "recovery_archive", None)
+        archive = Path(archive_path) if archive_path is not None else None
+        if verify_path is not None:
+            if archive is None or expected_sha is None or args.bundle:
+                raise Am1LegacyExternalMediaError(
+                    "--verify-image requires --recovery-archive and --image-sha256 and takes no --bundle"
+                )
+            payload = verify_am1_legacy_external_media(
+                args.board_target, Path(verify_path),
+                recovery_archive=archive, expected_image_sha256=expected_sha,
+            )
+            success = True
+        elif not args.bundle or expected_sha is not None:
+            raise Am1LegacyExternalMediaError(
+                "--bundle is required for analysis or build; --image-sha256 requires --verify-image"
+            )
+        elif args.output:
             payload = build_am1_legacy_external_media(
                 args.board_target,
                 Path(args.bundle),
                 Path(args.output),
                 image_size_mb=args.size,
+                recovery_archive=archive,
             )
             success = True
         else:
             analysis = analyze_am1_legacy_bundle(
                 args.board_target,
                 Path(args.bundle),
+                recovery_archive=archive,
             )
             payload = analysis.to_dict()
             success = analysis.artifact_build_authorized
@@ -1221,6 +1504,9 @@ def run_am1_artifact(args: argparse.Namespace) -> int:
         console.print("  persistent install authorized: false")
         if payload.get("image_path"):
             console.print(f"  image: {payload.get('image_path')}")
+        if payload.get("image_sha256"):
+            console.print(f"  image SHA256: {payload.get('image_sha256')}")
+        if payload.get("manifest_path"):
             console.print(f"  manifest: {payload.get('manifest_path')}")
         for problem in payload.get("missing_or_invalid", []):
             console.print(f"  [red]refused:[/red] {problem}")
@@ -1273,6 +1559,154 @@ def run_native_zynq(args: argparse.Namespace) -> int:
         return {"state": "native_sd_image_reviewed", **prepare_zynq_native_media(*values, **options)}
 
     return _run_native_sd_media(args, prepare)
+
+
+def run_classic_native(args: argparse.Namespace) -> int:
+    """Authenticate/copy exact Classic media; no physical device is opened."""
+    from dcent_toolbox.core.amlogic_native_sd import prepare_native_card
+    return _run_prebuilt_amlogic(args, prepare_native_card)
+
+
+def run_modern_native(args: argparse.Namespace) -> int:
+    """Review/copy exact signed S21 DEVELOPMENT media as ordinary host files."""
+    from dcent_toolbox.core.modern_amlogic_native_sd import prepare_native_card
+
+    return _run_prebuilt_amlogic(args, prepare_native_card)
+
+
+def run_first_boot(args: argparse.Namespace) -> int:
+    """Prepare ordinary native media with separately identified operator data."""
+    from dcent_toolbox.core.current_sd_copy import CopyError
+    from dcent_toolbox.core.current_sd_first_boot import prepare_first_boot
+
+    try:
+        payload = prepare_first_boot(args.image, args.board_target, version=args.release_version,
+            channel=args.release_channel, pools=args.pools, source_firmware=args.source_firmware,
+            network=args.network, network_format=args.network_format, dhcp=args.dhcp, output=args.output)
+        status = 0
+    except (OSError, ValueError) as error:
+        payload = {"state": "refused", "message": str(error), "device_contact": "none"}
+        if isinstance(error, CopyError):
+            payload["publication"] = error.outcome
+        status = 2
+    fmt = getattr(args, "output_format", "table")
+    if fmt == "json":
+        print(json.dumps({"result": payload}, indent=2))
+    elif fmt == "csv":
+        flat = {key: json.dumps(value, sort_keys=True) if isinstance(value, (dict, list, tuple)) else value
+                for key, value in payload.items()}
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=list(flat))
+        writer.writeheader()
+        writer.writerow(flat)
+        print(out.getvalue().rstrip())
+    else:
+        console = Console()
+        console.print(payload["state"], markup=False)
+        if payload.get("output_image"):
+            console.print("  image: " + payload["output_image"], markup=False)
+        if payload.get("message"):
+            console.print("  " + payload["message"], markup=False)
+        for warning in payload.get("pool_import_warnings", ()):
+            console.print("  " + warning, markup=False)
+        if status == 0:
+            console.print("  signed firmware preserved; mining remains disabled; physical boot qualification pending")
+    return status
+
+
+def run_current_native(args: argparse.Namespace) -> int:
+    """Expose the existing authenticated ordinary-file journey through the CLI."""
+    from dcent_toolbox.core.current_sd_copy import CopyError
+    from dcent_toolbox.core.current_sd_install import SCHEMAS
+    from dcent_toolbox.core.native_sd_journey import describe_plan, execute_native_sd, plan_native_sd
+
+    try:
+        dry_run = getattr(args, "dry_run", False)
+        plan = plan_native_sd(board_target=args.board_target, action=args.operation,
+            image=args.image, current_image=args.current_image, output=args.output,
+            release_version=args.release_version, release_channel=args.release_channel,
+            resume=getattr(args, "resume", False),
+            expected_image_sha256=getattr(args, "expected_image_sha256", None),
+            expected_snapshot_selection_sha256=getattr(args, "expected_snapshot_selection_sha256", None),
+            review_only=dry_run)
+        if plan["inspection"].get("schema") not in SCHEMAS:
+            raise ValueError("Choose a signed current native release image")
+        if dry_run:
+            result = {"state": "signed_current_native_sd_plan", "dry_run": True, **plan}
+        else:
+            result = execute_native_sd(plan)
+        payload = {"state": "signed_current_native_sd_reviewed", **result,
+                   "operation": args.operation, "device_contact": "none", "network_contact": "none",
+                   "physical_media_written": False, "physical_qualification": "pending"}
+        status = 0
+    except (OSError, ValueError) as error:
+        payload = {"state": "refused", "message": str(error), "operation": args.operation,
+                   "device_contact": "none", "network_contact": "none", "physical_media_written": False}
+        if isinstance(error, CopyError):
+            payload["publication"] = error.outcome
+        status = 2
+    fmt = getattr(args, "output_format", "table")
+    if fmt == "json":
+        print(json.dumps({"result": payload}, indent=2))
+    elif fmt == "csv":
+        flat = {key: json.dumps(value, sort_keys=True) if isinstance(value, (dict, list, tuple)) else value
+                for key, value in payload.items()}
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=list(flat))
+        writer.writeheader()
+        writer.writerow(flat)
+        print(out.getvalue().rstrip())
+    else:
+        console = Console()
+        console.print(payload["state"], markup=False)
+        if payload.get("output_image"):
+            console.print("  image: " + payload["output_image"], markup=False)
+        if payload.get("message"):
+            console.print("  " + payload["message"], markup=False)
+        if status == 0 and payload.get("dry_run"):
+            console.print(describe_plan(plan), markup=False)
+        elif status == 0:
+            console.print("  signed current image verified; host files only; physical boot qualification pending")
+    return status
+
+
+def _run_prebuilt_amlogic(args: argparse.Namespace, prepare_native_card) -> int:
+    from dcent_toolbox.core.current_sd_copy import CopyError
+
+    try:
+        payload = prepare_native_card(Path(args.image), args.board_target,
+                                      output=Path(args.output) if args.output else None,
+                                      operation=args.operation)
+        status = 0
+    except (OSError, ValueError) as error:
+        payload = {"state": "refused", "board_target": args.board_target, "operation": args.operation,
+                   "message": str(error), "nand_writes": False, "device_contact": "none", "network_contact": "none"}
+        if isinstance(error, CopyError):
+            payload["publication"] = error.outcome
+        status = 2
+    if args.output_format == "json":
+        print(json.dumps({"result": payload}, indent=2))
+    elif args.output_format == "csv":
+        flat = {key: json.dumps(value, sort_keys=True) if isinstance(value, (dict, list, tuple)) else value
+                for key, value in payload.items()}
+        out = io.StringIO()
+        writer = csv.DictWriter(out, fieldnames=list(flat))
+        writer.writeheader()
+        writer.writerow(flat)
+        print(out.getvalue().rstrip())
+    else:
+        console = Console()
+        console.print(payload["state"])
+        if payload.get("version"):
+            console.print("  release: " + payload["version"] + "; configured-authority signature verified", markup=False)
+        if payload.get("output_image"):
+            console.print("  image: " + payload["output_image"], markup=False)
+        if payload.get("lifecycle"):
+            console.print("  " + payload["lifecycle"], markup=False)
+        if payload.get("message"):
+            console.print("  " + payload["message"], markup=False)
+        console.print("  physical boot qualification: pending")
+    return status
 
 
 def _run_native_sd_media(args: argparse.Namespace, preparer) -> int:
@@ -1396,6 +1830,7 @@ def _matrix_row(readiness_row) -> dict[str, object]:
         "board_target": readiness_row.board_target,
         "sdcard_state": readiness_row.sdcard_state,
         "sdcard_commands": _join(readiness_row.sdcard_commands),
+        "source_inspection_commands": _join(readiness_row.source_inspection_commands),
         "artifacts": _join(readiness_row.artifacts),
         "blockers": _join(readiness_row.blockers),
         "next_steps": _join(readiness_row.next_steps),
@@ -1635,6 +2070,159 @@ def run_am3_bb_stage(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
+# sdcard aml-burn (the SD-ADV-C1 Amlogic auto-burn card rail)
+# ---------------------------------------------------------------------------
+
+def run_aml_burn(args: argparse.Namespace) -> None:
+    """Plan/compose the Amlogic vendor-window SD auto-burn card.
+
+    Plan/compose split like every producer here: without ``--output`` the
+    command admits + prints the plan (no files created); with ``--output``
+    it composes the deterministic FAT16 card image (exclusive create,
+    independent verification, sidecar manifest). Every refusal is loud.
+    """
+    console = Console()
+    fmt = getattr(args, "output_format", "table")
+    from dcent_toolbox.core.amlogic_sd_burn_card import (
+        AmlSdBurnCardError,
+        aml_burn_target_matrix,
+        canonical_aml_burn_target,
+        compose_aml_burn_card,
+        default_stock_archive_path,
+        plan_aml_burn_card,
+    )
+
+    if getattr(args, "list_targets", False):
+        matrix = aml_burn_target_matrix()
+        if fmt == "json":
+            print(json.dumps({"targets": matrix}, indent=2))
+            return
+        table = Table(title="Amlogic SD auto-burn card targets (SD-ADV-C1)")
+        table.add_column("Target")
+        table.add_column("Label")
+        table.add_column("Composable")
+        table.add_column("Detail", overflow="fold")
+        for row in matrix:
+            table.add_row(
+                row["target"],
+                row["label"],
+                "[green]yes[/green]" if row["admitted"] else "[red]no[/red]",
+                row["detail"],
+            )
+        console.print(table)
+        return
+
+    target = getattr(args, "target", None)
+    if not target:
+        console.print("[red]aml-burn requires a target (or --list)[/red]")
+        return
+    # Target validation first: an unknown token must not be masked by a
+    # missing-corpus archive error.
+    try:
+        target_spec = canonical_aml_burn_target(target)
+    except AmlSdBurnCardError as exc:
+        if fmt == "json":
+            print(json.dumps({"success": False, "error": str(exc)}, indent=2))
+        else:
+            console.print(f"[red]{exc}[/red]")
+        return
+    archive_arg = getattr(args, "stock_archive", None)
+    archive = (Path(archive_arg) if archive_arg else
+               default_stock_archive_path(target) if target_spec.admitted else Path("."))
+    if archive is None:
+        if fmt == "json":
+            print(json.dumps({
+                "success": False,
+                "state": "plan_refused_stock_archive_unheld",
+                "error": (
+                    "held stock archive not found in the workspace corpus; "
+                    "pass --stock-archive with the exact Bitmain recovery "
+                    "archive (sha256-pinned admission)"
+                ),
+            }, indent=2))
+        else:
+            console.print(
+                "[red]Held Bitmain stock archive not found; pass "
+                "--stock-archive (sha256-pinned admission; no donor is "
+                "fabricated).[/red]"
+            )
+        return
+    capsule = getattr(args, "capsule", None)
+    try:
+        plan = plan_aml_burn_card(target, archive, capsule=capsule)
+    except AmlSdBurnCardError as exc:
+        if fmt == "json":
+            print(json.dumps({"success": False, "error": str(exc)}, indent=2))
+        else:
+            console.print(f"[red]{exc}[/red]")
+        return
+
+    output = getattr(args, "output", None)
+    if output is None:
+        payload = {**plan}
+        payload.pop("stock_archive_path", None)
+        if fmt == "json":
+            print(json.dumps(payload, indent=2))
+            return
+        verdict = "[green]plan ready[/green]" if plan.get("admitted") else "[red]refused[/red]"
+        console.print(f"AML auto-burn card plan for [bold]{plan['target']}[/bold]: {verdict}")
+        console.print(f"  state: {plan['state']}")
+        if plan.get("admitted"):
+            console.print(f"  stock profile: {plan['stock_profile']} (sha256 {plan['stock_source_sha256'][:16]}…)")
+            console.print(f"  software hint: {plan['software_build_hint']} (model proven: {plan['exact_physical_model_proven']})")
+            reboot = "1" if plan["burn_effects"]["automatic_reboot"] else "0"
+            console.print("  install mode: vendor window burns the STOCK image "
+                          f"(erase_flash=1, reboot={reboot}, FULL ERASE); DCENT requires a separately admitted install rail")
+            if reboot == "1":
+                console.print("  [yellow]Original vendor recipe: AUTOMATIC REBOOT after burning[/yellow]")
+            console.print("  dcent payload burned by window: [red]no[/red] (ROM OTP-AES wall)")
+            if plan.get("compose_warning"):
+                console.print(plan["compose_warning"], markup=False)
+            console.print("  compose with --output <img> to materialize the card (exclusive create)")
+        else:
+            console.print(f"  refusal: {plan.get('refusal')}")
+            console.print(f"  reroute: {plan.get('reroute')}")
+        return
+
+    try:
+        result = compose_aml_burn_card(
+            plan, Path(output), accept_s19xp_stock_erase=args.accept_s19xp_stock_erase,
+            confirmed_model=args.confirm_model or "", confirmed_revision=args.confirm_board_revision or "",
+        )
+    except AmlSdBurnCardError as exc:
+        if fmt == "json":
+            print(json.dumps({"success": False, "error": str(exc)}, indent=2))
+        else:
+            console.print(f"[red]{exc}[/red]")
+        return
+    if fmt == "json":
+        print(json.dumps(result, indent=2, default=str))
+        return
+    console.print(
+        f"[green]AML auto-burn card composed:[/green] {result['output']} "
+        f"({result['image_bytes']} bytes, sha256 {result['image_sha256'][:16]}…)"
+    )
+    console.print(f"  verification: {result['verification']['state']} ({len(result['verification']['members'])} members)")
+    console.print(f"  sidecar manifest: {result['sidecar']}", markup=False)
+    if not plan["post_install_payload"]["requested"]:
+        readback = shlex.join([
+            "dcent", "recovery", "amlogic-stock-card-readback", str(Path(result["output"]).absolute()),
+            "--board-target", target_spec.canonical, "--stock-archive", str(archive.absolute()),
+            "--expected-image-sha256", result["image_sha256"],
+        ])
+        console.print("  Keep the original receipt separately. Update the image and ZIP paths after transfer.")
+        console.print(f"  {readback}", markup=False, soft_wrap=True)
+    if result["burn_effects"]["automatic_reboot"]:
+        console.print("  [yellow]Original vendor recipe: FULL FLASH ERASE and AUTOMATIC REBOOT[/yellow]")
+    console.print(
+        "  next: [yellow]dcent sdcard write " + result['output'] +
+        " --device <sd-device> --expected-sha256 " + result['image_sha256'] +
+        "[/yellow] then insert + power through the stock SD-recovery entry "
+        "(the burn is the gated operator act)."
+    )
+
+
+# ---------------------------------------------------------------------------
 # am2-build / am2-drill (preserve existing behavior)
 # ---------------------------------------------------------------------------
 
@@ -1728,12 +2316,12 @@ def run_xilinx_dcent(args: argparse.Namespace) -> None:
             result["bytes_written"] = bytes_written
             if write.success:
                 result.update(
-                    state="experimental-media-written-sampled-readback-verified",
+                    state="experimental-media-written-full-readback-verified",
                     success=True,
-                    block_device_write="complete-sampled-readback-verified",
+                    block_device_write="complete-full-readback-verified",
                     device_contact="removable-media-only",
                     message=(
-                        "Experimental DCENT Xilinx image written with sampled "
+                        "Experimental DCENT Xilinx image written with full-image "
                         "readback. This is not a cold-boot witness and NAND remains barred."
                     ),
                 )
@@ -1845,6 +2433,8 @@ def run_am2_build(args: argparse.Namespace) -> None:
     console = Console()
     fmt = getattr(args, "output_format", "table")
     build_args = list(getattr(args, "build_args", []))
+    if build_args[:1] == ["--"]:
+        build_args = build_args[1:]
     unsafe = _reject_unsafe_build_arg(build_args)
     if unsafe:
         if fmt == "json":
@@ -1906,10 +2496,15 @@ def run_am2_build(args: argparse.Namespace) -> None:
         "xil_config": getattr(args, "xil_config", None),
         "size_mb": getattr(args, "size_mb", None),
     }
+    selected_root = getattr(args, "am2_repo_root", None)
+    root_options = {} if selected_root is None else {
+        "repo_root": Path(selected_root).expanduser()
+    }
     result = prepare_am2_external_media(
         board_target,
         execute=not dry_run,
         builder_inputs=builder_inputs,
+        **root_options,
     )
 
     device = getattr(args, "device", None)
@@ -1960,7 +2555,7 @@ def run_am2_build(args: argparse.Namespace) -> None:
                     block_device_write="verified_complete",
                     message=(
                         "Experimental AM2 boot image was written to removable "
-                        "media and sampled readback matched. This is not a "
+                        "media and full-image readback matched. This is not a "
                         "boot witness and onboard storage was not authorized."
                     ),
                 )
@@ -2008,10 +2603,10 @@ def run_am2_drill(args: argparse.Namespace) -> None:
     """
     console = Console()
     fmt = getattr(args, "output_format", "table")
-    script = Path(__file__).resolve().parents[4] / "dcentos" / "scripts" / "build_sd_s19pro.sh"
+    script = repo_root_from_here() / "projects" / "dcentos" / "scripts" / "build_sd_s19pro.sh"
     if not script.exists():
         if fmt == "json":
-            console.print(json.dumps({"success": False, "error": f"AM2 SD builder not found: {script}"}, indent=2))
+            print(json.dumps({"success": False, "error": f"AM2 SD builder not found: {script}"}, indent=2))
         else:
             console.print(f"[red]AM2 SD builder not found: {script}[/red]")
         return
@@ -2020,7 +2615,7 @@ def run_am2_drill(args: argparse.Namespace) -> None:
     unsafe = _reject_unsafe_build_arg(build_args)
     if unsafe:
         if fmt == "json":
-            console.print(json.dumps({"success": False, "error": unsafe}, indent=2))
+            print(json.dumps({"success": False, "error": unsafe}, indent=2))
         else:
             console.print(f"[red]{unsafe}[/red]")
         return
@@ -2030,7 +2625,7 @@ def run_am2_drill(args: argparse.Namespace) -> None:
         proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
     except OSError as e:
         if fmt == "json":
-            console.print(json.dumps({"success": False, "error": f"Failed to launch AM2 SD builder: {e}"}, indent=2))
+            print(json.dumps({"success": False, "error": f"Failed to launch AM2 SD builder: {e}"}, indent=2))
         else:
             console.print(f"[red]Failed to launch AM2 SD builder: {e}[/red]")
         return
@@ -2039,7 +2634,7 @@ def run_am2_drill(args: argparse.Namespace) -> None:
         console.print(proc.stdout.rstrip())
     if proc.returncode != 0:
         if fmt == "json":
-            console.print(json.dumps({
+            print(json.dumps({
                 "success": False,
                 "error": (proc.stderr or "AM2 SD builder failed").rstrip(),
                 "target": args.target,
@@ -2051,7 +2646,7 @@ def run_am2_drill(args: argparse.Namespace) -> None:
 
     runtime_cfg = f" --runtime-config {args.runtime_config}" if args.runtime_config else ""
     if fmt == "json":
-        console.print(json.dumps({
+        print(json.dumps({
             "success": True,
             "target": args.target,
             "artifact_dir": args.artifact_dir,
@@ -2061,7 +2656,9 @@ def run_am2_drill(args: argparse.Namespace) -> None:
                     "state": "available",
                     "guidance": "Boot from SD and validate runtime behavior without touching NAND.",
                     "command_display": f"dcent install {args.target} --runtime-only --runtime-binary <path/to/dcentrald>{runtime_cfg} --artifact-dir {args.artifact_dir}",
-                    "argv": ["dcent", "install", args.target, "--runtime-only", "--runtime-binary", "<path/to/dcentrald>", "--artifact-dir", args.artifact_dir],
+                    "argv": ["dcent", "install", args.target, "--runtime-only", "--runtime-binary", "<path/to/dcentrald>",
+                             *(["--runtime-config", args.runtime_config] if args.runtime_config else []),
+                             "--artifact-dir", args.artifact_dir],
                     "guarded": False,
                     "destructive": False,
                     "automation_ready": True,
@@ -2107,6 +2704,138 @@ def run_am2_drill(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 
+def run_devices(args: argparse.Namespace) -> int:
+    platform = detect_platform()
+    wait = args.wait_for_card
+    for_readback = getattr(args, "for_readback", False)
+    devices = []
+    state, summary = "unavailable", ""
+    try:
+        if wait is not None and not 1 <= wait <= 120:
+            raise DeviceDiscoveryError("--wait-for-card requires 1–120 seconds.")
+        baseline = discover_sdcard_devices(platform, read_only=for_readback)
+        if wait is None:
+            devices = baseline
+            state = "observed"
+            summary = "Local SD and USB candidates." if devices else "No local SD or USB candidates found."
+        else:
+            seen = {disk.device for disk in baseline}
+            print("Insert the card now.", file=sys.stderr, flush=True)
+            deadline = time.monotonic() + wait
+            while (remaining := deadline - time.monotonic()) > 0:
+                time.sleep(min(0.5, remaining))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    current = discover_sdcard_devices(platform, timeout=min(15, remaining), read_only=for_readback)
+                except DeviceDiscoveryTimeout:
+                    if remaining <= 15:
+                        break
+                    raise
+                devices = [disk for disk in current if disk.device not in seen]
+                if devices:
+                    break
+            if devices:
+                state = "media_added" if len(devices) == 1 else "multiple_media_added"
+                summary = "New media observed. Confirm the intended card by its size and model."
+            else:
+                state, summary = "timed_out", "No new candidate appeared before the timeout."
+    except DeviceDiscoveryError as exc:
+        summary = str(exc)
+
+    fmt = getattr(args, "output_format", "table")
+    status = 2 if state == "unavailable" else 1 if state == "timed_out" else 0
+    if fmt == "json":
+        print(json.dumps({"state": state, "platform": platform, "write_authorized": False,
+                          **({"selection_scope": "readback"} if for_readback else {}),
+                          "devices": [asdict(disk) for disk in devices], "summary": summary}, indent=2))
+    elif fmt == "csv":
+        writer = csv.writer(sys.stdout)
+        writer.writerow(["device", "size_bytes", "transport", "model"])
+        for disk in devices:
+            writer.writerow([disk.device, disk.size_bytes, disk.transport, disk.model])
+        if status:
+            print(summary, file=sys.stderr)
+    else:
+        console = Console()
+        console.print(summary, markup=False)
+        if devices:
+            table = Table("Raw device", "Bytes", "Transport", "Model")
+            for disk in devices:
+                table.add_row(Text(disk.device), f"{disk.size_bytes:,}", Text(disk.transport), Text(disk.model))
+            console.print(table)
+            if for_readback:
+                console.print("Pass the confirmed raw path as --device to the readback command for your model.",
+                              markup=False)
+            else:
+                console.print("Use the confirmed raw path with sdcard write --device.", markup=False)
+    return status
+
+
+def _review_classic_stock_args(stock_evidence: Path | None, stock_bmu: Path | None) -> dict:
+    from .controlboard_route import review_classic_stock_source
+
+    if stock_evidence is None or stock_bmu is None:
+        raise ValueError("Supply --stock-evidence and --stock-bmu together.")
+    return review_classic_stock_source(stock_evidence.expanduser(), stock_bmu.expanduser())
+
+
+def run_verify_card(args: argparse.Namespace) -> int:
+    from dcent_toolbox.core.sdcard_writer import verify_classic_card
+
+    stock_evidence = getattr(args, "stock_evidence", None)
+    stock_bmu = getattr(args, "stock_bmu", None)
+    stock_preflight = None
+    try:
+        if stock_evidence is not None or stock_bmu is not None:
+            stock_preflight = {"status": "refused"}
+            stock_preflight = _review_classic_stock_args(stock_evidence, stock_bmu)
+        result = verify_classic_card(args.release.expanduser(), args.device)
+    except (OSError, ValueError, DeviceDiscoveryError) as error:
+        result = {
+            "state": "card_readback_refused", "success": False, "proof_scope": "no_complete_readback",
+            "device": args.device, "error": str(error),
+        }
+        if isinstance(error, DeviceSelectionError):
+            result["reason"] = error.reason
+    report = {**result, "writes_performed": False, "physical_boot_witnessed": False}
+    if stock_preflight is not None:
+        report["stock_preflight"] = stock_preflight
+        if report["success"]:
+            report["proof_scope"] = "signed_stock_classic_full_image_readback"
+
+    fmt = getattr(args, "output_format", "table")
+    if fmt == "json":
+        print(json.dumps(report, indent=2))
+    elif fmt == "csv":
+        fields = [
+            "state", "success", "proof_scope", "device", "board_target", "version", "bytes_read", "sha256_source",
+            "sha256_readback", "writes_performed", "physical_boot_witnessed", "reason", "error",
+        ]
+        row = report.copy()
+        if stock_preflight is not None:
+            fields.extend(("stock_preflight_status", "hashboard", "stock_merge_sha256", "controller_evidence_sha256"))
+            row.update(stock_preflight_status=stock_preflight["status"],
+                       hashboard=stock_preflight.get("identity", {}).get("hashboard"),
+                       stock_merge_sha256=stock_preflight.get("stock_merge_sha256"),
+                       controller_evidence_sha256=stock_preflight.get("controller_evidence_sha256"))
+        writer = csv.DictWriter(sys.stdout, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerow(row)
+    elif report["success"]:
+        console = Console()
+        console.print(f"Verified {report['bytes_read']:,} bytes on {report['device']} against Classic {report['version']}.", markup=False)
+        if stock_preflight is not None:
+            member = stock_preflight["selected_inner_bmu"]
+            console.print(f"Stock profile {stock_preflight['identity']['hashboard']} matched {member['variant']}.", markup=False)
+        console.print(report["lifecycle"], markup=False)
+    else:
+        message = report.get("error") or "The card differs from the signed release. Prepare the card again before booting."
+        Console(stderr=True).print(message, markup=False)
+    return 0 if report["success"] else 2
+
+
 SDCARD_WRITE_STATE_WRITE_OK = "write_ok"
 SDCARD_WRITE_STATE_WRITE_FAILED = "write_failed"
 SDCARD_WRITE_STATE_IMAGE_NOT_FOUND = "image_not_found"
@@ -2116,27 +2845,38 @@ SDCARD_WRITE_STATE_OS_DISK_REFUSED = "os_disk_refused"
 SDCARD_WRITE_STATE_VERIFY_MISMATCH = "verify_mismatch"
 SDCARD_WRITE_STATE_SIGNATURE_MISMATCH = "signature_mismatch"
 SDCARD_WRITE_STATE_DRY_RUN_OK = "dry_run_ok"
+SDCARD_WRITE_STATE_DEVICE_CHECK_REFUSED = "device_check_refused"
+SDCARD_WRITE_STATE_STOCK_PREFLIGHT_REFUSED = "stock_preflight_refused"
 
 SDCARD_WRITE_PROOF_BLOCK_DEVICE_WRITE_AND_READBACK = "block_device_write_and_readback_sample"
+SDCARD_WRITE_PROOF_BLOCK_DEVICE_WRITE_AND_FULL_READBACK = "block_device_write_and_full_image_readback"
 SDCARD_WRITE_PROOF_BLOCK_DEVICE_WRITE_NO_VERIFY = "block_device_write_no_verify"
 SDCARD_WRITE_PROOF_LOCAL_ARTIFACT_UNREADABLE = "local_artifact_unreadable"
 SDCARD_WRITE_PROOF_LOCAL_PLAN_ONLY = "local_plan_only"
+SDCARD_WRITE_PROOF_HOST_DEVICE_OBSERVED = "local_plan_and_host_disk_metadata"
 
 
 def _write_next_action(state: str, result: WriteResult) -> str:
     if state == SDCARD_WRITE_STATE_DRY_RUN_OK:
+        if result.stock_preflight is not None:
+            return "Confirm the reported card details, then repeat the same command without --dry-run to write."
+        if result.destination_check is not None:
+            return "Confirm the reported card details, then repeat with --check-device and omit --dry-run to write."
         return (
             "Confirm the raw removable SD device in the OS disk manager, then "
             "rerun without --dry-run only when the device is correct."
         )
     if state == SDCARD_WRITE_STATE_WRITE_OK:
+        if result.source_release is not None:
+            return "Full-image readback matched. Keep the write manifest and use the Classic resident recovery/update SD entry."
         if result.sha256_match is None:
             return (
                 "Write completed without readback verification; boot only in "
                 "a controlled lab and preserve the write manifest."
             )
+        readback = "Full-image readback" if full_image_readback_verified(result) else "Readback sample"
         return (
-            "Readback sample matched. Preserve the manifest and boot the SD "
+            f"{readback} matched. Preserve the manifest and boot the SD "
             "card according to the board-specific jumper/boot guide."
         )
     if state == SDCARD_WRITE_STATE_IMAGE_NOT_FOUND:
@@ -2146,6 +2886,10 @@ def _write_next_action(state: str, result: WriteResult) -> str:
             "Pass a raw block device such as \\\\.\\PhysicalDriveN, /dev/sdX, "
             "or /dev/rdiskN. Do not pass a mounted partition."
         )
+    if state == SDCARD_WRITE_STATE_DEVICE_CHECK_REFUSED:
+        if result.destination_check["state"] == "image_does_not_fit":
+            return "Choose a card with enough capacity for the image and repeat the preview."
+        return "Use `dcent sdcard devices` to confirm the current card and repeat the preview."
     if state == SDCARD_WRITE_STATE_OVERSIZED_REFUSED:
         return (
             "Use --yes only for a known removable SD device larger than 256 GB; "
@@ -2159,17 +2903,33 @@ def _write_next_action(state: str, result: WriteResult) -> str:
             "rewrite with verification enabled."
         )
     if state == SDCARD_WRITE_STATE_SIGNATURE_MISMATCH:
+        if Path(result.image_path).suffix.lower() == ".zip":
+            return "Check the configured release publisher and obtain the matching signed Classic release ZIP."
         return (
             "The source image did not match its trusted SHA256 (a "
             "<img>.sha256 sidecar or --expected-sha256). Re-download or "
             "rebuild the image, or correct the hash reference; no device "
             "was touched."
         )
+    if state == SDCARD_WRITE_STATE_STOCK_PREFLIGHT_REFUSED:
+        return "Review the stock controller observations and original Bitmain BMU before repeating the preview."
     return "Review errors, confirm image path and raw device, then rerun with --dry-run first."
 
 
 def _classify_write_result(result: WriteResult) -> tuple[str, str]:
     """Map a WriteResult into (state, proof_scope) for the envelope."""
+    if result.destination_check is not None:
+        state = result.destination_check["state"]
+        if state == "startup_disk":
+            return SDCARD_WRITE_STATE_OS_DISK_REFUSED, SDCARD_WRITE_PROOF_HOST_DEVICE_OBSERVED
+        if state == "oversized":
+            return SDCARD_WRITE_STATE_OVERSIZED_REFUSED, SDCARD_WRITE_PROOF_HOST_DEVICE_OBSERVED
+        if state == "inventory_unavailable":
+            return SDCARD_WRITE_STATE_DEVICE_CHECK_REFUSED, SDCARD_WRITE_PROOF_LOCAL_PLAN_ONLY
+        if state != "eligible":
+            return SDCARD_WRITE_STATE_DEVICE_CHECK_REFUSED, SDCARD_WRITE_PROOF_HOST_DEVICE_OBSERVED
+        if result.dry_run and result.success:
+            return SDCARD_WRITE_STATE_DRY_RUN_OK, SDCARD_WRITE_PROOF_HOST_DEVICE_OBSERVED
     if result.dry_run and result.success:
         return SDCARD_WRITE_STATE_DRY_RUN_OK, SDCARD_WRITE_PROOF_LOCAL_PLAN_ONLY
     err_blob = " ".join(result.errors).lower()
@@ -2181,14 +2941,22 @@ def _classify_write_result(result: WriteResult) -> tuple[str, str]:
         return SDCARD_WRITE_STATE_OS_DISK_REFUSED, SDCARD_WRITE_PROOF_LOCAL_ARTIFACT_UNREADABLE
     if any("refusing without --yes" in e.lower() for e in result.errors):
         return SDCARD_WRITE_STATE_OVERSIZED_REFUSED, SDCARD_WRITE_PROOF_LOCAL_ARTIFACT_UNREADABLE
-    if any("signature/hash verification failed" in e.lower() for e in result.errors):
+    if "signature/hash verification failed" in err_blob or "classic release validation failed" in err_blob:
         return SDCARD_WRITE_STATE_SIGNATURE_MISMATCH, SDCARD_WRITE_PROOF_LOCAL_ARTIFACT_UNREADABLE
+    readback_scope = (
+        SDCARD_WRITE_PROOF_BLOCK_DEVICE_WRITE_AND_FULL_READBACK
+        if full_image_readback_verified(result) or (
+            not result.success and result.verification_scope == "full_image_sha256"
+            and result.sha256_readback is not None
+        )
+        else SDCARD_WRITE_PROOF_BLOCK_DEVICE_WRITE_AND_READBACK
+    )
     if result.success:
         if result.sha256_match is None:
             return SDCARD_WRITE_STATE_WRITE_OK, SDCARD_WRITE_PROOF_BLOCK_DEVICE_WRITE_NO_VERIFY
-        return SDCARD_WRITE_STATE_WRITE_OK, SDCARD_WRITE_PROOF_BLOCK_DEVICE_WRITE_AND_READBACK
+        return SDCARD_WRITE_STATE_WRITE_OK, readback_scope
     if result.sha256_match is False:
-        return SDCARD_WRITE_STATE_VERIFY_MISMATCH, SDCARD_WRITE_PROOF_BLOCK_DEVICE_WRITE_AND_READBACK
+        return SDCARD_WRITE_STATE_VERIFY_MISMATCH, readback_scope
     return SDCARD_WRITE_STATE_WRITE_FAILED, SDCARD_WRITE_PROOF_LOCAL_ARTIFACT_UNREADABLE
 
 
@@ -2210,12 +2978,18 @@ def _print_write_envelope(
         "bytes_written": result.bytes_written,
         "duration_s": round(result.duration_s, 3),
         "sha256_source": result.sha256_source or "",
+        "sha256_readback": result.sha256_readback or "",
+        "verification_scope": result.verification_scope,
         "sha256_readback_sample": result.sha256_readback_sample or "",
         "sha256_match": result.sha256_match,
         "dry_run": result.dry_run,
         "errors": list(result.errors),
         "next_action": _write_next_action(state, result),
     }
+    detail_fields = ("source_release", "destination_check", "stock_preflight")
+    for field in detail_fields:
+        if (value := getattr(result, field)) is not None:
+            row[field] = value
     if fmt == "json":
         envelope = {"result": row, "manifest": result.manifest}
         if result.plan:
@@ -2225,6 +2999,9 @@ def _print_write_envelope(
     if fmt == "csv":
         flat = dict(row)
         flat["errors"] = ";".join(row["errors"])
+        for field in detail_fields:
+            if field in row:
+                flat[field] = json.dumps(row[field], sort_keys=True)
         out = io.StringIO()
         writer = csv.DictWriter(out, fieldnames=list(flat.keys()))
         writer.writeheader()
@@ -2243,16 +3020,34 @@ def _print_write_envelope(
         f"[bold]Bytes written:[/bold] {result.bytes_written:,}\n"
         f"[bold]Duration:[/bold] {result.duration_s:.2f}s\n"
         f"[bold]SHA256 (source):[/bold] {result.sha256_source or '-'}\n"
-        f"[bold]SHA256 (readback sample):[/bold] {result.sha256_readback_sample or '-'}\n"
+        f"[bold]SHA256 (readback):[/bold] {result.sha256_readback or result.sha256_readback_sample or '-'}\n"
         f"[bold]SHA256 match:[/bold] {result.sha256_match}\n"
         f"[bold]Next action:[/bold] {row['next_action']}\n"
     )
     if result.errors:
-        summary += "\n[bold red]Errors:[/bold red]\n" + "\n".join(f"  - {e}" for e in result.errors)
+        summary += "\n[bold red]Errors:[/bold red]\n" + "\n".join(f"  - {escape(e)}" for e in result.errors)
+    if result.source_release is not None:
+        release = result.source_release
+        summary += (f"\n[bold]Signed Classic release:[/bold] {release['version']} ({release['board_target']})"
+                    f"\n[bold]SHA256 (archive):[/bold] {release['archive']['sha256']}")
+    if result.stock_preflight is not None:
+        stock = result.stock_preflight
+        summary += f"\n[bold]Stock preflight:[/bold] {stock['status']}"
+        if stock["status"] == "verified":
+            summary += (f" ({escape(stock['identity']['hashboard'])})"
+                        f"\n[bold]SHA256 (Bitmain BMU):[/bold] {stock['stock_merge_sha256']}")
+    if result.destination_check is not None:
+        summary += f"\n[bold]Destination check:[/bold] {result.destination_check['state']}"
+        observed = result.destination_check.get("observed")
+        if observed is not None:
+            summary += (f"\n[bold]Observed media:[/bold] {escape(observed['device'])}, "
+                        f"{observed['size_bytes']:,} bytes, {escape(observed['transport'])}")
+            if observed["model"]:
+                summary += f", {escape(observed['model'])}"
     console.print(Panel(summary, title=title, border_style=color))
 
 
-def run_write(args: argparse.Namespace) -> None:
+def run_write(args: argparse.Namespace) -> int | None:
     console = Console()
     fmt = getattr(args, "output_format", "table")
     img_path = Path(args.img_path)
@@ -2263,7 +3058,35 @@ def run_write(args: argparse.Namespace) -> None:
     chunk_mib = max(1, int(getattr(args, "chunk_size", 4)))
     chunk_bytes = chunk_mib * 1024 * 1024
     dry_run = bool(getattr(args, "dry_run", False))
+    check_device = bool(getattr(args, "check_device", False))
     expected_sha256 = getattr(args, "expected_sha256", None)
+
+    stock_preflight = None
+    stock_evidence = getattr(args, "stock_evidence", None)
+    stock_bmu = getattr(args, "stock_bmu", None)
+    if stock_evidence is not None or stock_bmu is not None:
+        try:
+            if (stock_evidence is not None and stock_bmu is not None
+                    and (img_path.suffix.lower() != ".zip" or not verify)):
+                raise ValueError("Stock preflight requires a signed Classic ZIP and full-image readback.")
+            stock_preflight = _review_classic_stock_args(stock_evidence, stock_bmu)
+        except (OSError, ValueError) as exc:
+            result = WriteResult(
+                success=False,
+                bytes_written=0,
+                sha256_match=None,
+                duration_s=0.0,
+                platform=detect_platform(plat),
+                device=device,
+                image_path=str(img_path),
+                dry_run=dry_run,
+                errors=[str(exc)],
+                stock_preflight={"status": "refused"},
+            )
+            _print_write_envelope(console, fmt=fmt, result=result, state=SDCARD_WRITE_STATE_STOCK_PREFLIGHT_REFUSED,
+                                  proof_scope=SDCARD_WRITE_PROOF_LOCAL_PLAN_ONLY)
+            return 2
+        check_device = True
 
     progress_bar = None
     progress_task = None
@@ -2302,6 +3125,8 @@ def run_write(args: argparse.Namespace) -> None:
             dry_run=dry_run,
             progress=progress_cb,
             expected_sha256=expected_sha256,
+            check_device=check_device,
+            historical_recovery=bool(getattr(args, "historical_recovery", False)),
         )
 
     if progress_bar is not None:
@@ -2310,6 +3135,7 @@ def run_write(args: argparse.Namespace) -> None:
     else:
         result = asyncio.run(_run())
 
+    result.stock_preflight = stock_preflight
     state, proof_scope = _classify_write_result(result)
     _print_write_envelope(console, fmt=fmt, result=result, state=state, proof_scope=proof_scope)
     # Table-mode operator hint when the write never started — almost
@@ -2335,6 +3161,9 @@ def run_write(args: argparse.Namespace) -> None:
         else:
             manifest_path = img_path.with_suffix(img_path.suffix + ".write.json")
         emit_manifest(result, manifest_path)
+    if check_device or img_path.suffix.lower() == ".zip":
+        return 0 if result.success else 2
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -2342,7 +3171,9 @@ def run_write(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _print_from_vnish_list(console: Console, fmt: str) -> None:
+def _print_install_list(console: Console, fmt: str) -> None:
+    from dcent_toolbox.core.sd_first_install import local_sd_input_routes
+
     rows = list_skus()
     def artifact_mode(row) -> str:
         if row.family is VnishFamily.XIL:
@@ -2355,6 +3186,10 @@ def _print_from_vnish_list(console: Console, fmt: str) -> None:
         print(json.dumps({
             "result": {
                 "kind": "vnish_inventory",
+                "local_input_routes": [
+                    {"board_target": target, "input": description}
+                    for target, description in local_sd_input_routes().items()
+                ],
                 "rows": [
                     {
                         "sku": r.sku,
@@ -2393,6 +3228,18 @@ def _print_from_vnish_list(console: Console, fmt: str) -> None:
         print(out.getvalue().rstrip())
         return
 
+    inputs = Table(title="Exact SD install command inputs")
+    inputs.add_column("Board target", style="cyan", no_wrap=True)
+    inputs.add_column("Input to validate")
+    for target, description in local_sd_input_routes().items():
+        inputs.add_row(target, description)
+    console.print(inputs)
+    console.print(
+        "Check an input with `dcent sdcard install --board-target TARGET --payload PATH --dry-run`.",
+        soft_wrap=True,
+    )
+    console.print("See `dcent sdcard matrix` for board readiness and recovery commands.")
+
     table = Table(title=f"VNish SD donor inventory ({len(rows)})")
     table.add_column("SKU", style="cyan", no_wrap=True)
     table.add_column("Family")
@@ -2411,9 +3258,8 @@ def _print_from_vnish_list(console: Console, fmt: str) -> None:
         )
     console.print(table)
     console.print(
-        "\n[dim]Refusals: aml = AES-signed per-SoC OTP (R3-4 closure); "
-        "cv1835 = eMMC-first, no SD boot path; legacy = different "
-        "boot model. See "
+        "\n[dim]Donor splicing is unavailable here for Amlogic, CV1835 and legacy images. "
+        "Use `dcent board-advisor` to inspect separate exact-board installation/recovery routes. See "
         "internal development notes"
         "sd-image-batch.md for the byte-exact pin manifest.[/dim]"
     )
@@ -2530,57 +3376,107 @@ def _print_sd_first_envelope(console: Console, *, fmt: str, result: dict) -> Non
         else "red" if state in {"structural_refusal", "write_refused", "media_build_failed"}
         else "yellow"
     )
-    analysis_only = result.get("proof_scope") == "local_artifact_only"
-    title = (
-        "[bold]SD Artifact Analysis[/bold] "
-        if analysis_only
-        else "[bold]SD-First DCENT_OS Install[/bold] "
-    ) + f"({result.get('board_target', '')} -> {result.get('resolved_sku', '')})"
+    proof_scope = result.get("proof_scope")
+    title, note = {
+        "local_artifact_only": (
+            "SD Artifact Analysis", "Analysis-only output is not installable or bootable media.",
+        ),
+        "s21_management_media_local_verification": (
+            "S21 Management Image Verification", "Resident SD boot qualification is pending for the exact S21 controller.",
+        ),
+        "s21_configured_management_media_local_verification": (
+            "S21 Configured Image Verification", "Keep the matching signed base with the configured image.",
+        ),
+        "signed_whole_card_and_exact_resident_recovery_contract": (
+            "Classic S19j Pro Image Verification", "Physical SD boot qualification is pending for the exact Classic controller.",
+        ),
+        "bcb100_diagnostic_media_local_verification": (
+            "BCB100 Diagnostic Image Preparation", "Model-qualified diagnostic media. Physical SD boot qualification is pending.",
+        ),
+        "bmm_diagnostic_media_local_verification": (
+            "Mini Miner Diagnostic Image Preparation", "Model-qualified diagnostic media. Physical SD boot qualification is pending.",
+        ),
+        "bbctrl_signed_ram_recovery_local_verification": (
+            "BBCtrl Signed RAM Recovery", "Physical SD boot qualification is pending for the exact BBCtrl controller.",
+        ),
+        "authenticated_vendor_build_inputs_only": (
+            "SD Artifact Analysis", "Use the authenticated stock inputs with the matching first-party runtime model.",
+        ),
+    }.get(proof_scope, (
+        "SD-First DCENT_OS Install",
+        "SD-first boot is non-destructive to NAND; a written card is NOT proof of boot.",
+    ))
+    title = f"[bold]{title}[/bold] ({result.get('board_target', '')} -> {result.get('resolved_sku', '')})"
+    support_label = ("Physical write admitted" if proof_scope in {
+        "s21_management_media_local_verification", "s21_configured_management_media_local_verification",
+        "signed_whole_card_and_exact_resident_recovery_contract", "bcb100_diagnostic_media_local_verification",
+        "bmm_diagnostic_media_local_verification",
+        "bbctrl_signed_ram_recovery_local_verification",
+        "authenticated_vendor_build_inputs_only",
+    } else "Supported")
     body = (
         f"[bold]State:[/bold] {state}\n"
         f"[bold]Family:[/bold] {result.get('family', '')}\n"
-        f"[bold]Supported:[/bold] {result.get('supported')}\n"
+        f"[bold]{support_label}:[/bold] {result.get('supported')}\n"
         f"[bold]Proof scope:[/bold] {result.get('proof_scope', '')}\n"
         f"[bold]Build outcome:[/bold] {result.get('build_outcome', '')}\n"
         f"[bold]Write outcome:[/bold] {result.get('write_outcome', '')}\n"
         f"[bold]Device contact:[/bold] {result.get('device_contact', '')}\n"
     )
+    if result.get("risk_warning"):
+        body += f"Risk warning: {result['risk_warning']}\n"
     if result.get("output_image_path"):
         body += f"[bold]Output:[/bold] {result['output_image_path']}\n"
+    if proof_scope in ("bbctrl_signed_ram_recovery_local_verification", "bbctrl_development_media_local_verification"):
+        digest = (result.get("build_plan") or {}).get("image_sha256")
+        if digest:
+            body += f"[bold]Image SHA-256[/bold]\n{digest}\n"
     if result.get("device"):
         body += f"[bold]Device:[/bold] {result['device']}\n"
     body += f"\n{result.get('message', '')}\n"
     if result.get("next_step"):
         body += f"\n[bold]Next step:[/bold] {result['next_step']}\n"
-    body += (
-        "\n[dim]Analysis-only output is not installable or bootable media.[/dim]"
-        if analysis_only
-        else "\n[dim]SD-first boot is non-destructive to NAND; a written card "
-             "is NOT proof of boot.[/dim]"
-    )
+    body += f"\n[dim]{note}[/dim]"
     console.print(Panel(body, title=title, border_style=border))
 
 
-def run_install(args: argparse.Namespace) -> None:
+def run_install(args: argparse.Namespace) -> int | None:
     from dcent_toolbox.core.beta_enrollment import apply_enrollment
     apply_enrollment(args)
     console = Console()
     fmt = getattr(args, "output_format", "table")
 
-    if getattr(args, "from_vnish_list", False):
-        _print_from_vnish_list(console, fmt)
+    signed_base = getattr(args, "signed_base", None)
+    resume = getattr(args, "resume", False)
+    expected_image_sha256 = getattr(args, "expected_image_sha256", None)
+    if getattr(args, "from_vnish_list", False) and signed_base is None:
+        if resume or expected_image_sha256 is not None:
+            result = {"sd_first_state": "payload_invalid", "device_contact": "none",
+                      "message": "Use --resume with an exact BBCtrl image and its existing output directory."}
+            _print_sd_first_envelope(console, fmt=fmt, result=result)
+            return 1
+        _print_install_list(console, fmt)
         return
 
     # ── SD-first executor: board-target driven build -> write chain ─────────
     board_target = getattr(args, "board_target", None)
-    if board_target:
-        from dcent_toolbox.core.sd_first_install import plan_sd_first_install
+    if board_target or signed_base is not None or resume or expected_image_sha256 is not None:
+        from dcent_toolbox.core.sd_first_install import SdFirstState, plan_sd_first_install
 
         payload = getattr(args, "payload", None)
         output = getattr(args, "output", None)
         device = getattr(args, "sd_device", None)
+        try:
+            from dcent_toolbox.core.b6_signed_profile import TRIAL_CHANNELS
+            from dcent_toolbox.core.b6_trial_media import warning as b6_trial_warning
+        except ImportError:
+            TRIAL_CHANNELS = ()
+            b6_trial_warning = None
+        trial_channel = getattr(args, "release_channel", "beta")
+        if b6_trial_warning is not None and trial_channel in TRIAL_CHANNELS:
+            print(b6_trial_warning(board_target or "", trial_channel), file=sys.stderr, flush=True)
         result = plan_sd_first_install(
-            board_target,
+            board_target or "",
             payload_path=Path(payload) if payload else None,
             device=device,
             dry_run=bool(getattr(args, "sd_first_dry_run", False)),
@@ -2594,28 +3490,44 @@ def run_install(args: argparse.Namespace) -> None:
             ),
             release_version=getattr(args, "release_version", None),
             release_channel=getattr(args, "release_channel", "beta"),
+            accept_trial_risk=bool(getattr(args, "accept_risk", False)),
+            trial_selector=getattr(args, "hashboard_selector", None),
+            historical_recovery=bool(getattr(args, "historical_recovery", False)),
+            s21_signed_base=Path(signed_base) if signed_base is not None else None,
+            resume=resume,
+            expected_image_sha256=expected_image_sha256,
+            donor_boot_bin=(
+                Path(getattr(args, "donor_boot_bin"))
+                if getattr(args, "donor_boot_bin", None)
+                else None
+            ),
         )
         _print_sd_first_envelope(console, fmt=fmt, result=result)
-        return
+        # Keep local artifact success distinct from install/boot authority.
+        # Unknown terminal states must also fail automation closed.
+        return 0 if result.get("sd_first_state") in (
+            SdFirstState.DRY_RUN_READY,
+            SdFirstState.IMAGE_BUILT,
+            SdFirstState.MEDIA_WRITTEN,
+            SdFirstState.ARTIFACT_PLAN_READY,
+            SdFirstState.ARTIFACT_BUILT_UNVERIFIED,
+            SdFirstState.VENDOR_INPUTS_VERIFIED,
+            SdFirstState.VENDOR_INPUTS_EXPORTED,
+        ) else 1
 
     sku = getattr(args, "from_vnish_sku", None)
     if not sku:
-        # No SKU + no --list = help-like banner. Match the empty-args
-        # behaviour of the parent sdcard parser (table mode prints help,
-        # JSON/CSV emits a structured "no sku" envelope).
+        message = (
+            "Use --board-target TARGET with a local input, or --from-vnish SKU for donor analysis. "
+            "Run dcent sdcard install --list to see the available inputs."
+        )
         if fmt == "json":
             print(json.dumps({"result": {
                 "outcome": "no_sku_specified",
-                "message": (
-                    "Specify --from-vnish <sku> (or --list to see the "
-                    "supported inventory)."
-                ),
+                "message": message,
             }}, indent=2))
             return
-        console.print(
-            "[yellow]Specify --from-vnish <sku>[/yellow] (or "
-            "[cyan]--list[/cyan] to see the supported inventory)."
-        )
+        console.print(message)
         return
 
     payload = getattr(args, "payload", None)

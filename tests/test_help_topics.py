@@ -392,16 +392,38 @@ def test_help_bogus_via_full_parser_does_not_raise(capsys):
 
 
 # ---------------------------------------------------------------------
-# COMMANDS ordering — help must be first for discoverability
+# COMMANDS ordering — beta leads by product decision; help stays
+# present and early so it remains discoverable.
 
 
-def test_help_is_first_in_commands_list():
-    """`help` must lead the COMMANDS list so it surfaces first."""
+def test_beta_leads_commands_and_help_stays_discoverable():
+    """COMMANDS order is product reality; `help` must stay reachable.
+
+    PRODUCT DECISION (commit c4a32ef30, 2026-09-15): the `beta` enrollment
+    gate deliberately leads the COMMANDS list so beta-risk acknowledgement
+    is the first subcommand operators see. `help` is therefore no longer
+    first — do not "fix" the registry to satisfy an old test; re-pin here
+    if the leading command ever changes again by product decision.
+
+    The discoverability intent of the original assertion is preserved:
+    `help` must stay registered in the leading block of COMMANDS (the
+    order `dcent --help` prints), never buried or dropped.
+    """
     from dcent_toolbox.cli.commands import COMMANDS
+    from dcent_toolbox.cli.commands import beta as beta_module
     from dcent_toolbox.cli.commands import help as help_module
 
     assert COMMANDS, "COMMANDS list is empty"
-    assert COMMANDS[0] is help_module, (
-        f"COMMANDS[0] should be the help module, got "
-        f"{COMMANDS[0].__name__!r}"
+    assert COMMANDS[0] is beta_module, (
+        f"COMMANDS[0] should be the beta module (product decision "
+        f"c4a32ef30), got {COMMANDS[0].__name__!r}"
+    )
+    assert help_module in COMMANDS, (
+        "help module missing from COMMANDS — `dcent help` would be "
+        "unreachable"
+    )
+    position = COMMANDS.index(help_module)
+    assert position <= 4, (
+        f"`dcent help` buried at COMMANDS[{position}]; keep it in the "
+        "leading block for discoverability"
     )

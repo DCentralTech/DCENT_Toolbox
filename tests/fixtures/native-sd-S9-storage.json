@@ -1,0 +1,13 @@
+{
+  "board_family": "am1",
+  "board_target": "am1-s9",
+  "data_bytes": 67108864,
+  "data_device": "/dev/mmcblk0p2",
+  "data_label": "DCENT_SD_DATA",
+  "data_start_sector": 198656,
+  "data_uuid": "ab4a8b1c-9c81-5f34-96e3-c44f19e5dc77",
+  "platform": "zynq-am1",
+  "root_fstype": "squashfs",
+  "root_source": "/dev/ram0",
+  "schema": "dcentos.native_zynq_sd_storage.v1"
+}

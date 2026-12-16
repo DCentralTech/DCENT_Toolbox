@@ -97,6 +97,10 @@ async def usb_flash(
     erase_first: bool = False,
     partition_table: str | None = None,
     on_progress: Callable[[int, str], None] | None = None,
+    expected_digest: str | None = None,
+    accept_ds4432u_risk: tuple[str, ...] = (),
+    accept_unsigned_esp_lab_only: bool = False,
+    accept_elf_dev: bool = False,
 ) -> tuple[bool, str]:
     """Flash firmware to an ESP32 device via USB serial.
 
@@ -116,6 +120,46 @@ async def usb_flash(
         (success, message) tuple. ``success`` means the local write tool exited
         cleanly; it does not prove boot, rollback commitment, or mining health.
     """
+    from hashlib import sha256
+    from tempfile import TemporaryDirectory
+    from dcent_toolbox.core.esp_rail_risk import electrical_warning
+    from dcent_toolbox.core.firmware_validator import validate_dcentaxe_esp_flash
+    import logging
+
+    original = Path(firmware_path)
+    try:
+        data = original.read_bytes()
+    except OSError as exc:
+        return False, f"Unable to read USB payload: {exc}"
+    digest = sha256(data).hexdigest()
+    if expected_digest is not None and digest != expected_digest:
+        return False, "USB payload changed after validation"
+    if data.startswith(b"\x7fELF"):
+        if not accept_elf_dev:
+            return False, "Unverified ESP ELF requires --accept-elf-dev"
+        gate = None
+    else:
+        gate = validate_dcentaxe_esp_flash(original, required_payload_name="factory",
+                                           accept_unsigned_esp_lab_only=accept_unsigned_esp_lab_only)
+        if not gate.ok:
+            return False, gate.detail
+        if gate.manifest_verified and gate.manifest.factory_payload["sha256"] != digest:
+            return False, "Factory payload changed while validating"
+    warning = electrical_warning(gate, "factory", port, accepted=accept_ds4432u_risk,
+                                 payload_digest=digest)
+    if warning:
+        logging.getLogger(__name__).warning("%s", warning.detail())
+        if warning.pending:
+            return False, warning.detail()
+    # The native flasher reopens its path, possibly after first erasing flash.
+    with TemporaryDirectory() as tmp:
+        snapshot = Path(tmp) / original.name
+        snapshot.write_bytes(data)
+        return await _write_usb_image(port, str(snapshot), baud, erase_first, partition_table, on_progress,
+                                      factory_verified=bool(gate and gate.manifest_verified))
+
+
+async def _write_usb_image(port, firmware_path, baud, erase_first, partition_table, on_progress, *, factory_verified=False):
     fw_type = detect_firmware_type(firmware_path)
     has_espflash = _has_espflash()
 
@@ -126,7 +170,7 @@ async def usb_flash(
                 "Install espflash to flash ELF files: cargo install espflash\n"
                 "Or convert to .bin first: espflash save-image --chip esp32s3 firmware.elf firmware.bin"
             )
-        return await _flash_espflash(port, firmware_path, baud, erase_first, partition_table, on_progress)
+        return await _flash_espflash(port, firmware_path, baud, erase_first, partition_table, on_progress, factory_verified=factory_verified)
 
     if fw_type == "bin":
         # Validate .bin
@@ -138,13 +182,13 @@ async def usb_flash(
             on_progress(5, f"Validated: {msg}")
 
         if has_espflash:
-            return await _flash_espflash(port, firmware_path, baud, erase_first, partition_table, on_progress)
+            return await _flash_espflash(port, firmware_path, baud, erase_first, partition_table, on_progress, factory_verified=factory_verified)
         else:
-            return await _flash_esptool(port, firmware_path, baud, erase_first, on_progress)
+            return await _flash_esptool(port, firmware_path, baud, erase_first, on_progress, factory_verified=factory_verified)
 
     # Unknown format — try espflash first (it handles many formats)
     if has_espflash:
-        return await _flash_espflash(port, firmware_path, baud, erase_first, partition_table, on_progress)
+        return await _flash_espflash(port, firmware_path, baud, erase_first, partition_table, on_progress, factory_verified=factory_verified)
     return False, "Unrecognized firmware format. Install espflash for broader format support."
 
 
@@ -155,6 +199,7 @@ async def _flash_espflash(
     erase_first: bool,
     partition_table: str | None,
     on_progress: Callable[[int, str], None] | None,
+    *, factory_verified: bool = False,
 ) -> tuple[bool, str]:
     """Flash using espflash CLI (handles ELF, .bin, partition tables)."""
     if on_progress:
@@ -178,7 +223,7 @@ async def _flash_espflash(
     fw_type = detect_firmware_type(firmware_path)
     if fw_type == "bin":
         file_size = Path(firmware_path).stat().st_size
-        offset, offset_reason = _resolve_esptool_flash_offset(firmware_path, file_size)
+        offset, offset_reason = ("0x0", "verified factory flash map") if factory_verified else _resolve_esptool_flash_offset(firmware_path, file_size)
         if offset is None:
             return False, offset_reason
         cmd = [
@@ -247,6 +292,7 @@ async def _flash_esptool(
     baud: int,
     erase_first: bool,
     on_progress: Callable[[int, str], None] | None,
+    *, factory_verified: bool = False,
 ) -> tuple[bool, str]:
     """Flash .bin firmware using esptool (fallback when espflash unavailable)."""
     if on_progress:
@@ -280,7 +326,7 @@ async def _flash_esptool(
     # by esptool merge_bin, but are not necessarily padded to the flash-chip
     # size, so the companion manifest is the authority when present.
     file_size = Path(firmware_path).stat().st_size
-    offset, offset_reason = _resolve_esptool_flash_offset(firmware_path, file_size)
+    offset, offset_reason = ("0x0", "verified factory flash map") if factory_verified else _resolve_esptool_flash_offset(firmware_path, file_size)
     if offset is None:
         return False, offset_reason
     write_cmd = cmd + ["write_flash", offset, firmware_path]

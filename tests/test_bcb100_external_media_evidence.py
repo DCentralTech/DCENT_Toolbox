@@ -3,18 +3,24 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 from pathlib import Path
 import socket
+import struct
 import subprocess
+import tarfile
 
 import pytest
 
+from dcent_toolbox.core import bcb100_braiins_package as braiins
 from dcent_toolbox.core.bcb100_external_media_evidence import (
     Bcb100EvidenceError,
     analyze_bcb100_held_corpus,
     write_bcb100_evidence_report,
 )
+from tests.test_flattened_device_tree import _begin, _build_fdt, _property
 
 
 def _held_fixture(root: Path) -> None:
@@ -80,6 +86,125 @@ def _held_fixture(root: Path) -> None:
         ),
         encoding="utf-8",
     )
+
+
+def _fip_fixture(compatible: str) -> bytes:
+    strings = b"compatible\0model\0reg\0mmc0\0mmc1\0bus-width\0non-removable\0"
+    structure = b"".join((
+        _begin(b""),
+        _property(0, f"{compatible}\0st,stm32mp157\0".encode("ascii")),
+        _property(11, b"BCB100 fixture\0"),
+        _begin(b"memory@c0000000"),
+        _property(17, struct.pack(">II", 0xC0000000, 0x08000000)),
+        struct.pack(">I", 2),
+        _begin(b"aliases"),
+        _property(21, b"/emmc\0"),
+        _property(26, b"/sd\0"),
+        struct.pack(">I", 2),
+        _begin(b"emmc"),
+        _property(31, struct.pack(">I", 8)),
+        _property(41, b""),
+        struct.pack(">I", 2),
+        _begin(b"sd"),
+        _property(31, struct.pack(">I", 4)),
+        struct.pack(">III", 2, 2, 9),
+    ))
+    dtb = _build_fdt(structure, strings)
+    table = bytearray(struct.pack("<IIQ", 0xAA640001, 1, 0))
+    payloads = bytearray()
+    for identifier, role in braiins._ROLE_UUIDS.items():
+        payload = dtb if role.endswith("-config") else b"fixture"
+        table += struct.pack("<16sQQQ", identifier, 256 + len(payloads), len(payload), 0)
+        payloads += payload
+    table += struct.pack("<16sQQQ", bytes(16), 256 + len(payloads), 0, 0)
+    return bytes(table + payloads)
+
+
+def _emmc_fixture(*, wrong_revision: bool = False) -> bytes:
+    header = bytearray(256)
+    header[:4] = b"STM2"
+    payload = b"test first stage"
+    struct.pack_into("<6I", header, 68, sum(payload), 0x10000, len(payload), 2, 0, 1)
+    rootfs = bytearray(96)
+    rootfs[:4] = b"hsqs"
+    struct.pack_into("<HH", rootfs, 28, 4, 0)
+    struct.pack_into("<Q", rootfs, 40, len(rootfs))
+    files = {
+        "COMMAND": b"must never execute",
+        "CONTROL": b"BOARD=stm32mp15_ii1-emmc\n",
+        "rootfs.img": rootfs,
+        "version.json": b"{}",
+    }
+    for variant, compatible in braiins._VARIANTS.items():
+        files[f"tf-a_am2_{variant}.stm32"] = header + payload
+        if wrong_revision and variant == "p03_a12":
+            compatible = braiins._VARIANTS["default"]
+        files[f"fip_am2_{variant}.bin"] = _fip_fixture(compatible)
+    fixture = io.BytesIO()
+    with tarfile.open(fileobj=fixture, mode="w") as archive:
+        for name, data in files.items():
+            item = tarfile.TarInfo(f"sysupgrade-stm32mp15_ii1-emmc/{name}")
+            item.size = len(data)
+            archive.addfile(item, io.BytesIO(data))
+    return fixture.getvalue()
+
+
+def test_published_emmc_evidence_identifies_both_revisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _held_fixture(tmp_path)
+    candidate = tmp_path / "braiins-bcb100.tar"
+    raw = _emmc_fixture()
+    candidate.write_bytes(raw)
+    with pytest.raises(Bcb100EvidenceError, match="published Braiins 26.04"):
+        analyze_bcb100_held_corpus(tmp_path, braiins_emmc=candidate)
+    monkeypatch.setattr(braiins, "BRAIINS_BCB100_EMMC_SHA256", hashlib.sha256(raw).hexdigest())
+
+    result = analyze_bcb100_held_corpus(tmp_path, braiins_emmc=candidate).to_dict()
+    package = result["braiins_emmc_package"]
+    assert package["boot_medium"] == "emmc"
+    assert package["archive_identity"] == "matched-published-sha256"
+    assert package["device_admission"] == "unverified"
+    assert package["rootfs"]["bytes_used"] == 96
+    assert package["members"]["COMMAND"]["sha256"] == hashlib.sha256(b"must never execute").hexdigest()
+    for variant, compatible in braiins._VARIANTS.items():
+        hw_config = package["revisions"][variant]["fip_entries"]["hw-config"]
+        assert hw_config["compatible"] == (compatible, "st,stm32mp157")
+        assert hw_config["declared_ddr_reg"] == (0xC0000000, 0x08000000)
+        assert hw_config["declared_mmc_aliases"]["mmc0"] == {
+            "node": "/emmc", "bus_width": 8, "non_removable": True,
+        }
+        assert hw_config["declared_mmc_aliases"]["mmc1"] == {
+            "node": "/sd", "bus_width": 4, "non_removable": False,
+        }
+    assert result["artifact_generation_authorized"] is False
+    assert result["matrix_external_media_write_allowed"] is False
+    assert result["proof_facets"]["boot_witness"] == "not_observed"
+    assert any("exact ii1 SD disk" in gap for gap in result["missing_evidence"])
+
+
+def test_emmc_pin_does_not_hide_a_revision_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _held_fixture(tmp_path)
+    candidate = tmp_path / "braiins-bcb100.tar"
+    raw = _emmc_fixture(wrong_revision=True)
+    candidate.write_bytes(raw)
+    monkeypatch.setattr(braiins, "BRAIINS_BCB100_EMMC_SHA256", hashlib.sha256(raw).hexdigest())
+    with pytest.raises(Bcb100EvidenceError, match="hw-config device tree disagrees"):
+        analyze_bcb100_held_corpus(tmp_path, braiins_emmc=candidate)
+
+
+def test_emmc_structure_checks_extent_overlap_and_first_stage_checksum() -> None:
+    raw_fip = bytearray(_fip_fixture(braiins._VARIANTS["default"]))
+    struct.pack_into("<Q", raw_fip, 16 + 40 + 16, 256)
+    with pytest.raises(ValueError, match="payloads overlap"):
+        braiins._fip(bytes(raw_fip), braiins._VARIANTS["default"])
+    first_stage = bytearray(257)
+    first_stage[:4] = b"STM2"
+    struct.pack_into("<III", first_stage, 68, 2, 0x10000, 1)
+    with pytest.raises(ValueError, match="payload checksum mismatch"):
+        braiins._stm32_stage(bytes(first_stage))
 
 
 def test_held_sources_prove_selection_not_a_bootable_artifact(tmp_path: Path) -> None:

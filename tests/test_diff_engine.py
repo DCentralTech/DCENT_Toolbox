@@ -222,7 +222,7 @@ def _bmu_with_partitions(parts: list[tuple[str, bytes]]) -> bytes:
     struct.pack_into("<I", header, 4, 1)              # version
     struct.pack_into("<I", header, 8, 0x24)           # header_len
     struct.pack_into("<I", header, 12, part_count)    # part_count
-    struct.pack_into("<I", header, 16, 0)             # reserved10
+    struct.pack_into("<I", header, 16, 0xAC)          # entry_stride (172 bytes)
     struct.pack_into("<I", header, 20, data_start)    # data_start
     struct.pack_into("<I", header, 24, 0)             # timestamp
     struct.pack_into("<I", header, 36, 0)             # body_flags

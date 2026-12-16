@@ -13,7 +13,7 @@ pinned by a source-contract test (``test_recovery_media.py``).
 What "recovery media" means here
 ================================
 A verbatim, unmodified, held vendor SD image (a VNish v1.2.6 raw-disk
-installer or the Braiins AM2/S17 SD image) that can serve as board-specific
+installer or a Braiins AM1/S9 or AM2/S17 SD image) that can serve as board-specific
 state. Unlike :mod:`dcent_toolbox.core.vnish_sd_builder` — which reuses the
 same donor boot chain but **swaps in a DCENT_OS payload** (an *install*
 action) — this module emits the donor image **byte-for-byte** and records
@@ -24,18 +24,19 @@ Held-bytes discipline (binding)
 * Every artifact copied into the output comes from held bytes with a
   recorded sha256. There is **no synthesised bootloader** and no
   "reasonable default" for anything in a boot chain.
-* The primary image is verified against a fail-closed sha256 pin. VNish media
-  reuse :data:`dcent_toolbox.core.vnish_sd_builder.VNISH_SOURCE_INVENTORY`;
-  the separately held Braiins AM2 image has an explicit repository pin.
+* The primary image is verified against a fail-closed sha256 pin. Registered
+  Pro recovery media use the exact model-specific Xilinx recovery profiles;
+  other VNish media reuse the donor inventory, and the separately held
+  Braiins images have explicit repository pins.
   Present-but-wrong-hash refuses; absent refuses and names the missing artifact.
 
 Refusals are deliverables
 =========================
-* Amlogic / CVitek recovery is **NOT MAPPED** (rank 38
-  ``UART_CONSOLE_RECOVERY.md`` §3/§4). This producer refuses to emit
-  anything for those families rather than shipping something untested.
-* Zynq targets with no held single bootable SD image (for example S9, whose
-  loose component set needs assembly) refuse and name what is missing.
+* Amlogic and CVitek have no pinned verbatim images in this producer.
+  Exact Amlogic S21 requests point to local, signed DCENT_OS management
+  image verification through the SD installer.
+* Zynq targets without an exact held image or an explicitly documented classic
+  recovery alias refuse and name what is missing.
 
 Offline verifiability
 =====================
@@ -62,6 +63,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Optional
 
+from dcent_toolbox.core.am2_xilinx_recovery import AM2_XILINX_RECOVERY_PROFILES
 from dcent_toolbox.core.dcentos_install_matrix import (
     EnablementMatrixError,
     load_enablement_matrix,
@@ -75,6 +77,27 @@ from dcent_toolbox.core.vnish_sd_builder import (
 
 MANIFEST_SCHEMA_VERSION = 1
 MANIFEST_SUFFIX = ".manifest.json"
+
+# Complete separately held classic AM1/S9 vendor SD image. Braiins documents
+# this exact22.08.1 SD route for classic Zynq S9/S9i/S9j. These two literal
+# recovery aliases select the same vendor artifact, not DCENT_OS sibling media.
+# S9 SE/S9k use C43 profiles and never inherit this mapping.
+CLASSIC_S9_RECOVERY_ALIASES = {"am1-s9i": "am1-s9", "am1-s9j": "am1-s9"}
+BRAIINS_AM1_S9_SD_REPO_REL_PATH = (
+    "research/firmware-archive/"
+    "braiins-os_am1-s9_sd_2022-09-27-0-26ba61b9-22.08.1-plus.img"
+)
+BRAIINS_AM1_S9_SD_SHA256 = (
+    "b670463ab2976d3f09fe385f4bfd26330976c3f5bf0d5a22433c109222d7ff6f"
+)
+BRAIINS_AM1_S9_SD_SIZE = 112_197_632
+_BRAIINS_AM1_S9_COMPONENTS = (
+    ("boot.bin", "950d19c6e5bfd9d8107def130b19fc9a5f64d824b26c0c493d5fdfe8503edac4"),
+    ("u-boot.img", "80565aa18fdbdb655dcc5210ad48d036052ac94ac946efece6e4b54b19d0f550"),
+    ("system.bit.gz", "bdf2b3bff4f5f06169b302ccfac8424e46bb2089b6313e363457bf2ae1d4bd40"),
+    ("fit.itb", "25f4ab97a2a36bb6e7eac9ca2691bdbe733cfd4b73666acfa5ce80ddc6e3d7bf"),
+    ("uEnv.txt", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+)
 
 # Separately held Braiins AM2 SD image. This is NOT part of the VNish batch:
 # build_sd_s19pro.sh consumes its FAT boot partition (boot.bin, u-boot.img,
@@ -204,21 +227,48 @@ def _spec_from_inventory(board_target: str, sku: str, note: str) -> RecoveryMedi
     )
 
 
+def _spec_from_exact_xil_profile(
+    board_target: str, profile_target: str, repository_rel_path: str,
+) -> RecoveryMediaSpec:
+    """Bind a registered target to its existing exact Pro recovery profile."""
+    profile = AM2_XILINX_RECOVERY_PROFILES[profile_target]
+    if profile.dcent_build_target != board_target or profile.source_form != "raw-disk":
+        raise RuntimeError("recovery profile is not exact to this registered target")
+    return RecoveryMediaSpec(
+        board_target=board_target,
+        sku=profile_target.removeprefix("am2-xil-") + "-xil",
+        family="zynq",
+        image_rel_path=profile.image_name,
+        image_sha256=profile.image_sha256,
+        image_size=VNISH_SD_IMAGE_SIZE_BYTES,
+        contained=(RecoveryComponent(name="boot.bin", sha256=profile.boot_sha256),),
+        rank38_followable=True,
+        recovery_maturity_claim="evidence_only",
+        note=(
+            f"Exact held {profile.model} Xilinx v1.2.6 recovery image; "
+            "verbatim vendor media, not a DCENT_OS install or witnessed boot."
+        ),
+        repository_rel_path=repository_rel_path,
+    )
+
+
 # Registered Zynq board-targets with a held, verbatim, known-good bootable SD
 # recovery image AND a rank-38-followable console-recovery procedure. These are
 # the only targets that may honestly reach RecoveryMaturity::EvidenceOnly on the
 # strength of held recovery media.
 def _build_registered_specs() -> dict[str, RecoveryMediaSpec]:
     return {
-        # S19j Pro (Zynq am2, BM1362) — s19j-xil donor held (52,429,312 B .img).
-        "am2-s19j": _spec_from_inventory(
-            "am2-s19j", "s19j-xil",
-            "S19j Pro Zynq am2 (BM1362); VNish v1.2.6 XIL known-good SD image.",
+        # The non-Pro s19j/s19 images have different BOOT.BIN and signed
+        # payloads. Select the already-held exact Pro profiles instead.
+        "am2-s19j": _spec_from_exact_xil_profile(
+            "am2-s19j", "am2-xil-s19jpro",
+            "research/extractions/vnish-farm/s19jpro/"
+            "awesome-1.2.6-xil-sd-install/awesome-s19jpro-xil-sd-v1.2.6-install.img",
         ),
-        # S19 Pro (Zynq am2, BM1398) — s19-xil donor held.
-        "am2-s19pro": _spec_from_inventory(
-            "am2-s19pro", "s19-xil",
-            "S19 Pro Zynq am2 (BM1398); VNish v1.2.6 XIL known-good SD image.",
+        "am2-s19pro": _spec_from_exact_xil_profile(
+            "am2-s19pro", "am2-xil-s19pro",
+            "research/extractions/vnish-farm/s19pro/"
+            "awesome-1.2.6-xil-sd-install/awesome-s19pro-xil-sd-v1.2.6-install.img",
         ),
     }
 
@@ -226,12 +276,31 @@ def _build_registered_specs() -> dict[str, RecoveryMediaSpec]:
 RECOVERY_MEDIA_SPECS: dict[str, RecoveryMediaSpec] = _build_registered_specs()
 
 
-# Held, verbatim Zynq recovery images whose SKU is NOT a registered DCENT_OS
-# Zynq board-target (S21-Hydro / T21 are Amlogic in our matrix). The producer
-# CAN emit media for these from held bytes, but they carry NO maturity claim
-# because there is no registered board-target to attach it to.
+# Held vendor images with no added recovery-maturity claim. Some already
+# have registered native targets; artifact availability alone does not promote
+# witnessed recovery, boot or DCENT_OS installation for those targets.
 def _build_extra_specs() -> dict[str, RecoveryMediaSpec]:
     out: dict[str, RecoveryMediaSpec] = {
+        "am1-s9": RecoveryMediaSpec(
+            board_target="am1-s9",
+            sku="braiins-am1-s9-sd",
+            family="zynq",
+            image_rel_path=Path(BRAIINS_AM1_S9_SD_REPO_REL_PATH).name,
+            image_sha256=BRAIINS_AM1_S9_SD_SHA256,
+            image_size=BRAIINS_AM1_S9_SD_SIZE,
+            contained=tuple(RecoveryComponent(name=name, sha256=digest)
+                            for name, digest in _BRAIINS_AM1_S9_COMPONENTS),
+            rank38_followable=False,
+            recovery_maturity_claim="",
+            note=(
+                "Held BraiinsOS+ 22.08.1 classic am1-s9 complete vendor SD image. "
+                "Verbatim artifact only: written != booted; vendor NAND-installer "
+                "semantics are not admitted and this is not a DCENT_OS install artifact. "
+                "Classic Zynq S9/S9i/S9j only: am1-s9i/am1-s9j select this am1-s9 "
+                "vendor artifact. S9 SE/S9k C43 profiles and DCENT_OS media are separate."
+            ),
+            repository_rel_path=BRAIINS_AM1_S9_SD_REPO_REL_PATH,
+        ),
         # The corpus holds a complete Braiins AM2/S17 raw SD image, contrary
         # to the historical "sysupgrade-only" refusal. The existing
         # build_sd_s19pro.sh consumes this exact image as its AM2 boot-chain
@@ -260,8 +329,8 @@ def _build_extra_specs() -> dict[str, RecoveryMediaSpec]:
             rank38_followable=True,
             recovery_maturity_claim="",
             note=(
-                "Held BraiinsOS+ 23.01 AM2/S17 SD image; also the boot-chain "
-                "donor used by dcentos/scripts/build_sd_s19pro.sh. "
+                "Held BraiinsOS+ 25.01 AM2/S17 SD image; also the boot-chain "
+                "donor used by projects/dcentos/scripts/build_sd_s19pro.sh. "
                 "Verbatim recovery media only: written != booted and this is "
                 "not a DCENT_OS install artifact."
             ),
@@ -299,10 +368,7 @@ EXTRA_ZYNQ_MEDIA_SPECS: dict[str, RecoveryMediaSpec] = _build_extra_specs()
 # reason is the deliverable for these.
 _NOT_MAPPED_FAMILIES: dict[str, str] = {
     "amlogic": (
-        "Amlogic (A113D) recovery is NOT MAPPED (rank 38 "
-        "UART_CONSOLE_RECOVERY.md §3): no console header/baud held, and stock "
-        "AMLCtrl boot is RSA+AES OTP-locked with no SD-recovery rail. Refusing "
-        "to emit untested media."
+        "This producer has no pinned verbatim Amlogic recovery disk for the requested board."
     ),
     "cvitek": (
         "CVitek (CV1835) has no recovery path (rank 38 §4): eMMC-first, single "
@@ -506,6 +572,22 @@ def produce_recovery_media(
     NOT-MAPPED families, targets with no held media, and output paths that
     look like a raw device.
     """
+    # Reuse only the planner's established same-board S17 and exact Pro
+    # identities. The registered Pro specs select their model-specific images.
+    # A supplied inventory still owns its literal keys; manifests remain
+    # exact to the canonical spec selected by the default inventory.
+    if specs is None:
+        # Vendor documentation names these two classic Zynq models explicitly.
+        # Do not use the broad model detector or rewrite native media targets.
+        board_target = CLASSIC_S9_RECOVERY_ALIASES.get(board_target, board_target)
+        from dcent_toolbox.core.installer import canonical_external_media_target
+
+        canonical_target = canonical_external_media_target(board_target)
+        if canonical_target in {"am3-s21", "amlogic-s21"}:
+            board_target = "am3-s21"
+        elif canonical_target in {"am2-s17p", "am2-s19j", "am2-s19pro"}:
+            board_target = canonical_target
+
     repo_root = repo_root or repo_root_from_here()
     all_specs: dict[str, RecoveryMediaSpec] = {}
     all_specs.update(RECOVERY_MEDIA_SPECS)
@@ -520,14 +602,20 @@ def produce_recovery_media(
     if spec is None:
         family = _family_for(board_target)
         if family in _NOT_MAPPED_FAMILIES:
+            detail = "No media emitted. No device contacted."
+            if board_target == "am3-s21":
+                detail += (
+                    " To verify an original signed DCENT_OS S21 management image locally, keep "
+                    "its detached .img.sig beside it and run `dcent sdcard install --board-target "
+                    "am3-s21 --payload <image.img> --dry-run`. Physical boot remains unqualified."
+                )
             return RecoveryMediaResult(
                 board_target=board_target,
                 outcome=RecoveryMediaOutcome.REFUSED_NOT_MAPPED.value,
                 supported=False,
                 family=family,
                 message=_NOT_MAPPED_FAMILIES[family],
-                detail="No media emitted; no device contacted. This is a "
-                "reasoned refusal, not a missing feature.",
+                detail=detail,
             )
         if family == "beaglebone":
             return RecoveryMediaResult(
@@ -551,10 +639,9 @@ def produce_recovery_media(
                 family=family,
                 message=(
                     f"No held single bootable SD recovery image for Zynq target "
-                    f"'{board_target}'. S9 (am1-s9) holds only a loose Vivado "
-                    "component set (BOOT.bin/uImage/rootfs) that requires "
-                    "assembly (build_sd_image.sh + JP4) — out of the "
-                    "no-new-writers recovery-media scope. Nothing synthesised."
+                    f"'{board_target}'. Select an exact held inventory target; "
+                    "loose components need their own model-bound assembly, "
+                    "outside this verbatim-image producer. Nothing synthesised."
                 ),
                 detail="No media emitted; no device contacted.",
             )
@@ -826,9 +913,15 @@ def _build_manifest(
 
 
 def verify_recovery_media(
-    image_path: Path, manifest_path: Optional[Path] = None
+    image_path: Path, manifest_path: Optional[Path] = None, *,
+    specs: Optional[dict[str, RecoveryMediaSpec]] = None,
 ) -> RecoveryVerifyResult:
-    """Re-check an emitted recovery image against its manifest AND the pin."""
+    """Check bytes against the manifest and an independent target inventory.
+
+    Defaults to the registered/extra held-image inventory. An explicit trusted
+    ``specs`` mapping supports the producer's custom/pure fixture inventories;
+    it is caller input, never inferred from fields in the manifest.
+    """
     image_path = Path(image_path)
     manifest_path = (
         Path(manifest_path)
@@ -856,7 +949,15 @@ def verify_recovery_media(
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         expected = str(manifest["image"]["sha256"])
-        pin = str(manifest["image"].get("sha256_pin", ""))
+        declared_pin = str(manifest["image"].get("sha256_pin", ""))
+        target = manifest["board_target"]
+        spec = specs.get(target) if specs is not None else resolve_spec(target)
+        if spec is None or spec.board_target != target:
+            raise ValueError(
+                "target is absent from the trusted recovery-media inventory; "
+                "use a registered target or explicitly supply the producer's trusted specs"
+            )
+        pin = spec.image_sha256
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return RecoveryVerifyResult(
             image_path=str(image_path),
@@ -881,7 +982,7 @@ def verify_recovery_media(
                 "was modified or corrupted after production. Do not use it."
             ),
         )
-    if pin and actual != pin:
+    if actual != pin or (declared_pin and declared_pin != pin):
         return RecoveryVerifyResult(
             image_path=str(image_path),
             manifest_path=str(manifest_path),
@@ -891,8 +992,13 @@ def verify_recovery_media(
             image_sha256_actual=actual,
             pin_sha256=pin,
             message=(
-                "Recovery image matches its manifest but NOT the canonical "
-                "inventory pin — the manifest itself may be untrustworthy."
+                f"Recovery image/manifest does not match the independent inventory pin "
+                f"for '{target}'. "
+                + (
+                    f"Recreate both files with `dcent recovery media {target} --output <new.img>`."
+                    if specs is None else
+                    "Recreate both files using the same trusted producer inventory."
+                )
             ),
         )
 
@@ -906,9 +1012,9 @@ def verify_recovery_media(
         pin_sha256=pin,
         components_checked=len(manifest.get("components", [])),
         message=(
-            "Recovery image verified against its manifest"
-            + (" and the canonical pin" if pin else "")
-            + "."
+            "Recovery image verified against its manifest and the "
+            + ("canonical" if specs is None else "provided")
+            + " inventory pin."
         ),
     )
 
@@ -916,6 +1022,9 @@ def verify_recovery_media(
 __all__ = [
     "MANIFEST_SCHEMA_VERSION",
     "MANIFEST_SUFFIX",
+    "BRAIINS_AM1_S9_SD_REPO_REL_PATH",
+    "BRAIINS_AM1_S9_SD_SHA256",
+    "BRAIINS_AM1_S9_SD_SIZE",
     "BRAIINS_AM2_S17_SD_REPO_REL_PATH",
     "BRAIINS_AM2_S17_SD_SHA256",
     "BRAIINS_AM2_S17_SD_SIZE",

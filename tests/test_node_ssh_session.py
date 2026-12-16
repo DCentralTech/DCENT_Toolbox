@@ -174,7 +174,7 @@ def test_try_ssh_connect_falls_back_to_node_only_when_paramiko_fails():
         with patch(
             "dcent_toolbox.transport.ssh_session.NodeSSHSession", _OkNode
         ):
-            sess = _run(installer._try_ssh_connect("10.0.0.109", "root"))
+            sess = _run(installer._try_ssh_connect("203.0.113.109", "root"))
         assert isinstance(sess, _OkNode)
 
 
@@ -196,7 +196,7 @@ def test_try_ssh_connect_node_fallback_reached_when_paramiko_absent():
         with patch(
             "dcent_toolbox.transport.ssh_session.NodeSSHSession", _OkNode
         ):
-            sess = _run(installer._try_ssh_connect("10.0.0.109", "root"))
+            sess = _run(installer._try_ssh_connect("203.0.113.109", "root"))
         assert isinstance(sess, _OkNode)
 
 
@@ -242,7 +242,7 @@ def test_try_ssh_connect_returns_none_when_both_transports_fail():
         with patch(
             "dcent_toolbox.transport.ssh_session.NodeSSHSession", _FailNode
         ):
-            sess = _run(installer._try_ssh_connect("10.0.0.109", "root"))
+            sess = _run(installer._try_ssh_connect("203.0.113.109", "root"))
         assert sess is None
 
 
@@ -259,7 +259,7 @@ def test_try_ssh_connect_host_key_mismatch_does_not_fall_back_to_node():
         with patch(
             "dcent_toolbox.transport.ssh_session.NodeSSHSession"
         ) as node_cls:
-            sess = _run(installer._try_ssh_connect("10.0.0.109", "root"))
+            sess = _run(installer._try_ssh_connect("203.0.113.109", "root"))
 
     assert sess is None
     node_cls.assert_not_called()
@@ -302,7 +302,7 @@ def test_paramiko_dead_end_storm_is_capped_before_node_fallback():
         with patch(
             "dcent_toolbox.transport.ssh_session.NodeSSHSession", _OkNode
         ):
-            sess = _run(installer._try_ssh_connect("10.0.0.109", "root"))
+            sess = _run(installer._try_ssh_connect("203.0.113.109", "root"))
     assert isinstance(sess, _OkNode)
     # The cap (3) must bound the storm well below the full ~7-credential
     # list so the ancient dropbear's connection budget survives for Node.
@@ -355,7 +355,7 @@ def test_paramiko_required_runtimeerror_still_short_circuits_to_node():
         with patch(
             "dcent_toolbox.transport.ssh_session.NodeSSHSession", _OkNode
         ):
-            sess = _run(installer._try_ssh_connect("10.0.0.109", "root"))
+            sess = _run(installer._try_ssh_connect("203.0.113.109", "root"))
         assert isinstance(sess, _OkNode)
 
 
@@ -371,7 +371,7 @@ def test_non_paramiko_required_runtimeerror_still_propagates():
 
     with patch.object(installer, "SSHSession", _RaisingParamiko):
         with pytest.raises(RuntimeError, match="must not be swallowed"):
-            _run(installer._try_ssh_connect("10.0.0.109", "root"))
+            _run(installer._try_ssh_connect("203.0.113.109", "root"))
 
 
 def test_node_fallback_settles_and_retries_once_on_throttle_signature():
@@ -395,7 +395,7 @@ def test_node_fallback_settles_and_retries_once_on_throttle_signature():
                 # First Node attempt: ancient dropbear refuses
                 # pre-handshake (the throttle signature).
                 raise RuntimeError(
-                    "Node SSH transport failed for 10.0.0.109 "
+                    "Node SSH transport failed for 203.0.113.109 "
                     "(no response — NOT treated as success)"
                 )
             return None  # the settle+retry recovers
@@ -411,7 +411,7 @@ def test_node_fallback_settles_and_retries_once_on_throttle_signature():
             _ThrottledThenOkNode,
         ):
             with patch.object(installer.asyncio, "sleep", _fake_sleep):
-                sess = _run(installer._try_ssh_connect("10.0.0.109", "root"))
+                sess = _run(installer._try_ssh_connect("203.0.113.109", "root"))
     assert isinstance(sess, _ThrottledThenOkNode)
     assert calls["node"] == 2  # one fail + one retry of the same cred
     assert sleeps == [installer._NODE_THROTTLE_SETTLE_S]
@@ -432,7 +432,7 @@ def test_pre_handshake_throttle_classifier():
     assert cls(ConnectionResetError("Connection reset by peer"))
     assert cls(OSError("Error reading SSH protocol banner"))
     assert cls(RuntimeError(
-        "Node SSH transport failed for 10.0.0.109 (no response ...)"
+        "Node SSH transport failed for 203.0.113.109 (no response ...)"
     ))
     # Ordinary auth rejection is NOT a throttle — keep cycling creds.
     assert not cls(Exception("Authentication failed."))

@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 D-Central Technologies <dev@d-central.tech>
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Exact host-only admission of one held ePIC UMC OS BeagleBoard update.
+"""Exact host-only admission of held ePIC UMC OS BeagleBoard updates.
 
-The admitted v1.22.0 ZIP contains one stored SWUpdate archive.  The SWU is an
+Each admitted ZIP contains one stored SWUpdate archive.  The SWU is an
 exact CRC-newc (``070702``) CPIO with ``sw-description``, a postinstall shell
 script, one padded image, and a trailer.  The CPIO checksums and the SHA-256
 values declared by ``sw-description`` are self-consistent, but neither the ZIP
@@ -34,9 +34,18 @@ import stat
 from typing import Any, Optional
 from zipfile import BadZipFile, ZIP_STORED, ZipFile, ZipInfo
 
+from .am3_bb_declared_nand_layout import (
+    DeclaredNandInventory,
+    DeclaredNandLayoutError,
+    inventory_epic_umcos_bb_declaration,
+)
+from .raw_arm_zimage_inventory import RawArmZimageError, inventory_raw_arm_zimage
+
 __all__ = [
     "EPIC_UMCOS_BEAGLEBOARD_V1220_PROFILE",
+    "EPIC_UMCOS_BEAGLEBOARD_V1284_PROFILE",
     "EpicUmcosBeagleboardAnalysis",
+    "EpicUmcosBeagleboardNandAnalysis",
     "EpicUmcosCpioMember",
     "EpicUmcosPackageError",
     "EpicUmcosZipMember",
@@ -92,7 +101,7 @@ class EpicUmcosCpioMember:
 @dataclass(frozen=True)
 class _Profile:
     evidence_target: str
-    source_relative: str
+    source_relative: Optional[str]
     source_name: str
     source_size_bytes: int
     source_sha256: str
@@ -102,6 +111,9 @@ class _Profile:
     version: str
     updater_product: str
     hardware_compatibility: str
+    padded_image_zero_bytes: int = 1591
+    gzip_window: Optional[tuple[int, int]] = None
+    fdt_sha256: Optional[str] = None
 
 
 def _cpio_member(
@@ -233,6 +245,55 @@ EPIC_UMCOS_BEAGLEBOARD_V1220_PROFILE = _Profile(
 )
 
 
+EPIC_UMCOS_BEAGLEBOARD_V1284_PROFILE = _Profile(
+    evidence_target="held-epic-umcos-beagleboard-v1.28.4-swu",
+    source_relative=None,
+    source_name="powerplay-beagleboard-epic-antminer-update-v1.28.4-68fe0042.zip",
+    source_size_bytes=30_332_640,
+    source_sha256="b78f00a408d7b0bf81d2a830bb2a7c6fdaed3c0acbfbd669753dbc03f7dda9ef",
+    zip_member=EpicUmcosZipMember(
+        name="powerplay-beagleboard-epic-antminer-update-v1.28.4-68fe0042.swu",
+        size_bytes=30_332_416,
+        compressed_size_bytes=30_332_416,
+        crc32=0x9B89E711,
+        sha256="d61f75ff832c57796f1ac5dd20f347a61391940ca70798fb147d5c2f1b01ca8f",
+    ),
+    cpio_members=(
+        _cpio_member(
+            0, 0x0, 0x80, "sw-description", 5676057, 0o100644, 1000, 1000, 1,
+            1793495029, 763, 252, 1, 0xC73E,
+            "c77404ed192305c19ad3298f7ce81ee971db7f59aef3f1d3b436b4d94de311fb",
+        ),
+        _cpio_member(
+            1, 0x37C, 0x408, "kernel-mtd11-postinstall.sh", 5676035, 0o100755, 1000, 1000, 1,
+            1793495029, 168, 252, 1, 0x339F,
+            "7b5e56917a89b8b161483a1e7ee918484f75c4c2e6941f84bb82794ba1ff4b29",
+        ),
+        _cpio_member(
+            2, 0x4B0, 0x544, "zImage.am335x-bone-antminer.padded", 5676020, 0o100644, 1000, 1000, 1,
+            1793495029, 30_330_880, 252, 1, 0xE951D56F,
+            "736c8e7b745a56ed7d4cb835d805fd02b521dbe606956754b45af79c62cde846",
+        ),
+        _cpio_member(
+            3, 0x1CED544, 0x1CED5C0, "TRAILER!!!", 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+    ),
+    cpio_tail_zero_bytes=64,
+    version="1.28.4",
+    updater_product="antminer-beagleboard-umcos-bms-nand",
+    hardware_compatibility="antminer-beagleboard-umcos-bms-nand-r1",
+    padded_image_zero_bytes=1375,
+    gzip_window=(30_140, 30_228_212),
+    fdt_sha256="581d9a54ae0718ce08ac3df8a95607bf4580e99d5dd60acbc3a45d01fcc172af",
+)
+
+_PROFILES = {
+    profile.evidence_target: profile
+    for profile in (EPIC_UMCOS_BEAGLEBOARD_V1220_PROFILE, EPIC_UMCOS_BEAGLEBOARD_V1284_PROFILE)
+}
+
+
 @dataclass(frozen=True)
 class EpicUmcosBeagleboardAnalysis:
     """Machine-readable proof ceiling for the exact held update package."""
@@ -287,11 +348,19 @@ class EpicUmcosBeagleboardAnalysis:
     blockers: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class EpicUmcosBeagleboardNandAnalysis(EpicUmcosBeagleboardAnalysis):
+    """Join one pinned package's appended FDT to its NAND declaration."""
+
+    fdt_offset: int
+    nand_declaration: DeclaredNandInventory
+
+
 def _workspace_root() -> Path:
     candidates = (Path.cwd(), Path(__file__).resolve(), *Path(__file__).resolve().parents)
     for candidate in candidates:
         if (candidate / "knowledge-base").is_dir() and (
-            candidate / "the toolbox"
+            candidate / "projects/dcent-toolbox"
         ).is_dir():
             return candidate
     raise EpicUmcosPackageError("workspace root containing held evidence was not found")
@@ -335,7 +404,7 @@ def _read_exact_source(source: Path, profile: _Profile) -> bytes:
     if before.st_size > MAX_SOURCE_BYTES:
         raise EpicUmcosPackageError("source exceeds the parser admission ceiling")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-    flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         descriptor = os.open(source, flags)
     except OSError as exc:
@@ -583,13 +652,15 @@ def _parse_writer_script(data: bytes) -> None:
         raise EpicUmcosPackageError("postinstall destructive writer recipe is not exact")
 
 
-def _validate_padded_image(data: bytes, contract: EpicUmcosCpioMember) -> int:
+def _validate_padded_image(
+    data: bytes, contract: EpicUmcosCpioMember, expected_zero_bytes: int = 1591,
+) -> int:
     if len(data) != contract.size_bytes or hashlib.sha256(data).hexdigest() != contract.sha256:
         raise EpicUmcosPackageError("padded image identity is not exact")
     if not data.startswith(b"\x00\x00\xa0\xe1" * 6):
         raise EpicUmcosPackageError("padded image ARM entry marker is not exact")
     trailing_zero_bytes = len(data) - len(data.rstrip(b"\0"))
-    if trailing_zero_bytes != 1591:
+    if trailing_zero_bytes != expected_zero_bytes:
         raise EpicUmcosPackageError("padded image zero-tail geometry is not exact")
     return trailing_zero_bytes
 
@@ -602,10 +673,12 @@ def analyze_epic_umcos_beagleboard_package(
 ) -> EpicUmcosBeagleboardAnalysis:
     """Admit and inspect the exact package without extraction or external action."""
 
-    profile = EPIC_UMCOS_BEAGLEBOARD_V1220_PROFILE
-    if evidence_target != profile.evidence_target:
+    profile = _PROFILES.get(evidence_target)
+    if profile is None:
         raise EpicUmcosPackageError("unsupported exact ePIC UMC OS evidence target")
     if source is None:
+        if profile.source_relative is None:
+            raise EpicUmcosPackageError("this exact profile requires an explicit local source path")
         root = Path(repo_root) if repo_root is not None else _workspace_root()
         source = root / profile.source_relative
     source = Path(source)
@@ -614,10 +687,9 @@ def analyze_epic_umcos_beagleboard_package(
     payloads = _parse_exact_crc_cpio(swu, profile)
     _parse_manifest(payloads["sw-description"], profile)
     _parse_writer_script(payloads["kernel-mtd11-postinstall.sh"])
-    trailing_zero_bytes = _validate_padded_image(
-        payloads["zImage.am335x-bone-antminer.padded"], profile.cpio_members[2]
-    )
-    return EpicUmcosBeagleboardAnalysis(
+    image = payloads["zImage.am335x-bone-antminer.padded"]
+    trailing_zero_bytes = _validate_padded_image(image, profile.cpio_members[2], profile.padded_image_zero_bytes)
+    analysis = EpicUmcosBeagleboardAnalysis(
         evidence_target=profile.evidence_target,
         state="exact-held-epic-swu-integrity-verified-all-writer-authority-denied",
         source_path=str(source),
@@ -686,4 +758,20 @@ def analyze_epic_umcos_beagleboard_package(
             "no retained device identity, preflight, write, reboot, recovery, failure, or rollback transcript is held",
             "the exact third-party payload does not authorize extraction, execution, writes, installation, or DCENT payload substitution",
         ),
+    )
+    if profile.gzip_window is None:
+        return analysis
+
+    gzip_offset, gzip_candidate_bytes = profile.gzip_window
+    try:
+        inventory = inventory_raw_arm_zimage(
+            image, gzip_offset=gzip_offset, gzip_candidate_bytes=gzip_candidate_bytes,
+        )
+        declaration = inventory_epic_umcos_bb_declaration(inventory.fdt_snapshot)
+    except (RawArmZimageError, DeclaredNandLayoutError) as exc:
+        raise EpicUmcosPackageError(f"appended NAND declaration rejected: {exc}") from exc
+    if declaration.dtb_sha256 != profile.fdt_sha256:
+        raise EpicUmcosPackageError("appended FDT SHA256 does not match the exact profile")
+    return EpicUmcosBeagleboardNandAnalysis(
+        **vars(analysis), fdt_offset=inventory.fdt_offset, nand_declaration=declaration,
     )

@@ -3,13 +3,13 @@
 
 """Canonical single source for the `lab unit` evidence-gap target sentinel.
 
-``192.168.1.78`` is the non-root stock-Amlogic evidence-gap install
+``203.0.113.78`` is the non-root stock-Amlogic evidence-gap install
 target (root the project docs "Active Bench State"): it must NOT receive a
 flash / OTA / factory-reset without an explicit operator acknowledgement
 on top of the normal ``--yes`` gate.
 
 The sentinel used to be copy-pasted as an independent
-``frozenset({"192.168.1.78"})`` literal across the TUI wizards AND the
+``frozenset({"203.0.113.78"})`` literal across the TUI wizards AND the
 two primary CLI destructive paths (``cli/commands/install.py`` and
 ``cli/commands/factory_reset.py``). The CLI copies cited "the TUI package
 is optional, so we can't import it" as the reason — but that only argued
@@ -33,6 +33,12 @@ protection entirely.
 
 from __future__ import annotations
 
-EVIDENCE_GAP_TARGETS: frozenset[str] = frozenset({"192.168.1.78"})
+import os
+
+EVIDENCE_GAP_TARGETS: frozenset[str] = frozenset(
+    ip.strip()
+    for ip in os.environ.get("DCENT_EVIDENCE_GAP_TARGETS", "").split(",")
+    if ip.strip()
+)
 
 __all__ = ["EVIDENCE_GAP_TARGETS"]

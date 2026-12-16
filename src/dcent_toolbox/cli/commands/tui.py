@@ -32,6 +32,9 @@ Flags:
 from __future__ import annotations
 
 import argparse
+import asyncio
+import json
+from pathlib import Path
 
 from rich.console import Console
 
@@ -48,7 +51,7 @@ def _default_scan_cidr() -> str:
     Autodetects the operator's local /24 from the default-route
     interface (TUI-6) so pressing R actually scans the subnet the fleet
     is on, instead of the hard-coded ``192.168.1.0/24`` that can never
-    reach a fleet on (e.g.) ``10.0.0.0/24``. Falls back to the historical
+    reach a fleet on (e.g.) ``203.0.113.0/24``. Falls back to the historical
     default when no routable interface is found. Best-effort — never
     raises.
     """
@@ -179,10 +182,37 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Seed the mock data RNG for reproducible animations (testing)",
     )
+    p.add_argument(
+        "--check-classic-release", type=Path, metavar="ZIP",
+        help="Check the installed SD wizard and review a signed Classic ZIP offline.",
+    )
     p.set_defaults(func=run)
 
 
-def run(args: argparse.Namespace) -> None:
+def _check_classic_release(release: Path, output_format: str) -> int:
+    try:
+        from dcent_toolbox.tui.app import check_classic_release
+
+        report = asyncio.run(check_classic_release(release))
+    except (ImportError, OSError, RuntimeError, ValueError) as error:
+        report = {"state": "classic_wizard_check_refused", "reason": str(error),
+                  "release_authentication_verified": False, "device_contact": "none"}
+        status = 2
+    else:
+        status = 0
+    if output_format == "json":
+        print(json.dumps(report))
+    elif status:
+        print(report["reason"])
+    else:
+        print(f"Classic SD wizard verified release {report['version']} ({report['image_sha256']}).")
+    return status
+
+
+def run(args: argparse.Namespace) -> int | None:
+    if (release := getattr(args, "check_classic_release", None)) is not None:
+        return _check_classic_release(release, getattr(args, "output_format", "table"))
+
     console = Console()
     try:
         # Local import so importing the CLI never forces textual on users

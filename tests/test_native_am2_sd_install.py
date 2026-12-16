@@ -60,6 +60,107 @@ def test_matching_image_reaches_hash_bound_guarded_writer(tmp_path, monkeypatch)
     assert seen[0][2]["expected_sha256"] == hashlib.sha256(image.read_bytes()).hexdigest()
 
 
+EXACT_NATIVE_ALIASES = [
+    ("am2-s17", "am2-s17p"),
+    ("am2-s17pro", "am2-s17p"),
+    ("am2-s17pro-zynq", "am2-s17p"),
+    ("am2-xil-s17", "am2-s17p"),
+    ("am2-xil-t17", "am2-t17"),
+    ("am2-s19pro-zynq", "am2-s19pro"),
+    ("am2-xil-s19pro", "am2-s19pro"),
+]
+
+
+@pytest.mark.parametrize("alias,target", EXACT_NATIVE_ALIASES)
+def test_existing_detector_alias_reaches_exact_native_reader_and_guarded_writer(
+    tmp_path, monkeypatch, alias, target,
+):
+    image = stage(tmp_path, target)
+    seen = []
+
+    async def writer(path, device, **kwargs):
+        seen.append((path, device, kwargs))
+        return SimpleNamespace(success=True, errors=[], to_dict=lambda: {"success": True})
+
+    monkeypatch.setattr(flow, "write_sdcard", writer)
+    plan = flow.plan_sd_first_install(alias, image, device="fixture-sd", dry_run=True)
+    assert plan["sd_first_state"] == "dry_run_ready", plan
+    assert plan["board_target"] == target
+    assert plan["requested_board_target"] == alias
+    assert seen == []
+    result = flow.plan_sd_first_install(alias, image, device="fixture-sd", dry_run=False)
+    assert result["sd_first_state"] == "media_written", result
+    assert result["board_target"] == target
+    assert result["requested_board_target"] == alias
+    assert len(seen) == 1
+    assert seen[0][2]["expected_sha256"] == hashlib.sha256(image.read_bytes()).hexdigest()
+    assert seen[0][2]["verify"] is True
+    assert result["device_contact"] == "none"
+
+
+@pytest.mark.parametrize("defect", ["wrong_target", "policy_denied", "signed_without_version"])
+def test_native_alias_never_bypasses_exact_image_policy_or_release_checks(tmp_path, monkeypatch, defect):
+    image = stage(tmp_path, "am2-s17plus" if defect == "wrong_target" else "am2-s17p")
+    if defect == "policy_denied":
+        monkeypatch.setattr(flow, "policy_for", lambda _: None)
+    elif defect == "signed_without_version":
+        sidecar = Path(str(image) + ".manifest.json")
+        record = json.loads(sidecar.read_text())
+        record["schema"] = "dcentos.native-release-media/v1"
+        sidecar.write_text(json.dumps(record))
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("invalid alias image/policy must fail before writer")
+
+    monkeypatch.setattr(flow, "write_sdcard", forbidden)
+    result = flow.plan_sd_first_install("am2-s17", image, device="never-open", dry_run=False)
+    assert result["sd_first_state"] == "payload_invalid", result
+    assert result["write_outcome"] == "not_attempted"
+    assert result["board_target"] == "am2-s17p"
+
+
+@pytest.mark.parametrize(
+    ("target", "state", "write_outcome"),
+    [
+        ("am2-s17e-hydro", "structural_refusal", "not_attempted"),
+        ("am2-s17pro-future", "structural_refusal", "not_attempted"),
+        ("am2-s19pro-hydro", "device_write_not_authorized", "not_authorized"),
+    ],
+)
+def test_native_alias_join_preserves_unknown_and_different_product_suffixes(
+    tmp_path, monkeypatch, target, state, write_outcome,
+):
+    image = stage(tmp_path, "am2-s17p")
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("a different product cannot borrow the native writer")
+
+    monkeypatch.setattr(flow, "write_sdcard", forbidden)
+    result = flow.plan_sd_first_install(target, image, device="never-open", dry_run=False)
+    assert result["supported"] is False
+    assert result["sd_first_state"] == state
+    assert result["write_outcome"] == write_outcome
+    assert result["device_contact"] == "none"
+
+
+def test_actual_sd_cli_accepts_detector_alias_and_emits_resolved_identity(tmp_path, capsys):
+    import argparse
+    from dcent_toolbox.cli.commands import sdcard
+
+    image = stage(tmp_path, "am2-s17p")
+    parser = argparse.ArgumentParser()
+    sdcard.register(parser.add_subparsers())
+    args = parser.parse_args([
+        "sdcard", "install", "--board-target", "am2-s17", "--payload", str(image), "--dry-run",
+    ])
+    args.output_format = "json"
+    args.func(args)
+    result = json.loads(capsys.readouterr().out)["result"]
+    assert result["sd_first_state"] == "dry_run_ready", result
+    assert result["board_target"] == "am2-s17p"
+    assert result["requested_board_target"] == "am2-s17"
+
+
 @pytest.mark.parametrize("defect", ["wrong_target", "duplicate", "root_magic", "overlap", "out_of_bounds", "nand_claim"])
 def test_mismatched_or_incomplete_card_never_reaches_writer(tmp_path, monkeypatch, defect):
     image = stage(tmp_path, "am2-s17plus")

@@ -669,8 +669,13 @@ def _policy_rows() -> tuple[HardwareEnablementRow, ...]:
     return load_enablement_matrix()
 
 
+def canonical_install_policy_target(board_target: str) -> str:
+    """Resolve an exact observed board alias to the BoardDesc target."""
+    return _POLICY_TARGET_ALIASES.get(board_target, board_target)
+
+
 def _policy_for_target(board_target: str) -> HardwareEnablementRow | None:
-    canonical = _POLICY_TARGET_ALIASES.get(board_target, board_target)
+    canonical = canonical_install_policy_target(board_target)
     return next((row for row in _policy_rows() if row.board_target == canonical), None)
 
 

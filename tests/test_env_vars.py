@@ -230,7 +230,7 @@ def _dispatch_cli(argv: list[str]) -> tuple[int, str, str]:
     Uses the toolbox's argparse dispatcher directly so the test always
     exercises the env-vars subparser registered in this worktree, even
     when an editable install of the toolbox points at a different
-    source tree (the case for the agent worktree harness).
+    source tree (the case for an editable worktree harness).
     """
     import argparse
     import io

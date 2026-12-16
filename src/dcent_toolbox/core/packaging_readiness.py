@@ -357,7 +357,7 @@ def assess_packaging_readiness(
     false. ``execution_allowed`` / ``download`` / ``destructive`` stay false.
     """
 
-    root = Path if project_root is not None else toolbox_project_root
+    root = Path(project_root) if project_root is not None else toolbox_project_root()
     spec = _assess_spec(root)
     binary = _assess_binary(local_binary)
 

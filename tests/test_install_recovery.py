@@ -22,7 +22,7 @@ Recovery strategy:
   - This file holds the recoverable subset reconstructed from the .pyc
     constants pool. It is additive only.
   - W13-C status (`internal development notes`) documents the
-    full incident so future agents don't trip over it.
+    full incident so future maintainers don't trip over it.
 
 The reconstructed tests below are sourced from the public api of the
 modules the original test_install.py imported:
@@ -30,7 +30,7 @@ modules the original test_install.py imported:
   - dcent_toolbox.core.install_package (InstallPackage, PackageManifest)
   - dcent_toolbox.core.preflight (parse_miner_state, run_preflight_checks)
   - dcent_toolbox.core.installer (InstallPlan, create_install_plan)
-  - dcent_toolbox.cli.commands.install (CLI run() entry point)
+  - dcent_toolbox.cli.commands.install (CLI run entry point)
 
 Pytest naming was chosen to NOT collide with the live .pyc test names.
 """
@@ -41,6 +41,8 @@ import pytest
 
 from dcent_toolbox.core.uboot_env import (
     ENV_SIZE,
+    S9_FIRST_INSTALL_RECOVERY_FIT_SHA256,
+    S9_FIRST_INSTALL_RECOVERY_FIT_SIZE,
     _crc32,
     build_install_env,
     build_uboot_env,
@@ -81,7 +83,11 @@ def test_recovery_build_install_env_sets_firmware():
 
     Reconstructed from `test_build_install_env_sets_firmware`.
     """
-    blob = build_install_env(firmware_slot=2)
+    blob = build_install_env(
+        firmware_slot=2,
+        recovery_fit_size=S9_FIRST_INSTALL_RECOVERY_FIT_SIZE,
+        recovery_fit_sha256=S9_FIRST_INSTALL_RECOVERY_FIT_SHA256,
+    )
     assert len(blob) == ENV_SIZE
     parsed, _ = parse_uboot_env(blob)
     assert "firmware" in parsed

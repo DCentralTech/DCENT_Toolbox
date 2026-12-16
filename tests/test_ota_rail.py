@@ -20,6 +20,8 @@ Coverage:
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import argparse
 import asyncio
 import csv
@@ -42,7 +44,7 @@ def test_update_fleet_registers_canonical_am2_lab_flag_with_compat_alias(capsys)
     canonical = parser.parse_args([
         "ota",
         "update-fleet",
-        "10.0.0.109",
+        "203.0.113.109",
         "--package",
         "signed-am2-sysupgrade.tar",
         "--accept-am2-persistent-lab",
@@ -52,7 +54,7 @@ def test_update_fleet_registers_canonical_am2_lab_flag_with_compat_alias(capsys)
     compatibility = parser.parse_args([
         "ota",
         "update-fleet",
-        "10.0.0.109",
+        "203.0.113.109",
         "--package",
         "signed-am2-sysupgrade.tar",
         "--accept-am2-persistent-beta",
@@ -96,6 +98,11 @@ class _FakeResult:
         self.stage1_log = stage1_log
 
 
+async def _ladder_present_probe(miner):
+    """OTA-2 gate fake: the target reports the U-Boot auto-revert ladder."""
+    return ota.LADDER_POSTURE_PRESENT
+
+
 class _FakeManifest:
     def __init__(self, version="", board_target="", model=""):
         self.version = version
@@ -124,7 +131,12 @@ def _patch_package(monkeypatch, package):
     """Make InstallPackage.load (as imported inside run_update_fleet) return our fake."""
     import dcent_toolbox.core.install_package as ipkg
 
-    monkeypatch.setattr(ipkg.InstallPackage, "load", staticmethod(lambda path: package))
+    def load(path):
+        package.source_path = str(path)
+        package.source_archive_bytes = Path(path).read_bytes()
+        return package
+
+    monkeypatch.setattr(ipkg.InstallPackage, "load", staticmethod(load))
 
 
 def _ns(**kwargs):
@@ -143,7 +155,7 @@ def _json_out(capsys):
 
 def test_fleet_unsigned_package_blocked_without_lab_override(tmp_path, monkeypatch, capsys):
     pkg_file = tmp_path / "sysupgrade-am2.tar"
-    pkg_file.write_bytes(b"x")
+    pkg_file.write_bytes(bytes(1024))  # two end-of-archive blocks
     _patch_package(monkeypatch, _FakePackage(signature_status="unsigned"))
     monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.1")])
 
@@ -165,7 +177,7 @@ def test_fleet_unsigned_package_blocked_without_lab_override(tmp_path, monkeypat
 
 def test_fleet_invalid_package_blocked_before_contact(tmp_path, monkeypatch, capsys):
     pkg_file = tmp_path / "bad.tar"
-    pkg_file.write_bytes(b"x")
+    pkg_file.write_bytes(bytes(1024))  # two end-of-archive blocks
     _patch_package(
         monkeypatch,
         _FakePackage(signature_status="signed", errors=["Invalid rootfs magic: deadbeef"]),
@@ -193,7 +205,7 @@ def test_fleet_invalid_package_blocked_before_contact(tmp_path, monkeypatch, cap
 
 def test_fleet_dry_run_emits_plan_without_contact(tmp_path, monkeypatch, capsys):
     pkg_file = tmp_path / "sysupgrade-am2.tar"
-    pkg_file.write_bytes(b"x")
+    pkg_file.write_bytes(bytes(1024))  # two end-of-archive blocks
     manifest = _FakeManifest(version="1.4.0", board_target="am2-s19jpro-zynq", model="S19j Pro")
     _patch_package(monkeypatch, _FakePackage(manifest=manifest))
     monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.1"), Miner(ip="10.0.0.2")])
@@ -234,7 +246,7 @@ def test_fleet_dry_run_emits_plan_without_contact(tmp_path, monkeypatch, capsys)
 
 def test_fleet_json_without_yes_is_confirmation_required_no_contact(tmp_path, monkeypatch, capsys):
     pkg_file = tmp_path / "sysupgrade-am2.tar"
-    pkg_file.write_bytes(b"x")
+    pkg_file.write_bytes(bytes(1024))  # two end-of-archive blocks
     _patch_package(monkeypatch, _FakePackage())
     monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.1")])
 
@@ -265,7 +277,7 @@ def test_fleet_json_without_yes_is_confirmation_required_no_contact(tmp_path, mo
 
 def test_fleet_csv_without_yes_is_confirmation_required(tmp_path, monkeypatch, capsys):
     pkg_file = tmp_path / "sysupgrade-am2.tar"
-    pkg_file.write_bytes(b"x")
+    pkg_file.write_bytes(bytes(1024))  # two end-of-archive blocks
     _patch_package(monkeypatch, _FakePackage())
     monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.1")])
 
@@ -320,6 +332,7 @@ def test_classify_blocked_plan_reports_failed_no_write():
             concurrency=1,
             show_progress=False,
             create_plan_fn=fake_create,
+            ladder_probe_fn=_ladder_present_probe,
             execute_install_fn=fake_execute,
         )
     )
@@ -353,6 +366,7 @@ def test_runtime_only_plan_is_blocked_before_fleet_ota_execute():
             concurrency=1,
             show_progress=False,
             create_plan_fn=fake_create,
+            ladder_probe_fn=_ladder_present_probe,
             execute_install_fn=fake_execute,
         )
     )
@@ -391,6 +405,7 @@ def test_classify_failed_flash_is_fail_closed_original_slot_active():
             concurrency=1,
             show_progress=False,
             create_plan_fn=fake_create,
+            ladder_probe_fn=_ladder_present_probe,
             execute_install_fn=fake_execute,
         )
     )
@@ -434,6 +449,7 @@ def test_classify_flash_verified_without_telemetry_does_not_claim_version():
             concurrency=1,
             show_progress=False,
             create_plan_fn=fake_create,
+            ladder_probe_fn=_ladder_present_probe,
             execute_install_fn=fake_execute,
             observe_fn=fake_observe,
         )
@@ -480,6 +496,7 @@ def test_classify_expected_version_observed_only_on_telemetry_match():
             concurrency=1,
             show_progress=False,
             create_plan_fn=fake_create,
+            ladder_probe_fn=_ladder_present_probe,
             execute_install_fn=fake_execute,
             observe_fn=fake_observe,
         )
@@ -522,6 +539,7 @@ def test_classify_version_mismatch_stays_flash_verified():
             concurrency=1,
             show_progress=False,
             create_plan_fn=fake_create,
+            ladder_probe_fn=_ladder_present_probe,
             execute_install_fn=fake_execute,
             observe_fn=fake_observe,
         )
@@ -558,6 +576,7 @@ def test_classify_observe_exception_does_not_downgrade_real_flash():
             concurrency=1,
             show_progress=False,
             create_plan_fn=fake_create,
+            ladder_probe_fn=_ladder_present_probe,
             execute_install_fn=fake_execute,
             observe_fn=fake_observe,
         )
@@ -593,6 +612,7 @@ def test_classify_create_plan_raises_is_failed_before_plan():
             concurrency=1,
             show_progress=False,
             create_plan_fn=fake_create,
+            ladder_probe_fn=_ladder_present_probe,
             execute_install_fn=fake_execute,
         )
     )
@@ -639,6 +659,7 @@ def test_fleet_batch_fan_out_mixed_outcomes():
             concurrency=3,
             show_progress=False,
             create_plan_fn=fake_create,
+            ladder_probe_fn=_ladder_present_probe,
             execute_install_fn=fake_execute,
             observe_fn=fake_observe,
         )
@@ -653,7 +674,7 @@ def test_fleet_batch_fan_out_mixed_outcomes():
 
 def test_fleet_end_to_end_yes_executes_and_reports_json(tmp_path, monkeypatch, capsys):
     pkg_file = tmp_path / "sysupgrade-am2.tar"
-    pkg_file.write_bytes(b"x")
+    pkg_file.write_bytes(bytes(1024))  # two end-of-archive blocks
     manifest = _FakeManifest(version="1.4.0", board_target="am2", model="S19j")
     _patch_package(monkeypatch, _FakePackage(manifest=manifest))
     monkeypatch.setattr(ota, "get_targets", lambda args: [Miner(ip="10.0.0.30")])
@@ -681,6 +702,7 @@ def test_fleet_end_to_end_yes_executes_and_reports_json(tmp_path, monkeypatch, c
         _create_plan_fn=fake_create,
         _execute_install_fn=fake_execute,
         _observe_fn=fake_observe,
+        _ladder_probe_fn=_ladder_present_probe,
     )
     ota.run_update_fleet(args)
 
@@ -749,7 +771,7 @@ def test_expected_metadata_from_package_reads_manifest():
 
 def test_schedule_fleet_registers_job_no_device_contact(tmp_path, monkeypatch, capsys):
     pkg_file = tmp_path / "sysupgrade-am2.tar"
-    pkg_file.write_bytes(b"x")
+    pkg_file.write_bytes(bytes(1024))  # two end-of-archive blocks
     from dcent_toolbox.core.upgrade.scheduler import ScheduleStore, UpgradeState
 
     store = ScheduleStore(path=tmp_path / "sched.json")
@@ -784,7 +806,7 @@ def test_schedule_fleet_registers_job_no_device_contact(tmp_path, monkeypatch, c
 
 def test_schedule_fleet_rejects_bad_window(tmp_path, monkeypatch, capsys):
     pkg_file = tmp_path / "sysupgrade-am2.tar"
-    pkg_file.write_bytes(b"x")
+    pkg_file.write_bytes(bytes(1024))  # two end-of-archive blocks
     from dcent_toolbox.core.upgrade.scheduler import ScheduleStore
 
     store = ScheduleStore(path=tmp_path / "sched.json")

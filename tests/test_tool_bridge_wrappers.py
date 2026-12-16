@@ -155,14 +155,14 @@ def test_reboot_emits_78_safeguard_warning(monkeypatch) -> None:
         monkeypatch,
         "dcent_toolbox.cli.commands.reboot",
         "run",
-        rows=[{"ip": "192.168.1.78", "success": True,
+        rows=[{"ip": "203.0.113.78", "success": True,
                "proof_ladder_state": "command_sent"}],
     )
     log: list[str] = []
-    asyncio.run(run_tool("reboot", ["192.168.1.78"], {"yes": True}, on_log=log.append))
+    asyncio.run(run_tool("reboot", ["203.0.113.78"], {"yes": True}, on_log=log.append))
     safeguards = [line for line in log if "[safeguard]" in line]
     assert safeguards, f"expected safeguard warning, got log={log}"
-    assert "192.168.1.78" in safeguards[0]
+    assert "203.0.113.78" in safeguards[0]
 
 
 def test_reboot_no_safeguard_for_other_host(monkeypatch) -> None:
@@ -425,11 +425,11 @@ def test_clean_emits_safeguard_for_78(monkeypatch) -> None:
         monkeypatch,
         "dcent_toolbox.cli.commands.clean",
         "run",
-        rows=[{"ip": "192.168.1.78", "success": True}],
+        rows=[{"ip": "203.0.113.78", "success": True}],
     )
     log: list[str] = []
-    asyncio.run(run_tool("clean", ["192.168.1.78"], {"yes": True}, on_log=log.append))
-    assert any("[safeguard]" in line and "192.168.1.78" in line for line in log)
+    asyncio.run(run_tool("clean", ["203.0.113.78"], {"yes": True}, on_log=log.append))
+    assert any("[safeguard]" in line and "203.0.113.78" in line for line in log)
 
 
 def test_harden_dispatch(monkeypatch) -> None:
@@ -475,7 +475,7 @@ def test_backup_save_plan_only_is_dry_run(monkeypatch) -> None:
         scope="not_target_contacted",
     )
     result = asyncio.run(
-        run_tool("backup-save", ["10.0.0.20"], {"output_dir": "out"}, plan_only=True)
+        run_tool("backup-save", ["203.0.113.20"], {"output_dir": "out"}, plan_only=True)
     )
     assert seen["namespace"].backup_action == "save"
     assert seen["namespace"].dry_run is True
@@ -519,7 +519,7 @@ def test_backup_nand_plan_only_is_dry_run(monkeypatch) -> None:
         scope="not_target_contacted",
     )
     result = asyncio.run(
-        run_tool("backup-nand", ["10.0.0.20"], {}, plan_only=True)
+        run_tool("backup-nand", ["203.0.113.20"], {}, plan_only=True)
     )
     assert seen["namespace"].backup_action == "nand"
     assert seen["namespace"].dry_run is True
@@ -722,6 +722,27 @@ def test_stream_tool_yields_lines(monkeypatch) -> None:
     assert sentinel["ok"] is True
     # At least one captured stdout line should have been streamed.
     assert any("10.0.0.1" in line for line in lines)
+
+
+def test_stream_tool_delivers_queued_final_line_before_result(monkeypatch) -> None:
+    from dcent_toolbox.tui.tools import registry
+
+    async def mocked_run(name, targets, args, *, plan_only, on_log):
+        asyncio.get_running_loop().call_soon(on_log, "final preflight output")
+        return ToolResult(
+            ok=True, proof_ladder_state="dry_run_ready", proof_scope="not_target_contacted",
+            summary="Plan ready", targets=[],
+        )
+
+    monkeypatch.setattr(registry, "run_tool", mocked_run)
+
+    async def collect():
+        return [line async for line in stream_tool("install", [], {}, plan_only=True)]
+
+    lines = asyncio.run(collect())
+    assert lines[0] == "final preflight output"
+    assert lines[1].startswith("__tool_result__:")
+    assert len(lines) == 2
 
 
 def test_concurrency_cap_limits_parallel(monkeypatch) -> None:

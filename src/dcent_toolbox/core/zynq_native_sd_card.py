@@ -19,7 +19,7 @@ import zlib
 
 from .arm_elf_dependencies import arm_elf_dependencies
 from .flat_fat32 import read_flat_fat32
-from .native_sd_image import _open_regular, _regular, _unique
+from .native_sd_image import _open_regular, _regular, _unique, read_regular_snapshot
 from .pristine_ext4 import inspect_pristine_ext4
 from .retained_native_sd_data import inspect_retained_native_sd_data
 from .squashfs_files import SquashfsFiles
@@ -55,6 +55,53 @@ AM2_BOOT = {
     "devicetree.dtb": (16454, "51f4d224271b0e2bd4c1bf4f62f88373f50caaa5f184571817f32fa30841ff3b"),
     "uEnv.txt": (4375, "c88bd40cdb0bab27f68f927aa9a2a2e51c2c749321f1d98b15ed94ebd053f335"),
 }
+# Keep AM2_BOOT byte-exact for historical native30 inspection. These are
+# independently pinned replacements for newly composed cards, not a relaxed
+# signature or arbitrary caller-declared uEnv allowlist.
+#
+# SD-ADV-M3 provenance (measured 2026-11-05 with this module's own reader):
+# the PUBLISHED beta bytes ride the legacy uEnv, not these current pins. Both
+# published drop-1 images — am2-s17p dcentos-s17pro-sd.img (image sha256
+# 90ef9c1e17f2e25a…) and am2-s19pro dcentos-s19pro-sd.img (3e487b7b1aba93a9…)
+# — carry uEnv.txt == AM2_BOOT["uEnv.txt"] (4375 B, c88bd40c…) over
+# byte-identical first partitions, and that legacy text is the proven-boot
+# environment. The current pins below bind only NEW compositions (the
+# producer native_zynq_sd/boot_assets composes exactly these); they are not
+# what shipped. Admitting the legacy text on a card therefore requires the
+# explicit allow_legacy=True policy — read_am2_boot has no silent default.
+# RESCUE-PHASE-1 (2026-11-08): bm_set_bootargs gains " panic=5" (the
+# OTA2-RESCUE-DESIGN §3.1(a) law — a panicking DCENT kernel reboots in 5 s so
+# the next U-Boot pass re-enters the auto-revert ladder). Both current pins
+# moved in lockstep with the producer site (native_zynq_sd/boot_assets.py):
+# stripping " panic=5" from each new env reproduces the previous pins
+# 3585/253c95db… and 3584/a89bcf68… byte-exact. The legacy row below binds
+# PUBLISHED historical bytes and does NOT move.
+AM2_CURRENT_UENV_PIN = (
+    3593, "49af2524bee63171a56a11613ded71ff5780bfecc8f1dc0e2c85f9c8f98805f8"
+)
+AM2_S17_UENV_PIN = (
+    3592, "2fb916257881546bb12142693451e48c3e1a5362171ffd4fdf305eeba3a9c1bf"
+)
+#: SD-ADV-M3 provenance binding: the published media that ship the legacy
+#: uEnv, pinned beside the pin they justify. The uEnv row and AM2_BOOT's
+#: "uEnv.txt" must move together; tests enforce the lockstep.
+AM2_LEGACY_UENV_EVIDENCE = {
+    "uEnv.txt": {"bytes": 4375,
+                 "sha256": "c88bd40cdb0bab27f68f927aa9a2a2e51c2c749321f1d98b15ed94ebd053f335"},
+    "published_images": (
+        {"target": "am2-s17p", "image": "dcentos-s17pro-sd.img",
+         "image_sha256_16": "90ef9c1e17f2e25a"},
+        {"target": "am2-s19pro", "image": "dcentos-s19pro-sd.img",
+         "image_sha256_16": "3e487b7b1aba93a9"},
+    ),
+    "first_partition_identical": "9b9887312817c309",
+    "note": "verified with this reader against the held drop1-20261002 "
+            "publish directories; SD-BUILDS-ADVERSARIAL §2.6",
+}
+AM2_S17_RECOVERY_TARGETS = frozenset({"am2-s17p", "am2-s17plus", "am2-t17", "am2-t17plus"})
+AM2_BOOT_TARGETS = AM2_S17_RECOVERY_TARGETS | frozenset({
+    "am2-s19pro", "am2-s19", "am2-t19", "am2-s19a", "am2-s19plus",
+})
 NATIVE30 = {
     "dcentrald": (27502320, "0058940e307f85a1c4449b20b234936fcf50b8049e55100fb27e37d911e418fa"),
     "dcentos-discovery": (1011180, "5d04647acec276da03f0b94484d7a1c133d47e971a23c9a0bd4a76997d6b3028"),
@@ -68,6 +115,41 @@ def _pin(raw):
 
 def _expected(pair):
     return dict(zip(("bytes", "sha256"), pair))
+
+
+def current_am2_boot_pins(target: str) -> dict:
+    """Return the exact current boot tuple for this independently known route."""
+    if target not in AM2_BOOT_TARGETS:
+        raise ValueError("exact independently known AM2 boot target required")
+    environment = AM2_S17_UENV_PIN if target in AM2_S17_RECOVERY_TARGETS else AM2_CURRENT_UENV_PIN
+    return {**AM2_BOOT, "uEnv.txt": environment}
+
+
+def read_am2_boot(
+    partition: bytes, target: str, *, allow_legacy: bool, partition_bytes: int = 96 * MIB
+) -> dict[str, bytes]:
+    """Read current target-bound bytes, or an exact frozen historical tuple.
+
+    Legacy admission is a named explicit policy, never a silent default
+    (SD-ADV-M3): omitting ``allow_legacy`` is a TypeError, and passing True
+    asserts this card belongs to the byte-frozen media classes that ship the
+    historical 4375-B uEnv — the native30 cards and the published drop-1
+    beta images (see AM2_LEGACY_UENV_EVIDENCE). Inspection only. This module
+    never normalizes files or imports the producer; image/signature/manifest
+    bindings remain owned by the enclosing reader.
+    """
+    if type(allow_legacy) is not bool:
+        raise ValueError("explicit Boolean legacy boot policy required")
+    pins = current_am2_boot_pins(target)
+    limits = {name: pair[0] for name, pair in pins.items()}
+    if allow_legacy:
+        limits["uEnv.txt"] = max(limits["uEnv.txt"], AM2_BOOT["uEnv.txt"][0])
+    boot = read_flat_fat32(partition, label="DCENTOS", limits=limits, partition_bytes=partition_bytes)
+    for name, expected in pins.items():
+        candidates = (expected, AM2_BOOT[name]) if name == "uEnv.txt" and allow_legacy else (expected,)
+        if _pin(boot[name]) not in tuple(_expected(candidate) for candidate in candidates):
+            raise ValueError("native SD held boot identity differs: " + name)
+    return boot
 
 
 def geometry(target):
@@ -144,10 +226,17 @@ def inspect_zynq_card(raw: bytes, manifest: dict, target: str, *, current_snapsh
             raise ValueError("canonical native SD artifact digest required")
     if declared["data.ext4"]["bytes"] != 64*MIB:
         raise ValueError("complete declared 64MiB data partition required")
-    boot = read_flat_fat32(parts[0], label="DCENTOS", limits=limits)
-    for name, expected in pins.items():
-        if _pin(boot[name]) != _expected(expected):
-            raise ValueError("native SD held boot identity differs: " + name)
+    if layout["am1"]:
+        boot = read_flat_fat32(parts[0], label="DCENTOS", limits=limits)
+        for name, expected in pins.items():
+            if _pin(boot[name]) != _expected(expected):
+                raise ValueError("native SD held boot identity differs: " + name)
+    else:
+        # The native30 card class ships the legacy uEnv (the proven-boot
+        # text; provenance at AM2_LEGACY_UENV_EVIDENCE) — the current pins
+        # bind only newly composed cards, so admitting it here is the
+        # explicit named policy, not a default.
+        boot = read_am2_boot(parts[0], target, allow_legacy=True)
     if layout["am1"]:
         wrapped = parse_uboot_legacy_image(boot["uramdisk.image.gz"])
         if (wrapped.os_id, wrapped.architecture_id, wrapped.image_type_id, wrapped.compression_id,
@@ -213,17 +302,7 @@ def inspect_zynq_card(raw: bytes, manifest: dict, target: str, *, current_snapsh
 
 
 def _snapshot(path: Path, maximum: int) -> bytes:
-    before = _regular(path, maximum)
-    with _open_regular(path, before) as stream:
-        opened = os.fstat(stream.fileno())
-        raw = stream.read(maximum + 1)
-        after = os.fstat(stream.fileno())
-    if len(raw) != before.st_size or not os.path.samestat(after, path.lstat()) or any(
-        getattr(opened, key) != getattr(after, key)
-        for key in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-    ):
-        raise ValueError("native SD input changed during complete read")
-    return raw
+    return read_regular_snapshot(path, maximum)
 
 
 def validate_zynq_native_card(path: Path, target: str, *, current_snapshot=False) -> dict:

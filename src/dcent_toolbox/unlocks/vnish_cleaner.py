@@ -62,6 +62,15 @@ VNISH_DEVFEE_DOMAINS = [
 ]
 
 
+def validate_replacement_password(value: str | None) -> str:
+    """Validate one chpasswd input before starting any cleanup work."""
+    if not value or not value.strip() or value.strip() == "dcentral":
+        raise ValueError("Supply an explicit nonblank, non-default replacement password")
+    if any(char in value for char in ("\r", "\n", "\0")):
+        raise ValueError("The replacement password must be a single line without NUL")
+    return value
+
+
 async def clean_miner(
     miner: Miner,
     password: str | None = None,
@@ -85,6 +94,8 @@ async def clean_miner(
         block_devfee: Block devfee pool connections via iptables (DCENT-2026-002)
         set_password: Set a new root password (fixes DCENT-2026-005)
     """
+    if set_password is not None:
+        validate_replacement_password(set_password)
     result = CleanResult(ip=miner.ip)
 
     # Authenticate
@@ -347,7 +358,7 @@ async def _set_root_password(
     # Use chpasswd which works on BusyBox systems. shlex.quote the credential
     # so a password with a quote/space/metachar can't inject into the shell.
     cred = shlex.quote(f"root:{new_password}")
-    set_cmd = f"echo {cred} | chpasswd 2>/dev/null && echo DONE"
+    set_cmd = f"printf '%s\\n' {cred} | chpasswd 2>/dev/null && echo DONE"
     output = await ssh_command(ip, user, pwd, set_cmd, timeout=5.0)
 
     if output and "DONE" in output:
@@ -374,14 +385,13 @@ async def _set_root_password(
 
 # --- Web upload variant for miners without SSH ---
 
-def build_vnish_cleaner_payload(
-    new_password: str = "dcentral",
-) -> bytes:
+def build_vnish_cleaner_payload(new_password: str | None = None) -> bytes:
     """Build a web-uploadable tar.gz that cleans VNish backdoors.
 
     For miners where SSH isn't available but web upload works (post-sig-bypass).
     Executes the same cleanup steps via runme.sh.
     """
+    new_password = validate_replacement_password(new_password)
     from dcent_toolbox.unlocks.payload_builder import build_runme_tar
 
     script = f'''#!/bin/sh
@@ -423,7 +433,7 @@ def build_vnish_cleaner_payload(
 
     # 5. Set root password (DCENT-2026-005)
     echo "[5/5] Setting root password..."
-    echo {shlex.quote('root:' + new_password)} | chpasswd 2>/dev/null
+    printf '%s\\n' {shlex.quote('root:' + new_password)} | chpasswd 2>/dev/null
     echo "  Root password set"
 
     echo ""

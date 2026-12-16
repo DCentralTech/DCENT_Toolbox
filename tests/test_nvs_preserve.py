@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import hashlib
 import struct
 
 import pytest
@@ -325,6 +326,7 @@ def _usb_args(firmware, **overrides) -> argparse.Namespace:
         partition_table=None,
         password=None,
         concurrency=1,
+        accept_ds4432u_risk=[f"ds-install-v2@COM9@unverified@unknown@usb-factory@{hashlib.sha256(firmware.read_bytes()).hexdigest()}"],
         accept_unsigned_esp_lab_only=True,
         accept_elf_dev=False,
         preserve_nvs=True,
@@ -416,12 +418,13 @@ def test_usb_flash_dry_run_factory_default_preserve_on(capsys, tmp_path):
     firmware = tmp_path / "factory.bin"
     firmware.write_bytes(b"\xE9" + b"\x00" * 4095)
 
-    args = _usb_args(firmware, dry_run=True, yes=False, preserve_nvs=None)
+    args = _usb_args(firmware, dry_run=True, yes=False, preserve_nvs=None, accept_ds4432u_risk=[])
     flash._usb_flash(flash.Console(), args, "COM9", fmt="json", dry_run=True)
 
     row = json.loads(capsys.readouterr().out)["results"][0]
     assert row["success"] is True
     assert row["flash_state"] == "dry_run_ready"
+    assert not row["risk_acknowledged"] and "COM9@unverified@unknown@usb-factory@" in row["risk_scope"]
     assert "NVS-preserve is ON" in row["detail"]
 
 

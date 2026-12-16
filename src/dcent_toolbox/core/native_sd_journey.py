@@ -6,9 +6,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 from pathlib import Path
 
-from . import bm1391_sd_media, c43_native_image
+from . import bm1391_sd_media, c43_native_image, current_sd_install, current_sd_copy
+from . import current_sd_update, current_sd_update_prepare
 from .native_sd_image import _open_regular, _regular, _unique
 
 LEGACY_MODELS = {"S9 SE (C43)": "am1-s9se", "S9k (C43)": "am1-s9k",
@@ -16,7 +18,11 @@ LEGACY_MODELS = {"S9 SE (C43)": "am1-s9se", "S9k (C43)": "am1-s9k",
 ZYNQ_MODELS = {"S9i": "am1-s9i", "S9j": "am1-s9j", "S17 / S17 Pro": "am2-s17p",
                "S17+": "am2-s17plus", "T17": "am2-t17", "T17+": "am2-t17plus",
                "S19 Pro": "am2-s19pro"}
-MODELS = {**LEGACY_MODELS, **ZYNQ_MODELS}
+CURRENT_ONLY_MODELS = {"S9": "am1-s9", "S17e (BM1396)": "am2-s17e", "T17e (BM1396)": "am2-t17e",
+                       "S19j Pro (AM2)": "am2-s19j", "S19 (BM1398)": "am2-s19",
+                       "S19a (BM1398)": "am2-s19a", "S19+ (BM1398)": "am2-s19plus",
+                       "T19 (BM1398)": "am2-t19"}
+MODELS = {**LEGACY_MODELS, **ZYNQ_MODELS, **CURRENT_ONLY_MODELS}
 ACTIONS = ("inspect", "prepare", "update", "recovery-copy")
 SCHEMA = "dcentos.native_sd_file_journey.v1"
 
@@ -42,21 +48,81 @@ def _path(value, label):
     return str(path)
 
 
-def selection(*, board_target, action, image, output=None, current_image=None):
+def selection(*, board_target, action, image, output=None, current_image=None,
+              release_version=None, release_channel="beta", resume=False, expected_image_sha256=None,
+              expected_snapshot_selection_sha256=None, review_only=False):
     """Normalize form choices without reading image contents or creating files."""
-    _reader(board_target)
+    if board_target not in CURRENT_ONLY_MODELS.values():
+        _reader(board_target)
     if action not in ACTIONS:
         raise ValueError("Choose inspect, prepare, update or recovery-copy")
+    expected_image_sha256 = current_sd_copy.validate_resume_pin(resume, expected_image_sha256)
+    if resume and action not in ("prepare", "update", "recovery-copy"):
+        raise ValueError("Resume is available for signed native prepare, update and recovery-copy")
+    if resume and action == "update":
+        snapshot_pin = expected_snapshot_selection_sha256
+        if (not isinstance(snapshot_pin, str) or len(snapshot_pin) != 64
+                or any(char not in "0123456789abcdefABCDEF" for char in snapshot_pin)):
+            raise ValueError("An independently recorded prior MBR and DATA selection SHA-256 is required to resume update")
+    elif expected_snapshot_selection_sha256 is not None:
+        raise ValueError("A prior snapshot selection SHA-256 is used only for update with --resume")
     if action != "update" and current_image:
         raise ValueError("A current image snapshot is used only for update")
     if action == "inspect" and output:
         raise ValueError("Inspect does not use an output folder")
-    return {"board_target": board_target, "action": action, "image": _path(image, "Candidate image"),
-            "output": _path(output, "New output folder") if action != "inspect" else None,
-            "current_image": _path(current_image, "Current image snapshot") if action == "update" else None}
+    if release_version is not None and (
+        not isinstance(release_version, str) or not release_version
+        or release_version != release_version.strip() or len(release_version) > 128
+    ):
+        raise ValueError("An explicit expected release version is required for signed current media")
+    if release_channel not in ("beta", "stable"):
+        raise ValueError("Choose the expected beta or stable release channel")
+    output_label = "Existing output folder" if resume else "New output folder"
+    preview_without_output = review_only and output is None and not resume
+    chosen = {"board_target": board_target, "action": action, "image": _path(image, "Candidate image"),
+              "output": _path(output, output_label) if action != "inspect" and not preview_without_output else None,
+              "current_image": _path(current_image, "Current image snapshot") if action == "update" else None}
+    # Preserve the historical selection shape when no release identity is requested.
+    if release_version is not None or release_channel != "beta":
+        chosen.update(release_version=release_version, release_channel=release_channel)
+    if resume:
+        chosen.update(resume=True, expected_image_sha256=expected_image_sha256)
+        if action == "update":
+            chosen["expected_snapshot_selection_sha256"] = expected_snapshot_selection_sha256.lower()
+    return chosen
 
 
 def _inspect(chosen):
+    # A recognized current schema is authenticated by the existing CLI reader.
+    # Its failures propagate; none can downgrade to a historical integrity reader.
+    image = Path(chosen["image"])
+    target = chosen["board_target"]
+    version, channel = chosen.get("release_version"), chosen.get("release_channel", "beta")
+    if chosen["action"] == "update":
+        current = current_sd_update_prepare.inspect_for_update(
+            image, target, current_image=Path(chosen["current_image"]), version=version, channel=channel)
+        if current is not None:
+            return current
+    if chosen["action"] in ("prepare", "recovery-copy"):
+        current = current_sd_copy.inspect_for_copy(image, target, version=version, channel=channel)
+    else:
+        current = current_sd_install.inspect_current_sd_install(
+            image, target, version=version, channel=channel, allow_published=chosen["action"] == "inspect",
+            discover_version=version is None and chosen["action"] == "inspect")
+    if current is not None:
+        if chosen["action"] not in ("inspect", "prepare", "recovery-copy"):
+            raise ValueError(
+                "Signed current media can be inspected or copied here; update "
+                "cannot rewrite its authenticated image. Use `dcent sdcard install "
+                "--board-target " + chosen["board_target"] + " --payload <signed-sd-image> "
+                "--release-version <expected-release-version> --release-channel "
+                + chosen.get("release_channel", "beta") + " --dry-run` for the existing SD route.")
+        return current
+    if chosen.get("resume"):
+        raise ValueError("Resume requires an authenticated current native SD release")
+    if chosen["board_target"] in CURRENT_ONLY_MODELS.values():
+        model = next(name for name, target in CURRENT_ONLY_MODELS.items() if target == chosen["board_target"])
+        raise ValueError(model + " files require a signed current-media schema with an exact release version")
     _, prepare = _reader(chosen["board_target"])
     result = prepare(Path(chosen["image"]), chosen["board_target"],
                      operation="recovery" if chosen["action"] == "recovery-copy" else
@@ -69,12 +135,15 @@ def _inspect(chosen):
     return result
 
 
-def plan_native_sd(**request):
+def plan_native_sd(*, review_only=False, **request):
     """Observe complete candidate/current identities; there is no physical writer."""
-    chosen = selection(**request)
+    chosen = selection(review_only=review_only, **request)
     if chosen["output"]:
         destination = Path(chosen["output"])
-        if destination.exists() or not destination.parent.is_dir():
+        if chosen.get("resume"):
+            if not destination.is_dir():
+                raise ValueError("Resume requires an existing signed-current output directory")
+        elif destination.exists() or not destination.parent.is_dir():
             raise ValueError("Choose a new output folder under an existing parent")
         for source in (chosen["image"], chosen["current_image"]):
             if source:
@@ -82,7 +151,16 @@ def plan_native_sd(**request):
                 directory = path if path.is_dir() else path.parent
                 if destination == directory or directory in destination.parents:
                     raise ValueError("Output must be outside the original image folders")
-    return {"schema": SCHEMA, "selection": chosen, "inspection": _inspect(chosen)}
+    inspection = _inspect(chosen)
+    if chosen.get("resume"):
+        if chosen["action"] == "update":
+            current_sd_update_prepare.validate_update_resume(
+                inspection, expected_image_sha256=chosen["expected_image_sha256"],
+                expected_snapshot_selection_sha256=chosen["expected_snapshot_selection_sha256"],
+            )
+        elif inspection.get("image_sha256") != chosen["expected_image_sha256"]:
+            raise ValueError("Authenticated image SHA-256 differs from the supplied pin")
+    return {"schema": SCHEMA, "selection": chosen, "inspection": inspection}
 
 
 def _small_file(path):
@@ -148,6 +226,47 @@ def execute_native_sd(plan, *, fault=None):
     chosen, expected = plan["selection"], plan["inspection"]
     if chosen["action"] == "inspect":
         return expected
+    if expected.get("update_profile") in (current_sd_update.PROFILE, current_sd_update.PRESERVED_PROFILE):
+        resume_options = {}
+        if chosen.get("resume"):
+            resume_options = {
+                "resume": True, "expected_image_sha256": chosen["expected_image_sha256"],
+                "expected_snapshot_selection_sha256": chosen["expected_snapshot_selection_sha256"],
+            }
+        result = current_sd_update_prepare.prepare_current_sd_update(
+            Path(chosen["image"]), chosen["board_target"], current_image=Path(chosen["current_image"]),
+            output=Path(chosen["output"]), version=chosen.get("release_version"),
+            channel=chosen.get("release_channel", "beta"), expected=expected, **resume_options)
+        checkpoint("prepared")
+        if _inspect(chosen) != expected:
+            raise ValueError("Signed release or prior snapshot changed during update preparation")
+        observed = current_sd_install.inspect_current_sd_install(
+            Path(result["output_image"]), chosen["board_target"], version=expected["version"],
+            channel=chosen.get("release_channel", "beta"))
+        if observed != result["inspection"] or observed["image_sha256"] != result["output_image_sha256"]:
+            raise ValueError("Prepared retained-data update changed after publication")
+        checkpoint("output_verified")
+        if _inspect(chosen) != expected:
+            raise ValueError("Signed release or prior snapshot changed before update completion")
+        return result
+    if expected.get("copy_profile") == current_sd_copy.COPY_PROFILE:
+        resume_options = (
+            dict(resume=True, expected_image_sha256=chosen["expected_image_sha256"])
+            if chosen.get("resume") else {}
+        )
+        result = current_sd_copy.copy_current_sd_media(
+            Path(chosen["image"]), chosen["board_target"], output=Path(chosen["output"]),
+            version=chosen.get("release_version"), channel=chosen.get("release_channel", "beta"),
+            expected=expected, **resume_options)
+        checkpoint("prepared")
+        if _inspect(chosen) != expected:
+            raise ValueError("Signed input files changed during copy")
+        current_sd_copy.verify_copy(expected, result)
+        checkpoint("output_verified")
+        if _inspect(chosen) != expected:
+            raise ValueError("Signed input files changed before completion")
+        current_sd_copy.verify_copy(expected, result)
+        return result
     candidate_manifest = _small_file(Path(expected["manifest_path"]))
     if hashlib.sha256(candidate_manifest).hexdigest() != expected["manifest_sha256"]:
         raise ValueError("Candidate manifest changed before preparation")
@@ -166,18 +285,56 @@ def execute_native_sd(plan, *, fault=None):
     return result
 
 
+def signed_sd_install_command(image, target, version, channel):
+    """Quote a local installer dry run for an exact signed image."""
+    return shlex.join([
+        "dcent", "sdcard", "install", "--board-target", target, "--payload", str(image),
+        "--release-version", version, "--release-channel", channel, "--dry-run",
+    ])
+
+
 def describe_plan(plan):
     chosen, observed = plan["selection"], plan["inspection"]
-    lines = [f"Local native SD image: {chosen['board_target']}", f"Action: {chosen['action']}",
+    action = f"resume {chosen['action']}" if chosen.get("resume") else chosen["action"]
+    lines = [f"Local native SD image: {chosen['board_target']}", f"Action: {action}",
              f"Candidate: {observed['image_path']}"]
+    if observed.get("release_authentication_verified") and observed.get("image_sha256"):
+        lines.append(f"Authenticated image SHA-256: {observed['image_sha256']}")
     if chosen["current_image"]:
         lines += [f"Current offline snapshot: {observed['current_image']['image_path']}",
-                  "The complete 64 MiB data partition will be preserved byte-for-byte."]
+                  ("The complete 64 MiB data partition stays byte-for-byte unchanged. The authenticated native image uses its bundled daemon."
+                   if observed.get("update_profile") == current_sd_update.PRESERVED_PROFILE else
+                   "Saved settings and identity remain. The stored daemon is archived beside the updated image. The image uses its bundled daemon."
+                   if observed.get("managed_prior_override") is not None else
+                   "The complete 64 MiB data partition will be preserved byte-for-byte.")]
+        prior_selection = observed["current_image"].get("file", {}).get("selection_sha256")
+        if prior_selection:
+            lines.append(f"Prior MBR and DATA selection SHA-256: {prior_selection}")
     if chosen["output"]:
-        lines.append(f"New host folder: {chosen['output']}")
+        output_label = "Existing host folder" if chosen.get("resume") else "New host folder"
+        lines.append(f"{output_label}: {chosen['output']}")
+    signed_copy = observed.get("copy_profile") == current_sd_copy.COPY_PROFILE
+    signed_update = observed.get("update_profile") in (current_sd_update.PROFILE, current_sd_update.PRESERVED_PROFILE)
+    if chosen.get("resume"):
+        lines.append("Verify the existing file prefixes and complete the operation in that folder.")
+    elif signed_copy:
+        lines.append("Copy the verified image and required release files with the original image basename.")
+    if observed.get("managed_prior_override") is not None and signed_update:
+        lines.append("Keep the output folder and both SHA-256 values to resume daemon archival after an interruption.")
+    if (signed_copy or signed_update) and chosen["output"]:
+        prepared = Path(chosen["output"]) / current_sd_copy.source_image_name(observed)
+        command = signed_sd_install_command(
+            prepared, chosen["board_target"], observed["version"], observed["channel"],
+        )
+        image_kind = "copied" if signed_copy else "updated"
+        lines.append(f"Validate the exact {image_kind} image with: {command}")
+    if observed.get("startup_advisory"):
+        lines.append(observed["message"])
     if chosen["action"] == "recovery-copy":
         lines.append("Recovery copy creates the selected fresh image with empty data; it does not restore earlier user data.")
     lines += ["Image and manifest identities are read automatically and checked again before completion.",
               "This action only prepares host files. No physical card is written and no miner is contacted.",
+              "Release authentication verified; physical boot qualification remains separate."
+              if observed.get("release_authentication_verified") is True else
               "Boot qualification and release authentication remain separate."]
     return "\n".join(lines)

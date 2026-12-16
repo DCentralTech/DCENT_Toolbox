@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from dcent_toolbox.core.controlboard_install_selector import (
     evidence_template,
     observations_from_fingerprint,
@@ -42,6 +44,55 @@ def test_template_requires_controller_first_observations() -> None:
     assert "Do not infer" in template["_instructions"]
 
 
+@pytest.mark.parametrize(("family", "controller", "soc", "hashboard", "target", "command"), [
+    ("amlogic", "AMLCtrl A113D", "A113D", "BHB42601", "amlogic-s19j",
+     "dcent sdcard install --board-target am3-s19jpro-aml"),
+    ("amlogic", "AMLCtrl A113D", "A113D", "BHB42603", "am3-s19jpro-nopic-bhb42603",
+     "dcent sdcard s19jpro-bhb42603-aml-model verify"),
+    ("amlogic", "AMLCtrl A113D", "A113D", "BHB42631", "am3-s19jpro-nopic-bhb42631",
+     "dcent sdcard s19jpro-bhb42631-aml-model verify"),
+    ("am3-bb", "BeagleBone C78", "AM335x", "BHB42621", "am3-bb-s19jpro-pic",
+     "dcent sdcard boot-inputs inspect --board-target am3-bb-s19jpro-pic"),
+    ("am3-bb", "BeagleBone C78", "AM335x", "BHB42631", "am3-bb-s19jpro-nopic",
+     "dcent sdcard boot-inputs inspect --board-target am3-bb-s19jpro-nopic"),
+])
+def test_stock_s19j_pro_selects_exact_hashboard_path(family, controller, soc, hashboard, target, command):
+    raw = _observations(model="Antminer S19j Pro", family=family, controller=controller,
+                        soc=soc, source="Bitmain stock 2022")
+    raw["hashboard_observations"] = [hashboard, hashboard.lower(), hashboard]
+
+    result = select_controlboard_install_route(raw)
+    assert result.selected
+    assert result.board_target == target
+    assert result.recommended_command.startswith(command)
+    assert result.to_dict()["identity"]["hashboard"] == hashboard
+    assert result.to_dict()["selector_persistent_install_authorized"] is False
+    assert not result.install_route_available
+    if target == "amlogic-s19j":
+        assert "dcent sdcard devices --for-readback --wait-for-card 30" in result.candidate_commands
+        assert result.candidate_commands[-1] == (
+            "dcent sdcard verify-card native-sd.img.zip --device DEVICE --stock-evidence controller.json "
+            "--stock-bmu Antminer-S19j-Pro-merge-release-20221226125147.bmu"
+        )
+
+
+@pytest.mark.parametrize(("hashboards", "target", "reason"), [
+    (["BHB42601", "BHB42631"], "", "conflicting observations"),
+    (["BHB42631"], "am3-s19jpro-aml", "instead of"),
+    (["BHB4-2601"], "", "No reviewed stock"),
+    (["BHB42699"], "", "No reviewed stock"),
+])
+def test_stock_s19j_pro_refuses_conflicting_or_unreviewed_hardware(hashboards, target, reason):
+    raw = _observations(model="Antminer S19j Pro", family="amlogic", controller="AMLCtrl A113D",
+                        soc="A113D", target=target, source="Bitmain stock")
+    raw["hashboard_observations"] = hashboards
+
+    result = select_controlboard_install_route(raw)
+    assert not result.selected
+    assert any(reason in blocker for blocker in result.blockers)
+    assert not result.candidate_commands
+
+
 def test_s9_selects_native_sd_entry_without_authorizing_execution() -> None:
     result = select_controlboard_install_route(
         _observations(
@@ -69,7 +120,7 @@ def test_s9_selects_native_sd_entry_without_authorizing_execution() -> None:
     assert payload["destructive_execution"] is False
 
 
-def test_held_xilinx_archive_selects_evidence_not_an_install_route() -> None:
+def test_s17plus_prefers_signed_sd_and_keeps_the_held_archive_command() -> None:
     result = select_controlboard_install_route(
         _observations(
             model="Antminer S17+",
@@ -81,13 +132,17 @@ def test_held_xilinx_archive_selects_evidence_not_an_install_route() -> None:
     )
 
     payload = result.to_dict()
-    assert result.status == "evidence-selected"
+    assert result.status == "route-selected"
     assert result.selected is True
-    assert result.route_kind == "evidence-analysis"
-    assert payload["selection_scope"] == "evidence_only"
-    assert payload["install_route_selected"] is False
+    assert result.route_kind == "external-removable-media"
+    assert payload["selection_scope"] == "install_route_guidance"
+    assert payload["install_route_selected"] is True
     assert payload["selector_persistent_install_authorized"] is False
-    assert result.recommended_command == "dcent recovery xilinx-held am2-s17plus --json"
+    assert result.recommended_command.startswith("dcent sdcard install --board-target am2-s17plus ")
+    assert result.recommended_command.endswith("--dry-run")
+    assert "dcent recovery xilinx-held am2-s17plus --json" in result.candidate_commands
+    assert payload["selector_block_device_write_authorized"] is False
+    assert not any(command.startswith("dcent install ") for command in result.candidate_commands)
 
 
 def test_exact_modern_xilinx_archive_without_dcent_target_selects_vendor_recovery() -> None:
@@ -121,6 +176,7 @@ def test_beaglebone_s19jpro_selects_exact_external_media_builder() -> None:
             family="am3-bb",
             controller="AM335x BeagleBone BB",
             soc="AM335x",
+            target="am3-bb-s19jpro",
             source="stock",
         )
     )
@@ -129,6 +185,15 @@ def test_beaglebone_s19jpro_selects_exact_external_media_builder() -> None:
     assert result.board_target == "am3-bb-s19jpro"
     assert result.route_kind == "external-removable-media"
     assert any("am3-bb-s19jpro" in command for command in result.candidate_commands)
+
+
+def test_stock_s19j_pro_ambiguity_requests_hashboard_observations() -> None:
+    result = select_controlboard_install_route(
+        _observations(model="S19j Pro", family="am3-bb", controller="BeagleBone C78",
+                      soc="AM335x", source="stock")
+    )
+    assert not result.selected
+    assert any("--hashboard" in instruction for instruction in result.required_next_observations)
 
 
 def test_am1_sibling_models_select_exact_host_artifact_not_s9_inheritance() -> None:
@@ -204,6 +269,7 @@ def test_amlogic_install_route_refuses_incompatible_observed_pcb() -> None:
     assert not result.selected
     assert any("observed PCB C81 is not compatible" in blocker for blocker in result.blockers)
     assert result.to_dict()["install_route_available"] is False
+
     assert result.to_dict()["selector_authorizes_execution"] is False
 
 
@@ -228,7 +294,7 @@ def test_amlogic_missing_exact_tuple_stays_visible_but_not_authorized() -> None:
 def test_unregistered_amlogic_model_delegates_to_bounded_assessor() -> None:
     result = select_controlboard_install_route(
         _observations(
-            model="S21+",
+            model="S19i",
             family="amlogic",
             controller="AMLCtrl CBE",
             soc="A113D",
@@ -239,7 +305,7 @@ def test_unregistered_amlogic_model_delegates_to_bounded_assessor() -> None:
     assert result.status == "assessment-only"
     assert result.route_kind == "evidence-assessment"
     assert result.recommended_command == (
-        "dcent amlogic-route --assess-model s21plus --json"
+        "dcent amlogic-route --assess-model s19i --json"
     )
     payload = result.to_dict()
     assert payload["selector_authorizes_execution"] is False
@@ -266,15 +332,18 @@ def test_cv1835_routes_to_candidate_workflow_not_an_os_install() -> None:
 
 
 def test_cv1835_t21_routes_to_exact_host_evidence_not_runtime_inheritance() -> None:
-    result = select_controlboard_install_route(
-        _observations(
-            model="T21",
-            family="CV1835",
-            controller="CV1835 Ctrl_CB8",
-            soc="CV1835",
-        )
+    evidence = _observations(
+        model="T21",
+        family="CV1835",
+        controller="CV1835 Ctrl_CB8",
+        soc="CV1835",
     )
+    ambiguous = select_controlboard_install_route(evidence)
+    assert not ambiguous.selected
+    assert any("cv1835-t21-bhb68701-dash" in blocker for blocker in ambiguous.blockers)
 
+    evidence["board_target_observations"] = ["cv1835-t21"]
+    result = select_controlboard_install_route(evidence)
     assert result.selected
     assert result.board_target == "cv1835-t21"
     assert result.route_kind == "evidence-analysis"
@@ -399,7 +468,7 @@ def test_t21_boarddesc_alias_is_detected_but_install_route_is_denied() -> None:
     assert all("dcent install" not in command for command in result.candidate_commands)
 
 
-def test_runtime_and_artifact_guidance_are_not_reported_as_install_routes() -> None:
+def test_plain_s17_vendor_recovery_and_s17_pro_signed_sd_have_distinct_routes() -> None:
     runtime = select_controlboard_install_route(
         _observations(
             model="S17",
@@ -426,11 +495,14 @@ def test_runtime_and_artifact_guidance_are_not_reported_as_install_routes() -> N
     assert runtime["usb_otg_recovery_available"] is False
     assert runtime["install_route_selected"] is False
     assert artifact["route_kind"] == "external-removable-media"
-    assert artifact["selection_scope"] == "route_guidance"
-    assert artifact["install_route_available"] is False
+    assert artifact["selection_scope"] == "install_route_guidance"
+    assert artifact["install_route_available"] is True
     assert artifact["runtime_route_available"] is False
     assert artifact["usb_otg_recovery_available"] is False
-    assert artifact["install_route_selected"] is False
+    assert artifact["install_route_selected"] is True
+    assert artifact["selector_persistent_install_authorized"] is False
+    assert artifact["recommended_command"].startswith("dcent sdcard install --board-target am2-s17p ")
+    assert artifact["recommended_command"].endswith("--dry-run")
 
 
 def test_am2_s19j_alias_never_routes_plain_s19j_to_pro_writer() -> None:
@@ -467,9 +539,8 @@ def test_plus_model_normalization_does_not_collapse_to_base_model() -> None:
         )
     )
 
-    assert not plus.selected
-    assert plus.status == "assessment-only"
-    assert plus.miner_model == "s21plus"
+    assert plus.selected and plus.board_target == "amlogic-s21plus"
+    assert not plus.install_route_available
     assert base.selected
     assert base.board_target == "amlogic-s21"
 
@@ -562,15 +633,17 @@ def test_fingerprint_import_routes_beaglebone_without_model_family_guess() -> No
             model="Antminer S19j Pro",
         ),
         source_firmware="stock",
+        hashboards=("BHB42631",),
     )
 
     assert observations["board_family_observations"] == ["am3-bb"]
     result = select_controlboard_install_route(observations)
     assert result.selected
-    assert result.board_target == "am3-bb-s19jpro"
+    assert result.board_target == "am3-bb-s19jpro-nopic"
+    assert result.route_kind == "evidence-analysis"
 
 
-def test_fingerprint_import_preserves_bcb100_identity_and_requests_exact_target() -> None:
+def test_fingerprint_selects_bcb100_diagnostic_host_preparation() -> None:
     observations = observations_from_fingerprint(
         _fingerprint_row(
             board_type="bcb100",
@@ -583,10 +656,17 @@ def test_fingerprint_import_preserves_bcb100_identity_and_requests_exact_target(
 
     assert observations["board_family_observations"] == ["bcb100"]
     result = select_controlboard_install_route(observations)
-    assert not result.selected
-    assert "candidate targets: bcb100-s19jpro" in "; ".join(result.blockers)
-    assert any("exact physical board target" in item for item in result.required_next_observations)
+    assert result.selected
+    assert result.route_kind == "host-artifact-only"
+    assert result.recommended_command == (
+        "dcent sdcard install --board-target bcb100-s19jpro "
+        "--payload <bcb100-diagnostic.img> --dry-run"
+    )
     assert result.to_dict()["install_route_available"] is False
+    payload = result.to_dict()
+    assert payload["install_route_selected"] is False
+    assert payload["selector_persistent_install_authorized"] is False
+    assert payload["selector_block_device_write_authorized"] is False
 
 
 def test_broad_zynq_fingerprint_requires_independent_am_generation() -> None:

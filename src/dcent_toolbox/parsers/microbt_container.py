@@ -54,6 +54,43 @@ Notes / corrections vs older docs
 * Inner-header ``+0x0C`` is a Unix-epoch ``build_ts`` LE u32 (BIBLE §5
   correction over ``FIRMWARE_BIN_ANALYSIS.md`` which called it CRC32).
 
+Decoded laws (2026-11-06, WHATSMINER-M60-DESK-LANE §1.1 — verified on
+8 independent held headers: all 4 inner headers of the held 2025 Gen-3
+OTA container, all 3 of the held 2022 Gen-2 fat bundle, and the pinned
+NeedUpgradeAgain H616 recovery header)
+---------------------------------------------------------------------
+
+* **Tail law** — ``tail(+0xB4, LE u32) == ~CRC32(header[0:0xB4])`` —
+  the bitwise complement of the zlib-convention CRC-32 over the first
+  180 header bytes. This construction explains the corpus observation
+  ``whole_header_crc32 == 0xffffffff`` on every specimen: appending the
+  complement of the running CRC-32 forces the whole-buffer CRC-32 to
+  that constant under the zlib pass convention. The residue was never a
+  coincidence — it is the checksum construction's residue. Formalized
+  in :func:`compute_inner_tail` / :func:`verify_inner_tail` /
+  :func:`whole_inner_header_crc32`.
+* **Payload-hash law** — ``payload_hash16 == MD5(encrypted payload)`` —
+  cross-rail (recovery + OTA) and cross-generation (2022 + 2025). This
+  CORRECTS the record: research/whatsminer/
+  STOCK_2025_H616_RE.md`` labels ``+0x24`` "SHA-256[0:16]" — tested and
+  REFUTED on all four 2025 entries (sha256[0:16] != field on every
+  entry). **Integrity only, never authentication**: the held tool's own
+  parser never reads or compares the field
+  (``microbt_h616_recovery_payload.py`` parse-selection contract).
+  Formalized in :func:`verify_inner_payload_md5`.
+* **Geometry law** — ``subimage_size == 0xB8 + enc_size`` exactly (the
+  same layout-3 direct-inner geometry the WhatsMinerTool parser demands
+  of the recovery member). All four OTA entries and all three 2022
+  entries hold with diff = 0. Formalized in
+  :func:`verify_subimage_geometry`.
+* **Gen-3 outer-slot grammar** — in the 2025 Gen-3 entry table, slots
+  0/1 carry the u32 struct-version word ``0x30`` where the Gen-2 parser
+  reads "family" (and where Gen-2 carries ASCII ``"1920"``), slots 2/3
+  carry the ASCII decimal model code ``"1011200000"`` (M60S =
+  ``0x3C45B000``), and all four carry ASCII ``"h616"`` at slot ``+0x10``.
+  Formalized in :func:`parse_gen3_outer_slots` (typed record + a
+  per-slot ``grammar_matches`` conformance flag).
+
 License: GPL-3.0 (D-Central Technologies).
 """
 
@@ -62,11 +99,13 @@ from __future__ import annotations
 import dataclasses
 import enum
 import gzip
+import hashlib
 import io
 import math
 import os
 import struct
 import tarfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Optional, Sequence, Union
@@ -117,6 +156,26 @@ ENTRY_TABLE_OFFSET = 0x18
 
 #: Sub-image inner header size (BIBLE §5).
 INNER_HEADER_SIZE = 0xB8
+
+#: Inner-header checksummed span: the tail word at +0xB4 covers exactly
+#: the first 180 header bytes (the desk-lane tail law, 2026-11-06).
+INNER_TAIL_OFFSET = 0xB4
+
+#: Whole-header CRC-32 residue forced by the complement-tail construction:
+#: appending ``~crc32(header[:0xB4])`` at +0xB4 makes
+#: ``crc32(header[0:0xB8]) == 0xFFFFFFFF`` on every valid specimen. The
+#: corpus observation "whole_header_crc32 == 0xffffffff" is this
+#: construction's residue, not a coincidence.
+INNER_TAIL_WHOLE_CRC_RESIDUE = 0xFFFFFFFF
+
+#: Gen-3 outer entry-slot struct-version word: slots 0/1 of the 2025
+#: Gen-3 entry table open with the LE u32 ``0x30`` where the Gen-2 parser
+#: reads an ASCII family code (the legacy decode yields the string "0").
+GEN3_SLOT_STRUCT_VERSION_WORD = 0x30
+
+#: Gen-3 outer entry-slot ASCII decimal model code (slots 2/3 of the
+#: 2025 Gen-3 table; M60S = 1011200000 = 0x3C45B000).
+GEN3_SLOT_MODEL_CODE_ASCII = "1011200000"
 
 #: Gen-2b inner-header variant codes (BIBLE §4.1, §5).
 INNER_VARIANT_KERNEL = 0x10
@@ -322,7 +381,11 @@ class InnerHeader:
     model_code: int               # +0x14 LE u32 (Gen-3 M60S = 0x3C45B000; Gen-2 = 0)
     raw_size: int                 # +0x1C LE u32 (unpadded payload byte count)
     enc_size: int                 # +0x20 LE u32 (encrypted payload byte count)
-    payload_hash16: bytes         # +0x24 16 B (raw; hash/checksum semantics unresolved)
+    payload_hash16: bytes         # +0x24 16 B == MD5(encrypted payload) — the
+                                  # decoded payload-hash law (integrity only,
+                                  # never authentication; see
+                                  # verify_inner_payload_md5). CORRECTS the
+                                  # "SHA-256[0:16]" label in STOCK_2025_H616_RE.
     version_flag: int             # +0x38 LE u32 (= 1 in observed builds)
     aux: bytes                    # +0x40 12 B raw auxiliary field; semantics unresolved
 
@@ -765,6 +828,211 @@ def parse_inner_header(buf: bytes) -> InnerHeader:
     )
 
 
+# ----- Decoded inner-header laws (WHATSMINER-M60-DESK-LANE §1.1) -------------
+#
+# Four laws formalized 2026-11-06 from read-only arithmetic over held bytes,
+# verified on 8 independent inner headers: all four of the held 2025 Gen-3
+# OTA container (HELD-BYTES), all three of the held 2022 Gen-2 fat bundle
+# (HELD-BYTES), and the pinned NeedUpgradeAgain H616 recovery header
+# (PINNED-HEX in ``microbt_h616_recovery_payload``). See the module
+# docstring's "Decoded laws" section for the evidence narrative.
+
+
+@dataclass(frozen=True)
+class InnerTailCheck:
+    """Typed verdict of the +0xB4 tail law on one inner header.
+
+    ``matches`` — ``stored_tail == computed_tail`` (the law).
+    ``residue_ok`` — ``whole_header_crc32 == 0xFFFFFFFF`` (the forced
+    residue; follows from ``matches`` for any zlib-convention CRC).
+    """
+
+    stored_tail: int
+    computed_tail: int
+    whole_header_crc32: int
+    matches: bool
+    residue_ok: bool
+
+
+def compute_inner_tail(header_head: bytes) -> int:
+    """Compute the expected inner-header tail word (the tail law).
+
+    Law (verified on 8 held headers, 2026-11-06)::
+
+        tail(+0xB4, LE u32) == ~CRC32(header[0:0xB4]) & 0xFFFFFFFF
+
+    — the bitwise complement of the zlib-convention CRC-32 over the first
+    180 header bytes. A DCENT-built stock-shaped container (Strategy B)
+    can therefore compute a valid tail offline today.
+
+    Parameters
+    ----------
+    header_head:
+        At least the first ``INNER_TAIL_OFFSET`` (0xB4) bytes of an
+        inner sub-image header; only ``header_head[:0xB4]`` is read.
+    """
+    if len(header_head) < INNER_TAIL_OFFSET:
+        raise TruncatedContainerError(
+            f"tail computation needs {INNER_TAIL_OFFSET} header bytes, "
+            f"got {len(header_head)}"
+        )
+    return ~zlib.crc32(header_head[:INNER_TAIL_OFFSET]) & 0xFFFFFFFF
+
+
+def whole_inner_header_crc32(header: bytes) -> int:
+    """CRC-32 (zlib convention) over the complete 184-byte inner header.
+
+    On every valid specimen this is the constant ``0xFFFFFFFF`` — not a
+    stored field but the forced residue of the complement-tail
+    construction (see :func:`compute_inner_tail`). The historical corpus
+    observation ``whole_header_crc32 == 0xffffffff`` is explained, not
+    coincidental.
+    """
+    if len(header) < INNER_HEADER_SIZE:
+        raise TruncatedContainerError(
+            f"whole-header CRC needs {INNER_HEADER_SIZE} bytes, "
+            f"got {len(header)}"
+        )
+    return zlib.crc32(header[:INNER_HEADER_SIZE]) & 0xFFFFFFFF
+
+
+def verify_inner_tail(header: bytes) -> InnerTailCheck:
+    """Verify the +0xB4 tail law on a complete 184-byte inner header.
+
+    Returns a typed :class:`InnerTailCheck` (never raises on a mismatch —
+    a failed checksum is data, not an error). Raises
+    ``TruncatedContainerError`` if fewer than 184 bytes are supplied.
+    """
+    if len(header) < INNER_HEADER_SIZE:
+        raise TruncatedContainerError(
+            f"inner tail verify needs {INNER_HEADER_SIZE} bytes, "
+            f"got {len(header)}"
+        )
+    stored = struct.unpack_from("<I", header, INNER_TAIL_OFFSET)[0]
+    computed = compute_inner_tail(header)
+    whole = whole_inner_header_crc32(header)
+    return InnerTailCheck(
+        stored_tail=stored,
+        computed_tail=computed,
+        whole_header_crc32=whole,
+        matches=stored == computed,
+        residue_ok=whole == INNER_TAIL_WHOLE_CRC_RESIDUE,
+    )
+
+
+def verify_inner_payload_md5(inner: InnerHeader, encrypted_payload: bytes) -> bool:
+    """The +0x24 payload-hash law: ``payload_hash16 == MD5(enc payload)``.
+
+    Verified on all seven file-held inner headers (4 x 2025 Gen-3 OTA +
+    3 x 2022 Gen-2 fat) and previously on the five NeedUpgradeAgain
+    recovery members. This CORRECTS the record: ``STOCK_2025_H616_RE.md``
+    labels the field "SHA-256[0:16]" — tested and REFUTED (sha256[0:16]
+    differs from the field on every held entry).
+
+    **Integrity only, never authentication**: the held WhatsMinerTool
+    parser never reads or compares this field, so it certifies nothing
+    about payload origin. A match says the encrypted bytes are exactly
+    the ones the packer hashed; it is not a signature.
+    """
+    return hashlib.md5(encrypted_payload).digest() == inner.payload_hash16
+
+
+def verify_subimage_geometry(subimage_size: int, enc_size: int) -> bool:
+    """The exact-geometry law: ``subimage_size == 0xB8 + enc_size``.
+
+    Holds exactly (diff = 0) on all four 2025 Gen-3 entries and all
+    three 2022 Gen-2 entries — the same layout-3 direct-inner geometry
+    the WhatsMinerTool parser demands of the NeedUpgradeAgain recovery
+    member. One geometry law, both rails.
+    """
+    return subimage_size == INNER_HEADER_SIZE + enc_size
+
+
+@dataclass(frozen=True)
+class Gen3OuterSlot:
+    """One Gen-3 outer entry slot decoded under the pinned slot grammar.
+
+    The 2025 Gen-3 entry table's grammar (WHATSMINER-M60-DESK-LANE
+    §1.1, NEW-FINDING 3 addendum):
+
+    * slots 0/1 (kernel-A / rootfs-A, the "base" pair) open with the LE
+      u32 struct-version word ``0x30`` in the family field — the legacy
+      ``Gen2Entry.family_code`` decode of those bytes is the string
+      ``"0"`` (ASCII 0x30 + zero pad);
+    * slots 2/3 (kernel-B / rootfs-B, the M60S pair) carry the ASCII
+      decimal model code ``"1011200000"`` (= 0x3C45B000 = M60S);
+    * all four carry ASCII ``"h616"`` at slot +0x10.
+
+    ``grammar_matches`` flags per-slot conformance to that grammar.
+    """
+
+    index: int
+    slot_offset: int
+    family_word: int              # LE u32 of the slot's first 4 bytes
+    family_ascii: str             # legacy Gen2Entry family_code decode
+    soc_tag: str                  # slot +0x10 ASCII
+    file_offset: int              # slot +0x20
+    subimage_size: int            # slot +0x24
+    variant_or_type: int          # slot +0x28 (2 = kernel, 3 = rootfs)
+    grammar_matches: bool
+
+
+def parse_gen3_outer_slots(data: bytes) -> tuple[Gen3OuterSlot, ...]:
+    """Decode the Gen-3 outer entry table under the pinned slot grammar.
+
+    ``data`` must start at the container head and cover the entry table
+    (at least ``0x18 + 4 * 0x68`` bytes). Returns four :class:`Gen3OuterSlot`
+    records with the per-slot ``grammar_matches`` conformance flag (slots
+    0/1: family word ``0x30``; slots 2/3: ASCII ``"1011200000"``; all:
+    ``soc_tag == "h616"``).
+
+    Raises ``UnknownContainerError`` if the head does not identify as
+    ``GEN3_SINGLE_SOC`` (the grammar is only pinned for that shape) or
+    ``TruncatedContainerError`` if the table is short.
+    """
+    if identify(data) != Generation.GEN3_SINGLE_SOC:
+        raise UnknownContainerError(
+            "Gen-3 outer-slot grammar only pinned for the single-SoC "
+            f"shape; head identifies as {identify(data)!r}"
+        )
+    needed = ENTRY_TABLE_OFFSET + 4 * ENTRY_STRIDE
+    if len(data) < needed:
+        raise TruncatedContainerError(
+            f"Gen-3 entry table needs {needed} bytes, got {len(data)}"
+        )
+    slots: list[Gen3OuterSlot] = []
+    for idx in range(4):
+        base = ENTRY_TABLE_OFFSET + idx * ENTRY_STRIDE
+        legacy = _parse_entry_slot(data, base)
+        family_word = struct.unpack_from("<I", data, base)[0]
+        expected_family = (
+            GEN3_SLOT_STRUCT_VERSION_WORD
+            if idx in (0, 1)
+            else None
+        )
+        grammar_ok = legacy.soc_tag == "h616" and (
+            (expected_family is not None and family_word == expected_family)
+            or (
+                expected_family is None
+                and legacy.family_code == GEN3_SLOT_MODEL_CODE_ASCII
+            )
+        )
+        slots.append(
+            Gen3OuterSlot(
+                index=idx,
+                slot_offset=base,
+                family_word=family_word,
+                family_ascii=legacy.family_code,
+                soc_tag=legacy.soc_tag,
+                file_offset=legacy.file_offset,
+                subimage_size=legacy.subimage_size,
+                variant_or_type=legacy.variant_or_type,
+                grammar_matches=grammar_ok,
+            )
+        )
+    return tuple(slots)
+
+
 # ----- Gen-1 decrypt + extract ---------------------------------------------
 
 def decrypt_gen1(payload_bytes: bytes) -> bytes:
@@ -1040,6 +1308,8 @@ __all__ = [
     "InnerHeader",
     "ExtractedSoc",
     "ParsedHeader",
+    "InnerTailCheck",
+    "Gen3OuterSlot",
     "ContainerError",
     "UnknownContainerError",
     "TruncatedContainerError",
@@ -1054,15 +1324,25 @@ __all__ = [
     "ENTRY_STRIDE",
     "ENTRY_TABLE_OFFSET",
     "INNER_HEADER_SIZE",
+    "INNER_TAIL_OFFSET",
+    "INNER_TAIL_WHOLE_CRC_RESIDUE",
     "INNER_VARIANT_KERNEL",
     "INNER_VARIANT_ROOTFS",
     "MODEL_CODE_M60S",
+    "GEN3_SLOT_STRUCT_VERSION_WORD",
+    "GEN3_SLOT_MODEL_CODE_ASCII",
     "GEN2_ECB_FIRST16_IOC_HEX",
     "identify",
     "identify_path",
     "parse_header",
     "parse_inner_header",
     "parse_gen3_fat_mixed",
+    "compute_inner_tail",
+    "whole_inner_header_crc32",
+    "verify_inner_tail",
+    "verify_inner_payload_md5",
+    "verify_subimage_geometry",
+    "parse_gen3_outer_slots",
     "decrypt_gen1",
     "decrypt_gen2_socpayload",
     "decrypt_gen2_fixed_key",

@@ -291,7 +291,7 @@ def test_install_board_match_passes_with_on_disk_identity(monkeypatch):
 
     plan = asyncio.run(
         create_install_plan(
-            Miner(ip="10.0.0.25"),
+            Miner(ip="203.0.113.25"),
             package=_am2_s19j_package(),
         )
     )
@@ -336,7 +336,7 @@ def test_install_still_blocks_when_genuinely_unidentifiable(monkeypatch):
 
     plan = asyncio.run(
         create_install_plan(
-            Miner(ip="10.0.0.25"),
+            Miner(ip="203.0.113.25"),
             package=_am2_s19j_package(),
         )
     )

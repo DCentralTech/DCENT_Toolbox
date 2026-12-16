@@ -1,0 +1,22 @@
+{
+  "scope": "Public fixture authority and detached signatures from the inert B3-04 producer pair. No release authority.",
+  "public_ed25519_hex": "861a704572e242f95474f5c956d5da3391d498d390214f526ba6731123e9111b",
+  "products": {
+    "stock-bbctrl-12part": {
+      "manifest_sha256": "92c4faaa5cc25356c6077c74ddf4fbb6beec62c1d682606f9acb6802092e4f4b",
+      "signature_hex": "2ee5ab706deaf7d10cf673b07eb503a5ae7696304177570ff0320d8c0c322560fc2514d288f71eae60bf11de97c649c8593cc898d26d6398999ca4880cb31f07",
+      "capsule_sha256": "13e66290b7f5862671dc462f4e1f4abb4ddeb67a61a52f2ccc9a917d1e2e03a5"
+    },
+    "luxos-bb-nvdata-rootfs": {
+      "manifest_sha256": "6728b198c22046de32fd840bbdbd1d35322a0b630aab8e7848b22cdf5b99ff80",
+      "signature_hex": "82149ac6d690a3a63d3d6319aa09b5effe40af8724c7d91fe599b7cfa6d083bcc845d441cfc7fb763d3fdab1c5959ef3687591d8a1954279b7b51b371629cb0d",
+      "capsule_sha256": "028e7da27dfbdee7e71bdc744d49fabb322c6fece08a0a4dd0f7009324ee8e51"
+    }
+  },
+  "generic_comparison": {
+    "scope": "Disposable test authority for comparing the existing generic producer across both pinned revisions. Manifest is the stock file fixture without bb_boot_plan.",
+    "manifest_sha256": "3a8f6cf4bf0864fe69cd85750a3b18c1a344de86e768fe4156e47b5aaa0250df",
+    "public_ed25519_hex": "7747828179a877f03394734d7e2df3f809c639beda632a37bf53262b7a7b3789",
+    "signature_hex": "0314d09f9b1ed974ed79002547c157c660fd32a0ee3683cd63b2ed12c40e5aca6ba5981c575342a4e00b1f86ef54eeeac216c2b8cbea73a716d1520e81510a01"
+  }
+}

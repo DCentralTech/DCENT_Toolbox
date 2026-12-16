@@ -37,12 +37,12 @@ from dcent_toolbox.core.miner import FirmwareType, Miner
         ("unlock", "all_methods_failed", "dcent fingerprint"),
         ("fingerprint", "ssh_unavailable", "dcent unlock"),
         ("flash", "upload_rejected", "dcent install"),
-        # 2026-05-22 multi-agent-review additions, wired to live emitters.
+        # 2026-05-22 security-review additions, wired to live emitters.
         ("scan", "no_miners_found", "--range"),
         ("backup", "auth_failed", "dcent unlock"),
         ("eeprom", "decrypt_failed", "dcent fingerprint"),
         ("password", "all_creds_failed", "dcent unlock"),
-        ("sdcard", "device_not_found", "dcent sdcard guide"),
+        ("sdcard", "device_not_found", "dcent sdcard devices"),
     ],
 )
 def test_catalog_entry_resolves_with_expected_substring(

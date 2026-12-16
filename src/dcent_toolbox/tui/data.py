@@ -14,7 +14,7 @@ Random jitter values mirror the HTML magic numbers so the visual
 cadence matches the keygen reference.
 
 Nothing in this module touches the network. ``MockDataSource`` is the
-only implementation shipped today; the FX/audio/banner agents do not
+only implementation shipped today; the FX/audio/banner modules do not
 own it.
 """
 
@@ -253,13 +253,13 @@ class LogLine:
         * rejected → muted red, bold, prefixed with ``✕ `` (a distinct
           non-color status token; **visual-only** — this branch never
           triggers a sting/flash, those are driven off
-          :pyattr:`is_accepted` which is False here).
+:pyattr:`is_accepted` which is False here).
         * error → red.
         * info / anything else → dim grey (visually identical to the
           old flat string for existing callers — colour, not motion).
 
         Callers that need a plain ``str`` (no markup, no glyph) should
-        use :meth:`render_plain` instead — do NOT ``str()`` the Text.
+        use :meth:`render_plain` instead — do NOT ``str`` the Text.
         """
         if self.is_accepted:
             body = self.text.lstrip()

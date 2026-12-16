@@ -54,7 +54,7 @@ class FakeStockTransport:
     def __init__(
         self,
         *,
-        host: str = "192.168.1.50",
+        host: str = "203.0.113.50",
         surfaces: set[str] | None = None,
         cpuinfo_marker: str = "Amlogic",
         model: str = "Antminer S21",
@@ -216,7 +216,7 @@ def test_s2_unknown_marker_is_none_never_promoted(unknown):
 
 def test_s2_fingerprint_happy_amlogic():
     transport = FakeStockTransport()
-    fp = so.fingerprint_stock_host("192.168.1.50", transport)
+    fp = so.fingerprint_stock_host("203.0.113.50", transport)
     assert fp.refused is False
     assert fp.board_family == "amlogic"
     assert fp.board_target == "amlogic-stock"
@@ -229,7 +229,7 @@ def test_s2_fingerprint_happy_amlogic():
 
 def test_s2_fingerprint_unknown_marker_refuses():
     transport = FakeStockTransport(cpuinfo_marker="Allwinner A64")
-    fp = so.fingerprint_stock_host("192.168.1.51", transport)
+    fp = so.fingerprint_stock_host("203.0.113.51", transport)
     assert fp.refused is True
     labels = [c.label for c in fp.findings]
     assert so.UNKNOWN_STOCK_REFUSED in labels
@@ -239,26 +239,26 @@ def test_s2_fingerprint_unknown_marker_refuses():
 
 def test_s2_fingerprint_unparseable_label_refuses():
     transport = FakeStockTransport(web_label="unparseable-version-string")
-    fp = so.fingerprint_stock_host("192.168.1.52", transport)
+    fp = so.fingerprint_stock_host("203.0.113.52", transport)
     assert fp.refused is True
     assert any(c.label == so.UNKNOWN_STOCK_REFUSED for c in fp.findings)
 
 
 def test_s2_fingerprint_web_unreachable_refuses():
     transport = FakeStockTransport(surfaces={"cgminer_api", "ssh"})
-    fp = so.fingerprint_stock_host("192.168.1.53", transport)
+    fp = so.fingerprint_stock_host("203.0.113.53", transport)
     assert fp.refused is True
 
 
 def test_s2_fingerprint_ssh_unreachable_refuses():
     transport = FakeStockTransport(surfaces={"cgminer_api", "stock_web"})
-    fp = so.fingerprint_stock_host("192.168.1.54", transport)
+    fp = so.fingerprint_stock_host("203.0.113.54", transport)
     assert fp.refused is True
 
 
 def test_s2_fingerprint_blocked_family_gets_signpost_not_writer():
     transport = FakeStockTransport(cpuinfo_marker="Cvitek CV1835")
-    fp = so.fingerprint_stock_host("192.168.1.55", transport)
+    fp = so.fingerprint_stock_host("203.0.113.55", transport)
     assert fp.refused is False
     assert fp.board_family == "cv1835"
     assert fp.installable is False
@@ -267,13 +267,13 @@ def test_s2_fingerprint_blocked_family_gets_signpost_not_writer():
 
 def test_s2_xilinx_s9_model_refines_to_am1():
     transport = FakeStockTransport(cpuinfo_marker="Xilinx Zynq-7010", model="Antminer S9")
-    fp = so.fingerprint_stock_host("192.168.1.56", transport)
+    fp = so.fingerprint_stock_host("203.0.113.56", transport)
     assert fp.board_family == "am1"
 
 
 def test_s2_xilinx_s19_model_stays_am2():
     transport = FakeStockTransport(cpuinfo_marker="Xilinx Zynq-7020", model="Antminer S19j Pro")
-    fp = so.fingerprint_stock_host("192.168.1.57", transport)
+    fp = so.fingerprint_stock_host("203.0.113.57", transport)
     assert fp.board_family == "am2"
 
 
@@ -446,7 +446,7 @@ def test_s6_resolve_authentication_orders_a_first():
 
 def _plan_kwargs(fingerprint=None, **overrides):
     fingerprint = fingerprint or so.fingerprint_stock_host(
-        "192.168.1.50", FakeStockTransport()
+        "203.0.113.50", FakeStockTransport()
     )
     kwargs = {
         "fingerprint": fingerprint,
@@ -477,7 +477,7 @@ def test_s3_plan_c4_authorization_absent_from_default_path():
 
 def test_s3_plan_refused_fingerprint_grants_no_contact_classes():
     fingerprint = so.fingerprint_stock_host(
-        "192.168.1.51", FakeStockTransport(cpuinfo_marker="Allwinner A64")
+        "203.0.113.51", FakeStockTransport(cpuinfo_marker="Allwinner A64")
     )
     plan = so.render_from_stock_plan(**_plan_kwargs(fingerprint=fingerprint))
     assert plan.proof_ladder_state == so.STATE_BLOCKED
@@ -486,18 +486,18 @@ def test_s3_plan_refused_fingerprint_grants_no_contact_classes():
 
 def test_s3_plan_blocked_family_blocked():
     fingerprint = so.fingerprint_stock_host(
-        "192.168.1.55", FakeStockTransport(cpuinfo_marker="Cvitek CV1835")
+        "203.0.113.55", FakeStockTransport(cpuinfo_marker="Cvitek CV1835")
     )
     plan = so.render_from_stock_plan(**_plan_kwargs(fingerprint=fingerprint))
     assert plan.proof_ladder_state == so.STATE_BLOCKED
 
 
 def test_s3_plan_evidence_gap_target_requires_verbatim_per_action_ack():
-    fingerprint = so.fingerprint_stock_host("192.168.1.78", FakeStockTransport(host="192.168.1.78"))
+    fingerprint = so.fingerprint_stock_host("203.0.113.78", FakeStockTransport(host="203.0.113.78"))
     plan = so.render_from_stock_plan(**_plan_kwargs(fingerprint=fingerprint))
     assert plan.proof_ladder_state == so.STATE_CONFIRMATION_REQUIRED
-    expected = so.evidence_gap_ack_expected("192.168.1.78")
-    assert expected == "INSTALL EVIDENCE-GAP 192.168.1.78"
+    expected = so.evidence_gap_ack_expected("203.0.113.78")
+    assert expected == "INSTALL EVIDENCE-GAP 203.0.113.78"
     plan2 = so.render_from_stock_plan(
         **_plan_kwargs(fingerprint=fingerprint, evidence_gap_ack=expected)
     )
@@ -867,7 +867,7 @@ def _cli_namespace(**overrides):
     import argparse
 
     ns = argparse.Namespace(
-        targets=["192.168.1.50"],
+        targets=["203.0.113.50"],
         firmware="",
         credential_class=so.CREDENTIAL_CLASS_A_OPERATOR,
         owned_unit=False,
@@ -959,7 +959,7 @@ def test_cli_flags_registered_on_install_parser():
         [
             "install",
             "--from-stock",
-            "192.168.1.50",
+            "203.0.113.50",
             "-f",
             "C:/artifacts/amlogic",
             "--credential-class",

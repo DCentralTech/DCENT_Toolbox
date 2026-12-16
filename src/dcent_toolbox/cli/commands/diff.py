@@ -132,6 +132,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="Manually specify the latest version string (e.g. v0.3.0)",
     )
     version_p.add_argument(
+        "--channel", default="stable", choices=("stable", "prerelease", "beta"),
+        help="Release discovery channel (default: stable)",
+    )
+    version_p.add_argument(
         "--firmware-dir", default=None, metavar="PATH",
         help="Scan directory for .bin firmware files",
     )
@@ -210,7 +214,7 @@ def _classify_latest_source(raw_source: str, latest_value: str | None) -> tuple[
         return LATEST_SOURCE_MANUAL, LATEST_PROOF_LOCAL_ARTIFACT_ONLY
     if raw.startswith("manifest"):
         return LATEST_SOURCE_MANIFEST, LATEST_PROOF_LOCAL_ARTIFACT_ONLY
-    if raw == "github":
+    if raw.startswith("github"):
         return LATEST_SOURCE_GITHUB, LATEST_PROOF_NETWORK_OBSERVED
     return LATEST_SOURCE_UNAVAILABLE, LATEST_PROOF_LOCAL_REFERENCE_MISSING
 
@@ -372,6 +376,7 @@ def run(args: argparse.Namespace) -> None:
         manual_latest=args.latest,
         firmware_dir=args.firmware_dir,
         changelog_path=args.changelog_path,
+        channel=getattr(args, "channel", "stable"),
     ))
 
     running = raw.get("running")
@@ -431,6 +436,7 @@ async def _diff_async(
     manual_latest: str | None = None,
     firmware_dir: str | None = None,
     changelog_path: str | None = None,
+    channel: str = "stable",
 ) -> dict:
     """Gather version info and build comparison result (preserved shape)."""
     result: dict = {
@@ -450,20 +456,27 @@ async def _diff_async(
         result["status"] = "unreachable"
         result["error"] = f"Could not connect to device at {ip}"
 
-    latest, source = await get_latest_version(manual_version=manual_latest)
+    latest, source = await get_latest_version(manual_version=manual_latest, channel=channel)
     result["latest"] = latest
     result["latest_source"] = source
 
     if running and latest:
-        cmp = compare_versions(running, latest)
-        if cmp == 0:
+        try:
+            cmp = compare_versions(running, latest)
+        except ValueError as exc:
+            result["status"] = "unknown"
+            result["error"] = f"Could not compare running={running!r} with latest={latest!r}: {exc}"
+            cmp = None
+        if cmp is None:
+            pass
+        elif cmp == 0:
             result["status"] = "up_to_date"
         elif cmp < 0:
             result["status"] = "update_available"
         else:
             result["status"] = "ahead"
 
-        if cmp < 0:
+        if cmp is not None and cmp < 0:
             entries = []
             if changelog_path:
                 entries = parse_changelog(changelog_path)
@@ -474,11 +487,14 @@ async def _diff_async(
                     entries = []
             relevant = []
             for entry in entries:
-                if (
-                    compare_versions(entry.version, running) > 0
-                    and compare_versions(entry.version, latest) <= 0
-                ):
-                    relevant.append(entry.to_dict())
+                try:
+                    if (
+                        compare_versions(entry.version, running) > 0
+                        and compare_versions(entry.version, latest) <= 0
+                    ):
+                        relevant.append(entry.to_dict())
+                except ValueError:
+                    continue
             result["changelog"] = relevant
     elif not running:
         result["status"] = "unreachable"

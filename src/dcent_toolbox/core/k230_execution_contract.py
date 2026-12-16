@@ -8,6 +8,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Tuple
 
+try:
+    from . import k230_nano3s_sdk as sdk3s
+except ImportError:  # pragma: no cover - standalone before B8 merges
+    sdk3s = None  # type: ignore[assignment]
+
 
 NANO3_ROOTFS_EXECUTION_PROFILE = "nano3-rootfs-recovery-first-r1"
 GENERIC_K230_EXECUTION_PROFILE = "k230-erase-set-then-write-set-r1"
@@ -69,6 +74,10 @@ def k230_execution_fact(
     """Return the exact signed/planned fact for the executor selected by parts."""
 
     materialized = tuple(parts)
+    if model == "nano3s" and sdk3s is not None and {p.name for p in materialized} == set(sdk3s.ORDER):
+        if erase_data:
+            raise ValueError("Nano 3S SDK first install preserves data")
+        return sdk3s.execution_fact(materialized)
     if not erase_data and is_nano3_rootfs_execution(model, materialized):
         return {
             "profile": NANO3_ROOTFS_EXECUTION_PROFILE,

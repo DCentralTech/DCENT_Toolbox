@@ -549,13 +549,13 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         ImplementationState.IMMUTABLE_HOST_VERIFIER,
         _execution(ContactSurface.HOST_REGULAR_FILE),
         (
-            "src/dcent_toolbox/core/am1_sibling_sd_evidence.py",
-            "src/dcent_toolbox/core/am2_xilinx_payload_codec.py",
-            "src/dcent_toolbox/core/am2_xilinx_recovery.py",
-            "src/dcent_toolbox/core/am2_x17_inner_media.py",
-            "src/dcent_toolbox/core/am2_xilinx_held_media_census.py",
-            "src/dcent_toolbox/core/s21e_xp_hydro_boot_rootfs_evidence.py",
-            "src/dcent_toolbox/core/zynq_boot_image.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/am1_sibling_sd_evidence.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/am2_xilinx_payload_codec.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/am2_xilinx_recovery.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/am2_x17_inner_media.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/am2_xilinx_held_media_census.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/s21e_xp_hydro_boot_rootfs_evidence.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/zynq_boot_image.py",
         ),
         (_S9_ZYNQ_BOOT, _S17_ZYNQ_BOOT),
         (
@@ -580,7 +580,7 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         ImplementationState.IMMUTABLE_HOST_VERIFIER,
         _execution(ContactSurface.HOST_REGULAR_FILE),
         (
-            "src/dcent_toolbox/core/am3_bb_install_evidence.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/am3_bb_install_evidence.py",
             "tools/vnish_bb_boot_bin/vnish_bootbin_decrypt.py",
             "tools/vnish_bb_boot_bin/decode_header.py",
         ),
@@ -601,7 +601,7 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         "64-byte legacy header and payload CRC32",
         ImplementationState.IMMUTABLE_HOST_VERIFIER,
         _execution(),
-        ("src/dcent_toolbox/core/uboot_legacy_image.py",),
+        ("projects/dcent-toolbox/src/dcent_toolbox/core/uboot_legacy_image.py",),
         (),
         ("Verifies magic, declared extent, header CRC, payload CRC, and bounded identifiers.",),
         ("Structural CRC integrity is not signer trust, target identity, or boot authority.",),
@@ -614,8 +614,8 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         ImplementationState.IMMUTABLE_HOST_VERIFIER,
         _execution(),
         (
-            "src/dcent_toolbox/core/fit_image.py",
-            "src/dcent_toolbox/core/flattened_device_tree.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/fit_image.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/flattened_device_tree.py",
         ),
         (),
         ("Uses the bounded FDT parser and verifies FIT image/config/hash coherence.",),
@@ -628,7 +628,7 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         "standard/redundant environment CRC32 codec",
         ImplementationState.HOST_ARTIFACT_PRODUCER,
         _execution(produces_host_artifact=True),
-        ("src/dcent_toolbox/core/uboot_env.py",),
+        ("projects/dcent-toolbox/src/dcent_toolbox/core/uboot_env.py",),
         (),
         ("Parses environments and can return newly built environment bytes.",),
         (
@@ -649,8 +649,8 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
             operator_gate=OperatorGate.EXPLICIT_CONFIRMATION,
         ),
         (
-            "src/dcent_toolbox/locked_install/uboot_console.py",
-            "src/dcent_toolbox/unlocks/uboot_console.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/locked_install/uboot_console.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/unlocks/uboot_console.py",
         ),
         (),
         (
@@ -694,13 +694,13 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
             produces_host_artifact=True,
         ),
         (
-            "src/dcent_toolbox/unlocks/sd_card_builder.py",
-            "src/dcent_toolbox/core/recovery_media.py",
-            "src/dcent_toolbox/core/am1_legacy_external_media.py",
-            "src/dcent_toolbox/core/am1_sibling_external_media.py",
-            "src/dcent_toolbox/core/am2_xilinx_dcent_media.py",
-            "src/dcent_toolbox/core/am2_xilinx_recovery.py",
-            "src/dcent_toolbox/core/am2_x17_inner_media.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/unlocks/sd_card_builder.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/recovery_media.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/am1_legacy_external_media.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/am1_sibling_external_media.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/am2_xilinx_dcent_media.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/am2_xilinx_recovery.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/am2_x17_inner_media.py",
         ),
         (_S9_ZYNQ_BOOT,),
         ("The builder emits and verifies a regular image; it refuses raw device paths.",),
@@ -718,8 +718,8 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
             operator_gate=OperatorGate.NONE,
         ),
         (
-            "src/dcent_toolbox/core/sdcard_writer.py",
-            "src/dcent_toolbox/cli/commands/sdcard.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/sdcard_writer.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/cli/commands/sdcard.py",
         ),
         (),
         (
@@ -739,9 +739,9 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         ImplementationState.IMMUTABLE_HOST_VERIFIER,
         _execution(ContactSurface.HOST_REGULAR_FILE),
         (
-            "src/dcent_toolbox/core/amlogic_signed_handler_evidence.py",
-            "src/dcent_toolbox/core/amlogic_vendor_sd_bundle.py",
-            "src/dcent_toolbox/core/amlogic_package_evidence.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/amlogic_signed_handler_evidence.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/amlogic_vendor_sd_bundle.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/amlogic_package_evidence.py",
         ),
         (_S19PRO_AMLOGIC_UBOOT,),
         (
@@ -765,9 +765,9 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
             operator_gate=OperatorGate.EXPLICIT_CONFIRMATION,
         ),
         (
-            "src/dcent_toolbox/locked_install/amlogic_otg_unlock.py",
-            "src/dcent_toolbox/unlocks/amlogic_unlock.py",
-            "src/dcent_toolbox/cli/commands/amlogic_unlock.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/locked_install/amlogic_otg_unlock.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/unlocks/amlogic_unlock.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/cli/commands/amlogic_unlock.py",
         ),
         (_S19PRO_AMLOGIC_UBOOT,),
         ("Existing source can probe mode and drive an external burn subprocess after gates.",),
@@ -784,9 +784,9 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         ImplementationState.HELD_ARTIFACT_ONLY,
         _execution(ContactSurface.HOST_REGULAR_FILE),
         (
-            "src/dcent_toolbox/core/cv1835_bcb100_variant_evidence.py",
-            "src/dcent_toolbox/core/cv1835_bcb100_recovery_plan.py",
-            "src/dcent_toolbox/core/bcb100_external_media_evidence.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/cv1835_bcb100_variant_evidence.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/cv1835_bcb100_recovery_plan.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/bcb100_external_media_evidence.py",
         ),
         (_S19PRO_CV1835_FIP,),
         ("Exact held profiles pin FIP and recovery members and validate bounded CIMG metadata.",),
@@ -803,7 +803,7 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         ImplementationState.READ_ONLY_DEVICE_INSPECTOR,
         _execution(ContactSurface.TARGET_USB),
         (
-            "src/dcent_toolbox/transport/k230_kburn.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/transport/k230_kburn.py",
             "research/avalon/K230_SOC_REFERENCE.md",
             "research/avalon/AVALON_MM_K230_INDUSTRIAL_RE.md",
         ),
@@ -826,9 +826,9 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         _execution(shipped_surface=False),
         (
             "research/whatsminer/STOCK_2025_H616_RE.md",
-            "dcentos-whatsminer/docs/BOOT_CHAIN_RE.md",
-            "dcentos-whatsminer/docs/CB6_RESCUE_METHODOLOGY.md",
-            "dcentos-whatsminer/tools/scan_cb6_uboot.py",
+            "projects/dcentos-whatsminer/docs/BOOT_CHAIN_RE.md",
+            "projects/dcentos-whatsminer/docs/CB6_RESCUE_METHODOLOGY.md",
+            "projects/dcentos-whatsminer/tools/scan_cb6_uboot.py",
         ),
         (_WHATS_MINER_H616_UPDATE,),
         ("Held binaries and research establish a boot-chain shape and encrypted FIT use.",),
@@ -844,7 +844,7 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         "IMAGEWTY table, boot-component geometry, additive verifier words, and hashes",
         ImplementationState.IMMUTABLE_HOST_VERIFIER,
         _execution(ContactSurface.HOST_REGULAR_FILE),
-        ("src/dcent_toolbox/core/whatsminer_asicdip_recovery.py",),
+        ("projects/dcent-toolbox/src/dcent_toolbox/core/whatsminer_asicdip_recovery.py",),
         (_WHATSMINER_ASICDIP_IMAGE,),
         (
             "The exact 36-entry IMAGEWTY table and component identities are host-verified.",
@@ -869,9 +869,9 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
             operator_gate=OperatorGate.NONE,
         ),
         (
-            "src/dcent_toolbox/transport/esptool_flash.py",
-            "src/dcent_toolbox/cli/commands/flash.py",
-            "src/dcent_toolbox/cli/commands/build_flash.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/transport/esptool_flash.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/cli/commands/flash.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/cli/commands/build_flash.py",
         ),
         (),
         (
@@ -891,9 +891,9 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         ImplementationState.READ_ONLY_DEVICE_INSPECTOR,
         _execution(ContactSurface.TARGET_I2C),
         (
-            "dcentos/dcentrald/pic-recovery/src/main.rs",
-            "dcentos/dcentrald/pic-recovery/Cargo.toml",
-            "dcentos/docs/architecture/CONTROLLER_RECOVERY_AUTHORITY.md",
+            "projects/dcentos/dcentrald/pic-recovery/src/main.rs",
+            "projects/dcentos/dcentrald/pic-recovery/Cargo.toml",
+            "projects/dcentos/docs/architecture/CONTROLLER_RECOVERY_AUTHORITY.md",
         ),
         (),
         ("The shipped binary uses I2C_SLAVE, emits no I2C write, and disables mutations.",),
@@ -909,7 +909,7 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         "host-only no-command recovery plan",
         ImplementationState.FAIL_CLOSED_UNIMPLEMENTED,
         _execution(),
-        ("src/dcent_toolbox/bitmain_bb/bitmain_bb_pic_recover.py",),
+        ("projects/dcent-toolbox/src/dcent_toolbox/bitmain_bb/bitmain_bb_pic_recover.py",),
         (),
         ("The current plan emits notes and no bus commands.",),
         ("Controller identity and a safe byte-exact mutation contract are absent.",),
@@ -982,8 +982,8 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
             shipped_surface=False,
         ),
         (
-            "dcentos/dcentrald/dcentrald-asic/src/pic1704/mod.rs",
-            "dcentos/dcentrald/dcentrald-asic/src/pic1704/programmer.rs",
+            "projects/dcentos/dcentrald/dcentrald-asic/src/pic1704/mod.rs",
+            "projects/dcentos/dcentrald/dcentrald-asic/src/pic1704/programmer.rs",
         ),
         (),
         ("Source is compile-feature-gated research with explicit bricked-target gates.",),
@@ -1000,8 +1000,8 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
             shipped_surface=False,
         ),
         (
-            "dcentos/dcentrald/dcentrald-asic/src/pic1704/mod.rs",
-            "dcentos/dcentrald/dcentrald-asic/src/pic1704/programmer_v2.rs",
+            "projects/dcentos/dcentrald/dcentrald-asic/src/pic1704/mod.rs",
+            "projects/dcentos/dcentrald/dcentrald-asic/src/pic1704/programmer_v2.rs",
         ),
         (),
         ("A second, incompatible framed dialect is retained as research source.",),
@@ -1018,8 +1018,8 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
             shipped_surface=False,
         ),
         (
-            "dcentos/dcentrald/dcentrald-asic/src/pic1704/mod.rs",
-            "dcentos/dcentrald/dcentrald-asic/src/pic1704/programmer_stock.rs",
+            "projects/dcentos/dcentrald/dcentrald-asic/src/pic1704/mod.rs",
+            "projects/dcentos/dcentrald/dcentrald-asic/src/pic1704/programmer_stock.rs",
         ),
         (),
         ("Source records a stock-binary-derived dialect distinct from the other two.",),
@@ -1036,8 +1036,8 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
             shipped_surface=False,
         ),
         (
-            "dcentos/dcentrald/dcentrald-asic/src/pic1704/mod.rs",
-            "dcentos/dcentrald/dcentrald-asic/src/pic1704/reflash.rs",
+            "projects/dcentos/dcentrald/dcentrald-asic/src/pic1704/mod.rs",
+            "projects/dcentos/dcentrald/dcentrald-asic/src/pic1704/reflash.rs",
         ),
         (),
         ("Pure decision logic classifies a supplied stock SEEK ACK as stock or v2.",),
@@ -1059,8 +1059,8 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
             shipped_surface=False,
         ),
         (
-            "dcentos/dcentrald/dcentrald-asic/src/dspic/mod.rs",
-            "dcentos/dcentrald/dcentrald-asic/src/dspic/recovery_fw86.rs",
+            "projects/dcentos/dcentrald/dcentrald-asic/src/dspic/mod.rs",
+            "projects/dcentos/dcentrald/dcentrald-asic/src/dspic/recovery_fw86.rs",
         ),
         (),
         ("Read/version/jump research is separated from the refused destructive phase.",),
@@ -1077,9 +1077,9 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
         ImplementationState.FAIL_CLOSED_UNIMPLEMENTED,
         _execution(),
         (
-            "dcentos/dcentrald/pic-recovery/src/dspic_flash_main.rs",
-            "dcentos/dcentrald/pic-recovery/Cargo.toml",
-            "dcentos/docs/architecture/CONTROLLER_RECOVERY_AUTHORITY.md",
+            "projects/dcentos/dcentrald/pic-recovery/src/dspic_flash_main.rs",
+            "projects/dcentos/dcentrald/pic-recovery/Cargo.toml",
+            "projects/dcentos/docs/architecture/CONTROLLER_RECOVERY_AUTHORITY.md",
         ),
         (),
         ("The shipped standalone command reports status and refuses hardware operations.",),
@@ -1097,8 +1097,8 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
             shipped_surface=False,
         ),
         (
-            "dcentos/docs/architecture/CONTROLLER_RECOVERY_AUTHORITY.md",
-            "dcentos/dcentrald/pic-recovery/src/dspic_flash_main.rs",
+            "projects/dcentos/docs/architecture/CONTROLLER_RECOVERY_AUTHORITY.md",
+            "projects/dcentos/dcentrald/pic-recovery/src/dspic_flash_main.rs",
         ),
         (),
         ("The normative recovery boundary identifies physical ICSP as deterministic recovery.",),
@@ -1111,7 +1111,7 @@ BOOT_PROGRAMMER_INTERFACES: Final[Tuple[BootProgrammerInterface, ...]] = (
 
 
 _LOOSE_PIC_SOURCE_REFS: Final = (
-    "src/dcent_toolbox/_tools/pic_protocol_analyzer.py",
+    "projects/dcent-toolbox/src/dcent_toolbox/_tools/pic_protocol_analyzer.py",
     "tools/deploy/s9/ab_test_pic.py",
     "tools/deploy/s9/careful_pic_test.py",
     "tools/deploy/s9/pic_bmminer_test.py",
@@ -1147,9 +1147,9 @@ UNRESOLVED_BOOT_PROGRAMMER_SURFACES: Final[Tuple[UnresolvedBootProgrammerSurface
         InterfaceDomain.FSBL,
         "bounded-structure-covered-semantic-identity-unresolved",
         (
-            "src/dcent_toolbox/core/am1_sibling_sd_evidence.py",
-            "src/dcent_toolbox/core/s21e_xp_hydro_boot_rootfs_evidence.py",
-            "src/dcent_toolbox/core/zynq_boot_image.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/am1_sibling_sd_evidence.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/s21e_xp_hydro_boot_rootfs_evidence.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/core/zynq_boot_image.py",
         ),
         "A generic immutable verifier now proves the held unencrypted Bootgen structure, "
         "boundaries, and byte identities, but intentionally exposes no payload materializer "
@@ -1161,7 +1161,7 @@ UNRESOLVED_BOOT_PROGRAMMER_SURFACES: Final[Tuple[UnresolvedBootProgrammerSurface
         UnresolvedSurfaceId.CV1835_BOOTROM_TRANSPORT,
         InterfaceDomain.BOOTROM,
         "missing-held-protocol",
-        ("src/dcent_toolbox/core/cv1835_bcb100_recovery_plan.py",),
+        ("projects/dcent-toolbox/src/dcent_toolbox/core/cv1835_bcb100_recovery_plan.py",),
         "No held cvi_burn executable/source or exact CV1835 BootROM USB contract exists; "
         "fip.bin has no proven destination.",
         "Acquire cvi_burn source or an exact passive USB trace plus destination/readback proof.",
@@ -1171,7 +1171,7 @@ UNRESOLVED_BOOT_PROGRAMMER_SURFACES: Final[Tuple[UnresolvedBootProgrammerSurface
         InterfaceDomain.RECOVERY_LOADER,
         "explicit-stubs",
         (
-            "src/dcent_toolbox/transport/k230_kburn.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/transport/k230_kburn.py",
             "tools/dcent-web-flasher/src/webusb/k230-stub.ts",
         ),
         "Loader upload, re-enumeration, erase, write, and reboot deliberately raise "
@@ -1184,7 +1184,7 @@ UNRESOLVED_BOOT_PROGRAMMER_SURFACES: Final[Tuple[UnresolvedBootProgrammerSurface
         "research-chain-only",
         (
             "research/whatsminer/STOCK_2025_H616_RE.md",
-            "dcentos-whatsminer/docs/CB6_RESCUE_METHODOLOGY.md",
+            "projects/dcentos-whatsminer/docs/CB6_RESCUE_METHODOLOGY.md",
         ),
         "The boot chain is researched but no exact local BROM/FEL host protocol, loader "
         "payload, or recovery-entry transaction is held.",
@@ -1203,7 +1203,7 @@ UNRESOLVED_BOOT_PROGRAMMER_SURFACES: Final[Tuple[UnresolvedBootProgrammerSurface
         UnresolvedSurfaceId.PIC_ICSP_BOARD_PROFILES,
         InterfaceDomain.DSPIC_PROGRAMMER,
         "manual-recovery-unprofiled",
-        ("dcentos/docs/architecture/CONTROLLER_RECOVERY_AUTHORITY.md",),
+        ("projects/dcentos/docs/architecture/CONTROLLER_RECOVERY_AUTHORITY.md",),
         "Physical ICSP is the deterministic fallback, but exact per-board pads, voltages, "
         "MCU IDs, tool settings, and applicable image pins are not exhaustively held.",
         "Capture first-party board/service documentation and positive-control readbacks.",
@@ -1213,7 +1213,7 @@ UNRESOLVED_BOOT_PROGRAMMER_SURFACES: Final[Tuple[UnresolvedBootProgrammerSurface
         InterfaceDomain.UBOOT,
         "target-specific-live-driver",
         (
-            "src/dcent_toolbox/locked_install/uboot_console.py",
+            "projects/dcent-toolbox/src/dcent_toolbox/locked_install/uboot_console.py",
             "tools/uboot_catch.py",
         ),
         "One live serial driver and one legacy catcher do not establish prompt, baud, pinout, "

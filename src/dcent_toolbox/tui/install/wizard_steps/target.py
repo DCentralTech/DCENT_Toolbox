@@ -53,7 +53,8 @@ class TargetStep:
             board = ctx.get("control_board") or "[dim]?[/dim]"
             sku = ctx.get("hashboard_sku") or "[dim]?[/dim]"
             warn = ""
-            if t == "192.168.1.78":
+            from dcent_toolbox.core.evidence_gap import EVIDENCE_GAP_TARGETS
+            if t in EVIDENCE_GAP_TARGETS:
                 warn = "  [bold red](evidence-gap target)[/bold red]"
             # Plain-language line (the miner was discovered on the network, so
             # treat it as reachable for the recommendation).

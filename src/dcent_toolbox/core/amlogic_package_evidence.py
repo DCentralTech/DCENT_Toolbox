@@ -146,18 +146,18 @@ _S19_ASIC_BM1398 = (
     "research/vnish/VNISH_FIRMWARE_RE_AMLOGIC_EXTENDED.md:710",
 )
 _S19_ASIC_BM1362 = (
-    "dcentos/dcentrald/dcentrald-silicon-profiles/src/hashboard_catalog.rs:445",
-    "dcentos/dcentrald/dcentrald-silicon-profiles/src/hashboard_catalog.rs:451",
+    "projects/dcentos/dcentrald/dcentrald-silicon-profiles/src/hashboard_catalog.rs:445",
+    "projects/dcentos/dcentrald/dcentrald-silicon-profiles/src/hashboard_catalog.rs:451",
 )
 _S19_ASIC_BM1366 = (
     "research/profiles/MASTER_PROFILE_CATALOG.md:59",
     "research/profiles/MASTER_PROFILE_CATALOG.md:79",
 )
 
-_TARGET_REF = "dcentos/scripts/build_amlogic_native_install.sh"
-_S21XP_PACKAGE_REF = "dcentos/br2_external_dcentos/board/amlogic/am3-s21xp/post-image.sh"
-_X19XP_PACKAGE_REF = "dcentos/br2_external_dcentos/board/amlogic/am3-s21/post-image.sh"
-_T21_RECIPE_REF = "dcentos/br2_external_dcentos/board/amlogic/am3-t21/post-image.sh"
+_TARGET_REF = "projects/dcentos/scripts/build_amlogic_native_install.sh"
+_S21XP_PACKAGE_REF = "projects/dcentos/br2_external_dcentos/board/amlogic/am3-s21xp/post-image.sh"
+_X19XP_PACKAGE_REF = "projects/dcentos/br2_external_dcentos/board/amlogic/am3-s21/post-image.sh"
+_T21_RECIPE_REF = "projects/dcentos/br2_external_dcentos/board/amlogic/am3-t21/post-image.sh"
 _EPIC_UMCOS_BOUNDARY_REFS = (
     "the project docs:149",
     "internal development notes"
@@ -295,8 +295,8 @@ def _s21xp_package_only_target() -> AmlogicPackageAssessment:
                 "ttyS3,ttyS2,ttyS1; former shared ttyS4 route refused",
                 "three_independent_exact_artifacts",
                 (
-                    "dcentos/tools/s21xp_production_route_evidence.py",
-                    "dcentos/dcentrald/dcentrald-common/src/s21xp_aml_evidence.rs",
+                    "projects/dcentos/tools/s21xp_production_route_evidence.py",
+                    "projects/dcentos/dcentrald/dcentrald-common/src/s21xp_aml_evidence.rs",
                 ),
             ),
         ),
@@ -353,8 +353,8 @@ def _x19xp_package_only_target(
                 "ttyS3,ttyS2,ttyS1",
                 "four_independent_exact_mapper_receipts",
                 (
-                    "dcentos/tools/x19_aml_production_route_evidence.py",
-                    "dcentos/dcentrald/dcentrald-common/src/x19_aml_production_route.rs",
+                    "projects/dcentos/tools/x19_aml_production_route_evidence.py",
+                    "projects/dcentos/dcentrald/dcentrald-common/src/x19_aml_production_route.rs",
                 ),
             ),
         ),
@@ -421,7 +421,7 @@ AMLOGIC_PACKAGE_EVIDENCE: dict[str, AmlogicPackageAssessment] = {
                 "controller_family",
                 "Zynq AM1, not Amlogic A113D/AM3",
                 "exact_family_boundary",
-                ("src/dcent_toolbox/core/am1_legacy_external_media.py",),
+                ("projects/dcent-toolbox/src/dcent_toolbox/core/am1_legacy_external_media.py",),
             ),
         ),
         blockers=(
@@ -568,9 +568,20 @@ AMLOGIC_PACKAGE_EVIDENCE: dict[str, AmlogicPackageAssessment] = {
         "Antminer S19j Pro+",
         "am3-s19jproplus",
         "BM1362",
-        "dcentos/dcentrald/dcentrald-silicon-profiles/src/hashboard_catalog.rs:454",
+        "projects/dcentos/dcentrald/dcentrald-silicon-profiles/src/hashboard_catalog.rs:454",
         "research/extractions/vnish-farm/s19jpro-plus/"
         "vnishfarm-1.2.6-rc5-aml-nand-install/rootfs/etc/fw-info",
+    ),
+    "s19jproa": _implemented_target(
+        "s19jproa",
+        "Antminer S19j Pro A",
+        "am3-s19jproa",
+        "BM1362",
+        "SUPPORT_MATRIX.md S19j Pro-A row (merge records BHB42603/31/51, "
+        "APW12[117,118,119])",
+        "research/firmware-archive/"
+        "awesome-s19jpro-a-aml-nand-v1.2.6-install.tar.gz rootfs/etc/fw-info "
+        "(miner=Antminer S19j Pro A, model=s19jpro-a; VR-05 round-5)",
     ),
     "s19xp": _x19xp_package_only_target(
         "s19xp",
@@ -584,7 +595,7 @@ AMLOGIC_PACKAGE_EVIDENCE: dict[str, AmlogicPackageAssessment] = {
         "s19jxp",
         "Antminer S19j XP",
         "am3-s19jxp",
-        "dcentos/dcentrald/dcentrald-silicon-profiles/src/hashboard_catalog.rs:462",
+        "projects/dcentos/dcentrald/dcentrald-silicon-profiles/src/hashboard_catalog.rs:462",
         "research/extractions/vnish-farm/s19j-xp/"
         "vnishfarm-1.2.6-rc5-aml-nand-install/rootfs/etc/fw-info",
     ),
@@ -629,9 +640,9 @@ AMLOGIC_PACKAGE_EVIDENCE: dict[str, AmlogicPackageAssessment] = {
                 (
                     "Latest Bitmain FW/FR-1.15(250422-S21+).bmu"
                     "#sha256=d2a511bacb9ae8817706bd4ce9a2298b084f9d82b29495288e28b03cfa95a548",
-                    "src/dcent_toolbox/core/"
+                    "projects/dcent-toolbox/src/dcent_toolbox/core/"
                     "held_bitmain_bmu_corpus_manifest.py:183",
-                    "src/dcent_toolbox/core/"
+                    "projects/dcent-toolbox/src/dcent_toolbox/core/"
                     "held_s21_plus_generation_bmu_evidence.py:249",
                 ),
             ),
@@ -871,6 +882,7 @@ def _normalize_model(value: object) -> str:
         plus_token = _token(raw.replace("+", "plus"))
         plus_aliases = {
             "s19jproplus": "s19jproplus",
+            "s19jproa": "s19jproa",
             "antminers19jproplus": "s19jproplus",
             "s21plus": "s21plus",
             "antminers21plus": "s21plus",
@@ -894,6 +906,7 @@ def _normalize_model(value: object) -> str:
         "s19jpro": "s19jpro",
         "antminers19jpro": "s19jpro",
         "s19jproplus": "s19jproplus",
+            "s19jproa": "s19jproa",
         "antminers19jproplus": "s19jproplus",
         "s19xp": "s19xp",
         "antminers19xp": "s19xp",

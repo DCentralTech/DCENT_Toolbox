@@ -25,6 +25,9 @@ What works today:
   - Click-through to a per-miner doctor panel.
   - Top nav linking to `help recovery`, `help install`, `help unlock`, and
     `help re`.
+- **Fleet Manager view (W13-H follow-up F-2).** The batch-install GUI from
+  the sibling project `projects/fleet-manager` is mounted behind a
+  "Fleet Manager" nav tab — see "Fleet Manager mount" below.
 
 What is deliberately out of scope for the scaffold:
 
@@ -87,9 +90,13 @@ desktop/
 ├── package.json                  # npm deps: @tauri-apps/cli, svelte, vite
 ├── index.html                    # Vite entry HTML
 ├── vite.config.js                # Vite config (port 1420 per Tauri default)
+├── scripts/
+│   ├── sync-fleet.mjs            # W13-H F-2: mount fleet-manager dist -> public/fleet/
+│   └── sync-fleet.test.mjs       # node:test suite (npm test) — zero extra deps
+├── public/fleet/                 # GENERATED (gitignored) — fleet GUI mount point
 ├── src/                          # Svelte 5 frontend
 │   ├── main.ts                   # mounts <App />
-│   ├── App.svelte                # landing page + scan / doctor / help nav
+│   ├── App.svelte                # Toolbox view (scan/doctor/help) + Fleet Manager view
 │   └── app.css                   # minimal inline-style globals
 └── src-tauri/
     ├── Cargo.toml                # Tauri backend crate
@@ -98,6 +105,62 @@ desktop/
     └── src/
         └── main.rs               # 3 #[tauri::command] entry points
 ```
+
+## Fleet Manager mount (W13-H follow-up F-2)
+
+The batch-install GUI (`projects/fleet-manager`, React 18 + Vite, owned by
+the fleet-GUI lane) is reachable from the shell's navigation as its own
+"Fleet Manager" tab. Mechanism — the thinnest one that matches this shell's
+convention (nothing checked in, everything generated at build time):
+
+- `scripts/sync-fleet.mjs` runs as the first step of `npm run build` (and
+  `npm run dev`). It copies the sibling project's **build output**
+  (`projects/fleet-manager/dist`) into the Vite `publicDir`
+  (`public/fleet/`, gitignored) and rewrites the copied `index.html`'s
+  root-absolute asset refs (`/assets/...`) to document-relative ones
+  (`./assets/...`) so the page works mounted at `/fleet/`. The sibling
+  project is never edited; its default vite `base: "/"` is adapted on the
+  copy, not in its tree.
+- `vite build` then copies `public/fleet/` into `dist/fleet/` — which is
+  exactly what `tauri.conf.json::build::frontendDist` (`../dist`) serves.
+  No tauri.conf.json or Rust change was needed: the existing
+  `beforeBuildCommand: "npm run build"` picks the sync up automatically.
+- `App.svelte` renders the mounted app in a same-origin
+  `<iframe src="fleet/index.html">` with its own title, behind a view tab.
+  No router, no React deps in the shell — the two toolchains stay separate.
+- **Batch-service base wiring:** the fleet GUI pins its endpoints in
+  `localStorage` (keys it owns in `src/api/batchClient.ts` /
+  `src/api/controller.ts`). The iframe is same-origin with the shell, so
+  the Fleet view's "Batch service" field seeds the GUI's
+  `dcent-fleet-batch-service-base` key directly (default shown:
+  `http://127.0.0.1:9834`, the `dcent fleet-serve` loopback bind from lane
+  F-1) and reloads the iframe. The GUI's own Settings bar stays
+  authoritative for both endpoints. If the webview's localStorage is
+  unavailable, the shell surfaces that as an explicit error instead of
+  failing silently.
+- **Honest absence:** if `projects/fleet-manager/dist` has not been built,
+  the sync mounts a placeholder page with the exact build commands instead
+  of a 404 or a missing nav entry — the shell build never fails on the
+  sibling lane's state.
+
+Offline build order (all deps resolve from existing lockfiles/node_modules;
+the sync script itself has zero npm dependencies):
+
+```bash
+cd projects/fleet-manager && npm install && npm run build   # once, per fleet lane
+cd ../dcent-toolbox/desktop && npm install && npm run build # includes the fleet sync
+```
+
+Tests: `npm test` (Node's built-in `node --test` runner — no test-framework
+dependency added) covers the base-path rewrite, the copy/re-sync semantics,
+the placeholder, and an asset-presence gate that fails with instructions if
+the fleet GUI build output is missing.
+
+Known runtime caveats (first real desktop run should verify — operator-gated
+F-3 territory): localStorage persistence behavior of the `tauri://localhost`
+origin under Linux webkit2gtk, and loopback HTTP fetch / WebSocket from the
+embedded origin (the F-1 service serves `Access-Control-Allow-Origin: *`,
+which is what makes those calls legal).
 
 ## Integrating with `dcent`
 

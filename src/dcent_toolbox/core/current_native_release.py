@@ -31,8 +31,11 @@ from . import bm1391_sd_media as bm1391
 from . import c43_native_image as c43
 from . import zynq_native_sd_card as seven
 from . import current_am2_sd_layout as current_am2
+from . import current_am1_sd_boot as current_am1
+from . import current_s19j_sd_layout as s19j
 from .arm_elf_dependencies import arm_elf_dependencies
 from .flat_fat32 import read_flat_fat32
+from .native_sd_ext2_reviews import reviewed_supervisor
 from .native_sd_image import _unique
 from .pristine_ext4 import inspect_pristine_ext4
 from .squashfs_files import SquashfsFiles
@@ -44,7 +47,55 @@ DAEMON = "usr/local/bin/dcentrald"
 RUNTIME_MANIFEST = "etc/dcentos/runtime-image.json"
 RUNTIME_SIGNATURE = "etc/dcentos/runtime-image.sig"
 MAX_ELF = 48 * 1024**2
-TARGETS = frozenset(seven.ROOTS) | frozenset(bm1391.TARGETS) | frozenset(c43.TARGETS) | current_am2.TARGETS
+TARGETS = frozenset(seven.ROOTS) | frozenset(bm1391.TARGETS) | frozenset(c43.TARGETS) | current_am2.TARGETS | s19j.TARGETS | current_am1.GENERIC_TARGETS
+# Complete audited cb482 I/J and current C24 generic S9 roots include every
+# sourced immutable helper, default compatibility file and execution dependency.
+# Unknown roots remain valid
+# fresh releases; they do not inherit this optional retained-data policy.
+BUNDLED_SELECTION_ROOTS = {
+    "am1-s9": {"bytes": 25731072, "sha256":
+               "0cbb22e3cd5dc395d852ace4e3bba63f3a9e9703dcd884c2ff75fba4c3a6da55"},
+    "am1-s9i": {"bytes": 25722880, "sha256":
+                "f532b52842de05a22372fef49b18399d2d3b5a836a77a17f06a463dcdf66973d"},
+    "am1-s9j": {"bytes": 25722880, "sha256":
+                "217dbefa1c9ee781db5fa6b967c8e6f5b01bcbdc07276e788b878d3a5a3147a7"},
+}
+# Authenticated first-party 0.9.0 ext2 media: exact whole-root/S82 observations.
+# These optional data policies do not extend image or hardware admission.
+BUNDLED_EXT2_SELECTION_ROOTS = {
+    "am1-s15": ("00d43556cc500dd1665643304422d36f71c2aeb640e65d6fc6a4335348c486fd",
+                "d206d8e20ad6557d19a09ac0a2e1b25676af0b3253b42efe6f4909c8f340a8e3"),
+    "am1-t15": ("80292b00eab36162b3700fb005a9b39ab2284d38523363cb1332b95b58e6bd45",
+                "d206d8e20ad6557d19a09ac0a2e1b25676af0b3253b42efe6f4909c8f340a8e3"),
+    "am1-s9se": ("a6bdcba05b9a971ddc1342d41dc016e2e96560d4cf6ab3c8edb3f504db24abc5",
+                 "da5436cac139006955fb532eb1c877d806acc6683fc8f3c6dd739958f610273b"),
+    "am1-s9k": ("34a3c057ab3e994c5a2e33f4e482a3f958f07eba3cbf947e34de8cd0eec592df",
+                "da5436cac139006955fb532eb1c877d806acc6683fc8f3c6dd739958f610273b"),
+}
+# Exact 0.10.0 development roots with the independently reviewed rollforward
+# supervisors. Normal source authentication still checks the release key.
+BUNDLED_EXT2_ROLLFORWARD_ROOTS = {
+    "am1-s15": ("7829a51f35fdc42e3bde371e67f7a4a99ba25257d48dd47025c32f0b74c5752a",
+                "ac520d2cde400a39a5cbdffb70d20babc2f8dac80a016e24cc8a7383e8d2b4e9"),
+    "am1-t15": ("4b7b11e7a07ffcda70b7fb3ea50334ba01ecb2d02bfdeb8422fdb76d8dd8b1da",
+                "ac520d2cde400a39a5cbdffb70d20babc2f8dac80a016e24cc8a7383e8d2b4e9"),
+    "am1-s9se": ("625300e7de7c81c0955a63e6febf6f64417c04f19a844a2fccd242286af63a46",
+                 "9d88a851a825d4f0629285243c17ce2f183068a6f1fc4a2531809a1b0eccb76c"),
+    "am1-s9k": ("5e4dfd869f616539d0d7602153353e01f6d4e9f26783cab404caa1d299efe563",
+                "9d88a851a825d4f0629285243c17ce2f183068a6f1fc4a2531809a1b0eccb76c"),
+}
+# Public-carrier development builds retain the audited rollforward supervisors.
+# Later reviewed roots are packaged in native_sd_ext2_reviews.json.
+BUNDLED_EXT2_DEVELOPMENT_ROOTS = {
+    "am1-s15": (("aced72dfe15849574009937fa49a48c6de647a64b89bf69b5e073e41066474a0",
+                 "ac520d2cde400a39a5cbdffb70d20babc2f8dac80a016e24cc8a7383e8d2b4e9"),),
+    "am1-t15": (("83354631b708e70ad0da785dd5dfb081c5920cbb359113a8b432c499e51fa871",
+                 "ac520d2cde400a39a5cbdffb70d20babc2f8dac80a016e24cc8a7383e8d2b4e9"),),
+    "am1-s9se": (("8101a534d89911ff29f4b0c03780994c098cf7230c5fbb0fd2a170ad3d566146",
+                  "9d88a851a825d4f0629285243c17ce2f183068a6f1fc4a2531809a1b0eccb76c"),),
+    "am1-s9k": (("f37bfeedca86e52951d2c733d46f7ef358651b1f188a66f8c44014e2a4162cc3",
+                 "9d88a851a825d4f0629285243c17ce2f183068a6f1fc4a2531809a1b0eccb76c"),),
+}
 # S82 sources the process/fan/recovery helpers, then invokes the session
 # wrapper. The wrapper needs deploy-lock's parent-death supervision; recovery
 # needs deploy-path even when no interrupted transaction exists in a new image.
@@ -57,6 +108,71 @@ SUPERVISOR_PROGRAMS = tuple("usr/libexec/dcentos/" + name for name in (
 
 def pin(raw):
     return {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def bundled_daemon_selection(root, target, *, root_artifact=None):
+    """Recognize one audited native startup body, not arbitrary shell policy.
+
+    The caller must first authenticate and inspect the complete native image.
+    Unknown supervisors still qualify through the existing release reader;
+    they simply do not acquire this optional retained-data policy.
+    """
+    if target in BUNDLED_EXT2_SELECTION_ROOTS:
+        candidates = (BUNDLED_EXT2_SELECTION_ROOTS[target], BUNDLED_EXT2_ROLLFORWARD_ROOTS[target],
+                      *BUNDLED_EXT2_DEVELOPMENT_ROOTS.get(target, ()))
+        supervisor_sha = next((expected for root_sha, expected in candidates
+                               if root_artifact == {"bytes": 128 * 1024**2, "sha256": root_sha}), None)
+        if supervisor_sha is None:
+            supervisor_sha = reviewed_supervisor(target, root_artifact)
+        if supervisor_sha is None:
+            return None
+        name = "etc/init.d/S82dcentrald"
+        body = root.read(name)
+        if hashlib.sha256(body).hexdigest() != supervisor_sha:
+            return None
+        return {"schema":"dcentos.native-daemon-selection/v1","board_target":target,
+                "immutable_root":{"artifact":"rootfs.ext2",**root_artifact},
+                "supervisor":{"path":name,**pin(body)},
+                "selected_daemon_path":"/usr/local/bin/dcentrald",
+                "stored_data_daemon_selected":False,"retained_compat_eligibility_required":True,
+                "operator_config_path":"/data/dcentrald.toml",
+                "fallback_config_path":"/etc/dcentrald.toml"}
+    if target not in BUNDLED_SELECTION_ROOTS or root_artifact != BUNDLED_SELECTION_ROOTS[target]:
+        return None
+    name = "etc/init.d/S82dcentrald"
+    name_profile = "etc/dcentos/native-zynq-sd.json"
+    try:
+        body = root.read(name)
+        if pin(body) != {"bytes": 33864, "sha256":
+                "cb1e67afca4317c959e1158503be8e39f38eba23ded019108ab642b41140d9cf"}:
+            return None
+        if not root.exists(name_profile):
+            return None
+        profile_body = root.read(name_profile, 16384)
+        profile = json.loads(profile_body, object_pairs_hook=_unique)
+    except (ValueError, UnicodeError):
+        return None
+    layout = (current_am1.geometry(target) if target in current_am1.GENERIC_TARGETS
+              else seven.geometry(target))
+    expected = {"schema": "dcentos.native_zynq_sd_storage.v1",
+                "board_target": target, "board_family": "am1", "platform": "zynq-am1",
+                "root_source": "/dev/ram0", "root_fstype": "squashfs",
+                "data_device": "/dev/mmcblk0p2", "data_label": "DCENT_SD_DATA",
+                "data_bytes": 64 * 1024**2, "data_uuid": layout["data_uuid"],
+                "data_start_sector": layout["partitions"][-1][0]}
+    if (not isinstance(profile, dict) or set(profile) != set(expected)
+            or any(type(profile[key]) is not type(value) or profile[key] != value
+                   for key, value in expected.items())):
+        return None
+    return {"schema": "dcentos.native-daemon-selection/v1", "board_target": target,
+            "immutable_root": {"artifact": "rootfs.squashfs", **root_artifact},
+            "native_contract": {"path": name_profile, **pin(profile_body)},
+            "supervisor": {"path": name, **pin(body)},
+            "selected_daemon_path": "/usr/local/bin/dcentrald",
+            "stored_data_daemon_selected": False,
+            "retained_compat_eligibility_required": True,
+            "operator_config_path": "/data/dcentrald.toml",
+            "fallback_config_path": "/etc/dcentrald.toml"}
 
 
 def checked_identity(daemon: bytes, version: str, key: bytes) -> None:
@@ -72,21 +188,37 @@ def runtime_identity(daemon, manifest, signature, target, version, channel, key,
     # boot pins and outer signature. Shared code owns only signed runtime bytes.
     bm1391.arm_executable(daemon)
     document = signed_runtime.manifest_document(manifest)
+    if target in s19j.TARGETS and "native_sd_profile_sha256" not in document:
+        raise ValueError("S19j native media requires signed native SD profile binding")
     default = None
+    first_boot = None
+    if "first_boot_config_sha256" in document:
+        if root is None:
+            raise ValueError("signed first boot config requires the actual decoded root")
+        first_boot = root.read(signed_runtime.FIRST_BOOT_CONFIG, signed_runtime.MAX_SETTINGS)
+    native_profile = None
     if "settings_default_sha256" in document:
         if root is None:
             raise ValueError("signed settings default requires the actual decoded root")
         default = root.read(signed_runtime.SETTINGS_DEFAULT, signed_runtime.MAX_SETTINGS)
+    if "native_sd_profile_sha256" in document:
+        if root is None:
+            raise ValueError("signed native SD profile requires the actual decoded root")
+        native_profile = root.read(signed_runtime.NATIVE_SD_PROFILE, signed_runtime.MAX_NATIVE_SD_PROFILE)
     raw_key = key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     return signed_runtime.verify(daemon, manifest, signature, raw_key, target, channel,
-                                 version, recipe, settings_default=default)
+                                 version, recipe, settings_default=default, first_boot_config=first_boot,
+                                 native_sd_profile=native_profile)
 
 
 class Root:
-    def __init__(self, filesystem, *, squash=False):
+    def __init__(self, filesystem, *, squash=False, allow_sparse=False):
         self.fs, self.squash = filesystem, squash
+        self.allow_sparse = allow_sparse
 
     def read(self, name, maximum=128 * 1024, *, links=1):
+        if self.allow_sparse:
+            return self.fs.read(name, maximum, expected_links=links, allow_sparse=True)
         if not self.squash:
             return self.fs.read(name, maximum, expected_links=links)
         inode = self.fs.find(name)
@@ -244,22 +376,25 @@ def supervisor_dependencies(root, *, require_scripts=True):
     return observed
 
 
-def exact_parts(raw, layout):
-    if len(raw) != layout["image_bytes"]:
-        raise ValueError("exact complete native media size required")
+def native_mbr(layout):
+    """Return the canonical native partition table for a known layout."""
     mbr = bytearray(512)
-    parts = []
     for index, (start, count, kind) in enumerate(layout["partitions"]):
         struct.pack_into("<B3sB3sII", mbr, 446 + index * 16, 128 if index == 0 else 0,
                          b"\xfe\xff\xff", kind, b"\xfe\xff\xff", start, count)
-        parts.append(raw[start * 512:(start + count) * 512])
     mbr[510:] = b"\x55\xaa"
-    if raw[:512] != mbr or any(raw[512:1024**2]):
+    return bytes(mbr)
+
+
+def exact_parts(raw, layout):
+    if len(raw) != layout["image_bytes"]:
+        raise ValueError("exact complete native media size required")
+    if raw[:512] != native_mbr(layout) or any(raw[512:1024**2]):
         raise ValueError("exact native MBR/partition geometry or gap differs")
-    return parts
+    return [raw[start * 512:(start + count) * 512] for start, count, _ in layout["partitions"]]
 
 
-def native_contents(raw, target):
+def native_contents(raw, target, *, historical_recovery: bool = False):
     if target in bm1391.TARGETS or target in c43.TARGETS:
         owner = bm1391 if target in bm1391.TARGETS else c43
         parts = exact_parts(raw, {"image_bytes": owner.IMAGE_BYTES, "partitions": owner.PARTITIONS})
@@ -276,17 +411,32 @@ def native_contents(raw, target):
                     family + "-bitstream.sha256": owner.BITSTREAM_SHA256,
                     "board_family": "am1", "platform": "zynq-bm1391-stock" if owner is bm1391 else "zynq-c43"}
         artifacts = {**boot, "rootfs.ext2": parts[1], "data.ext4": parts[2], "boot.vfat": parts[0]}
-        return Root(fs), identity, artifacts, owner.PARTITIONS, {"data_uuid": data.uuid, "root_uuid": fs.uuid}
-    layout = current_am2.geometry(target) if target in current_am2.TARGETS else seven.geometry(target)
+        return (Root(fs, allow_sparse=owner is bm1391), identity, artifacts, owner.PARTITIONS,
+                {"data_uuid": data.uuid, "root_uuid": fs.uuid})
+    compact = target in current_am2.BM1397_COMPACT_TARGETS and len(raw) == current_am2.BM1397_COMPACT_IMAGE_BYTES
+    if compact:
+        layout = current_am2.compact_bm1397_geometry(target)
+    else:
+        layout = (s19j.geometry(target) if target in s19j.TARGETS else
+                  current_am1.geometry(target) if target in current_am1.GENERIC_TARGETS else
+                  current_am2.geometry(target) if target in current_am2.TARGETS else seven.geometry(target))
     parts = exact_parts(raw, layout)
-    pins = seven.AM1_BOOT if layout["am1"] else seven.AM2_BOOT
+    pins = current_am1.BOOT_PINS if layout["am1"] else seven.AM2_BOOT
     limits = {name: value[0] for name, value in pins.items()}
     if layout["am1"]:
         limits["uramdisk.image.gz"] = 48 * 1024**2
-    boot = read_flat_fat32(parts[0], label="DCENTOS", limits=limits)
-    for name, expected in pins.items():
-        if pin(boot[name]) != {"bytes": expected[0], "sha256": expected[1]}:
-            raise ValueError("exact held native boot component differs: " + name)
+    if layout["am1"]:
+        boot = read_flat_fat32(parts[0], label="DCENTOS", limits=limits)
+        current_am1.check_boot_assets(target, boot, historical_recovery=historical_recovery)
+    elif target in s19j.TARGETS:
+        boot = s19j.read_boot(parts[0])
+    else:
+        # SD-ADV-M3: the published drop-1 beta bytes (s17p 90ef9c1e…,
+        # s19pro 3e487b7b…) ship the legacy 4375-B uEnv; the current uEnv
+        # pins bind only newly composed cards. Legacy admission is the
+        # explicit named policy (see seven.AM2_LEGACY_UENV_EVIDENCE).
+        boot = seven.read_am2_boot(parts[0], target, allow_legacy=not compact,
+                                   partition_bytes=layout["partitions"][0][1] * 512)
     if layout["am1"]:
         wrapped = parse_uboot_legacy_image(boot["uramdisk.image.gz"])
         if (wrapped.os_id, wrapped.architecture_id, wrapped.image_type_id, wrapped.compression_id,
@@ -325,25 +475,39 @@ def native_contents(raw, target):
     return root, {key: wanted[key] for key in ("board_family", "platform")}, artifacts, layout["partitions"], {"data_uuid": layout["data_uuid"]}
 
 
-def root_policy(root, target, version, identity):
+def _is_a7_version(version: str | None) -> bool:
+    if not isinstance(version, str) or not version:
+        return False
+    core = version.split("+", 1)[0].split("-", 1)[0]
+    parts = core.split(".")
+    if len(parts) < 2 or not all(part.isdigit() for part in parts[:2]):
+        return False
+    return (int(parts[0]), int(parts[1])) >= (0, 11)
+
+
+def root_policy(root, target, version, identity, *, a7=None):
+    if a7 is None:
+        a7 = _is_a7_version(version)
     if target in c43.TARGETS or target in bm1391.TARGETS:
         family = "c43" if target in c43.TARGETS else "bm1391"
         required = ["etc/init.d/S12fpga_identity", "usr/libexec/dcentos/" + family + "-sd-ready.sh"]
-    elif target in seven.ROOTS or target in current_am2.TARGETS:
+    elif target in seven.ROOTS or target in current_am2.TARGETS or target in s19j.TARGETS or target in current_am1.GENERIC_TARGETS:
         required = ["etc/init.d/S45persistent", "usr/libexec/dcentos/native-zynq-sd-storage.py"]
         if target.startswith("am2-"):
             required += ["etc/init.d/S12fpga_identity", "usr/libexec/dcentos/am2-fabric-identity.sh"]
     else:
         raise ValueError("exact native startup dependency profile required")
-    return _root_policy(root, target, version, identity, required_startup=required)
+    return _root_policy(root, target, version, identity, required_startup=required, a7=a7)
 
 
-def _root_policy(root, target, version, identity, *, required_startup):
+def _root_policy(root, target, version, identity, *, required_startup, a7=None):
     """Shared protected-root checks; the exact family reader owns dependencies.
 
     This helper grants no candidate or target admission. The public media
     reader must first prove its own image signature, boot, layout and storage.
     """
+    if a7 is None:
+        a7 = _is_a7_version(version)
     for name, value in {"board_target": target, **identity}.items():
         if root.read("etc/dcentos/" + name, 256) != (value + "\n").encode():
             raise ValueError("native root identity differs: " + name)
@@ -353,15 +517,24 @@ def _root_policy(root, target, version, identity, *, required_startup):
         raise ValueError("native root must be a release image")
     if root.read("etc/dcentos/mutation_policy", 1024) != b"boot-safeoff\ndaemon-hardware\n":
         raise ValueError("native SD composition cannot enable an on-target OTA writer")
-    config = tomllib.loads(root.read("etc/dcentrald.toml", 65536).decode())
+    content = root.read("etc/dcentrald.toml", 65536)
+    if a7:
+        signed_runtime.a7_config_digest(content, require_disconnect_off=False)
+    config = tomllib.loads(content.decode())
     mining, thermal = config.get("mining"), config.get("thermal")
-    if not isinstance(mining, dict) or mining.get("enabled") is not False:
+    if not a7 and (not isinstance(mining, dict) or mining.get("enabled") is not False):
         raise ValueError("current native release must start with mining disabled")
     fan = thermal.get("fan_max_pwm") if isinstance(thermal, dict) else None
     if type(fan) not in (int, float) or not 0 <= fan <= 30:
         raise ValueError("native home fan PWM cap differs")
+    if target in s19j.TARGETS:
+        s19j.validate_config(config, **({"mining_enabled": True} if a7 else {}))
+        if root.exists("etc/dcentos/xil25_unit_identity"):
+            raise ValueError("native SD cannot inherit a lab unit unit identity stamp")
     if target in current_am2.BM1398_DEFAULTS:
-        current_am2.validate_bm1398_config(target, config)
+        current_am2.validate_bm1398_config(target, config, **({"mining_enabled": True} if a7 else {}))
+    if target in current_am1.GENERIC_TARGETS:
+        current_am1.validate_s9_config(config, **({"mining_enabled": True} if a7 else {}))
     shadow = root.read("etc/shadow", 16384).decode().splitlines()
     rows = [row.split(":") for row in shadow if row.startswith("root:")]
     if len(rows) != 1 or len(rows[0]) != 9 or not rows[0][1].startswith(("!", "*")):
@@ -369,12 +542,14 @@ def _root_policy(root, target, version, identity, *, required_startup):
     forbidden = ("data/dcentrald", "data/dcentrald.toml", "data/dcentrald-experimental.toml",
                  "data/dcent/auth.json", "data/dcent/authorized_keys", "root/.ssh/authorized_keys",
                  "etc/dcentos/first-boot-authorized_keys", "etc/dcentos/external-media-ephemeral-root",
-                 "etc/dcentos/xil25-seed", "etc/default/dcentrald-am2-xil-env", "etc/dcentos/xil_override.toml",
+                 "etc/dcentos/xil25-seed", "etc/default/dcentrald-am2-xil-env",
                  "etc/dcentos/psu_config", "etc/dcentos/rail_gpio", "etc/dcentos/partial_yield_floor",
                  "etc/dcentos/fan_max_pwm", "etc/init.d/S81dcentos-xil25-seed",
                  "usr/local/bin/dcentrald_standalone_boot.sh",
                  "usr/sbin/sysupgrade", "usr/sbin/fw_setenv", "usr/sbin/nandwrite",
                  "etc/init.d/S99upgrade", "etc/init.d/S99verify")
+    if a7:
+        forbidden = (*forbidden, "etc/dcentrald/xil_override.toml")
     for name in forbidden:
         if root.exists(name):
             raise ValueError("native image contains persistent/foreign/NAND override: " + name)
@@ -413,7 +588,7 @@ def validate_current_native_release(path: Path, target: str, *, version: str, ch
 
 
 def _validate(path, target, version, channel, pubkey, recipe):
-    if target not in TARGETS or channel not in ("beta", "stable") or recipe != "board-default":
+    if target not in TARGETS or channel not in ("beta", "stable", "lab-preview", "experimental") or recipe != "board-default":
         raise ValueError("exact current native target/channel/default hardware recipe required")
     path = Path(path).absolute()
     key = serialization.load_pem_public_key(seven._snapshot(Path(pubkey), 16384))
@@ -422,8 +597,9 @@ def _validate(path, target, version, channel, pubkey, recipe):
     metadata = seven._snapshot(Path(str(path) + ".manifest.json"), 1024**2)
     document = json.loads(metadata, object_pairs_hook=_unique)
     raw = seven._snapshot(path, 512 * 1024**2)
+    image_sha256 = pin(raw)["sha256"]
     wanted = {"schema": SCHEMA, "target": target, "board_target": target,
-              "image": path.name, "image_size_bytes": len(raw), "image_sha256": pin(raw)["sha256"],
+              "image": path.name, "image_size_bytes": len(raw), "image_sha256": image_sha256,
               "install_scope": "external_media_boot", "requires_sd_present": True,
               "nand_writes": False, "physical_qualification": "pending", "boot_artifacts_complete": True,
               "version": version, "channel": channel, "hardware_recipe": recipe}
@@ -441,7 +617,6 @@ def _validate(path, target, version, channel, pubkey, recipe):
         raise ValueError("actual native boot/root/data artifact or partition records differ")
     if any(document.get(name) != value for name, value in filesystem_ids.items()):
         raise ValueError("actual native filesystem UUID differs from manifest")
-    observed = root_policy(root, target, version, identity)
     manifest = root.read(RUNTIME_MANIFEST, 4096)
     runtime_signature = root.read(RUNTIME_SIGNATURE, 64)
     if (manifest != seven._snapshot(Path(str(path) + ".runtime-image.json"), 4096)
@@ -449,12 +624,19 @@ def _validate(path, target, version, channel, pubkey, recipe):
         raise ValueError("native in-image runtime pair differs from exports")
     runtime = runtime_identity(root.read(DAEMON, MAX_ELF, links=2), manifest, runtime_signature,
                                target, version, channel, key, recipe, root=root)
+    observed = root_policy(root, target, version, identity,
+                           a7=runtime["manifest_profile"] == signed_runtime.PROFILE_A7)
     if seven._snapshot(Path(str(path) + ".manifest.json"), 1024**2) != metadata:
         raise ValueError("native media manifest changed during validation")
     return {"schema": SCHEMA, "state": "signed_current_native_sd_candidate_verified", "qualified_full_candidate": True,
-            "image_path": str(path), "image_sha256": pin(raw)["sha256"], "image_bytes": len(raw),
+            "image_path": str(path), "image_sha256": image_sha256, "image_bytes": len(raw),
             "board_target": target, "version": version, "channel": channel, "hardware_recipe": recipe,
             "runtime": observed, "runtime_manifest": runtime, **filesystem_ids,
+            # This pin is calculated from native_contents after outer-signature
+            # verification and compared with all actual artifact records above.
+            "daemon_selection": bundled_daemon_selection(
+                root, target, root_artifact=declared.get(
+                    "rootfs.ext2" if target in BUNDLED_EXT2_SELECTION_ROOTS else "rootfs.squashfs")),
             "independent_boot_and_root_verified": True, "release_authentication_verified": True,
             "physical_qualification": "pending", "nand_writes": False,
             "device_contact": "none", "network_contact": "none", "requires_sd_present": True}

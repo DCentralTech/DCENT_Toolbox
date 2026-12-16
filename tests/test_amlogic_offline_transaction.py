@@ -57,7 +57,7 @@ def test_persistent_target_contract_evidence_refs_are_held_files() -> None:
         assert any(ref.endswith("/vmlinux.bin") for ref in contract.evidence_refs)
         assert any(ref.endswith("/devicetree.dtb") for ref in contract.evidence_refs)
         assert any(ref.endswith("/rootfs/etc/fw-info") for ref in contract.evidence_refs)
-        assert "dcentos/scripts/build_inputs.manifest" in contract.evidence_refs
+        assert "projects/dcentos/scripts/build_inputs.manifest" in contract.evidence_refs
         for relative in contract.evidence_refs:
             assert (WORKSPACE_ROOT / relative).is_file(), f"missing held evidence: {relative}"
 
@@ -296,7 +296,7 @@ def test_prepares_exact_backup_first_transaction_offline(
     assert "SECURE_BOOT_SET or any eFuse write" in payload["forbidden_operations"]
     assert payload["target_contract"]["live_executor_state"] == "guarded_lab_executor_present"
     assert payload["execution_blockers"]
-    assert "dcentos/scripts/install_amlogic_persistent.sh" in payload["evidence_refs"]
+    assert "projects/dcentos/scripts/install_amlogic_persistent.sh" in payload["evidence_refs"]
     assert not any("ssh " in phase or "flash_erase" in phase for phase in payload["phases"])
 
 

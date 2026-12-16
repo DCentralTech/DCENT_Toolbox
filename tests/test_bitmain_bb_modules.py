@@ -93,14 +93,14 @@ def test_pull_manifest_captures_stock_daemon_artifacts_read_only():
 
 def test_install_adapter_is_sd_first_and_rejects_stock_daemon_route():
     sd_plan = plan_sd_card_first_boot("dcentos-am3-bb.img")
-    luxos_plan = plan_luxos_uninstall_then_sd_first_boot("dcentos-am3-bb-s19jpro-sdcard.tar", "192.168.1.79")
+    luxos_plan = plan_luxos_uninstall_then_sd_first_boot("dcentos-am3-bb-s19jpro-sdcard.tar", "203.0.113.79")
     stock_plan = plan_stock_side_install()
 
     assert "dcent sdcard am3-bb-validate dcentos-am3-bb.img" in sd_plan.commands
     assert "dcent sdcard am3-bb-stage dcentos-am3-bb.img --output-dir ./dcentos-am3-bb-s19jpro-stage" in sd_plan.commands
     assert not sd_plan.contains_forbidden_stock_artifact
     assert luxos_plan.requires_operator_confirmation
-    assert "dcent install 192.168.1.79 --revert-to-stock" in luxos_plan.commands
+    assert "dcent install 203.0.113.79 --revert-to-stock" in luxos_plan.commands
     assert "/uninstall.sh" in " ".join(luxos_plan.notes)
     assert "am3-bb-validate" in " ".join(luxos_plan.notes)
     assert "boot artifacts" in " ".join(luxos_plan.notes)

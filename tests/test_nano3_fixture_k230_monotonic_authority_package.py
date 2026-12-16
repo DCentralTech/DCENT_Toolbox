@@ -790,6 +790,8 @@ def test_trust_pin_loaded_profiles_construct_real_service_without_binding(
     private_key = tls_root / "server.key"
     for path in (ca, certificate, private_key):
         path.touch()
+    # The service refuses a group/other-accessible key on POSIX; the default umask is not private.
+    private_key.chmod(0o600)
     https_profile = service.Nano3FixtureK230MonotonicAuthorityHttpsProfile(
         deployment=loaded.bootstrap.controller_deployment,
         endpoint_profile=loaded.bootstrap.endpoint_profile,

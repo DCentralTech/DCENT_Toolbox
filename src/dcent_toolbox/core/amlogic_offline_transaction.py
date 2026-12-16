@@ -46,10 +46,10 @@ __all__ = [
 
 MAX_TRANSACTION_JSON_BYTES = 1024 * 1024
 AMLOGIC_TRANSACTION_EVIDENCE_REFS: tuple[str, ...] = (
-    "dcentos/scripts/install_amlogic_persistent.sh",
-    "dcentos/scripts/amlogic_lab_rootfs.sh",
-    "dcentos/scripts/lib/am3_geometry.sh",
-    "src/dcent_toolbox/unlocks/firmware_backup.py",
+    "projects/dcentos/scripts/install_amlogic_persistent.sh",
+    "projects/dcentos/scripts/amlogic_lab_rootfs.sh",
+    "projects/dcentos/scripts/lib/am3_geometry.sh",
+    "projects/dcent-toolbox/src/dcent_toolbox/unlocks/firmware_backup.py",
     "research/boot-chains/amlogic_amlctrl.md",
     "research/vnish/WAVE3_UNLOCK_TOOLS_RE.md",
     "research/firmware-archive/bitmain-amlogic-downgrade/aml_sdc_burn.ini",
@@ -144,11 +144,11 @@ def _target_contract(
             _COMMON_DTB_REF.format(model=corpus_model),
             _COMMON_RUNTIME_REF.format(model=corpus_model),
             _COMMON_UPDATE_REF.format(model=corpus_model),
-            f"dcentos/br2_external_dcentos/board/amlogic/{build_board_dir}/post-image.sh",
-            "dcentos/br2_external_dcentos/board/amlogic/require-exact-build-inputs.sh",
-            "dcentos/scripts/build_inputs.manifest",
-            "dcentos/scripts/lib/am3_geometry.sh",
-            "dcentos/scripts/source_closure.py",
+            f"projects/dcentos/br2_external_dcentos/board/amlogic/{build_board_dir}/post-image.sh",
+            "projects/dcentos/br2_external_dcentos/board/amlogic/require-exact-build-inputs.sh",
+            "projects/dcentos/scripts/build_inputs.manifest",
+            "projects/dcentos/scripts/lib/am3_geometry.sh",
+            "projects/dcentos/scripts/source_closure.py",
         ),
     )
 

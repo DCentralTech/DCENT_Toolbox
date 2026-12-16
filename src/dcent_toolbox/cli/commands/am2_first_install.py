@@ -17,6 +17,8 @@ Subcommands:
   capstone. Plan-only; never contacts a miner, never authorizes a write.
 * ``execute`` — confirmed dual-UBI transaction through pinned root SSH.
 * ``resume`` — status, interrupted-write resume, or saved boot-tuple rollback.
+* ``prepare-unit-evidence`` — explicitly read a Lux unit against an existing backup.
+* ``inspect-unit-evidence`` — inspect its retained unsigned public record offline.
 """
 
 from __future__ import annotations
@@ -127,6 +129,31 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         execute.add_argument("--" + flag, required=True)
     execute.add_argument("--network-config", type=Path,
                          help="Stock8 explicit IP/MASK/GW/DNS data; empty file preserves DHCP")
+    prepare_evidence = subs.add_parser(
+        "prepare-unit-evidence",
+        help="Read a Lux unit against an existing full backup and save public evidence; no install",
+        description="Explicit read-only SSH observation and complete NAND hash comparison. "
+                    "Uses an EXISTING backup; does not capture NAND or authorize installation. "
+                    "Record publication requires a supported POSIX host.",
+    )
+    inspect_evidence = subs.add_parser(
+        "inspect-unit-evidence", help="Inspect retained Lux public evidence and local artifacts offline",
+    )
+    for command in (prepare_evidence, inspect_evidence):
+        for flag in ("board-target", "capsule", "artifact-dir"):
+            command.add_argument("--" + flag, required=True)
+    prepare_evidence.add_argument("--output", required=True, type=Path,
+                                  help="New absolute public-evidence JSON path; never overwrites")
+    prepare_evidence.add_argument("--host", required=True)
+    prepare_evidence.add_argument("--known-hosts", required=True, type=Path,
+                                  help="Operator-pinned SSH known_hosts; new keys are rejected")
+    prepare_evidence.add_argument("--identity-file")
+    prepare_evidence.add_argument("--password-env", default="DCENT_MINER_PASSWORD")
+    prepare_evidence.add_argument("--confirm-read-only-contact", action="store_true",
+                                  help="Explicitly authorize observation and NAND hashes; no write/reboot")
+    prepare_evidence.add_argument("--confirm-non-fan-install", action="store_true",
+                                  help="Separate existing protected-unit non-fan-operation acknowledgement")
+    inspect_evidence.add_argument("--evidence", required=True, type=Path)
     resume = subs.add_parser("resume", help="Inspect, resume or roll back a retained first-install session")
     resume.add_argument("--session", required=True)
     resume.add_argument("--action", choices=("status", "install", "rollback", "restore-kernel", "restore-stock-kernel"), default="status")
@@ -249,8 +276,46 @@ def _print_plan(payload: dict[str, Any]) -> None:
     )
 
 
+def _run_unit_evidence(args: argparse.Namespace) -> int:
+    # Preparation is separate from --yes/install, and inspection has no SSH path.
+    try:
+        if args.mode == "prepare-unit-evidence" and getattr(args, "confirm_read_only_contact", False) is not True:
+            raise ValueError("explicit --confirm-read-only-contact is required")
+        from dcent_toolbox.core.am2_unit_layout_evidence import (
+            inspect_am2_unit_layout_evidence, prepare_am2_unit_layout_evidence,
+        )
+        if args.mode == "inspect-unit-evidence":
+            result = inspect_am2_unit_layout_evidence(
+                Path(args.evidence), artifact_dir=Path(args.artifact_dir),
+                capsule_path=Path(args.capsule), expected_target=args.board_target,
+                expected_source="luxos-dual-ubi-mtd7-mtd8",
+            )
+        else:
+            from dcent_toolbox.core.am2_first_install_executor import ParamikoAm2TargetTransport
+            transport = ParamikoAm2TargetTransport(
+                target_host=args.host, known_hosts=Path(args.known_hosts),
+                password=os.environ.get(args.password_env), key_filename=args.identity_file,
+            )
+            # The preparation API owns its open/close and primary+close errors.
+            result = prepare_am2_unit_layout_evidence(
+                transport=transport, target=args.board_target, capsule_path=Path(args.capsule),
+                artifact_dir=Path(args.artifact_dir), output_path=Path(args.output),
+                confirm_read_only_contact=True,
+                confirm_non_fan_install=getattr(args, "confirm_non_fan_install", False),
+            )
+    except (ValueError, OSError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    # JSON remains valid at narrow terminal widths; flags retain their API values.
+    print(json.dumps(result.to_dict(), indent=2))
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
     output_format = getattr(args, "output_format", "table")
+
+    if args.mode in {"prepare-unit-evidence", "inspect-unit-evidence"}:
+        return _run_unit_evidence(args)
 
     if args.mode in {"execute", "resume", "backup-stock8", "restore-stock8"}:
         from dcent_toolbox.core.am2_first_install_executor import (

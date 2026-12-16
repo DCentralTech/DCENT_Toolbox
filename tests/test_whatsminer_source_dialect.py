@@ -298,7 +298,7 @@ def test_playbook_csv_coverage_note_names_older_families():
 # ----- CSV loader drift behavior ----------------------------------------------
 
 def _mini_repo(tmp_path, csv_text: str):
-    docs = tmp_path / "dcentos-whatsminer/docs"
+    docs = tmp_path / "projects/dcentos-whatsminer/docs"
     docs.mkdir(parents=True)
     (docs / "model_specs.csv").write_text(csv_text, encoding="utf-8")
     return tmp_path

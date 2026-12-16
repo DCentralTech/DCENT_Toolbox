@@ -25,10 +25,10 @@ def newc(members):
 
 def runtime_members():
     files = {
-        "init": (ROOT/"dcentos/scripts/first_install/am3_bb_recovery_init").read_bytes,
+        "init": (ROOT/"projects/dcentos/scripts/first_install/am3_bb_recovery_init").read_bytes(),
         "usr/bin/dcent-bb-recovery-service": b"#!/usr/bin/python3 -I\nfrom dcent_toolbox.core.am3_bb_recovery_service import main\nraise SystemExit(main())\n",
         "usr/lib/python3.13/site-packages/dcent_toolbox/core/am3_bb_recovery_service.py":
-            (ROOT/"src/dcent_toolbox/core/am3_bb_recovery_service.py").read_bytes,
+            (ROOT/"projects/dcent-toolbox/src/dcent_toolbox/core/am3_bb_recovery_service.py").read_bytes(),
         ramdisk.HELPER: b"helper bytes are a declared non-executable test fixture",
     }
     manifest = {"schema": ramdisk.PROFILE, "automatic_installation": False,

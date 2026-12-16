@@ -25,7 +25,6 @@ there.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
@@ -43,6 +42,7 @@ BETA_SUPPORTED_BOARD_TARGETS = {"am1-s9", "am2-s19jpro-zynq"}
 # exact-target lab route. If a new proof_scope appears here that implies public
 # readiness, this allowlist forces an explicit doc + gate reconciliation rather
 # than a silent promotion.
+STOCK95_ATTESTED_PROOF_SCOPE = "signed_stock95_capsule_device_attestation_required"
 ALLOWED_PROOF_SCOPES = {
     "desk_evidence_only",
     "exact_target",
@@ -53,7 +53,9 @@ ALLOWED_PROOF_SCOPES = {
     "local_artifact_only",
     "passthrough_only",
     "physical_media_required",
+    "public_beta_7mtd_nvdata_ubifs",
     "upload_only_boot_pending",
+    STOCK95_ATTESTED_PROOF_SCOPE,
 }
 
 # planner_outcome values that mean "a shipped, test-backed install lane exists".
@@ -87,6 +89,7 @@ GATE_MARKERS = (
     "lab only",
     "not public",
     "not started",
+    "lacks a callable hardware runtime",
 )
 
 
@@ -130,17 +133,23 @@ def _readiness_rows(readme: str) -> list[tuple[str, str]]:
 def test_registry_exposes_no_public_ga_proof_scope():
     """No shipped install route may claim public/GA readiness.
 
-    The docs' honest ceiling rests on this: every route is still lab/gated. A
-    new proof_scope outside the allowlist is a real promotion and must be
-    reconciled with the docs deliberately, not merged silently.
+    The documented readiness ceiling rests on this check. A new proof scope
+    needs review against the actual route prerequisites and support table.
     """
-    seen = {fact.proof_scope for fact in iter_install_support_facts()}
+    facts = iter_install_support_facts()
+    seen = {fact.proof_scope for fact in facts}
     unexpected = seen - ALLOWED_PROOF_SCOPES
     assert not unexpected, (
-        f"install registry exposes unrecognized proof_scope(s) {sorted(unexpected)}; "
-        "if this is a genuine public-install promotion, update the docs' readiness "
-        "tables AND this allowlist together"
+        f"Install registry exposes unrecognized proof scopes {sorted(unexpected)}. "
+        "Review the route prerequisites and support table before updating this allowlist."
     )
+    stock95 = tuple(fact for fact in facts if fact.proof_scope == STOCK95_ATTESTED_PROOF_SCOPE)
+    assert len(stock95) == 1
+    route = stock95[0]
+    assert (route.route_id, route.source_firmware, route.board_target, route.install_method) == (
+        "dcentos-am1-s9-stock95-capsule", "dcentos", "am1-s9", "s9_stock95_sysupgrade",
+    )
+    assert {"auth-ssh", "root-ssh", "stock95-signed-capsule", "persistent-install"} <= set(route.required_capabilities)
 
 
 def test_beta_supported_targets_have_a_supported_install_lane():
@@ -212,6 +221,42 @@ def test_supported_install_lanes_are_represented_in_readme():
         "bitaxe-gamma": ("Bitaxe Gamma", "Gamma"),
         "bitaxe-hex-ultra": ("Hex Ultra",),
         "bitaxe-hex-supra": ("Hex Supra",),
+        # wave-19 s17-update +3 (2026-10-17): the sibling BM1397 targets
+        # registered the am2-s19pro-mirror lab route (registration only).
+        "am2-s17plus": ("S17+",),
+        "am2-t17": ("T17",),
+        "am2-t17plus": ("T17+",),
+        # wave-20 bcb100-verdict +1 (2026-10-17): am2-s17 (S17 / S17 Pro via
+        # am2-s17p) joined the same lab-route registration class.
+        "am2-s17": ("S17",),
+        # Wave 4B / v0.11.0: Amlogic 6-MTD / 7-MTD UBIFS / self-update & full 21-target ESP32
+        # Bitaxe/NerdAxe/NerdQAxe family lanes.
+        "am3-s19jpro-aml": ("S19j Pro",),
+        "am3-s19jproa": ("S19j Pro",),
+        "am3-s19jproplus": ("S19j Pro",),
+        "am3-s19kpro": ("S19k Pro",),
+        "amlogic-s19j": ("S19j Pro",),
+        "amlogic-s19jxp": ("S19",),
+        "amlogic-s19k": ("S19k Pro",),
+        "amlogic-s19xp": ("S19 XP", "S19"),
+        "amlogic-s21": ("S21",),
+        "amlogic-s21pro": ("S21",),
+        "amlogic-s21xp": ("S21",),
+        "bitaxe-gamma-duo": ("Bitaxe-class", "Bitaxe Gamma"),
+        "bitaxe-gt": ("Bitaxe-class",),
+        "bitaxe-gt-touch": ("Bitaxe-class",),
+        "bitaxe-touch": ("Bitaxe-class",),
+        "nerdaxe": ("NerdAxe", "Bitaxe-class"),
+        "nerdaxe-gamma": ("NerdAxe", "Bitaxe-class"),
+        "nerdeko": ("NerdAxe", "Bitaxe-class"),
+        "nerdhaxe-gamma": ("NerdAxe", "Bitaxe-class"),
+        "nerdnos": ("NerdAxe", "Bitaxe-class"),
+        "nerdoctaxe-gamma": ("NerdAxe", "Bitaxe-class"),
+        "nerdoctaxe-plus": ("NerdAxe", "Bitaxe-class"),
+        "nerdqaxe": ("NerdAxe", "Bitaxe-class"),
+        "nerdqaxe-plus": ("NerdAxe", "Bitaxe-class"),
+        "nerdqaxe-pp": ("NerdAxe", "Bitaxe-class"),
+        "nerdqx": ("NerdAxe", "Bitaxe-class"),
     }
 
     supported_targets = {

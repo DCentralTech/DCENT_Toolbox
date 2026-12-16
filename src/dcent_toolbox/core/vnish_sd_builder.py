@@ -28,10 +28,11 @@ Behaviour per control-board family
   This module does NOT duplicate that logic; it emits a delegation plan
   pinned to that script's documented contract (see
   ``sd-image-batch.md`` §3.1).
-* **aml-class** (S19j+ / S19j Pro / S21 / T21 on Amlogic) — REFUSED.
-  Amlogic BootROM SDC-burn is AES-signed by per-SoC OTP (R3-4 closure).
-  Even VNish does not ship the SDC-burn U-Boot (``aml_sdc_burn.UBOOT.ENC``
-  is a Git-LFS pointer). Structurally impossible; refusal is actionable.
+* **aml-class** (S19j+ / S19j Pro / S21 / T21 on Amlogic) — no custom SD
+  image is produced here. A named S19k source ZIP's missing public loader
+  object can be resolved from the exact complete stock recovery ZIP through
+  ``dcent recovery amlogic-vendor --vendor-source``. Complete host inputs do
+  not establish custom-payload, board or ROM acceptance.
 * **cv1835-class** (S19j Pro etc.) — REFUSED. Cvitek is eMMC-first; the
   VNish CV1835 bundle is a runtime rootfs-overlay swap, not an SD-boot
   installer. Refusal points the operator at the eMMC-lab route.
@@ -104,7 +105,7 @@ class VnishFamily(str, Enum):
 
     XIL = "xil"          # Zynq 7007S — SUPPORTED (this module builds)
     BB = "bb"            # TI AM335x  — SUPPORTED (delegates to Phase 2G)
-    AML = "aml"          # Amlogic    — REFUSED (AES-signed per-SoC OTP)
+    AML = "aml"          # Amlogic — custom boot unqualified; separate host input preparation
     CV1835 = "cv1835"    # Cvitek     — REFUSED (eMMC-first, no SD boot)
     LEGACY = "legacy"    # S9 v3.9 / S17 v2.0.4 — REFUSED (different model)
 
@@ -142,12 +143,9 @@ class VnishSourceImage:
     #: first-stage ``boot.bin`` — i.e. BB (TI AM335x) and XIL (Zynq
     #: 7007S). AML / CV1835 / legacy entries deliberately leave it
     #: ``None`` because no ``boot.bin`` artifact exists for them by
-    #: design: Amlogic SD install is structurally impossible (per-SoC
-    #: AES-OTP SDC-burn — see
-    #: ``structurally_impossible``) and CV1835 is eMMC-first with no
-    #: SD-boot path (see
-    #: ``structurally_impossible``). A ``None`` here is NOT a "we
-    #: forgot to pin it" omission — do not try to add one.
+    #: this inventory's named boot.bin contract. Amlogic's separately resolved
+    #: stock loader is not this artifact and does not admit payload replacement.
+    #: A missing boot.bin pin is not proof of a hardware-wide impossibility.
     bootbin_sha256: Optional[str] = None
     note: str = ""
 
@@ -216,14 +214,14 @@ VNISH_SOURCE_INVENTORY: dict[str, VnishSourceImage] = {
         bootbin_sha256="394bd5271f25dd2a2d9939f2b5b7dd52f763a184a4ca18b9131f2544d9d846ba",
         note="S19j Pro (BB) — PRIORITY lab unit artifact (Phase 2G)",
     ),
-    # --- aml-class (Amlogic) — REFUSED (structurally impossible) ----
+    # --- aml-class — custom image not qualified by this builder ----
     "s19j-plus-aml": VnishSourceImage(
         sku="s19j-plus-aml",
         family=VnishFamily.AML,
         chip="BM1362",
         rel_path="s19jplus-aml-v1.2.6/",
         sha256="93dd75a936a8a6b025703a1d4dd7a6dde035fb404ff8770c323c52d20bc8a3a6",
-        note="S19j+ (AML) — SDC-burn AES-signed per-SoC OTP",
+        note="S19j+ (AML) — custom SD image not qualified",
     ),
     "s19jpro-aml": VnishSourceImage(
         sku="s19jpro-aml",
@@ -307,7 +305,7 @@ _SKU_ALIASES: dict[str, str] = {
 
 # Phase 2G script contract — referenced, never duplicated.
 PHASE_2G_SCRIPT_REL = (
-    "dcentos/scripts/build_am3_bb_sd_vnish_bootbin_image.sh"
+    "projects/dcentos/scripts/build_am3_bb_sd_vnish_bootbin_image.sh"
 )
 
 
@@ -553,6 +551,52 @@ def _decode_lfn_entry(entry: bytes) -> str:
     return b"".join(units).decode("utf-16-le", "replace")
 
 
+@dataclass(frozen=True)
+class _Fat16Layout:
+    fat_offsets: tuple[int, ...]
+    root_offset: int
+    root_entries: int
+    data_offset: int
+    cluster_bytes: int
+    cluster_count: int
+
+
+def _fat16_layout(img: bytearray, part_offset: int) -> Optional[_Fat16Layout]:
+    """Admit bounded FAT16 geometry before following any on-disk offsets."""
+    if part_offset < 0:
+        return None
+    vbr = img[part_offset:part_offset + 512]
+    if len(vbr) != 512 or vbr[510:512] != b"\x55\xaa":
+        return None
+    bps = struct.unpack_from("<H", vbr, 11)[0]
+    spc = vbr[13]
+    reserved = struct.unpack_from("<H", vbr, 14)[0]
+    fats = vbr[16]
+    entries = struct.unpack_from("<H", vbr, 17)[0]
+    fat_sectors = struct.unpack_from("<H", vbr, 22)[0]
+    sectors = (struct.unpack_from("<H", vbr, 19)[0]
+               or struct.unpack_from("<I", vbr, 32)[0])
+    if (bps not in (512, 1024, 2048, 4096)
+            or not spc or spc > 128 or spc & (spc - 1)
+            or not reserved or fats not in (1, 2)
+            or not entries or not fat_sectors):
+        return None
+    root_sector = reserved + fats * fat_sectors
+    data_sector = root_sector + (entries * 32 + bps - 1) // bps
+    clusters = (sectors - data_sector) // spc
+    if (not 4085 <= clusters < 65525
+            or (clusters + 2) * 2 > fat_sectors * bps
+            or part_offset + sectors * bps > len(img)):
+        return None
+    offsets = tuple(part_offset + (reserved + i * fat_sectors) * bps
+                    for i in range(fats))
+    first_fat = img[offsets[0]:offsets[0] + fat_sectors * bps]
+    if any(img[off:off + fat_sectors * bps] != first_fat for off in offsets[1:]):
+        return None
+    return _Fat16Layout(offsets, part_offset + root_sector * bps, entries,
+                        part_offset + data_sector * bps, spc * bps, clusters)
+
+
 def _find_fat16_file_region(
     img: bytearray, part_offset: int, filename: str,
 ) -> Optional[tuple[int, int, int]]:
@@ -578,26 +622,9 @@ def _find_fat16_file_region(
     It is deliberately conservative: any structural surprise returns
     None so the caller fails closed rather than corrupting the donor.
     """
-    # FAT16 BPB at the partition VBR.
-    vbr = img[part_offset:part_offset + 512]
-    if len(vbr) < 64 or vbr[510:512] != b"\x55\xaa":
+    layout = _fat16_layout(img, part_offset)
+    if layout is None:
         return None
-    bytes_per_sec = struct.unpack_from("<H", vbr, 11)[0]
-    sec_per_clus = vbr[13]
-    reserved = struct.unpack_from("<H", vbr, 14)[0]
-    num_fats = vbr[16]
-    root_entries = struct.unpack_from("<H", vbr, 17)[0]
-    fat_size_16 = struct.unpack_from("<H", vbr, 22)[0]
-    if not (bytes_per_sec and sec_per_clus and num_fats and root_entries):
-        return None
-
-    root_dir_sec = reserved + num_fats * fat_size_16
-    root_dir_off = part_offset + root_dir_sec * bytes_per_sec
-    root_dir_bytes = root_entries * 32
-    root_dir_sectors = (root_dir_bytes + bytes_per_sec - 1) // bytes_per_sec
-    data_region_sec = root_dir_sec + root_dir_sectors
-    data_region_off = part_offset + data_region_sec * bytes_per_sec
-    clus_bytes = sec_per_clus * bytes_per_sec
 
     name83 = _to_8_3(filename)
     want_lfn = (filename or "").strip().lower()
@@ -605,8 +632,8 @@ def _find_fat16_file_region(
     # mkfs.fat writes them in reverse sequence order (highest seq first),
     # so we prepend each fragment.
     lfn_buffer = ""
-    for i in range(root_entries):
-        ent_off = root_dir_off + i * 32
+    for i in range(layout.root_entries):
+        ent_off = layout.root_offset + i * 32
         entry = img[ent_off:ent_off + 32]
         if len(entry) < 32:
             break
@@ -622,8 +649,8 @@ def _find_fat16_file_region(
             # entry, highest sequence first => prepend).
             lfn_buffer = _decode_lfn_entry(bytes(entry)) + lfn_buffer
             continue
-        if attr & 0x08:
-            lfn_buffer = ""  # volume label — not our file
+        if attr & 0x18:
+            lfn_buffer = ""  # volume label or directory — not our file
             continue
 
         long_name = lfn_buffer
@@ -639,11 +666,76 @@ def _find_fat16_file_region(
             continue
         start_clus = struct.unpack_from("<H", entry, 26)[0]
         size = struct.unpack_from("<I", entry, 28)[0]
-        if start_clus < 2:
+        if not 2 <= start_clus < min(layout.cluster_count + 2, 0xFFF0):
             return None
-        data_off = data_region_off + (start_clus - 2) * clus_bytes
+        data_off = layout.data_offset + (start_clus - 2) * layout.cluster_bytes
         return data_off, ent_off, size
     return None
+
+
+def _splice_fat16_file(
+    img: bytearray, part_offset: int, region: tuple[int, int, int], payload: bytes,
+) -> bool:
+    """Replace an allocated file through its complete FAT chain.
+
+    Validate the whole chain before mutation. Shorter replacements release the
+    unused clusters and update every FAT copy and the directory size together;
+    unrelated clusters between fragmented extents are never overwritten.
+    The containing artifact remains quarantined: this proves no boot authority.
+    """
+    layout = _fat16_layout(img, part_offset)
+    _, directory, size = region
+    if layout is None or not payload or len(payload) > size:
+        return False
+    if not (layout.root_offset <= directory
+            < layout.root_offset + layout.root_entries * 32
+            and (directory - layout.root_offset) % 32 == 0):
+        return False
+    cluster = struct.unpack_from("<H", img, directory + 26)[0]
+    expected = (size + layout.cluster_bytes - 1) // layout.cluster_bytes
+    if not 0 < expected <= layout.cluster_count:
+        return False
+    chain: list[int] = []
+    seen: set[int] = set()
+    while True:
+        if (not 2 <= cluster < min(layout.cluster_count + 2, 0xFFF0)
+                or cluster in seen or len(chain) >= expected):
+            return False
+        seen.add(cluster)
+        chain.append(cluster)
+        cluster = struct.unpack_from("<H", img, layout.fat_offsets[0] + cluster * 2)[0]
+        if cluster >= 0xFFF8:
+            break
+    if len(chain) != expected:
+        return False
+    # Held donors have a flat root. Refuse nested directories rather than
+    # pretending their unexamined entries cannot alias this allocation.
+    for index in range(layout.root_entries):
+        off = layout.root_offset + index * 32
+        entry = img[off:off + 32]
+        if entry[0] == 0:
+            break
+        if entry[0] == 0xE5 or entry[11] == 0x0F or entry[11] & 0x08:
+            continue
+        if entry[11] & 0x10:
+            return False
+        if off != directory and struct.unpack_from("<H", entry, 26)[0] in seen:
+            return False
+    # Also reject a different file's chain joining this file midway through.
+    for cluster in range(2, min(layout.cluster_count + 2, 0xFFF0)):
+        successor = struct.unpack_from("<H", img, layout.fat_offsets[0] + cluster * 2)[0]
+        if cluster not in seen and successor in seen:
+            return False
+    keep = (len(payload) + layout.cluster_bytes - 1) // layout.cluster_bytes
+    for i, cluster in enumerate(chain):
+        off = layout.data_offset + (cluster - 2) * layout.cluster_bytes
+        chunk = payload[i * layout.cluster_bytes:(i + 1) * layout.cluster_bytes]
+        img[off:off + layout.cluster_bytes] = chunk.ljust(layout.cluster_bytes, b"\x00")
+        successor = chain[i + 1] if i + 1 < keep else (0xFFFF if i < keep else 0)
+        for fat in layout.fat_offsets:
+            struct.pack_into("<H", img, fat + cluster * 2, successor)
+    struct.pack_into("<I", img, directory + 28, len(payload))
+    return True
 
 
 def _to_8_3(filename: str) -> bytes:
@@ -729,25 +821,20 @@ def build_from_vnish(
             outcome=BuildOutcome.REFUSED_STRUCTURAL.value,
             supported=False,
             message=(
-                f"REFUSED: Amlogic SD install is structurally impossible "
-                f"for '{resolved}'. The Amlogic BootROM SDC-burn flow is "
-                "AES-signed by a per-SoC OTP key that cannot be extracted "
-                "without JTAG / fault injection (R3-4 closure). Even VNish "
-                "does not ship a self-contained SD-burn flow — "
-                "`aml_sdc_burn.UBOOT.ENC` in their bundle is a Git-LFS "
-                "pointer to an 818,688-byte U-Boot that is NOT in the "
-                "installer."
+                f"Custom Amlogic SD payload preparation remains unqualified for '{resolved}'. "
+                "The exact S19k AML v1.2.6 source ZIP contains a public loader pointer; "
+                "its 818,688-byte object is available in the exact complete stock recovery ZIP. "
+                "Resolving that object prepares host inputs, not a bootable custom card."
             ),
             alternate_route=(
-                "Use the rootfs-window toolbox route instead: "
-                "`dcent install <ip> --route amlogic-s19jpro-stock-"
-                "rootfs_window_lab` (or `amlogic-vnish-rootfs_window_lab` "
-                "on a VNish-AML unit). AM3-AML is rootfs-window only."
+                "For the exact named S19k source pair, use `dcent recovery amlogic-vendor "
+                "--source <complete-stock.zip> --vendor-source <s19k-v1.2.6.zip>`. "
+                "No sibling model/version is inferred from a shared loader."
             ),
             detail=(
                 "No image built, no device contacted, no block device "
-                "written. This is a permanent structural refusal, not a "
-                "missing feature."
+                "written. Custom kernel/rootfs, board/controller and ROM acceptance remain "
+                "unproved; this legacy outcome label describes this builder's current scope."
             ),
         )
 
@@ -793,7 +880,7 @@ def build_from_vnish(
             ),
             alternate_route=(
                 "For S9 SD recovery use the am1-S9 SD-recovery rail "
-                "(`dcentos/scripts/build_sd_image.sh` + JP4 "
+                "(`projects/dcentos/scripts/build_sd_image.sh` + JP4 "
                 "jumper). For S17 use the sysupgrade install route."
             ),
             detail="No image built, no device contacted.",
@@ -1059,17 +1146,9 @@ def build_from_vnish(
         region = _find_fat16_file_region(
             img, part_offset, VNISH_PAYLOAD_FILENAME
         )
-        spliced = False
-        if region is not None:
-            data_off, _dir_off, cur_size = region
-            if len(payload_bytes) <= cur_size:
-                img[data_off:data_off + len(payload_bytes)] = payload_bytes
-                # Zero the slack so a short payload doesn't carry stale
-                # VNish bytes the boot.bin might still parse.
-                img[data_off + len(payload_bytes):data_off + cur_size] = (
-                    b"\x00" * (cur_size - len(payload_bytes))
-                )
-                spliced = True
+        spliced = region is not None and _splice_fat16_file(
+            img, part_offset, region, payload_bytes,
+        )
         if not spliced:
             return FromVnishPlan(
                 sku=sku,
@@ -1082,9 +1161,9 @@ def build_from_vnish(
                     "payload into the donor FAT16 cluster region for "
                     f"`{VNISH_PAYLOAD_FILENAME}` "
                     + (
-                        "(payload larger than the VNish slot — rebuild a "
-                        "smaller DCENT_OS payload or use a 2G-style "
-                        "resized image)"
+                        "(payload exceeds the slot or the FAT allocation "
+                        "chain is inconsistent — use a valid donor and a "
+                        "payload that fits its existing file)"
                         if region is not None
                         else "(could not locate the file in the donor "
                         "root directory — donor layout unexpected)"

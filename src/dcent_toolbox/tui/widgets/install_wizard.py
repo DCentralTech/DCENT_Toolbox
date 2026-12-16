@@ -25,7 +25,7 @@ Bindings:
 * ``Backspace`` — Back (previous step; refuses past Step 4 if
   execution is active)
 * ``↑`` / ``↓`` — change selection in Steps 2 + 3
-* ``Y`` — authorise (Step 4); double-Y for 192.168.1.78 targets
+* ``Y`` — authorise (Step 4); double-Y for 203.0.113.78 targets
 * ``P`` — re-run plan (Step 4)
 * ``R`` — retry execute (Step 5, on failure)
 * ``V`` — run verify (Step 6) — re-runs mining-proof verification
@@ -98,9 +98,12 @@ class InstallWizard(ModalScreen[WizardOutcome]):
         Binding("up", "select_prev", "Up", show=False),
         Binding("down", "select_next", "Down", show=False),
         Binding("y", "authorise", "Authorise", show=False),
+        Binding("o", "choose_origin", "Choose origin", show=False),
+        Binding("w", "acknowledge_risk", "Acknowledge risk", show=False),
         Binding("p", "rerun_plan", "Re-run plan", show=False),
         Binding("r", "retry_execute", "Retry", show=False),
         Binding("v", "run_verify", "Verify", show=False),
+        Binding("m", "review_mining", "Review mining consent", show=False),
         # S2.7: PARTIAL → accept-partial; FAILED/UNVERIFIABLE → escalate.
         Binding("a", "accept_partial", "Accept partial proof", show=False),
         Binding("c", "confirm_proof_pending", "Confirm mining_proof_pending",
@@ -347,8 +350,14 @@ class InstallWizard(ModalScreen[WizardOutcome]):
         # an operator could press Y once on Plan (count=1), Backspace
         # to Artifact, advance forward, press Y once (count=2), and
         # bypass the lab unit double-Y safeguard.
+        if self.state.pop("nano3s_grants", None):
+            self.state["plan_result"] = None
         self.state["double_y_count"] = 0
         self.state["authorised"] = False
+        self.state.pop("reviewed_risks", None)
+        self.state.pop("origin_choice", None)
+        self.state.pop("reviewed_origin", None)
+        self.state["plan_result"] = None
         self._refresh()
 
     def action_select_prev(self) -> None:
@@ -370,12 +379,72 @@ class InstallWizard(ModalScreen[WizardOutcome]):
             ArtifactStep.select_next(self.state, delta)
         self._refresh()
 
+    def action_choose_origin(self) -> None:
+        from ..install.wizard_steps.plan import origin_choices, pending_origin_row
+
+        if self._current_step() is PlanStep and not self.state.get("plan_running") and len(self._targets) == 1:
+            if row := pending_origin_row(self.state.get("plan_result")):
+                choices = origin_choices(row)
+                current = self.state.get("origin_choice")
+                index = (choices.index(current) + 1) % len(choices) if current in choices else 0
+                self.state["origin_choice"] = choices[index]
+                self._refresh()
+
+    def action_acknowledge_risk(self) -> None:
+        from ..install.wizard_steps.plan import origin_choices, pending_origin_row, pending_risk_rows
+        from dcent_toolbox.core.install_risk import risk_review_subject
+
+        if self._current_step() is not PlanStep or self.state.get("plan_running"):
+            return
+        result = self.state.get("plan_result")
+        if row := pending_origin_row(result):
+            choice = self.state.get("origin_choice")
+            if choice not in origin_choices(row) or len(self._targets) != 1:
+                return
+            self.state["reviewed_origin"] = {
+                "ip": row["ip"], "origin": choice, "observations": row["origin_observations"],
+                "board_target": row.get("board_target"),
+                "package": row["package"],
+            }
+            self.state["plan_result"] = None
+            self._run_plan()
+            return
+        pending = pending_risk_rows(result)
+        if pending:
+            self.state["reviewed_risks"] = {row["ip"]: risk_review_subject(row) for row in pending}
+            self.state["plan_result"] = None
+            self.state["authorised"] = False
+            self.state["double_y_count"] = 0
+            self._run_plan()
+
     def action_authorise(self) -> None:
         step = self._current_step()
         if step is not PlanStep:
             return
         plan = self.state.get("plan_result")
-        if plan is None or not plan.ok:
+        if plan is None or self.state.get("plan_running"):
+            return
+        try:
+            from dcent_toolbox.core.nano3s_install_warning import warning_identity
+        except ImportError:
+            warning_identity = None
+        if warning_identity is not None:
+            pending_nano = [
+                row for row in (getattr(plan, "rows", None) or ())
+                if (row.get("risk_warning") or {}).get("board_target") == "avalon-nano3s"
+                and row["risk_warning"].get("acknowledgement_required")
+                and not row["risk_warning"].get("acknowledged")
+            ]
+            if pending_nano:
+                grants = {row.get("ip"): warning_identity(row) for row in pending_nano}
+                if all(grants.values()):
+                    self.state["nano3s_grants"] = grants
+                    self.state["plan_result"] = None
+                    self.state["plan_running"] = True
+                    self._run_plan()
+                return
+        from ..install.wizard_steps.plan import pending_risk_rows
+        if not plan.ok or pending_risk_rows(plan):
             return
         from dcent_toolbox.core.wizard_identity import wizard_execute_block
 
@@ -394,6 +463,10 @@ class InstallWizard(ModalScreen[WizardOutcome]):
     def action_rerun_plan(self) -> None:
         if self._current_step() is not PlanStep:
             return
+        self.state.pop("reviewed_risks", None)
+        self.state.pop("origin_choice", None)
+        self.state.pop("reviewed_origin", None)
+        self.state.pop("nano3s_grants", None)
         self.state["plan_result"] = None
         self.state["plan_running"] = False
         self.state["double_y_count"] = 0
@@ -423,6 +496,13 @@ class InstallWizard(ModalScreen[WizardOutcome]):
             self.state["execute_result"] = None
             self.state["execute_log"] = []
             self._run_execute()
+
+    def action_review_mining(self) -> None:
+        if (self._current_step() is VerifyStep and len(self._targets) == 1
+                and getattr(self.state.get("execute_result"), "ok", False)):
+            from ..install.mining_consent import review_mining_consent
+            self.run_worker(review_mining_consent(self, self._targets[0], self._call_tool),
+                            group="mining-consent", exclusive=True)
 
     def action_run_verify(self) -> None:
         if self._current_step() is not VerifyStep:
@@ -577,6 +657,11 @@ class InstallWizard(ModalScreen[WizardOutcome]):
             # stays True (no yes) for the earlier plan phase. Write-blocked
             # boards never reach this branch.
             execute_args = {**self._install_args(), "yes": True}
+            if self.state.get("reviewed_origin"):
+                from dcent_toolbox.core.install_risk import risk_review_subject
+                execute_args["reviewed_plans"] = {
+                    row["ip"]: risk_review_subject(row) for row in self.state["plan_result"].rows
+                }
             result = await self._call_tool(
                 "install",
                 self._targets,
@@ -862,6 +947,16 @@ class InstallWizard(ModalScreen[WizardOutcome]):
         artifact = self.state.get("chosen_artifact_path")
         if artifact:
             args["firmware"] = str(artifact)
+            selected = next((item for item in self.state.get("filtered_artifacts") or []
+                             if str(item.path) == str(artifact)), None)
+            if release_board := getattr(selected, "release_board_target", ""):
+                args["release_board_target"] = release_board
+        if origin := self.state.get("reviewed_origin"):
+            args.update(assume_origin=origin["origin"], reviewed_origin=origin)
+        if reviewed := self.state.get("reviewed_risks"):
+            args.update(accept_risk=True, reviewed_risks=reviewed)
+        if self.state.get("nano3s_grants"):
+            args["nano3s_grants"] = dict(self.state["nano3s_grants"])
         return args
 
     def _refresh_route_plans(self) -> None:
@@ -909,7 +1004,12 @@ class InstallWizard(ModalScreen[WizardOutcome]):
                 shared_keys &= tkeys
             plans = [p for p in plans if p.route_key in shared_keys]
         self.state["route_plans"] = plans
-        if plans:
+        self.state["choose_route_explicitly"] = any(
+            (context.get("firmware_type") or "unknown") == "unknown"
+            or len(set(context.get("origin_observations", {}).values()) - {"unknown"}) > 1
+            for context in ((self.state.get("contexts") or {}).get(ip, {}) for ip in self._targets)
+        )
+        if plans and not self.state["choose_route_explicitly"]:
             self.state["chosen_route_key"] = plans[0].route_key
         else:
             self.state["chosen_route_key"] = None
@@ -954,6 +1054,7 @@ class InstallWizard(ModalScreen[WizardOutcome]):
             "reason": decision.get("reason") or "",
             "refused": list(decision.get("refused") or []),
             "expected_filenames": list(decision.get("expected_filenames") or []),
+            "requires_choice": bool(decision.get("requires_choice")),
         }
         admitted_paths = {str(item.path) for item in decision["admitted"]}
         chosen = self.state.get("chosen_artifact_path")

@@ -123,7 +123,7 @@ def old_tcss() -> str:
     """The pre-tokenisation tui.tcss (the vibe-wave-w0 baseline)."""
     out = subprocess.run(
         ["git", "show",
-         "vibe-wave-w0:src/dcent_toolbox/tui/tui.tcss"],
+         "vibe-wave-w0:projects/dcent-toolbox/src/dcent_toolbox/tui/tui.tcss"],
         capture_output=True, text=True, encoding="utf-8",
         cwd=str(Path(__file__).resolve().parents[3]),
     )

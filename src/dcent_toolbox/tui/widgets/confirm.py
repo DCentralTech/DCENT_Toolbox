@@ -34,7 +34,7 @@ Phase 2 — EXECUTE
 Tools with ``has_plan_mode=False`` skip Phase 1 entirely and show a
 single-step confirm dialog with target list + "Y to proceed".
 
-If targets include ``192.168.1.78`` an extra prominent warning line
+If targets include ``203.0.113.78`` an extra prominent warning line
 appears (the project docs evidence-gap install target). The user can still
 proceed; this is a loud advisory, not a hard block.
 
@@ -177,6 +177,8 @@ class ProofLadderConfirm(ModalScreen[Optional[ToolResult]]):
 
     For tools with ``has_plan_mode=False``, the plan phase is skipped
     and the modal opens directly in the "ready to execute" state.
+    With ``approval_details``, the caller owns execution and the modal
+    returns the operator's approval of a completed review.
     """
 
     BINDINGS = [
@@ -197,10 +199,14 @@ class ProofLadderConfirm(ModalScreen[Optional[ToolResult]]):
         args: dict[str, Any] | None = None,
         *,
         fx: bool = True,
+        approval_details: str | None = None,
     ) -> None:
+        if approval_details is not None and spec.has_plan_mode:
+            raise ValueError("An approval-only prompt needs a completed caller review.")
         risk_class = f"confirm-{spec.risk}"
         super().__init__(classes=f"confirm {risk_class}")
         self._spec = spec
+        self._approval_details = approval_details
         self._targets: list[str] = list(targets)
         self._args: dict[str, Any] = dict(args or {})
         # ``--no-fx`` / reduced-motion: when False the GENERATE swagger
@@ -355,6 +361,8 @@ class ProofLadderConfirm(ModalScreen[Optional[ToolResult]]):
         )
 
     def _render_targets(self) -> str:
+        if self._approval_details is not None:
+            return ""
         if not self._targets:
             return "[dim]no targets[/dim]"
         n = len(self._targets)
@@ -368,7 +376,7 @@ class ProofLadderConfirm(ModalScreen[Optional[ToolResult]]):
         if not self._has_evidence_gap:
             return ""
         return (
-            "[bold red]⚠ 192.168.1.78 is flagged as evidence-gap install "
+            "[bold red]⚠ 203.0.113.78 is flagged as evidence-gap install "
             "target in the project docs — explicit authorization required[/bold red]"
         )
 
@@ -379,6 +387,8 @@ class ProofLadderConfirm(ModalScreen[Optional[ToolResult]]):
                 "[dim]plan_only=True[/dim]"
             )
         if self._phase == "ready":
+            if self._approval_details is not None:
+                return self._approval_details
             return (
                 "[yellow]ready to execute · no plan available[/yellow]\n"
                 f"[dim]{_CONFIRM_GATE_NOTE}[/dim]"
@@ -593,7 +603,7 @@ class ProofLadderConfirm(ModalScreen[Optional[ToolResult]]):
         # Tools without a --yes gate ignore the extra key.
         # Write-blocked install identities never reach this branch.
         execute_args = {**self._args, "yes": True}
-        if self._spec.name in {"host-package", "native-sd-files"}:
+        if self._spec.name in {"host-package", "native-sd-files", "native-sd-first-boot"}:
             # Carry the exact displayed local package identities into the
             # existing consumer; never ask operators to copy a digest.
             import copy
@@ -706,6 +716,12 @@ class ProofLadderConfirm(ModalScreen[Optional[ToolResult]]):
         if self._phase == "plan-failed":
             return  # fail closed: a failed/crashed plan can never be authorised
         if self._phase in ("plan-ready", "ready"):
+            if self._approval_details is not None:
+                self.dismiss(ToolResult(
+                    ok=True, proof_ladder_state="local_artifact_only", proof_scope="not_target_contacted",
+                    summary="Operator confirmed the displayed review.", targets=list(self._targets),
+                ))
+                return
             self._run_execute_phase()
             return
         if self._phase == "done":

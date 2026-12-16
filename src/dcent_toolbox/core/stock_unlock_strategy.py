@@ -1199,8 +1199,9 @@ def dispatch_stock_unlock(raw_label: str, board_family: str) -> DispatchResult:
         # "denied, swap only" conflated the SD/boot rail (structurally
         # impossible — BootROM eMMC-first + FIP) with the USERSPACE update
         # rail (desk-proven present on held CV stock: daemons listener +
-        # upgrade.cgi→daemonc BMU parser; VNish/ePIC install on CV through
-        # it today). Honest verdict: re_pending engineering target.
+        # upgrade.cgi→daemonc BMU parser; the held VNish installer uses
+        # this userspace rail). Current ePIC public documentation does not
+        # corroborate CV support. Honest verdict: re_pending engineering target.
         # Successor fallback: the userspace overlay route stays
         # prepared-but-unregistered while the cv1835 payload gate is open.
         return result(

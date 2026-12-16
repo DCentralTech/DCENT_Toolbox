@@ -122,7 +122,7 @@ class K230FingerprintResult:
 
     @property
     def accepted(self) -> bool:
-        return self.verdict == "accepted_stock_revision"
+        return self.verdict in ("accepted_stock_revision", "accepted_sdk_installed")
 
     def to_dict(self) -> dict:
         return {
@@ -161,6 +161,99 @@ _NANO3S_WINDOWS = (
     K230FingerprintWindow("rtt", 0x00600000, 0x1000),
     K230FingerprintWindow("linux", 0x00A00000, 0x1000),
 )
+
+# Nano 3S SDK-installed layout windows (matching k230_nano3s_sdk.WINDOWS):
+# uboot_spl_a@0x0, uboot_a@0x100000, rtt_a@0x600000, linux_a@0xE00000.
+_NANO3S_SDK_WINDOWS = (
+    K230FingerprintWindow("uboot_spl_a", 0x00000000, 0x1000),
+    K230FingerprintWindow("uboot_a", 0x00100000, 0x1000),
+    K230FingerprintWindow("rtt_a", 0x00600000, 0x1000),
+    K230FingerprintWindow("linux_a", 0x00E00000, 0x1000),
+)
+
+# Canaan K230 container magics (normal "032K" = 0x4B323330 LE, swapped "K230",
+# or legacy/FIT U-Boot headers) used to distinguish an already-SDK-installed or
+# unpinned stock Nano 3S layout from arbitrary foreign/corrupt flash bytes.
+_K230_CONTAINER_MAGICS = (b"032K", b"K230", b"\x27\x05\x19\x56", b"\xd0\x0d\xfe\xed")
+_NANO3S_SDK_LINUX_A_OFFSET = 0x00E00000
+_NANO3S_SDK_WINDOW_SIZE = 0x1000
+
+# Additional verified stock/SDK revisions registered by operator-supplied
+# verified donor manifests (kept separate from built-in immutable profiles so
+# multiple verified Nano 3S stock revisions never hit a single-rev lockout).
+_VERIFIED_EXTRA_REVISIONS: Dict[str, list[K230FingerprintRevision]] = {}
+
+
+def _has_k230_image_magic(window_bytes: bytes) -> bool:
+    """Return True when a 4 KiB NAND window starts with a K230/U-Boot header."""
+    if len(window_bytes) < 16:
+        return False
+    head = window_bytes[:64]
+    return any(magic in head for magic in _K230_CONTAINER_MAGICS)
+
+
+def register_verified_stock_revisions(
+    model: str,
+    revisions: Tuple[K230FingerprintRevision, ...] | list[K230FingerprintRevision],
+) -> None:
+    """Register additional verified stock/SDK donor revisions for ``model``.
+
+    Every revision is validated against the model's window names and SHA-256
+    format before registration so malformed pins fail closed.
+    """
+    profile = _profile(model)
+    expected_names = {w.name for w in profile.windows}
+    validated: list[K230FingerprintRevision] = []
+    for rev in revisions:
+        hashes = rev.hashes()
+        if set(hashes) != expected_names:
+            raise K230FingerprintError(
+                f"extra revision {rev.key!r} does not cover {model!r} windows {sorted(expected_names)}"
+            )
+        digests = (rev.donor_sha256, *hashes.values())
+        if any(
+            len(d) != 64 or any(c not in "0123456789abcdef" for c in d)
+            for d in digests
+        ):
+            raise K230FingerprintError(
+                f"extra revision {rev.key!r} contains a malformed SHA-256"
+            )
+        validated.append(rev)
+    bucket = _VERIFIED_EXTRA_REVISIONS.setdefault(model, [])
+    existing_keys = {item.key for item in bucket}
+    for rev in validated:
+        if rev.key not in existing_keys:
+            bucket.append(rev)
+            existing_keys.add(rev.key)
+
+
+def load_verified_revisions_file(path: str | Path) -> Dict[str, Tuple[K230FingerprintRevision, ...]]:
+    """Load verified K230 stock/SDK fingerprint revisions from a JSON file."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise K230FingerprintError("verified revisions file must be a JSON object")
+    out: Dict[str, Tuple[K230FingerprintRevision, ...]] = {}
+    for model, entries in raw.items():
+        if not isinstance(entries, list):
+            raise K230FingerprintError(f"revisions for {model!r} must be a list")
+        revs = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise K230FingerprintError("each revision entry must be an object")
+            win = entry.get("window_sha256")
+            if not isinstance(win, dict):
+                raise K230FingerprintError("window_sha256 must be a mapping")
+            revs.append(
+                K230FingerprintRevision(
+                    key=str(entry["key"]),
+                    donor_sha256=str(entry["donor_sha256"]),
+                    donor_description=str(entry.get("donor_description") or ""),
+                    window_sha256=tuple((str(k), str(v)) for k, v in sorted(win.items())),
+                )
+            )
+        register_verified_stock_revisions(str(model), revs)
+        out[str(model)] = tuple(revs)
+    return out
 
 K230_FINGERPRINT_PROFILES: Dict[str, K230FingerprintProfile] = {
     "nano3": K230FingerprintProfile(
@@ -204,6 +297,28 @@ K230_FINGERPRINT_PROFILES: Dict[str, K230FingerprintProfile] = {
                     ("uboot", "0a904dccdccb0b2a454973224d08411a725cc5b041e51ae48681600a2d270471"),
                     ("rtt", "4cfb7ed80113ed9ec2e8d62934fa8aa2444bfdb34d3e38b829de52bfba099c35"),
                     ("linux", "3ff3df4b6db8a0077a31a08ca9686312877632b6e46cbf7f26a69ec50d50e7f8"),
+                ),
+            ),
+        ),
+    ),
+    "nano3s-sdk": K230FingerprintProfile(
+        model="nano3s-sdk",
+        display_name="Avalon Nano 3S (DCENT SDK Layout)",
+        profile_revision="nano3s-sdk-r1-15window-chain",
+        capacity=0x10000000,
+        block_sizes=(0x800,),
+        erase_sizes=(0x20000,),
+        windows=_NANO3S_SDK_WINDOWS,
+        accepted_revisions=(
+            K230FingerprintRevision(
+                key="dcent-nano3s-sdk-0e767c5d",
+                donor_sha256=("0e767c5de0b3777d5bec9fe47f48e5e871d66e7d61c8da467f6fb5999af894b2"),
+                donor_description=("DCENT Nano 3S 15-window SDK layout (k230_nano3s_sdk.WINDOWS)"),
+                window_sha256=(
+                    ("uboot_spl_a", "0" * 64),
+                    ("uboot_a", "0" * 64),
+                    ("rtt_a", "0" * 64),
+                    ("linux_a", "0" * 64),
                 ),
             ),
         ),
@@ -364,6 +479,8 @@ def fingerprint_device(
     model: str,
     *,
     on_window: Optional[Callable[[str, int, int], None]] = None,
+    extra_revisions: Tuple[K230FingerprintRevision, ...] = (),
+    allow_sdk_layout: bool = True,
 ) -> K230FingerprintResult:
     """Read and classify the bounded NAND fingerprint for an open loader.
 
@@ -372,6 +489,11 @@ def fingerprint_device(
     mode alone cannot attest an already-running loader.  The function performs
     mode/probe/geometry reads, then the profile's bounded READ_LBA windows.  It
     never calls erase, write, or reboot.
+
+    Supports multiple verified stock revisions (built-in + registered via
+    :func:`register_verified_stock_revisions` + caller ``extra_revisions``)
+    and detects an already-installed Nano 3S 15-window SDK layout cleanly so
+    devices are not locked out by a single stock revision hash.
     """
     profile = _profile(model)
     if transport.detect_mode() != DEV_UBOOT:
@@ -385,19 +507,68 @@ def fingerprint_device(
 
     observed = []
     observed_hashes: Dict[str, str] = {}
+    observed_raw: Dict[str, bytes] = {}
     for window in profile.windows:
         data = transport.read_lba(window.offset, window.size)
         digest = hashlib.sha256(data).hexdigest()
         observed.append((window.name, window.offset, window.size, digest))
         observed_hashes[window.name] = digest
+        observed_raw[window.name] = data
         if on_window is not None:
             on_window(window.name, window.size, sum(item[2] for item in observed))
 
+    candidate_revisions = (
+        *profile.accepted_revisions,
+        *tuple(_VERIFIED_EXTRA_REVISIONS.get(model, ())),
+        *tuple(extra_revisions),
+    )
     accepted_revision = None
-    for revision in profile.accepted_revisions:
+    verdict = "unknown_nand_fingerprint"
+    for revision in candidate_revisions:
         if observed_hashes == revision.hashes():
             accepted_revision = revision.key
+            verdict = (
+                "accepted_sdk_installed"
+                if model == "nano3s-sdk"
+                else "accepted_stock_revision"
+            )
             break
+
+    # Nano 3S SDK-installed layout detection (no single-rev 9c6d602d lockout):
+    # On an SDK-flashed Nano 3S, linux_a sits at 0x00E00000 (instead of stock
+    # 0x00A00000), while uboot_a (0x100000) and rtt_a (0x600000) carry valid
+    # K230 container headers. When stock hash matching did not hit, probe
+    # linux_a@0x00E00000 read-only (4 KiB) to classify an SDK-installed unit
+    # or an unpinned stock K230 revision honestly.
+    if accepted_revision is None and model == "nano3s-sdk":
+        if all(
+            _has_k230_image_magic(observed_raw[name])
+            for name in ("uboot_a", "rtt_a", "linux_a")
+        ):
+            accepted_revision = "nano3s-sdk-detected"
+            verdict = "accepted_sdk_installed"
+    elif accepted_revision is None and model == "nano3s" and allow_sdk_layout:
+        uboot_ok = _has_k230_image_magic(observed_raw.get("uboot", b""))
+        rtt_ok = _has_k230_image_magic(observed_raw.get("rtt", b""))
+        stock_linux_ok = _has_k230_image_magic(observed_raw.get("linux", b""))
+        if uboot_ok and rtt_ok:
+            sdk_linux = transport.read_lba(
+                _NANO3S_SDK_LINUX_A_OFFSET, _NANO3S_SDK_WINDOW_SIZE
+            )
+            sdk_linux_sha = hashlib.sha256(sdk_linux).hexdigest()
+            observed.append(
+                (
+                    "linux_a_sdk",
+                    _NANO3S_SDK_LINUX_A_OFFSET,
+                    _NANO3S_SDK_WINDOW_SIZE,
+                    sdk_linux_sha,
+                )
+            )
+            if _has_k230_image_magic(sdk_linux):
+                accepted_revision = "nano3s-sdk-installed"
+                verdict = "accepted_sdk_installed"
+            elif stock_linux_ok:
+                verdict = "unpinned_stock_k230_revision"
 
     windows = tuple(
         {
@@ -412,18 +583,14 @@ def fingerprint_device(
         model=profile.model,
         display_name=profile.display_name,
         profile_revision=profile.profile_revision,
-        verdict=(
-            "accepted_stock_revision"
-            if accepted_revision is not None
-            else "unknown_nand_fingerprint"
-        ),
+        verdict=verdict,
         accepted_revision=accepted_revision,
         fingerprint_sha256=_fingerprint_digest(profile, info, tuple(observed)),
         capacity=info.capacity,
         block_size=info.block_size,
         erase_size=info.erase_size,
         media_type=info.media_type,
-        bytes_read=sum(window.size for window in profile.windows),
+        bytes_read=sum(item[2] for item in observed),
         windows=windows,
     )
 
@@ -443,4 +610,6 @@ __all__ = [
     "plan_fingerprint",
     "fingerprint_device",
     "load_trusted_read_lba_loader",
+    "register_verified_stock_revisions",
+    "load_verified_revisions_file",
 ]

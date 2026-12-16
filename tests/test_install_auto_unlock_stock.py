@@ -619,10 +619,15 @@ def _admit_install_artifact(monkeypatch) -> None:
     )
 
 
-def test_run_auto_unlock_dryrun_locked_stock_zynq_emits_ssh_enable_plan(monkeypatch, capsys):
+def test_run_auto_unlock_dryrun_locked_stock_zynq_emits_ssh_enable_plan(monkeypatch, capsys, tmp_path):
     """Full run(): stock Zynq + SSH closed in --auto-unlock dry-run emits the
     chained ssh-enable -> install plan (the keystone path) rather than a
     generic blocker."""
+    import tarfile
+
+    fw = tmp_path / "fixture.tar"
+    with tarfile.open(fw, "w"):
+        pass
 
     async def _detect(m, password=None):
         m.firmware = FirmwareType.STOCK_BITMAIN
@@ -648,14 +653,20 @@ def test_run_auto_unlock_dryrun_locked_stock_zynq_emits_ssh_enable_plan(monkeypa
         install_command, "_maybe_dispatch_bitaxe_to_ota", lambda args, console: False
     )
 
-    install_command.run(_full_run_args("10.0.0.60"))
+    install_command.run(_full_run_args("10.0.0.60", firmware=str(fw)))
     out = json.loads(capsys.readouterr().out.strip())
     assert out["mode"] == "auto-unlock-ssh-enable-plan"
     assert out["success"] is True
     assert out["plans"][0]["ssh_enable_board_class"] == "zynq"
 
 
-def test_run_auto_unlock_dryrun_locked_stock_amlogic_honest_next_step(monkeypatch, capsys):
+def test_run_auto_unlock_dryrun_locked_stock_amlogic_honest_next_step(monkeypatch, capsys, tmp_path):
+    import tarfile
+
+    fw = tmp_path / "fixture.tar"
+    with tarfile.open(fw, "w"):
+        pass
+
     async def _detect(m, password=None):
         m.firmware = FirmwareType.STOCK_BITMAIN
         m.model = "Antminer S21"
@@ -675,7 +686,7 @@ def test_run_auto_unlock_dryrun_locked_stock_amlogic_honest_next_step(monkeypatc
         install_command, "_maybe_dispatch_bitaxe_to_ota", lambda args, console: False
     )
 
-    install_command.run(_full_run_args("10.0.0.61"))
+    install_command.run(_full_run_args("10.0.0.61", firmware=str(fw)))
     out = json.loads(capsys.readouterr().out.strip())
     assert out["mode"] == "auto-unlock-ssh-enable-plan"
     plan = out["plans"][0]

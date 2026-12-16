@@ -37,19 +37,45 @@ SEC-2 (2026-06-02) — pinned release public key:
     (``DCENT_ALLOW_UNSIGNED_INSTALL`` / ``DCENT_ALLOW_UNSIGNED_SYSUPGRADE``,
     enforced in the planner) are unaffected — they govern whether an
     *unsigned* package may proceed, which is orthogonal to the pin.
+
+E2 (2026-11-02) — Braiins Systems publisher key (OpenPGP, RSA-4096):
+    ``verify_detached_release_signature`` also admits a second publisher,
+    ``publisher="braiins"``: detached ASCII-armored OpenPGP signatures over
+    VENDOR archives (the Braiins OS ``.tar.gz`` + ``.asc`` release scheme),
+    verified against the fingerprint-pinned Braiins Systems Release Key
+    (:data:`BRAIINS_RELEASE_KEY_FINGERPRINT`) whose armor bytes are embedded
+    at :data:`BRAIINS_RELEASE_KEY_ARMOR`. Key resolution mirrors SEC-2:
+    ``DCENT_BRAIINS_PUBKEY_FILE`` env (armor file) → embedded pin, and the
+    resolved key must PARSE to the pinned fingerprint or it is a hard miss —
+    the fingerprint is the trust anchor, so no override can substitute
+    different trust material. Vendor artifacts never contribute key
+    material (``embedded_pubkey`` must be None on this path). The evidence
+    basis and the pinned archive/signature/verdict triples live in
+    internal development notes
+    and are pinned here as :data:`BRAIINS_2610_VERIFIED_RELEASES`. The
+    default ``publisher="dcent"`` Ed25519 path is byte-for-byte unchanged.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import io
 import os
 import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+if TYPE_CHECKING:
+    from .cv1835_release_candidate import ServicePayload
+    from .cv1835_service_route import TrialIdentity
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
 
 from dcent_toolbox.core.artifact_contract import (
     ArtifactInspectionError,
@@ -63,27 +89,39 @@ from dcent_toolbox.core.artifact_contract import (
     parse_manifest_json,
 )
 from dcent_toolbox.core.image_posture import release_image_posture
-
-
-# ---------------------------------------------------------------------------
-# SEC-2: pinned D-Central release public key
-# ---------------------------------------------------------------------------
-#
-# Raw 32-byte Ed25519 public key, hex-encoded (64 hex chars). This is the
-# trust anchor used by default when no DCENT_RELEASE_PUBKEY_* override is
-# set, so a freshly-installed toolbox verifies official package signatures
-# without any operator configuration.
-#
-# Beta public-release Ed25519 key. An empty string disables the baked-in
-# default (env override then becomes mandatory for signed packages).
-DEFAULT_RELEASE_PUBKEY_HEX = (
-    "26985575eae77d56c490ceeb9054af012eab5ae59119cd20eaa70dd7e722df83"
+from dcent_toolbox.core.native_sd_image import read_regular_snapshot
+from dcent_toolbox.core.published_sysupgrade import (
+    published_sysupgrade_target,
+    select_published_sysupgrade_pair,
 )
+from dcent_toolbox.core.release_trust import (
+    DEFAULT_RELEASE_PUBKEY_HEX as _GENERATED_RELEASE_PUBKEY_HEX,
+    DEFAULT_RELEASE_PUBKEY_HEXES as _GENERATED_RELEASE_PUBKEY_HEXES,
+)
+
+
+# ---------------------------------------------------------------------------
+# SEC-2 / WP-12: pinned D-Central release public key(s)
+# ---------------------------------------------------------------------------
+#
+# Generated from dcentos/scripts/release_key_registry.json via
+# dcent_toolbox.core.release_trust. Kept as module attributes read at call
+# time so callers and tests stay decoupled from import-time capture.
+DEFAULT_RELEASE_PUBKEY_HEX: str = _GENERATED_RELEASE_PUBKEY_HEX
+
+# Bounded ordered try-list (current first, historical verify-only second under
+# D1/D2). Env overrides remain single-key (narrowing trust deliberately).
+DEFAULT_RELEASE_PUBKEY_HEXES: tuple[str, ...] = _GENERATED_RELEASE_PUBKEY_HEXES
 
 
 def get_pinned_release_pubkey_hex() -> str:
     """Return the baked-in pinned release pubkey hex ("" if disabled)."""
     return DEFAULT_RELEASE_PUBKEY_HEX.strip().lower()
+
+
+def get_pinned_release_pubkey_hexes() -> tuple[str, ...]:
+    """The bounded ordered baked-in try-list (current first)."""
+    return tuple(hex_value.strip().lower() for hex_value in DEFAULT_RELEASE_PUBKEY_HEXES)
 
 
 # SEC-PIN-1: the historical RFC/test-vector placeholder must never occupy the
@@ -100,6 +138,541 @@ PLACEHOLDER_RELEASE_PUBKEY_HEX = (
 def is_placeholder_release_pubkey(pubkey_hex: str) -> bool:
     """True if *pubkey_hex* is the shipped placeholder/dev pin (SEC-PIN-1)."""
     return (pubkey_hex or "").strip().lower() == PLACEHOLDER_RELEASE_PUBKEY_HEX
+
+
+# ---------------------------------------------------------------------------
+# E2 (2026-11-02) — pinned Braiins Systems publisher key (OpenPGP, RSA-4096)
+# ---------------------------------------------------------------------------
+#
+# Detached-signature verification of VENDOR releases (Braiins OS .tar.gz +
+# .asc companions from feeds.braiins-os.com), as evidenced in
+# internal development notes
+# The trust anchor is the FINGERPRINT (not the armor bytes): any correctly
+# parsed key whose primary fingerprint equals the pin is the publisher key,
+# and no resolution path can substitute different trust material. Key
+# provenance (E2 §2): served by Braiins's own download-page link
+# https://feeds.braiins-os.com/braiins-os.gpg.pub (sha256 below) and
+# independently served by keyserver.ubuntu.com under the exact same
+# fingerprint; issuer of both held 26.10 release signatures (E2 §1/§3).
+
+# Primary-key fingerprint, normalized lowercase hex (display form:
+# "210C 54F2 DED0 F605 F54A 0A8F 51B0 9A57 616D 9548").
+BRAIINS_RELEASE_KEY_FINGERPRINT = (
+    "210c54f2ded0f605f54a0a8f51b09a57616d9548"
+)
+
+# sha256 of the exact official armor bytes pinned below (E2 §2) so the
+# embedded copy is anchored to the fetched evidence byte-for-byte.
+BRAIINS_RELEASE_KEY_SHA256 = (
+    "9ea8e26662c1ffdd1de98a48b811fa59e246a4b7e0df34a9b67d330f722112ce"
+)
+
+# The official armored public key exactly as fetched over HTTPS from
+# feeds.braiins-os.com (Braiins's download-page key link), 2026-11-02.
+# rsa4096 2018-09-21 [SC], UIDs <release@braiins.com>/<release@braiins.cz>.
+BRAIINS_RELEASE_KEY_ARMOR = b"""\
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+Version: GnuPG v2
+
+mQINBFukb9kBEAC5YmPzb5lHuZoaFPWmYwfKb3nUL6lTE4hzKi4fZ/1TbdqofEGQ
+qnVQGoqnZ/mAq8IIKrZmTPC07wwcr3Z6MBLSFkHgJGrED8eVYl/L6av6PBo+v8mT
+XMCqIuR81CLD4S1pS4513iku8rHAMp2LH+wbRncehRGbvzEJU6WBAb7ZTblhxSgG
+6pifwBePkzacVASYgj8h2Qmbbw9V/2w3CkmWYo7hzim8P0/NXMUpBxqDLmHoKpLv
+0r9BatUrS4JfyGn7rrNT7OfYb/nMN/VsNqfou4mvfqmf+xJCl6R/tO7oXs7MaqjJ
+35h2nITyiKpoHuW+vwmosoywmKcKDD2WuxDoAlW9tBNjWuRvVKYgZu3+PQ8Mfyoe
+AZ9gvh0Vzr6/QTIK9ahSDRncZMV7KDXnaCesvISB9NzmuA37paLQwmyZNbaVPWP+
+Du38Ii9fLhLBHVS1ocxWrAT3qNSE+2CYaEUII2HJ3Xk9sPJje9bhuuUhyJMbFcp9
+uU3UC8zGJhjKpkGnb+vHMmnTZjkSnQgsw91gWTxwghr7bY1pKxrsuyQYs7fcGkDu
+pUHDpVLwdep732UiFTg5j3Ukfnn9pt5oGP1ip8bq4nInEgzImIW3c6OuIxzupwAv
+QoUnnlTi8pREsBfxIHy5kOduUOc52u6xvIsoDkTsEp00oOLmV2Ug7pQfjQARAQAB
+tGhCcmFpaW5zIFN5c3RlbXMgUmVsZWFzZSBLZXkgKEtleSB1c2VkIGZvciBzaWdu
+aW5nIHNvZnR3YXJlIG1hZGUgYnkgQnJhaWlucyBTeXN0ZW1zKSA8cmVsZWFzZUBi
+cmFpaW5zLmN6PokCNwQTAQgAIQUCW6Rv2QIbAwULCQgHAgYVCAkKCwIEFgIDAQIe
+AQIXgAAKCRBRsJpXYW2VSP0/D/92iGDMHWhYj5llCunkHXNTOyvwupbp5bGyvAv6
+b5yw3PYosik22P0zOA1nKcZZ2BVszDHK0T9i/v+BENWnOryUkepDi9+2ZF0N6Zhp
+UCZI62D1AaUs852SKXf/b8xbYfV9WbDBYUvsuBZwdYJKfKQw/DO6IL1pZmg9UIfe
+aCP2zlG5QBdjKyAa97L9PsrGln2eNV8rWk7f5HiJqgNs/aJmpD+AwUQhPdggONtB
+ou/ITpbeUFs58MWfLLQpMTSPz6+k1sj0kxN0XeF9BRRKzi4H77UR+32gYLbNEqeT
+N6qfxXWL6y01ElTf9ISi4KByoId8eGtiW9o2tKo2Q0KrACpcYEx0CDl7VhCMTj3y
+R1862NRkWN+8ESinbL0qklEkfthRhZib/w7GxdPEMc061TZRqcpGVT3IOE25TmGG
+J8eP6n6yODTrs4rhvx9PpJp5Y2kxzWNTcYYlrItG0yDwyqhh0vYU1BJyW8apu9Bh
+VFrtZoV3mut+wGWjnNgSwbrNnkFxuJy7ZrvEiWoTBZaMeeCtzvjRYhoMkXbrNkql
+dgCYopH3YKPBshL5oW6kxW5E+GlykCnu3sr6tkuu+yVfCo7/dBZKNlVMKkHv7V0Y
+Yd4Mab8k4AkasZsqNhqtO3Q/LMvLEP6Xqmzx6fi/ArI+PlqOVkvCdofFT90NJOiU
+KxXNYIkBMwQQAQgAHRYhBD6JG/lWpYs/jqrNHVg4rM95i2XRBQJby0wOAAoJEFg4
+rM95i2XRbSQH/jvatAcUy5RanIIlHidELFidVc8JUiola6NaM1TotEouyxwKPD/1
+G+kBEmLyIJ+eQTqD/fRXijFVWz1PIKskmMh5za83pWkciTxIhmiWC/r3lkDun5kM
+ukfdO1RiYRhKQcuHBjTldQaQedeUrslVmyTnamR93JkORRL8tga9PD1wilgI0v9u
+WoYAIIzbL3wtUIAWaPypq7zXLAuGEHaBUaLKzo0Nou3/Xyylg1+N+msPiL3fESZh
+daiBxuYI1WRMr5hb3eyjXbMNHW9UTT9jjYyoTFdB+wXNJ/j9PoIw2j8hSXlvrx6m
+DmKeTF3imACRzrocm6AEQwlOCx9xFpMpImuJAjMEEAEIAB0WIQSzcaI8xElwP/G/
+CSec9kY8v3U36AUCW6fRpQAKCRCc9kY8v3U36IopD/sHBvVR+UWBCL7MFm1fJShO
+6/HnNFsiDtByEHSKTQ2UPnZ+NvIQEuVqb2b2gbO5wzq9fDeL0NCGLiRqrAawsSpp
+/zqvBCQGgy42CHDZgn/PMAGNl5j4PmjB4UGPZv092hX5EnMhvxpWNnmTLiE1eNvd
+peC6mrFc4iZ3wxAILtsRZZObcfSRMU3UbMzZWYuhaFG5Yj9RYqPhKojs6GbeZZ8m
+7qcVet9lihgQESul/HYZ8bJC6VpFQZGyfH+C8y34UTHaU8PfW+i3JWyKS+S/wWmv
+YQu5YNwVD27WYPdkhacazJjnjAitAK+f87zAp90BCXqzDJfhIRSaxjDiigBlMUKE
+SFoWupG3NDpPxzGVpZqn3n6dAw7k2WghddxPExx8vXjIwFAvMtj6Vp9czk6PH8Gz
+wNTrKBvJRtOobLK8QErIzFaqq9fFnPKEDSSjBBmgYkgYOKk/qACB9aX37CfNhEEJ
+ZxwtaG5shf2KeKgzmPtAdTyqmoKx9pDei6pXZmYWdh2NVwL/oP9W5VaXlRYo2s2J
+U9b63hoRSmZnAMdyLvWbnWhkBrV/BERsDPVbXwbOTaFcJ03S17BML5OjEUIriJtM
++87UxbiWWOLkwCW9ooJWBFteWzig9tssbkNNm3rqSy1rLkr9eQZoLI84iLoiBNyY
+OL8EqbFVMNnX+ZVS1ZlaHIkCOgQQAQIAJAUCW6X89QMFAXgZhjxbXj5dK1tALl1i
+cmFpaW5zXC5jej4kAAAKCRB7KKUlrXVlfFi3EACm5L3KIQY+zyKqUNq4651Rp1C4
+0nQVo1mJhXHYR1U0opfP9UqhBW6/lVF4Z42TCqfTPRuRr7RLoLPAkG5p8tuWrwj1
+Rj2JRXj96yWNPZOG4lJwFZK68WyS0iKnSQhU4LFJu1E4TK8xJQtYgoktUHW/ClWl
+YYqWkeYaostgJsL2xriqldRK4Tx3Djk3aXvHUIjMbkHAndfwQeLezsqW2cwt2sYt
+tDOuDG+zUoCH7BDyXQNCP9+cvf4gcKijD/iOaf53tDcrS92pYSKLzYyGGOjaYvZy
+dHoF+xOCg8zRcBSVoqMvJBnateZ4SU9ACs0qSAQWNIuFLZcn4zMSI3k/WBBgKzod
+E229TrjJfZr2RPXt51p24OSBhs6pQb5hL7OMNdpCFxd0KpyWYhuVj84NYpvkYCmz
+meCbWhncK6z1ciCroD402lL4GTZ1eQbNJGRo7Ma1mdlJLYN9SkdnXSGx4pyfGLuK
+hvkR+1fcM+nRATM+YQVJ/72hJwXLl2tYIAxqbOL6hbOQtK7ML42CoHGMl0q7Vtut
++4/JWvaVhXlOTbvK1gKONIAp+NCEwN62h+JWGMtE06R2brsXR9lhvB3VjZd5XVmC
+ErA0Rnuf3E1J8G9aNRMSb9ZJPdyUg6S4GNHVspaE095OWT64xOCh4psnXZzmb/se
+2q0KRxLdtGRp4vs+q4kCOgQQAQIAJAUCW6X89QMFAXgZhjxbXj5dK1tALl1icmFp
+aW5zXC5jej4kAAAKCRB7KKUlrXVlfFi3EACm5L3KIQY+zyKqUNq4651Rp1C40nQV
+o1mJhXHYR1U0opfP9UqhBW6/lVF4Z42TCqfTPRuRr7RLoLPAkG5p8tuWrwj1Rj2J
+RXj96yWNPZOG4lJwFZK68WyS0iKnSQhU4LFJu1E4TK8xJQtYgoktUHW/ClWlYYqW
+keYaostgJsL2xriqldRK4Tx3Djk3aXvHUIjMbkHAndfwQeLezsqW2cwt2sYttDOu
+DG+zUoCH7BDyXQNCP9+cvf4gcKijD/iOaf53tDcrS92pYSKLzYyGGOjaYvZydHoF
++xOCg8zRcBSVoqMvJBnateZ4SU9ACs0qSAQWNIuFLZcn4zMSI3k/WBBgKzodE229
+TrjJfZr2RPXt51p24OSBhs6pQb5hL7OMNdpCFxd0KpyWYhuVj84NYpvkYCmzmeCb
+WhncK6z1ciCroD402lL4GTZ1eQbNJGRo7Ma1mdlJLYN9SkdnXSGx4pyfGLuKhvkR
++1fcM+nRATM+YQVJ/72hJwXLl2tYIAxqbOL6hbOQtK7ML42CoHGMl0q7Vtut+4/J
+WvaVhXlOTbvK1gKONIAp+NCEwN62h+JWGMtE06R2brsXR9lhvB3VjZd5XVmCErA0
+Rnuf3E1J8G9aNRMSb9ZJPdyUg6S4GNHVspaE095OWT64xOCh4psnXZzmb/se2q0K
+RxLdtGRp4vs+q7RpQnJhaWlucyBTeXN0ZW1zIFJlbGVhc2UgS2V5IChLZXkgdXNl
+ZCBmb3Igc2lnbmluZyBzb2Z0d2FyZSBtYWRlIGJ5IEJyYWlpbnMgU3lzdGVtcykg
+PHJlbGVhc2VAYnJhaWlucy5jb20+iQI3BBMBCAAhBQJcWa0/AhsDBQsJCAcCBhUI
+CQoLAgQWAgMBAh4BAheAAAoJEFGwmldhbZVIrPYQAKoIcZG7oCdX4PLKJIY+k/ca
+3KNN3YtbsCT34hj5sEYcNy4Ii5NXoJRDnykrpS9gbTNiLFoEJHmsKHCerXaE+Qme
+JBTTZdGapMePAutMCPTygOlxV72EMClzX1jxcgm7TEoBZ0Zpw26133TTWYUmTbDM
+eIJH+QtymGev2bpZzks9NRvcZvhp6JAt2Ad6BSnaHXbG6rgahjl7J/t9rRVMeRjn
+NhK03jcccwIG/nr8+n9TWRejHtvEgaNkoCvAelieWE/Z850bHdp0JeqiFVbnYctp
+DWR7ctmcT+DbzWN2Ru9bkfnIjwSqjg9ku9gdX5PtQoTjPggQ1imwuiVsWBZJMB5T
+Af+Atq/sVeoAyNuW+IPLK6Mi5MJnxUM6q558VsuhOFtTAslOfBaTrHIt1TuL7ZyW
+KAtb1k9n793b4E5CM8sXFrVyiWa9CEQFLK+DmsiZBhMXVm8HbNLtF6xUS2YTkod1
+iCw+sgmBHweWcI4szNzC5e/A9gYpX/HoSkDTsYCodfQA3oEONOFVqxnJKoNVTPIN
+KR7QnesoOxlNb3HCT36va3AqNBV5PjMpdH8ozSTgr7UQD+SRqrjoLT5qMCinwdEp
+XJpHm4OgRxEpa4agwiQEJnqJkzBxmHn2gIgDkr8cRXhwxh5+NNi6qaesaeXK156S
+ABEt3Zifzmnr0P+qUPEauQINBFukb9kBEACwoKAlTcbm8i+Z4QPe0sXnlutVySjg
+/ZhWR1nL2J6eb2oe2GItk6nHTU0k/hyxLtACY43JFgxuhBXsfMhEtEZP35YlOpbv
+pDezysZFYAW3jlJjpZmBg4Ah1gLX0UZhUH/OY2a+fryllaxeiAKcS8WlLKI9qZaH
+qgPufS7p2JJu6Hbtmn+pT72mHmAK5kXRh1Mjv5IVf/HNMnEzJr5lviTb3sVM1qlF
+hcR0jYftKMIlDFfXqnnadOX3fGLrK/JMvQCg124mZbXrn9K5mrn0ggIZn1Ye12GQ
+Jy/QV1swJkGHCW2Y6m4OFPMYoSjHX+bQj8IeAOmyKC2vTiqTMBfYthR003Z3XQw/
+Y3ca95XsJpWiDP8IDiVW72hB6L/fJ0hsO1kKow6A7XPNsS8eWyaUMKunwIKB+i+A
+D0Whal/i92MM3pJH17EVuq4b+XWu6xc75Cl1qt6IotDQMhVu2zSf4MHZjbiw2z24
+QIaSHddUP8Ss1andUzQirv6+A+kL6bNpilrdK0rlWkDbpLZQ4Dspp/0mZuwjMahT
+5uv5TpUAtJ+GaXpYct1OWlw91oeI1MfcJiSQSHPsfpqNU110JPP9pvXIJGFn+6Ot
+1jh7FJiQL25+9G8uA2rkVuucGoP1nXoiWTaQxzt9cDT4LCdTuqkQmlMQuQ1HJyuu
+vI0Qc/8dUDZHiwARAQABiQIfBBgBCAAJBQJbpG/ZAhsMAAoJEFGwmldhbZVI7D0P
+/RoGEbd0W2SGDSy+YZK5+R7xZanhf/0zrxFfUWOiWBYOMkCK81pFMLTiCv4D2LWH
+Nj1npcPVT8t/tpo0DCLjP2+G0EI9dj/EU9RhJJvJWa82kCqTFOThGIyKMPkBAt7A
+kltAhbKpRD83J1EoTXRNSEbkUOLmWdwDGULBbRXrbuVH9fMubslXqdx3F16odOer
+2qhLzuDSUElgU/bEu3e3q4a7UzTZzM42izoyhXrMEUbu6HqC3H0FPUtSudhcXWP/
+wJuQbAn8Wd9Yw6UD0DRnXPLK/svgrDCLz5xsIDAxsx26tLNE4gZebJ6t0Ol+zpBK
+IOYiTAiSmIEwM9MES9N/kjh5awMud81U73n+YuovbKkxabA8YVpX4AtlA0oseQJ8
+7rfGtIcTiuedJp8qGiEHa3jZPrgSejMR6Ksp8zxrRhl7gUFrouYgqJpF6sJNPbMW
+o1EzgG/NTVMYb2XUTiT+2kFkvDNc/dc+UV58ALyfXntwb7FWJZNbbY7ZEWe9fwPo
+21Na22FLPASjpK35+byQidnNy8tN6Jh+e0zCfQudKGtJYfBtTBI9FVtmFWoX+FeR
+2AU0aG/OGbsp55Syhe2ydz6eAd1wM8pZ8wVRhFMAKyL3m9uNq1MvzQdQc01Zcddg
+8zGGTjpyz9LYUBB1XcURE0I1GbKCEjyrbCKUUZPWO/W2
+=/cWs
+-----END PGP PUBLIC KEY BLOCK-----
+"""
+
+
+@dataclass(frozen=True)
+class BraiinsPinnedRelease:
+    """One E2-verified Braiins release (archive + detached signature pins).
+
+    The durable record of E2_SIGNATURE_VERIFICATION.md §4: the archive
+    sha256, the signature-file sha256, the signing key fingerprint and the
+    gpg-evidenced verdict for a held vendor release. Consumers that admit
+    these exact bytes can require registry equality BEFORE any re-fetch, so
+    a future re-download is compared against the pinned evidence.
+    """
+
+    filename: str
+    archive_sha256: str
+    signature_sha256: str
+    key_fingerprint: str
+    verdict: str
+
+
+# The two held 26.10 transitional tarballs, both VERIFIED 2026-11-02 by the
+# pinned publisher key over the exact held bytes (E2 §4 verdict table).
+BRAIINS_2610_VERIFIED_RELEASES = (
+    BraiinsPinnedRelease(
+        filename=(
+            "braiins-os_zynq-bm3-am2_ssh_2026-10-19-0-46be68fe-26.10-plus.tar.gz"
+        ),
+        archive_sha256=(
+            "2379992809674bde8bfefa7331f1c90e3607e9f60b2a48dd5a5000fbaf30ebf0"
+        ),
+        signature_sha256=(
+            "920ea8c8b2e7a9356a5bc53b4d1703b66fc3216d337321d48c7f8a263ad527e6"
+        ),
+        key_fingerprint=BRAIINS_RELEASE_KEY_FINGERPRINT,
+        verdict="VERIFIED",
+    ),
+    BraiinsPinnedRelease(
+        filename=(
+            "braiins-os_cvitek-bm1-am2_ssh_2026-10-19-0-46be68fe-26.10-plus.tar.gz"
+        ),
+        archive_sha256=(
+            "7897051e0c9cba48000928357f8221a22d0c38dd357c7fe1520c14f715b90617"
+        ),
+        signature_sha256=(
+            "94f4b0bb9c52b8edf0bc2c10039ca61486f85c9c0b64efdab600f7161973b009"
+        ),
+        key_fingerprint=BRAIINS_RELEASE_KEY_FINGERPRINT,
+        verdict="VERIFIED",
+    ),
+)
+
+
+def get_braiins_pinned_fingerprint() -> str:
+    """Return the pinned Braiins publisher fingerprint (lowercase hex)."""
+    return BRAIINS_RELEASE_KEY_FINGERPRINT.strip().lower()
+
+
+# Minimal RFC 4880 decoding needed to verify an OpenPGP v4 RSA detached
+# signature against a fingerprint-pinned key. Scope is deliberately narrow:
+# ASCII armor (+CRC24), old/new-format definite-length packet framing, v4
+# public-key packets (RSA), v4 signature packets of sigclass 0x00 (binary
+# document) with RSA + SHA-2 digests. Everything else raises — a vendor
+# release outside this shape is refused, not interpreted.
+
+_OPENPGP_HASH_ALGOS = {
+    8: ("sha256", hashes.SHA256),
+    9: ("sha384", hashes.SHA384),
+    10: ("sha512", hashes.SHA512),
+}
+_OPENPGP_HASH_ALGOS_BY_NAME = {
+    name: cls for name, cls in _OPENPGP_HASH_ALGOS.values()
+}
+
+
+def _openpgp_crc24(data: bytes) -> bytes:
+    crc = 0xB704CE
+    for octet in data:
+        crc ^= octet << 16
+        for _ in range(8):
+            crc <<= 1
+            if crc & 0x1000000:
+                crc ^= 0x1864CFB
+    return crc.to_bytes(3, "big")
+
+
+def _openpgp_unarmor(text: bytes, marker: str) -> bytes:
+    """Decode an ASCII-armored OpenPGP block, verifying its CRC24."""
+
+    try:
+        lines = text.decode("ascii").splitlines()
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"armor is not ASCII: {exc}") from exc
+    begin = f"-----BEGIN {marker}-----"
+    end = f"-----END {marker}-----"
+    body: list[str] = []
+    in_body = False
+    seen_begin = False
+    crc_b64: str | None = None
+    for line in lines:
+        if line.startswith("-----BEGIN "):
+            if line == begin:
+                seen_begin = True
+            continue
+        if line.startswith("-----END "):
+            if line == end:
+                break
+            continue
+        if not seen_begin:
+            continue
+        if not in_body:
+            if line == "":
+                in_body = True
+            continue  # armor headers (Version:, Comment:) before the blank line
+        if line.startswith("="):
+            crc_b64 = line[1:]
+            continue
+        body.append(line)
+    if not seen_begin:
+        raise ValueError(f"armor is missing a {begin!r} block")
+    try:
+        raw = base64.b64decode("".join(body), validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError(f"armor base64 is invalid: {exc}") from exc
+    if not raw:
+        raise ValueError("armor decodes to zero bytes")
+    if crc_b64 is not None:
+        try:
+            expected = base64.b64decode(crc_b64, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise ValueError(f"armor CRC line is invalid: {exc}") from exc
+        if expected != _openpgp_crc24(raw):
+            raise ValueError("armor CRC24 mismatch")
+    return raw
+
+
+def _openpgp_first_packet(blob: bytes, tag: int) -> bytes:
+    """Return the body of the first packet with *tag* (RFC 4880 §4)."""
+
+    offset = 0
+    while offset < len(blob):
+        first = blob[offset]
+        if not first & 0x80:
+            raise ValueError("invalid packet header (bit 7 clear)")
+        body_start = offset + 1
+        if first & 0x40:  # new format: 5-bit tag, variable-length encoding
+            packet_tag = first & 0x3F
+            length_octet = blob[body_start]
+            body_start += 1
+            if length_octet < 192:
+                length = length_octet
+            elif length_octet <= 223:
+                length = ((length_octet - 192) << 8) + blob[body_start] + 192
+                body_start += 1
+            elif length_octet == 255:
+                length = int.from_bytes(blob[body_start : body_start + 4], "big")
+                body_start += 4
+            else:
+                raise ValueError("partial-body lengths are unsupported")
+        else:  # old format: 4-bit tag, explicit length type
+            packet_tag = (first >> 2) & 0xF
+            length_type = first & 0x3
+            if length_type == 0:
+                length = blob[body_start]
+                body_start += 1
+            elif length_type == 1:
+                length = int.from_bytes(blob[body_start : body_start + 2], "big")
+                body_start += 2
+            elif length_type == 2:
+                length = int.from_bytes(blob[body_start : body_start + 4], "big")
+                body_start += 4
+            else:
+                raise ValueError("indeterminate packet lengths are unsupported")
+        body_end = body_start + length
+        if body_end > len(blob):
+            raise ValueError("packet body exceeds the armored data")
+        if packet_tag == tag:
+            return blob[body_start:body_end]
+        offset = body_end
+    raise ValueError(f"no packet with tag {tag} in armored data")
+
+
+def _openpgp_read_mpi(body: bytes, offset: int) -> tuple[int, int]:
+    """Read one RFC 4880 MPI at *offset*; return (value, next_offset)."""
+
+    if offset + 2 > len(body):
+        raise ValueError("truncated MPI length")
+    bits = int.from_bytes(body[offset : offset + 2], "big")
+    if bits == 0:
+        raise ValueError("zero-length MPI")
+    nbytes = (bits + 7) // 8
+    end = offset + 2 + nbytes
+    if end > len(body):
+        raise ValueError("truncated MPI body")
+    return int.from_bytes(body[offset + 2 : end], "big"), end
+
+
+def _openpgp_parse_pubkey_rsa(body: bytes) -> tuple[int, int, str]:
+    """Parse a v4 RSA public-key packet body into (n, e, fingerprint)."""
+
+    if len(body) < 6:
+        raise ValueError("public-key packet too short")
+    if body[0] != 4:
+        raise ValueError(f"unsupported public-key packet version {body[0]}")
+    if body[5] != 1:
+        raise ValueError(f"unsupported public-key algorithm {body[5]} (want RSA)")
+    n, offset = _openpgp_read_mpi(body, 6)
+    e, offset = _openpgp_read_mpi(body, offset)
+    if n.bit_length() < 2048:
+        raise ValueError("RSA publisher key smaller than 2048 bits")
+    # RFC 4880 §12.2: v4 fingerprint = SHA-1(0x99 || u16be(len) || body).
+    fingerprint = hashlib.sha1(
+        b"\x99" + len(body).to_bytes(2, "big") + body
+    ).hexdigest()
+    return n, e, fingerprint
+
+
+def _openpgp_parse_detached_signature_rsa(body: bytes) -> dict[str, object]:
+    """Parse a v4 sigclass-0x00 RSA signature packet body (detached)."""
+
+    if len(body) < 6:
+        raise ValueError("signature packet too short")
+    if body[0] != 4:
+        raise ValueError(f"unsupported signature packet version {body[0]}")
+    if body[1] != 0x00:
+        raise ValueError(f"unsupported signature class {body[1]:#04x} (want 0x00)")
+    if body[2] != 1:
+        raise ValueError(f"unsupported signature algorithm {body[2]} (want RSA)")
+    hash_code = body[3]
+    if hash_code not in _OPENPGP_HASH_ALGOS:
+        raise ValueError(f"refused digest algorithm {hash_code} (SHA-1 refused)")
+    hash_name, _hash_cls = _OPENPGP_HASH_ALGOS[hash_code]
+    hashed_len = int.from_bytes(body[4:6], "big")
+    hashed_end = 6 + hashed_len
+    if hashed_end > len(body):
+        raise ValueError("hashed subpacket area exceeds the packet")
+    hashed = body[6:hashed_end]
+    unhashed_len = int.from_bytes(body[hashed_end : hashed_end + 2], "big")
+    unhashed_end = hashed_end + 2 + unhashed_len
+    if unhashed_end > len(body):
+        raise ValueError("unhashed subpacket area exceeds the packet")
+    unhashed = body[hashed_end + 2 : unhashed_end]
+    digest_prefix = body[unhashed_end : unhashed_end + 2]
+
+    issuer_fpr: str | None = None
+    issuer_keyid: str | None = None
+    for area in (hashed, unhashed):
+        pos = 0
+        while pos < len(area):
+            first = area[pos]
+            pos += 1
+            if first < 192:
+                sub_len = first
+            elif first < 255:
+                if pos >= len(area):
+                    raise ValueError("truncated subpacket length")
+                sub_len = ((first - 192) << 8) + area[pos] + 192
+                pos += 1
+            else:
+                sub_len = int.from_bytes(area[pos : pos + 4], "big")
+                pos += 4
+            if pos + sub_len > len(area) or sub_len < 1:
+                raise ValueError("subpacket length exceeds its area")
+            sub_type = area[pos] & 0x7F
+            content = area[pos + 1 : pos + sub_len]
+            if sub_type == 33 and len(content) == 21 and content[0] == 4:
+                issuer_fpr = content[1:].hex()
+            elif sub_type == 16 and len(content) == 8:
+                issuer_keyid = content.hex()
+            pos += sub_len
+
+    signature_int, _ = _openpgp_read_mpi(body, unhashed_end + 2)
+    return {
+        "hash_name": hash_name,
+        "hashed_portion": body[:hashed_end],  # version..hashed subpackets
+        "digest_prefix": digest_prefix,
+        "signature_int": signature_int,
+        "issuer_fpr": issuer_fpr,
+        "issuer_keyid": issuer_keyid,
+    }
+
+
+def load_braiins_publisher_key() -> tuple[int, int, str] | None:
+    """Resolve the Braiins publisher key to (n, e, fingerprint), or None.
+
+    Resolution order (mirrors the SEC-2 key model): the
+    ``DCENT_BRAIINS_PUBKEY_FILE`` env override (armored OpenPGP key file) →
+    the embedded armor pin. In BOTH cases the parsed primary-key fingerprint
+    MUST equal :data:`BRAIINS_RELEASE_KEY_FINGERPRINT` — the fingerprint is
+    the trust anchor, so an override may only re-supply armor bytes of the
+    SAME key, never different trust material. An explicit-but-unusable
+    override (unreadable, malformed, or wrong fingerprint) is a hard miss
+    (None), mirroring the malformed-override hard-miss of
+    :func:`_load_release_pubkey_bytes`; there is no silent fallback.
+    """
+
+    armor = None
+    key_file = os.environ.get("DCENT_BRAIINS_PUBKEY_FILE", "").strip()
+    if key_file:
+        try:
+            armor = Path(key_file).read_bytes()
+        except OSError:
+            return None
+    else:
+        armor = BRAIINS_RELEASE_KEY_ARMOR
+    try:
+        blob = _openpgp_unarmor(armor, "PGP PUBLIC KEY BLOCK")
+        key_body = _openpgp_first_packet(blob, 6)
+        n, e, fingerprint = _openpgp_parse_pubkey_rsa(key_body)
+    except ValueError:
+        return None
+    if fingerprint != get_braiins_pinned_fingerprint():
+        return None
+    return n, e, fingerprint
+
+
+def verify_braiins_detached_signature(
+    *,
+    archive_bytes: bytes,
+    signature: bytes,
+) -> str | None:
+    """Verify an armored detached OpenPGP signature over *archive_bytes*.
+
+    The signature must be an ASCII-armored v4 RSA detached signature
+    (sigclass 0x00) issued by the fingerprint-pinned Braiins publisher key
+    (the ``.tar.gz`` + ``.asc`` release scheme of feeds.braiins-os.com).
+    Returns None when the signature is cryptographically good over the exact
+    *archive_bytes* by that key; any problem returns a human-readable error
+    string (same contract as :func:`verify_detached_release_signature`).
+    """
+
+    resolved = load_braiins_publisher_key()
+    if resolved is None:
+        return (
+            "Braiins release signature UNVERIFIABLE: publisher key not "
+            "resolvable against the pinned fingerprint "
+            f"{get_braiins_pinned_fingerprint()}"
+        )
+    n, e, fingerprint = resolved
+
+    try:
+        sig_body = _openpgp_first_packet(
+            _openpgp_unarmor(signature, "PGP SIGNATURE"), 2
+        )
+        parsed = _openpgp_parse_detached_signature_rsa(sig_body)
+    except ValueError as exc:
+        return f"Braiins release signature INVALID: malformed ({exc})"
+
+    issuer_fpr = parsed["issuer_fpr"]
+    issuer_keyid = parsed["issuer_keyid"]
+    if issuer_fpr is not None:
+        if issuer_fpr != fingerprint:
+            return (
+                "Braiins release signature INVALID: issued by a different key "
+                f"(issuer fingerprint {issuer_fpr}, pinned {fingerprint})"
+            )
+    elif issuer_keyid is not None:
+        if issuer_keyid != fingerprint[-16:]:
+            return (
+                "Braiins release signature INVALID: issued by a different key "
+                f"(issuer key ID {issuer_keyid} is not the pinned key)"
+            )
+    else:
+        return (
+            "Braiins release signature INVALID: signature names no issuer "
+            "identifier (neither issuer fingerprint nor key ID)"
+        )
+
+    hash_name = str(parsed["hash_name"])
+    hash_cls = _OPENPGP_HASH_ALGOS_BY_NAME[hash_name]
+    hashed_portion = parsed["hashed_portion"]
+    digest = hashlib.new(hash_name)
+    digest.update(archive_bytes)
+    digest.update(hashed_portion)
+    # RFC 4880 §5.2.4 v4 trailer: 0x04 0xFF + u32be(len(hashed portion)).
+    digest.update(b"\x04\xff" + len(hashed_portion).to_bytes(4, "big"))
+    digest_bytes = digest.digest()
+    if digest_bytes[:2] != parsed["digest_prefix"]:
+        return (
+            "Braiins release signature INVALID: digest prefix mismatch "
+            "(signed bytes differ from the archive being verified)"
+        )
+
+    try:
+        rsa.RSAPublicNumbers(e, n).public_key().verify(
+            int(parsed["signature_int"]).to_bytes((n.bit_length() + 7) // 8, "big"),
+            digest_bytes,
+            padding.PKCS1v15(),
+            Prehashed(hash_cls()),
+        )
+    except Exception as exc:
+        return f"Braiins release signature INVALID: RSA verification failed ({exc})"
+    return None
 
 
 # Squashfs little-endian magic "hsqs" — used by S9 / am2 builds. We only
@@ -195,9 +768,12 @@ def _load_release_pubkey_bytes() -> bytes | None:
             return None
         return _decode_pubkey_bytes(data)
 
-    # No env override → fall back to the baked-in pinned key (SEC-2).
-    pinned = get_pinned_release_pubkey_hex()
-    if pinned:
+    # No env override → fall back to the baked-in pinned key LIST (A2):
+    # the single-pin resolver above handled the env arms (deliberately
+    # single-key); the baked default is the ordered try-list.
+    for pinned in get_pinned_release_pubkey_hexes():
+        if not pinned:
+            continue
         # SEC-PIN-1: in a release image the placeholder/dev pin must NOT confer
         # production "signed" trust. Treat it as "no key configured" so signed
         # packages report UNVERIFIABLE and the executor's explicit lab override
@@ -210,14 +786,69 @@ def _load_release_pubkey_bytes() -> bytes | None:
         # always wins (handled above), so a real production key set via env is
         # unaffected.
         if is_placeholder_release_pubkey(pinned) and release_image_posture():
-            return None
+            continue
         try:
             raw = bytes.fromhex(pinned)
             if len(raw) == 32:
                 return raw
         except ValueError:
-            return None
+            continue
     return None
+
+
+def _load_release_pubkey_bytes_list() -> list[bytes] | None:
+    """All configured trusted keys as raw bytes (ordered; None if unusable).
+
+    Env overrides stay SINGLE-key (an override narrows trust deliberately);
+    the baked default resolves as the full bounded try-list (A2).
+    """
+    pubkey_hex = os.environ.get("DCENT_RELEASE_PUBKEY_HEX", "").strip()
+    if pubkey_hex:
+        single = _load_release_pubkey_bytes()
+        return None if single is None else [single]
+    pubkey_file = os.environ.get("DCENT_RELEASE_PUBKEY_FILE", "").strip()
+    if pubkey_file:
+        single = _load_release_pubkey_bytes()
+        return None if single is None else [single]
+    candidates: list[bytes] = []
+    for pinned in get_pinned_release_pubkey_hexes():
+        if not pinned:
+            continue
+        if is_placeholder_release_pubkey(pinned) and release_image_posture():
+            continue
+        try:
+            raw = bytes.fromhex(pinned)
+        except ValueError:
+            continue
+        if len(raw) == 32:
+            candidates.append(raw)
+    return candidates or None
+
+
+def _embedded_release_key_mismatch_list(
+    embedded_pubkey: bytes | None,
+    trusted: list[bytes] | None,
+) -> str | None:
+    """Reject a package-supplied key matching NONE of the trusted keys."""
+    if not embedded_pubkey or not trusted:
+        return None
+    normalized = (
+        embedded_pubkey
+        if len(embedded_pubkey) == 32
+        else _decode_pubkey_bytes(embedded_pubkey)
+    )
+    if normalized is None:
+        return (
+            "Package signature INVALID: embedded release key is malformed "
+            "(not a 32-byte Ed25519 key)"
+        )
+    if normalized in trusted:
+        return None
+    return (
+        "Package signature INVALID: embedded release key does not "
+        "match any pinned D-Central release key (self-certifying "
+        "package rejected)"
+    )
 
 
 def _embedded_release_key_mismatch(
@@ -252,29 +883,69 @@ def verify_detached_release_signature(
     manifest_bytes: bytes,
     signature: bytes,
     embedded_pubkey: bytes | None,
+    publisher: str = "dcent",
 ) -> str | None:
-    """Verify a detached signature against the configured D-Central pin.
+    """Verify a detached signature against the configured publisher pin.
 
     This is shared by install-package loading and local package inspection. A
     signature made by a key supplied only inside the package is not provenance.
+
+    ``publisher`` selects the trust anchor (E2, 2026-11-02):
+
+    * ``"dcent"`` (default, unchanged): the SEC-2 Ed25519 pin. ``signature``
+      is the raw Ed25519 detached signature over ``manifest_bytes``.
+    * ``"braiins"``: the OpenPGP Braiins Systems publisher fingerprint pin
+      (Braiins OS ``.tar.gz`` + ``.asc`` vendor releases). ``manifest_bytes``
+      is then the exact archive bytes and ``signature`` the ASCII-armored
+      detached ``.asc``. Vendor artifacts never contribute trust material,
+      so a non-None ``embedded_pubkey`` is refused on this path.
     """
+
+    if publisher != "dcent":
+        if publisher != "braiins":
+            return (
+                "Package signature UNVERIFIABLE: unknown publisher "
+                f"{publisher!r} (supported: dcent, braiins)"
+            )
+        if embedded_pubkey is not None:
+            return (
+                "Package signature INVALID: Braiins release verification "
+                "refuses package-supplied key material (a vendor artifact "
+                "cannot certify itself)"
+            )
+        return verify_braiins_detached_signature(
+            archive_bytes=manifest_bytes,
+            signature=signature,
+        )
 
     trusted_pubkey = _load_release_pubkey_bytes()
     if not trusted_pubkey:
         return "Package signature UNVERIFIABLE: no release public key configured"
 
-    mismatch = _embedded_release_key_mismatch(embedded_pubkey, trusted_pubkey)
+    # A2 try-list: the configured pins (env single-key override OR the
+    # baked bounded list) in order — first success wins; a signature from
+    # ANY listed key verifies (the rotation overlap window). The embedded
+    # key must match ONE of the listed keys (self-certification check).
+    trusted_candidates = _load_release_pubkey_bytes_list()
+    mismatch = _embedded_release_key_mismatch_list(embedded_pubkey, trusted_candidates)
     if mismatch:
         return mismatch
 
-    try:
-        Ed25519PublicKey.from_public_bytes(trusted_pubkey).verify(
-            signature,
-            manifest_bytes,
-        )
-    except Exception as exc:
-        return f"Package signature INVALID: {exc}"
-    return None
+    last_error: str = "no trusted key parsed"
+    for candidate in trusted_candidates or [trusted_pubkey]:
+        mismatch_one = _embedded_release_key_mismatch(embedded_pubkey, candidate)
+        if mismatch_one:
+            last_error = mismatch_one
+            continue
+        try:
+            Ed25519PublicKey.from_public_bytes(candidate).verify(
+                signature,
+                manifest_bytes,
+            )
+            return None
+        except Exception as exc:
+            last_error = f"Package signature INVALID: {exc}"
+    return last_error
 
 
 @dataclass
@@ -392,19 +1063,38 @@ class InstallPackage:
         return hashlib.sha256(self.fpga).hexdigest()
 
     @staticmethod
-    def load(path: str | Path) -> InstallPackage:
+    def load(path: str | Path, *, release_board_target: str | None = None,
+             cv_service_identity: TrialIdentity | None = None,
+             cv_service_channel: str | None = None) -> InstallPackage | ServicePayload:
         """Load a firmware package from file or directory.
 
         Supports:
           - .dcent / .tar.gz file (tar archive with manifest)
           - Directory with rootfs.squashfs
           - Single .squashfs file
+          - Published archive and detached signature, or release folder with an explicit board target
         """
         path = Path(path)
 
+        if cv_service_identity is not None or cv_service_channel is not None:
+            from .cv1835_release_candidate import MAX_SERVICE_ARCHIVE, verify_trial_archive
+
+            if release_board_target is not None or cv_service_identity is None or cv_service_channel is None:
+                raise NonInstallableArtifactError("CV service requires its exact observed identity and preview channel")
+            raw = read_regular_snapshot(path, MAX_SERVICE_ARCHIVE, label="CV service archive")
+            return verify_trial_archive(raw, cv_service_identity, cv_service_channel)
+
+        if release_board_target is not None:
+            path = select_published_sysupgrade_pair(path, release_board_target)
+            return _load_from_tar(path, published_bytes=read_published_sysupgrade_pair(path))
         if path.is_symlink():
             raise ValueError(f"Package input must not be a symlink: {path}")
+        if published_sysupgrade_target(path.name):
+            return _load_from_tar(path, published_bytes=read_published_sysupgrade_pair(path))
         if path.is_dir():
+            marker = path / "usr/libexec/dcent/cv1835-entry"
+            if marker.is_file() or marker.is_symlink():
+                raise NonInstallableArtifactError("CV service packages require their dedicated userspace route")
             return _load_from_directory(path)
         # Content wins over a misleading raw suffix. A tar named .squashfs or
         # .img must retain its manifest contract and can never enter raw mode.
@@ -420,6 +1110,13 @@ class InstallPackage:
     def validate(self) -> list[str]:
         """Validate package contents. Returns list of error strings (empty = OK)."""
         errors = []
+
+        from dcent_toolbox.preflight.secure_boot_blob import blocked_blob_digest
+
+        for component in ("rootfs", "kernel", "fpga"):
+            payload = getattr(self, component)
+            if payload is not None and blocked_blob_digest(payload):
+                errors.append(f"DCENT-2026-010: retained {component} matches the eFuse blob blocklist")
 
         if self.manifest.package_type and self.manifest.package_type != "sysupgrade":
             errors.append(
@@ -571,39 +1268,39 @@ class InstallPackage:
                 embedded_pubkey=self.embedded_pubkey,
             )
 
-        pubkey_bytes = _load_release_pubkey_bytes()
-        if not pubkey_bytes:
+        trusted_candidates = _load_release_pubkey_bytes_list()
+        if not trusted_candidates:
             return "Package signature UNVERIFIABLE: no release public key configured"
 
-        # SEC-2: a self-certifying embedded key that isn't the trusted key
-        # is rejected up-front, before we even check the signature math.
-        mismatch = self._embedded_key_mismatch(pubkey_bytes)
+        # SEC-2: a self-certifying embedded key that isn't any trusted key
+        # is rejected up-front, before checking signature math.
+        mismatch = _embedded_release_key_mismatch_list(self.embedded_pubkey, trusted_candidates)
         if mismatch:
             return mismatch
 
         try:
             sig_bytes = bytes.fromhex(self.manifest.signature)
-            pubkey = Ed25519PublicKey.from_public_bytes(pubkey_bytes)
-
-            # Inline `signature`: accept EITHER the board-bound canonical message
-            # (preferred — binds board_target/board_family so a cross-board
-            # relabel of the otherwise-unsigned manifest fields is detected) OR
-            # the LEGACY checksums-only message (backward compatible with
-            # already-signed packages). Strictly additive: every package the
-            # legacy message accepted is still accepted; board-bound-signed
-            # packages are newly accepted. `board_identity_signed` reports which
-            # message verified so the installer's cross-board brick guard can
-            # decide whether to trust board_target as authoritative.
-            try:
-                pubkey.verify(sig_bytes, self._inline_board_bound_payload())
-                return None  # Valid, board identity bound
-            except Exception:
-                pass
-            pubkey.verify(sig_bytes, self._inline_legacy_payload())
-            return None  # Valid via legacy message (board identity NOT bound)
-
         except Exception as e:
             return f"Package signature INVALID: {e}"
+
+        last_error = "Package signature INVALID: no trusted key verified inline signature"
+        for candidate in trusted_candidates:
+            mismatch_one = self._embedded_key_mismatch(candidate)
+            if mismatch_one:
+                last_error = mismatch_one
+                continue
+            try:
+                pubkey = Ed25519PublicKey.from_public_bytes(candidate)
+                try:
+                    pubkey.verify(sig_bytes, self._inline_board_bound_payload())
+                    return None  # Valid, board identity bound
+                except Exception:
+                    pass
+                pubkey.verify(sig_bytes, self._inline_legacy_payload())
+                return None  # Valid via legacy message (board identity NOT bound)
+            except Exception as e:
+                last_error = f"Package signature INVALID: {e}"
+        return last_error
 
     def _inline_legacy_payload(self) -> bytes:
         """Legacy inline signed message: sha256 over the sorted checksums only.
@@ -652,21 +1349,31 @@ class InstallPackage:
         """
         if not self.is_signed:
             return False
-        pubkey_bytes = _load_release_pubkey_bytes()
-        if not pubkey_bytes:
+        trusted_candidates = _load_release_pubkey_bytes_list()
+        if not trusted_candidates:
             return False
-        if self._embedded_key_mismatch(pubkey_bytes):
+        if _embedded_release_key_mismatch_list(self.embedded_pubkey, trusted_candidates):
             return False
-        try:
-            pubkey = Ed25519PublicKey.from_public_bytes(pubkey_bytes)
-            if self.manifest_sig is not None:
-                pubkey.verify(self.manifest_sig, self.manifest_bytes)
+        sig_bytes: bytes | None = None
+        if self.manifest_sig is None:
+            try:
+                sig_bytes = bytes.fromhex(self.manifest.signature)
+            except Exception:
+                return False
+        for candidate in trusted_candidates:
+            if self._embedded_key_mismatch(candidate):
+                continue
+            try:
+                pubkey = Ed25519PublicKey.from_public_bytes(candidate)
+                if self.manifest_sig is not None:
+                    pubkey.verify(self.manifest_sig, self.manifest_bytes)
+                    return True
+                assert sig_bytes is not None
+                pubkey.verify(sig_bytes, self._inline_board_bound_payload())
                 return True
-            sig_bytes = bytes.fromhex(self.manifest.signature)
-            pubkey.verify(sig_bytes, self._inline_board_bound_payload())
-            return True
-        except Exception:
-            return False
+            except Exception:
+                continue
+        return False
 
     @property
     def has_manifest(self) -> bool:
@@ -846,10 +1553,36 @@ def _verify_sysupgrade_tar_payloads(
                 )
 
 
-def _load_from_tar(path: Path) -> InstallPackage:
+def read_published_sysupgrade_pair(path: Path) -> bytes:
+    """Authenticate a published archive and its paired raw detached signature."""
+    if not published_sysupgrade_target(path.name):
+        raise ValueError("unexpected published sysupgrade filename")
+    signature_path = path.with_suffix(".tar.sig")
+    try:
+        signature = read_regular_snapshot(signature_path, 64, label="published sysupgrade signature")
+    except FileNotFoundError as exc:
+        raise ValueError(f"Published sysupgrade signature is missing. Place the original "
+                         f"{signature_path.name} beside {path.name} and retry.") from exc
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Published sysupgrade pair cannot be read: {exc}") from exc
+    if len(signature) != 64:
+        raise ValueError("Published sysupgrade signature must be a raw Ed25519 signature")
+    try:
+        raw = read_regular_snapshot(path, MAX_INSTALL_ARCHIVE_SIZE, label="published sysupgrade archive")
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Published sysupgrade pair cannot be read: {exc}") from exc
+    error = verify_detached_release_signature(manifest_bytes=raw, signature=signature, embedded_pubkey=None)
+    if error:
+        refusal = ValueError(f"Published sysupgrade archive failed detached verification: {error}")
+        refusal.archive_sha256 = hashlib.sha256(raw).hexdigest()
+        raise refusal
+    return raw
+
+
+def _load_from_tar(path: Path, *, published_bytes: bytes | None = None) -> InstallPackage:
     """Load a bounded install package from a tar archive."""
 
-    archive_bytes = _read_file_bounded(
+    archive_bytes = published_bytes if published_bytes is not None else _read_file_bounded(
         path,
         maximum=MAX_INSTALL_ARCHIVE_SIZE,
         label="install package archive",
@@ -863,6 +1596,13 @@ def _load_from_tar(path: Path) -> InstallPackage:
             "tar install packages require an authoritative MANIFEST.json; "
             "manifestless vendor archives belong to raw flash, not dcent install"
         )
+    if published_bytes is not None and contract.board_target != published_sysupgrade_target(path.name):
+        refusal = NonInstallableArtifactError(
+            f"published sysupgrade filename differs from its signed board_target: "
+            f"expected {published_sysupgrade_target(path.name)}, observed {contract.board_target}"
+        )
+        refusal.archive_sha256 = hashlib.sha256(archive_bytes).hexdigest()
+        raise refusal
     rejection = install_rejection(contract)
     if rejection and not contract.is_unsigned_lab_planning_contract:
         raise NonInstallableArtifactError(rejection)
@@ -885,6 +1625,8 @@ def _load_from_tar(path: Path) -> InstallPackage:
     # buffered while their role and size limit are still unknown.
     with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:*") as archive:
         for member in archive:
+            if Path(member.name).as_posix() == "usr/libexec/dcent/cv1835-entry":
+                raise NonInstallableArtifactError("CV service packages require their dedicated userspace route")
             if not member.isfile():
                 continue
             member_path = member.name.rstrip("/")
@@ -978,6 +1720,8 @@ def _load_from_tar(path: Path) -> InstallPackage:
     # role-specific bound checked against the tar header before allocation.
     with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:*") as archive:
         for member in archive:
+            if Path(member.name).as_posix() == "usr/libexec/dcent/cv1835-entry":
+                raise NonInstallableArtifactError("CV service packages require their dedicated userspace route")
             if not member.isfile():
                 continue
             role = next(

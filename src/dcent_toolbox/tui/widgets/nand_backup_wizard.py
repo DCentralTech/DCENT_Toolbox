@@ -39,7 +39,7 @@ push/callback mechanism. Behaviour, step ordering, args, and the four
 test seams are unchanged — only the *mechanism* moved to the shared
 modal.
 
-LOAD-BEARING: ``192.168.1.78`` (and any
+LOAD-BEARING: ``203.0.113.78`` (and any
 :data:`confirm.EVIDENCE_GAP_TARGETS`) requires the operator to press
 ``Y`` twice on the Confirm step *before* the canonical modal is even
 shown. This double-Y precondition is non-bypassable by the modal path

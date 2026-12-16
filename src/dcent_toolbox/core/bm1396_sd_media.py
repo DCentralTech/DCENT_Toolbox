@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from . import bm1391_sd_media as ps
 from . import current_native_release as current
 from .flattened_device_tree import FdtLimits, parse_fdt
+from .native_sd_ext2_reviews import reviewed_supervisor
 from .native_sd_image import _unique
 from .zynq_native_sd_card import _snapshot
 
@@ -42,6 +43,54 @@ STOCK_PROPERTIES_SHA256 = "2588af90719d6226661823af40877f9f2889e29bcd77f6343a234
 STOCK_NODE_PATHS_SHA256 = "3a13fbf232759f89eb0b6a7fe5188f2a9aa2098270aff6365fe580288715a2a9"
 ENV_PINS = {"am2-t17e": "f33b4c03e5dbd1399435a52c0da7079fa4a310d0d09231f07dbe11bf94b9f143",
             "am2-s17e": "29c899a1db46b552bb8727c67dee556194542e56c71488fafd25349b2ae6a5e1"}
+
+# Audited original 0.9.0 and development 0.10.0 roots, including the
+# public-carrier rebuilds with the same audited startup supervisors.
+# Other signed roots remain eligible for inspection under their selected key.
+BUNDLED_ROOTS = {
+    "am2-s17e": {
+        "8475da82ab7325332427af1a0801701fcd56621d699d6e1be66731786bf21a4e": "8df9b1a87dc120c078a619feb05b6b43caa5a4e0fefbaddd0b6483857ae7db10",
+        "c4e04496253f6b4b2e7da78a4c73347f2e6ad5dbf68d2d1c58d1840dd409e705": "f9b1ca2f8a998ab38d771555a75efa0cc79c911c19035586cbb4af597110a9d9",
+        "35f25dc6018b405887a608239c405bd928d7df048cf3d7d199fb5e2c85fb6a76": "cfbf56470f5bed734d27cbe36f10d3b3b43abaf0c996335eef1b489631d6e3d8",
+        "3048a6cb4f4a8c5c8034564ef3d87dd0798e25f32586efb533a86611c2541d0c": "cfbf56470f5bed734d27cbe36f10d3b3b43abaf0c996335eef1b489631d6e3d8",
+        "97794185dc5d05af52270226cde85ba6ed87daf0404a037905ca9aa9fa28e6fc": "cfbf56470f5bed734d27cbe36f10d3b3b43abaf0c996335eef1b489631d6e3d8",
+        "0b736b8d3e41f3f57cc78a4d10b19e502e8702949e43cc78cc2b95c634c0e612": "cfbf56470f5bed734d27cbe36f10d3b3b43abaf0c996335eef1b489631d6e3d8",
+    },
+    "am2-t17e": {
+        "813c41f77044d9408248be3a1d9f5980af08f96f31aa2e965fab76a864eb8a98": "8df9b1a87dc120c078a619feb05b6b43caa5a4e0fefbaddd0b6483857ae7db10",
+        "65544139f4eb49b2113124ed415e1eefa54cfc6f1ee1fb22d87ef5ed859a13d0": "f9b1ca2f8a998ab38d771555a75efa0cc79c911c19035586cbb4af597110a9d9",
+        "b9fdde2fd5db642c724275d4f5c1dbf58d20f49422d4ca8877ce92502abb5033": "cfbf56470f5bed734d27cbe36f10d3b3b43abaf0c996335eef1b489631d6e3d8",
+        "5e51a58f1810aad36eb3ea6094756e94fd656f627a90a75df20ff94d415a59a2": "cfbf56470f5bed734d27cbe36f10d3b3b43abaf0c996335eef1b489631d6e3d8",
+        "6ccd2421e747e118177e45083cd96ff01c7405904bc4692c2f6c6576a83d3e21": "cfbf56470f5bed734d27cbe36f10d3b3b43abaf0c996335eef1b489631d6e3d8",
+        "ebdd25626e677e743f89e4742b5cd2470c6dcbff7fcf1ee19b7732ff0aed6981": "cfbf56470f5bed734d27cbe36f10d3b3b43abaf0c996335eef1b489631d6e3d8",
+    },
+}
+
+
+class Bm1396AuthenticationError(ValueError):
+    """The selected trusted key did not verify the actual signed BM1396 bytes."""
+
+
+def bundled_daemon_selection(root, target, *, root_artifact):
+    if (target not in BUNDLED_ROOTS or not isinstance(root_artifact, dict)
+            or root_artifact.get("bytes") != 134217728):
+        return None
+    supervisor = "etc/init.d/S82dcentrald"
+    expected = BUNDLED_ROOTS[target].get(root_artifact.get("sha256"))
+    if expected is None:
+        expected = reviewed_supervisor(target, root_artifact)
+    if expected is None:
+        return None
+    body = root.read(supervisor)
+    if sha(body) != expected:
+        return None
+    return {"schema": "dcentos.native-daemon-selection/v1", "board_target": target,
+            "immutable_root": {"artifact": "rootfs.ext2", **root_artifact},
+            "supervisor": {"path": supervisor, **current.pin(body)},
+            "selected_daemon_path": "/usr/local/bin/dcentrald",
+            "stored_data_daemon_selected": False, "retained_compat_eligibility_required": True,
+            "operator_config_path": "/data/dcentrald.toml",
+            "fallback_config_path": "/etc/dcentrald.toml"}
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
@@ -116,11 +165,14 @@ def native_contents(raw: bytes, target: str):
     return current.Root(root), identity, artifacts, {"root_uuid": root.uuid, "data_uuid": data.uuid}
 
 
-def inspect_embedded_runtime(raw: bytes, target: str, *, version: str, channel: str, key):
+def inspect_embedded_runtime(raw: bytes, target: str, *, version: str | None, channel: str, key):
     """Read actual root bytes and inner signature; outer release admission is separate."""
     if target not in TARGETS or channel != "beta":
         raise ValueError("exact registered S17e or T17e Beta media required")
     root, identity, artifacts, filesystem_ids = native_contents(raw, target)
+    manifest = root.read(current.RUNTIME_MANIFEST, 4096)
+    if version is None:
+        version = current.signed_runtime.manifest_document(manifest)["version"]
     observed = current._root_policy(root, target, version, identity, required_startup=(
         "etc/init.d/S12fpga_identity", "etc/init.d/S45persistent", "etc/init.d/S46bm1396_ssh",
         "etc/init.d/S70dcentos-discovery",
@@ -136,11 +188,12 @@ def inspect_embedded_runtime(raw: bytes, target: str, *, version: str, channel: 
             or type(frequency) is not int
             or not (frequency == 300 if target == "am2-t17e" else 55 <= frequency <= 530)):
         raise ValueError("exact BM1396 model, population and source frequency profile required")
-    manifest = root.read(current.RUNTIME_MANIFEST, 4096)
     signature = root.read(current.RUNTIME_SIGNATURE, 64)
     runtime = current.runtime_identity(root.read(current.DAEMON, current.MAX_ELF, links=2), manifest,
         signature, target, version, channel, key, "board-default", root=root)
-    return {"runtime": observed, "runtime_manifest": runtime, **filesystem_ids}, artifacts, manifest, signature
+    return {"runtime": observed, "runtime_manifest": runtime, **filesystem_ids,
+            "daemon_selection": bundled_daemon_selection(root, target,
+                root_artifact=current.pin(artifacts["rootfs.ext2"]))}, artifacts, manifest, signature
 
 
 def validate_bm1396_image(path: Path, target: str, *, version: str, channel: str, pubkey: Path) -> dict:
@@ -151,13 +204,21 @@ def validate_bm1396_image(path: Path, target: str, *, version: str, channel: str
     """
     try:
         return _validate(path, target, version, channel, pubkey)
-    except (InvalidSignature, struct.error, EOFError) as error:
+    except InvalidSignature as error:
+        raise Bm1396AuthenticationError(
+            "BM1396 signature verification failed against the selected trusted release key. "
+            "For an intended historical release, explicitly select its independently trusted "
+            "PUBLIC key with DCENT_RELEASE_PUBKEY_FILE, or use sdcard bm1396 inspect --pubkey. "
+            "An adjacent image key is not trusted automatically.") from error
+    except (struct.error, EOFError) as error:
         raise ValueError("invalid BM1396 native image/signature: " + str(error)) from error
 
 
 def _validate(path, target, version, channel, pubkey):
     if target not in TARGETS or channel != "beta":
         raise ValueError("exact registered S17e or T17e Beta media required")
+    if version is None:
+        raise ValueError("expected BM1396 release version required")
     path = Path(path).absolute()
     key = serialization.load_pem_public_key(_snapshot(Path(pubkey), 16384))
     if not isinstance(key, Ed25519PublicKey):
@@ -194,6 +255,7 @@ def _validate(path, target, version, channel, pubkey):
     return {"schema": SCHEMA, "board_target": target, "image_path": str(path), "image_sha256": sha(raw),
             "manifest_path": str(path) + ".manifest.json", "manifest_sha256": sha(metadata),
             "image_bytes": len(raw), "version": version, "channel": channel,
+            "hardware_recipe": "board-default",
             "qualified_full_candidate": True, "release_authentication_verified": True,
             "independent_boot_and_root_verified": True, **embedded, "physical_qualification": "pending", "requires_sd_present": True,
             "nand_writes": False, "network_contact": "none", "device_contact": "none"}

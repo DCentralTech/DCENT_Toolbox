@@ -10,7 +10,7 @@ fail-closed: when they fire, the install never reaches the target.
 Modules:
 
 - ``retired``: MAC-pinned retirement registry. Hardware-bricked units
-  (e.g. ``.74`` after the 2026-04-29 hb2 EEPROM corruption / dsPIC
+  (e.g. `lab unit` after the 2026-04-29 hb2 EEPROM corruption / dsPIC
   fw=0x86 lockout) are listed here so future operators cannot
   accidentally flash, mine, or autotune them. Recovery is physical
   rework, not software, so the registry survives until the unit is

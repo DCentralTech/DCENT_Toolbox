@@ -535,6 +535,7 @@ def test_public_api_exposes_no_boot_extract_materialize_install_or_write_surface
         "FitImageEvidence",
         "FitSignatureEvidence",
         "analyze_fit_image",
+        "inspect_single_role_fit",
     }
     assert not any(
         token in name.lower()

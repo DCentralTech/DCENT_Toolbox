@@ -32,7 +32,7 @@
 
    1. pip install -e .                   ... source install until PyPI is live
    2. dcent doctor 192.168.1.100         ... the canonical first step.
-   3. dcent tui --scan 192.168.1.0/24    ... full keygen dashboard. press R.
+   3. dcent tui                          ... full keygen dashboard. press R.
    4. dcent help getting-started         ... if you have never done this.
    5. dcent nfo                          ... you are reading it. greetz.
 

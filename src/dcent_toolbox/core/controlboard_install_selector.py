@@ -30,7 +30,19 @@ from dcent_toolbox.core.flash_readiness import (
 from dcent_toolbox.core.amlogic_offline_transaction import (
     AMLOGIC_PERSISTENT_TARGET_CONTRACTS,
 )
+from dcent_toolbox.core.am3_bb_merged_stock_boot_inputs import (
+    S19J_PRO_NOPIC as BB_S19J_PRO_NOPIC,
+    S19J_PRO_PIC as BB_S19J_PRO_PIC,
+    STOCK_TOPOLOGIES as BB_STOCK_TOPOLOGIES,
+)
+from dcent_toolbox.core.amlogic_s19_stock_boot_inputs import (
+    S19J_PRO_NOPIC as AML_S19J_PRO_NOPIC,
+    S19J_PRO_PIC as AML_S19J_PRO_PIC,
+    SOURCE_BY_TARGET as AML_STOCK_SOURCES,
+)
+from dcent_toolbox.core.install_methods import InstallMethod, MethodClass, classify
 from dcent_toolbox.core.installer import iter_install_support_facts
+from dcent_toolbox.core.s23_hydro_model_media import S19J_PRO_NOPIC_MODELS
 
 
 SCHEMA_VERSION = 1
@@ -68,12 +80,16 @@ _TARGET_ALIASES = {
     "am2-s17pro-zynq": "am2-s17p",
     "am2-xil-s19": "am2-s19",
     "am2-xil-s19pro": "am2-s19pro",
+    "am2-s19pro-zynq": "am2-s19pro",
     "am2-s19j": "am2-s19jpro-zynq",
+    "am2-s19jpro": "am2-s19jpro-zynq",
     "am2-xil-s19jpro": "am2-s19jpro-zynq",
     "am2-t17": "am2-xil-t17",
     "am2-t19": "am2-xil-t19",
     "am2-xil-t21": "t21-xil",
     "am2-xil-s21-hydro": "s21-hydro-xil",
+    "am2-s21-hydro": "s21-hydro-xil",
+    "s19jpro-bb": "am3-bb-s19jpro",
     # BoardDesc/build/package ids -> readiness-layer controller ids.  Keep
     # these exact: broad am3-/amlogic prefix rewriting could route a new SKU
     # into a destructive sibling lane before that tuple is reviewed.
@@ -98,6 +114,17 @@ _FINGERPRINT_BOARD_FAMILIES = {
     "bcb100": "bcb100",
 }
 
+_STOCK_S19J_PRO_HASHBOARD_TARGETS = {
+    "am3-bb": {
+        **dict.fromkeys(BB_STOCK_TOPOLOGIES[BB_S19J_PRO_PIC.target].selectors, BB_S19J_PRO_PIC.target),
+        **dict.fromkeys(BB_S19J_PRO_NOPIC.nopic_variant.hashboard_ids, BB_S19J_PRO_NOPIC.target),
+    },
+    "amlogic": {
+        AML_S19J_PRO_PIC.selector: "amlogic-s19j",
+        **{profile.model_variant: profile.target for profile in S19J_PRO_NOPIC_MODELS},
+    },
+}
+
 
 def _token(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", value.strip().lower())
@@ -109,8 +136,10 @@ def _target_token(value: str) -> str:
 
 
 def _model_token(value: str) -> str:
-    without_vendor = re.sub(r"(?i)^antminer\s+", "", value).strip()
-    return _token(without_vendor.replace("+", " plus "))
+    # Public model names use spaces, dashes, underscores or a joined vendor.
+    # Strip only the exact vendor prefix after the existing punctuation fold.
+    normalized = _token(value.replace("+", " plus "))
+    return normalized.removeprefix("antminer")
 
 
 def _unique_observation(
@@ -162,7 +191,9 @@ def _controller_family_candidates(value: str) -> frozenset[str]:
         candidates.add("amlogic")
     if any(token in value for token in ("cv1835", "cvitek", "ctrlc88", "ctrlcb8", "ctrlcb4")):
         candidates.add("cv1835")
-    if any(token in value for token in ("am335", "beaglebone", "bb18", "bbctrl")):
+    if value in {"c78", "ctrlc78", "bbbc78"} or any(
+        token in value for token in ("am335", "beaglebone", "bb18", "bbctrl")
+    ):
         candidates.add("am3-bb")
     if any(token in value for token in ("stm32mp", "bcb100")):
         candidates.add("bcb100")
@@ -247,14 +278,20 @@ def _route_commands(row: FlashReadinessRow, source_firmware: str) -> tuple[str, 
             f"dcent install <miner-ip> --dry-run --route {route_id} "
             "--firmware <matching-dcentos-package>"
         )
-    commands: list[str] = install_commands + list(row.sdcard_commands)
-    if row.board_family == "amlogic":
-        commands = [
-            "dcent amlogic-route --evidence <amlogic-evidence.json> --json",
-            "dcent amlogic-unlock <miner-ip> --board-type amlogic --model <exact-model> --dry-run --json",
-            *install_commands,
-            *row.sdcard_commands,
-        ]
+    commands: list[str] = install_commands + list(row.sdcard_commands) + list(row.source_inspection_commands)
+    stock_inspection = (
+        row.install_route_available is False
+        and commands
+        and commands[0].startswith("dcent sdcard boot-inputs inspect ")
+    )
+    if row.board_family == "amlogic" and not stock_inspection:
+        planning = ["dcent amlogic-route --evidence <amlogic-evidence.json> --json"]
+        if (_amlogic_model_from_readiness_target(row.board_target)
+                and classify(row.board_target, InstallMethod.USB_OTG).klass is MethodClass.DEVELOPER_PREVIEW):
+            planning.append(
+                "dcent amlogic-unlock <miner-ip> --board-type amlogic --model <exact-model> --dry-run --json"
+            )
+        commands = planning + commands
     elif row.board_family == "cv1835" and row.board_target == "cv1835-s19jpro":
         commands.extend(
             (
@@ -262,24 +299,24 @@ def _route_commands(row: FlashReadinessRow, source_firmware: str) -> tuple[str, 
                 "dcent cv1835-runtime plan <miner-ip> --bundle <bundle-dir> --json",
             )
         )
-    elif row.board_family == "bcb100":
-        commands.append(
-            "dcent package bcb100-evidence --corpus-root <dcent-projects-root> --json"
-        )
     return tuple(dict.fromkeys(commands))
 
 
 def _route_kind(row: FlashReadinessRow, commands: Sequence[str]) -> str:
-    if row.sdcard_state == SDCARD_STATE_STRUCTURAL_NA:
-        if row.board_family == "amlogic":
-            return "specialist-rootfs-or-recovery-route"
-        if row.board_family == "cv1835" and row.board_target == "cv1835-s19jpro":
-            return "specialist-open-runtime-or-emmc-route"
+    if row.board_family == "bcb100":
+        return row.route_kind
+    if row.board_family == "amlogic" and row.sdcard_state == SDCARD_STATE_STRUCTURAL_NA:
+        return "specialist-rootfs-or-recovery-route"
+    if row.board_family == "cv1835" and row.board_target == "cv1835-s19jpro":
+        return "specialist-open-runtime-or-emmc-route"
     first = commands[0] if commands else ""
     if first.startswith("dcent install"):
         return "ssh-ota-or-runtime"
     if first.startswith(("dcent sdcard am1-artifact", "dcent sdcard am1-sibling-artifact")):
         return "host-artifact-only"
+    if (first.startswith("dcent sdcard boot-inputs inspect")
+            and row.install_route_available is False):
+        return "evidence-analysis"
     if first.startswith("dcent sdcard"):
         return "external-removable-media"
     if first.startswith("dcent recovery xilinx-held"):
@@ -289,8 +326,6 @@ def _route_kind(row: FlashReadinessRow, commands: Sequence[str]) -> str:
     if first.startswith("dcent package"):
         if row.toolbox_state == "vendor-host-artifact-evidence-only":
             return "vendor-host-artifact"
-        return "evidence-analysis"
-    if row.board_family == "bcb100":
         return "evidence-analysis"
     return "evidence-gap"
 
@@ -344,6 +379,8 @@ class ControlBoardInstallSelection:
     blockers: tuple[str, ...]
     required_next_observations: tuple[str, ...]
     evidence_refs: tuple[str, ...]
+    hashboard: str = ""
+    stock_boot_input_target: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         evidence_only = self.route_kind in {
@@ -406,6 +443,9 @@ class ControlBoardInstallSelection:
                 "soc": self.soc,
                 "pcb": self.pcb,
                 "source_firmware": self.source_firmware,
+                **({"hashboard": self.hashboard} if self.hashboard else {}),
+                **({"stock_boot_input_target": self.stock_boot_input_target}
+                   if self.stock_boot_input_target else {}),
             },
             "route_kind": self.route_kind,
             "recommended_command": self.recommended_command,
@@ -511,6 +551,7 @@ def select_controlboard_install_route(
         "soc_observations": True,
         "pcb_observations": False,
         "board_target_observations": False,
+        "hashboard_observations": False,
         "source_firmware_observations": False,
         "storage_layout_observations": False,
         "boot_lock_epoch_observations": False,
@@ -522,6 +563,8 @@ def select_controlboard_install_route(
             normalizer = _target_token
         elif field == "miner_model_observations":
             normalizer = _model_token
+        elif field == "hashboard_observations":
+            normalizer = str.upper
         else:
             normalizer = _token
         value, field_errors = _unique_observation(
@@ -544,6 +587,7 @@ def select_controlboard_install_route(
     pcb = values["pcb_observations"]
     target = values["board_target_observations"]
     source = values["source_firmware_observations"]
+    hashboard = values["hashboard_observations"]
 
     if values["board_family_observations"] and not family:
         errors.append(
@@ -567,6 +611,24 @@ def select_controlboard_install_route(
             f"observed controller is incompatible with board family {family}: "
             f"candidates are {', '.join(sorted(controller_candidates))}"
         )
+    stock_s19j_pro = (
+        _firmware_family(source) == "stock"
+        and model in {"s19jpro", "s19jpropic", "s19jpronopic"}
+        and family in _STOCK_S19J_PRO_HASHBOARD_TARGETS
+    )
+    exact_stock_target = ""
+    if stock_s19j_pro and hashboard:
+        exact_stock_target = _STOCK_S19J_PRO_HASHBOARD_TARGETS[family].get(hashboard, "")
+        if soc_candidates != {family}:
+            errors.append("Exact stock S19j Pro selection needs a matching observed SoC.")
+        elif not exact_stock_target:
+            errors.append(f"No reviewed stock {family} S19j Pro profile for hashboard {hashboard}.")
+        elif target and target != exact_stock_target:
+            errors.append(f"Observed hashboard {hashboard} maps to {exact_stock_target} instead of {target}.")
+        elif model == "s19jpropic" and "nopic" in exact_stock_target:
+            errors.append(f"Observed hashboard {hashboard} is inconsistent with the PIC model label.")
+        elif model == "s19jpronopic" and "nopic" not in exact_stock_target:
+            errors.append(f"Observed hashboard {hashboard} is inconsistent with the NoPIC model label.")
     if errors:
         return _refusal(
             blockers=errors,
@@ -580,6 +642,7 @@ def select_controlboard_install_route(
             evidence_refs=evidence_refs,
         )
 
+    target = exact_stock_target or target
     rows = tuple(row for row in build_flash_readiness() if row.board_family == family)
     if target:
         candidates = tuple(row for row in rows if row.board_target == target)
@@ -616,7 +679,7 @@ def select_controlboard_install_route(
     else:
         candidates = tuple(row for row in rows if model in _model_aliases(row.model))
 
-    if target and candidates and model not in _model_aliases(candidates[0].model):
+    if target and candidates and not exact_stock_target and model not in _model_aliases(candidates[0].model):
         return _refusal(
             blockers=(
                 f"observed model does not match registered target {target} "
@@ -651,11 +714,17 @@ def select_controlboard_install_route(
                 evidence_refs=evidence_refs,
                 reason=f"{reason}; candidate targets: {available}",
             )
+        required = (
+            "Record the exact physical board target/PCB from a label, console, or trusted board file; do not infer it from the model.",
+        )
+        if stock_s19j_pro:
+            required = (
+                "Record the exact hashboard codes in hashboard_observations or use --hashboard with the saved fingerprint.",
+                *required,
+            )
         return _refusal(
             blockers=(f"{reason}; candidate targets: {available}",),
-            required=(
-                "Record the exact physical board target/PCB from a label, console, or trusted board file; do not infer it from the model.",
-            ),
+            required=required,
             model=model,
             family=family,
             controller=controller,
@@ -704,6 +773,17 @@ def select_controlboard_install_route(
         specialist_required.append("exact already-open source firmware/version")
 
     commands = _route_commands(row, source)
+    if exact_stock_target == "amlogic-s19j":
+        stock_inputs = f"--stock-evidence controller.json --stock-bmu {AML_STOCK_SOURCES[AML_S19J_PRO_PIC.target]}"
+        commands = (
+            "dcent sdcard install --board-target am3-s19jpro-aml "
+            "--payload <signed-classic-release-directory> --dry-run",
+            f"dcent sdcard write native-sd.img.zip --device DEVICE --dry-run {stock_inputs}",
+            "dcent sdcard devices --for-readback --wait-for-card 30",
+            f"dcent sdcard verify-card native-sd.img.zip --device DEVICE {stock_inputs}",
+        )
+    elif exact_stock_target:
+        commands = row.source_inspection_commands or row.sdcard_commands
     if row.board_target == "am1-s11":
         s11_controller = ""
         if any(token in controller for token in ("7010", "xc7z010")):
@@ -717,7 +797,11 @@ def select_controlboard_install_route(
             )
         else:
             specialist_required.append("exact S11 Xilinx 7010 or 7007 controller")
-    route_kind = _route_kind(row, commands)
+    route_kind = (
+        "evidence-analysis"
+        if exact_stock_target and exact_stock_target != "amlogic-s19j"
+        else _route_kind(row, commands)
+    )
     install_route_available = _persistent_install_route_available(row, commands)
     recommended = commands[0] if commands else ""
     proof_ceiling = (
@@ -744,6 +828,10 @@ def select_controlboard_install_route(
         "evidence-gap",
         "vendor-host-artifact",
     }
+    stock_boot_input_target = exact_stock_target
+    if exact_stock_target and family == "amlogic":
+        profile = AML_S19J_PRO_PIC if exact_stock_target == "amlogic-s19j" else AML_S19J_PRO_NOPIC
+        stock_boot_input_target = profile.target
     return ControlBoardInstallSelection(
         status="evidence-selected" if evidence_only else "route-selected",
         selected=True,
@@ -763,6 +851,8 @@ def select_controlboard_install_route(
         blockers=tuple(blockers),
         required_next_observations=tuple(specialist_required),
         evidence_refs=evidence_refs,
+        hashboard=hashboard,
+        stock_boot_input_target=stock_boot_input_target,
     )
 
 
@@ -772,6 +862,7 @@ def observations_from_fingerprint(
     board_family: str = "",
     board_target: str = "",
     source_firmware: str = "",
+    hashboards: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Translate one successful ``dcent fingerprint --json`` result.
 
@@ -845,6 +936,7 @@ def observations_from_fingerprint(
         "miner_model_observations": [observed["miner_model"]],
         "board_family_observations": [resolved_family],
         "board_target_observations": [board_target] if board_target else [],
+        "hashboard_observations": list(hashboards),
         "controller_observations": [
             f"{observed['board_type']} / {observed['board_variant']}"
         ],
@@ -864,11 +956,13 @@ def evidence_template() -> dict[str, Any]:
         "schema_version": SCHEMA_VERSION,
         "_instructions": (
             "Record one physical controller. Do not infer family, PCB, SoC, or "
-            "storage layout from the Antminer model. Repeated observations must agree."
+            "storage layout from the Antminer model. Repeated observations must agree. "
+            "For stock S19j Pro, record the exact hashboard code on each observed board."
         ),
         "miner_model_observations": [],
         "board_family_observations": [],
         "board_target_observations": [],
+        "hashboard_observations": [],
         "controller_observations": [],
         "soc_observations": [],
         "pcb_observations": [],

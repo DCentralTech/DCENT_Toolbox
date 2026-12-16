@@ -64,6 +64,39 @@ S = LifecycleStage
 # several. Keep this in lockstep with the CLI: the drift gate fails if a
 # registered command is neither here nor in META_COMMANDS.
 _COMMAND_STAGES: Dict[str, Tuple[LifecycleStage, ...]] = {
+    "am2-first-install": (S.INSTALL,),
+    "aml-autoscript-install": (S.INSTALL,),
+    "artifact": (S.FIRMWARE_COMPATIBILITY,),
+    "bb-execution-media": (S.HARDWARE_VERIFICATION,),
+    "bb-nand-first-install": (S.INSTALL,),
+    "bb-recovery-media": (S.RECOVERY_MODE,),
+    "beta": (S.ACCEPTANCE_TESTING,),
+    "board-advisor": (S.COMPATIBILITY_VERIFICATION,),
+    "describe-amlsecu-boot": (S.IDENTIFICATION,),
+    "describe-zynq-boot": (S.IDENTIFICATION,),
+    "discover": (S.DISCOVERY,),
+    "firstlight": (S.IDENTIFICATION,),
+    "firstlight-census": (S.DISCOVERY,),
+    "identify": (S.IDENTIFICATION,),
+    "k230": (S.FIRMWARE_COMPATIBILITY,),
+    "migrate": (S.CONFIGURATION_MIGRATION,),
+    "nano3-recovery": (S.RECOVERY_MODE,),
+    "oracle-bmu": (S.IDENTIFICATION,),
+    "preflight": (S.COMPATIBILITY_VERIFICATION,),
+    "prepare": (S.COMPATIBILITY_VERIFICATION,),
+    "receipts": (S.ACCEPTANCE_TESTING,),
+    "revert": (S.ROLLBACK,),
+    "s19k-aml-first-install": (S.INSTALL,),
+    "s21-management-media": (S.HARDWARE_VERIFICATION,),
+    "self-update": (S.UPGRADE,),
+    "stock-nand-writer": (S.INSTALL,),
+    "stock-unlock": (S.INSTALL,),
+    "verify-fwtool": (S.FIRMWARE_COMPATIBILITY,),
+    "whatsminer-avenues": (S.COMPATIBILITY_VERIFICATION,),
+    "whatsminer-dialect": (S.IDENTIFICATION,),
+    "whatsminer-first-install": (S.INSTALL,),
+    "whatsminer-phase0": (S.COMPATIBILITY_VERIFICATION,),
+    "xil25-stamp": (S.COMPATIBILITY_VERIFICATION,),
     "scan": (S.DISCOVERY,),
     "detect": (S.DISCOVERY, S.IDENTIFICATION, S.FIRMWARE_COMPATIBILITY, S.BOARD_DETECTION),
     "fingerprint": (S.DISCOVERY, S.IDENTIFICATION, S.ASIC_DETECTION, S.BOARD_DETECTION),
@@ -153,7 +186,7 @@ _COMMAND_STAGES: Dict[str, Tuple[LifecycleStage, ...]] = {
 META_COMMANDS: frozenset = frozenset({
     "help", "completion", "env-vars", "memory", "nfo", "achievements", "creature",
     "changelog", "fund", "tui", "bot", "ssh", "stratum", "diff", "locate",
-    "fleet", "serve", "sitemap",           # fleet-scope (orthogonal to per-device)
+    "fleet", "fleet-serve", "serve", "sitemap",           # fleet-scope (orthogonal to per-device)
     "audit", "clean", "harden", "password",  # security-scope
     "autopilot", "rules",                   # automation-scope
     "reboot",                               # a bare device action, not a lifecycle stage

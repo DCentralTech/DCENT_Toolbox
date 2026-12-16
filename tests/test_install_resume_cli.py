@@ -131,7 +131,7 @@ def test_register_adds_am2_persistent_beta_flag():
     install_command.register(sub)
     ns = parser.parse_args([
         "install",
-        "192.168.1.109",
+        "203.0.113.109",
         "-f",
         "x.dcent",
         "--accept-am2-persistent-beta",
@@ -142,7 +142,7 @@ def test_register_adds_am2_persistent_beta_flag():
 
     ns_alias = parser.parse_args([
         "install",
-        "192.168.1.109",
+        "203.0.113.109",
         "-f",
         "x.dcent",
         "--beta-persistent",
@@ -164,7 +164,7 @@ def test_register_accepts_am2_persistent_lab_flag(capsys):
     install_command.register(sub)
     ns = parser.parse_args([
         "install",
-        "192.168.1.109",
+        "203.0.113.109",
         "-f",
         "x.dcent",
         "--accept-am2-persistent-lab",
@@ -221,12 +221,12 @@ def test_run_runtime_only_am2_skips_xil_persistent_gates(monkeypatch, capsys):
     monkeypatch.setattr(install_command, "detect_firmware", _detect)
     monkeypatch.setattr(install_command, "create_install_plan", _create_plan)
     monkeypatch.setattr(install_command, "execute_install", _execute)
-    monkeypatch.setattr(install_command, "get_targets", lambda args: [Miner(ip="192.168.1.109")])
+    monkeypatch.setattr(install_command, "get_targets", lambda args: [Miner(ip="203.0.113.109")])
     monkeypatch.setattr(install_command, "_display_plan", lambda *a, **k: None)
 
     install_command.run(_base_args(runtime_only=True))
 
-    assert calls["execute"] == ["192.168.1.109"]
+    assert calls["execute"] == ["203.0.113.109"]
 
 
 def test_run_am2_persistent_beta_sets_planner_accept(monkeypatch, capsys):
@@ -246,7 +246,7 @@ def test_run_am2_persistent_beta_sets_planner_accept(monkeypatch, capsys):
     monkeypatch.setattr(install_command, "detect_firmware", _detect)
     monkeypatch.setattr(install_command, "create_install_plan", _create_plan)
     monkeypatch.setattr(install_command, "execute_install", _execute)
-    monkeypatch.setattr(install_command, "get_targets", lambda args: [Miner(ip="192.168.1.109")])
+    monkeypatch.setattr(install_command, "get_targets", lambda args: [Miner(ip="203.0.113.109")])
     monkeypatch.setattr(install_command, "_display_plan", lambda *a, **k: None)
 
     install_command.run(_base_args(

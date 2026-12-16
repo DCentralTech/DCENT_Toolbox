@@ -52,18 +52,6 @@ from .persona_bindings import (
 _LOG = logging.getLogger(__name__)
 
 
-# Fallback LOGO used when particles_logo.py is unavailable (missing optional dep).
-# _resolve_splash_logo() imports the real PARTICLES_LOGO_LARGE at runtime.
-DCENT_TOOLBOX_FALLBACK_LOGO: str = (
-    "██████╗  ██████╗███████╗███╗   ██╗████████╗      ████████╗ ██████╗  ██████╗ ██╗     ██████╗  ██████╗ ██╗  ██╗\n"
-    "██╔══██╗██╔════╝██╔════╝████╗  ██║╚══██╔══╝      ╚══██╔══╝██╔═══██╗██╔═══██╗██║     ██╔══██╗██╔═══██╗╚██╗██╔╝\n"
-    "██║  ██║██║     █████╗  ██╔██╗ ██║   ██║            ██║   ██║   ██║██║   ██║██║     ██████╔╝██║   ██║ ╚███╔╝ \n"
-    "██║  ██║██║     ██╔══╝  ██║╚██╗██║   ██║            ██║   ██║   ██║██║   ██║██║     ██╔══██╗██║   ██║ ██╔██╗ \n"
-    "██████╔╝╚██████╗███████╗██║ ╚████║   ██║   █████╗   ██║   ╚██████╔╝╚██████╔╝███████╗██████╔╝╚██████╔╝██╔╝ ██╗\n"
-    "╚═════╝  ╚═════╝╚══════╝╚═╝  ╚═══╝   ╚═╝   ╚════╝   ╚═╝    ╚═════╝  ╚═════╝ ╚══════╝╚═════╝  ╚═════╝ ╚═╝  ╚═╝"
-)
-
-
 def _is_tty_pipe() -> bool:
     """Return True when stdout is NOT a tty (piped/redirected/CI).
 
@@ -80,23 +68,6 @@ def _is_tty_pipe() -> bool:
         return not isatty()
     except Exception:  # noqa: BLE001
         return True
-
-
-def _resolve_splash_logo() -> str:
-    """Return the splash LOGO text.
-
-    Imports :data:`PARTICLES_LOGO_LARGE` from the shipped particles
-    widget; falls back to :data:`DCENT_TOOLBOX_FALLBACK_LOGO` (the ANSI
-    Shadow 6-liner) only if that import ever breaks. The module lives at
-    ``tui/widgets/particles_logo.py`` and is re-exported from
-    ``tui/widgets/__init__`` — the previous ``.fx.particles_logo`` path
-    never existed, so the splash silently used the fallback forever.
-    """
-    try:
-        from .widgets.particles_logo import PARTICLES_LOGO_LARGE
-        return PARTICLES_LOGO_LARGE
-    except Exception:  # noqa: BLE001
-        return DCENT_TOOLBOX_FALLBACK_LOGO
 
 
 class DcentToolboxTUI(DetailKeyAppMixin, App):
@@ -222,11 +193,7 @@ class DcentToolboxTUI(DetailKeyAppMixin, App):
         try:
             from .screens.boot_splash import BootSplashScreen
 
-            logo = _resolve_splash_logo()
-            splash = BootSplashScreen(
-                logo,
-                fx=self._enable_fx,
-            )
+            splash = BootSplashScreen(fx=self._enable_fx)
 
             def _after_splash(_result) -> None:
                 try:
@@ -620,4 +587,42 @@ def run(
             os.environ["TEXTUAL_COLOR_SYSTEM"] = _tcs_snapshot
 
 
-__all__ = ["DcentToolboxTUI", "run"]
+async def check_classic_release(release: Path) -> dict:
+    """Exercise the normal SD wizard and review a Classic ZIP with no disk operations."""
+    from textual.widgets import Button, Input
+
+    from dcent_toolbox.core.amlogic_native_sd import TARGET
+    from .widgets.arg_prompt import ArgPromptModal
+    from .widgets.sdcard_wizard import BOARDS, STEP_PAYLOAD, SdCardWizard
+
+    app = DcentToolboxTUI(seed=0, enable_audio=False, enable_fx=False, show_splash=False)
+    async with app.run_test(size=(130, 48)) as pilot:
+        await pilot.press("ctrl+d")
+        wizard = app.screen
+        if not isinstance(wizard, SdCardWizard):
+            raise RuntimeError("The SD-card wizard did not open.")
+        index = next(i for i, board in enumerate(BOARDS) if board.key == TARGET)
+        shortcuts = ["down"] * index if 0 < index <= len(BOARDS) // 2 else ["up"] * (len(BOARDS) - index)
+        await pilot.press(*shortcuts, "enter", "enter")
+        await pilot.pause()
+        if wizard.step_key != STEP_PAYLOAD or not isinstance(app.screen, ArgPromptModal):
+            raise RuntimeError("The Classic release picker did not open.")
+        app.screen.query_one("#arg-native_image", Input).value = str(release)
+        app.screen.query_one("#arg-prompt-submit", Button).press()
+        await pilot.pause()
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        outcome = wizard.state.build_result
+        if outcome is None:
+            raise RuntimeError("The Classic release review returned no result.")
+        if not outcome.ok:
+            raise ValueError(outcome.error or outcome.summary)
+        media = wizard.state.native_media
+        return {key: media[key] for key in (
+            "state", "board_target", "version", "image_sha256", "image_bytes",
+            "release_authentication_verified", "source_archive", "device_contact",
+            "physical_boot_witnessed",
+        )}
+
+
+__all__ = ["DcentToolboxTUI", "check_classic_release", "run"]

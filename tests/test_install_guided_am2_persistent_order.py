@@ -90,7 +90,7 @@ def _patch_producers(
 
 def _run(tmp_path, package=None):
     args = SimpleNamespace(accept_degraded_hardware=False, route=None)
-    miner = Miner(ip="10.0.0.109", model="Antminer S19j Pro")
+    miner = Miner(ip="203.0.113.109", model="Antminer S19j Pro")
     pkg = package if package is not None else make_signed_authority_package(
         rootfs=b"hsqs-guided-test-rootfs",
         board_family="am2",

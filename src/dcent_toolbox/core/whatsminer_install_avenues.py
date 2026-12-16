@@ -142,8 +142,8 @@ _ROWS: tuple[WhatsminerAvenueRow, ...] = (
             "mechanism, not DCENT's right to reuse it."
         ),
         evidence=(
-            "dcentos-whatsminer/docs/SD_CARD_BUILD_PLAN.md (S3, S14)",
-            "dcentos-whatsminer/docs/PARTITION_LAYOUT.md",
+            "projects/dcentos-whatsminer/docs/SD_CARD_BUILD_PLAN.md (S3, S14)",
+            "projects/dcentos-whatsminer/docs/PARTITION_LAYOUT.md",
             "research/whatsminer/SD_CARD_IMAGE_ANALYSIS.md",
         ),
         plan_command="dcent unpack <stock .bin/.ima> --list",
@@ -202,7 +202,7 @@ _ROWS: tuple[WhatsminerAvenueRow, ...] = (
             f"{_PRECEDENT_NOT_AUTHORITY}."
         ),
         evidence=(
-            "dcentos-whatsminer/the project docs (BTMiner API Reference)",
+            "projects/dcentos-whatsminer/the project docs (BTMiner API Reference)",
             "src/dcent_toolbox/backends/whatsminer.py",
             "src/dcent_toolbox/backends/whatsminer_v3.py",
             "research/whatsminer/STOCK_2025_H616_RE.md",
@@ -230,8 +230,8 @@ _ROWS: tuple[WhatsminerAvenueRow, ...] = (
             f"{_PRECEDENT_NOT_AUTHORITY}."
         ),
         evidence=(
-            "dcentos-whatsminer/docs/SD_CARD_BUILD_PLAN.md (Phase 0)",
-            "dcentos-whatsminer/the project docs (PMIC identity)",
+            "projects/dcentos-whatsminer/docs/SD_CARD_BUILD_PLAN.md (Phase 0)",
+            "projects/dcentos-whatsminer/the project docs (PMIC identity)",
         ),
         plan_command="dcent whatsminer-avenues",
     ),
@@ -255,7 +255,7 @@ _ROWS: tuple[WhatsminerAvenueRow, ...] = (
             f"{_PRECEDENT_NOT_AUTHORITY}."
         ),
         evidence=(
-            "dcentos-whatsminer/docs/SD_CARD_BUILD_PLAN.md (S8.4)",
+            "projects/dcentos-whatsminer/docs/SD_CARD_BUILD_PLAN.md (S8.4)",
         ),
         plan_command="dcent whatsminer-avenues",
     ),
@@ -278,7 +278,7 @@ _ROWS: tuple[WhatsminerAvenueRow, ...] = (
             f"{_PRECEDENT_NOT_AUTHORITY}."
         ),
         evidence=(
-            "dcentos-whatsminer/the project docs (Blocked)",
+            "projects/dcentos-whatsminer/the project docs (Blocked)",
             "research/whatsminer/WHATSMINER_M60S_RE.md",
         ),
         plan_command="dcent whatsminer-avenues",
@@ -334,7 +334,7 @@ _ROWS: tuple[WhatsminerAvenueRow, ...] = (
         evidence=(
             "research/whatsminer/STOCK_2019_FE0A_RE.md",
             "research/whatsminer/STOCK_2022_H33_RE.md",
-            "dcentos-whatsminer/docs/EXT_REF_SKOT_H6OS_RECOVERY_CROSSREF.md",
+            "projects/dcentos-whatsminer/docs/EXT_REF_SKOT_H6OS_RECOVERY_CROSSREF.md",
         ),
         plan_command="dcent unpack <gen1 .bin> --list",
     ),
@@ -406,9 +406,9 @@ FIRMWARE_LADDER: tuple[dict[str, Any], ...] = (
 
 _CORPUS_SOURCES = (
     "research/whatsminer/ (8 RE reports)",
-    "dcentos-whatsminer/ (Phase-1 RE complete, 5-phase build plan)",
+    "projects/dcentos-whatsminer/ (Phase-1 RE complete, 5-phase build plan)",
     "research/firmware-archive/whatsminer/stock/ (canonical specimens)",
-    " (container generations)",
+    "BIBLE_2026_05_01_WHATSMINER_CONTAINERS.md (container generations)",
 )
 
 

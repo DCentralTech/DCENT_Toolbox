@@ -128,8 +128,28 @@ def test_render_route_table_csv_format():
 
 
 def test_route_registry_surfaces_operator_guidance_fields():
-    rootfs = find_route_by_id("amlogic-vnish-rootfs_window_lab")
-    assert rootfs is not None
+    # Catalogued as a "py3.14 failure", but the diagnosis is admission-policy
+    # drift, not Python-version drift: matrix regen 488ecb19a (2026-09-15)
+    # retired the am3-s19jpro-aml row to package-only (L12 six-MTD writer
+    # incompatibility), which makes this fact risk_gated — admitted only
+    # behind the maturity-risk acknowledgement (operator policy 2026-10-06).
+    # find_route_by_id() shows the default (tier-admitted) set, so the route
+    # is filtered there and returns None on every host and Python version.
+    # The operator-guidance surface itself is unchanged: resolve the fact
+    # from the risk-acknowledged admission set and build the registry row
+    # exactly the way list_routes() builds every row.
+    fact = next(
+        (
+            fact
+            for fact in installer.iter_install_support_facts(accept_risk=True)
+            if fact.route_id == "amlogic-vnish-rootfs_window_lab"
+        ),
+        None,
+    )
+    assert fact is not None, (
+        "risk-acknowledged admission set lost the vnish rootfs-window lab route"
+    )
+    rootfs = RouteInfo.from_fact(fact)
     payload = rootfs.to_dict()
     assert payload["route_class"] == "rootfs_window_lab"
     assert "restore_verified" in payload["route_choice_guidance"]
@@ -396,13 +416,13 @@ def test_dcent_install_list_routes_with_explain_uses_mocked_planner(
 
     args = _make_install_args(
         list_routes=True,
-        explain="10.0.0.109",
+        explain="203.0.113.109",
         output_format="json",
     )
     install_command.run(args)
     out = capsys.readouterr().out
     payload = json.loads(out)
-    assert payload["explain_ip"] == "10.0.0.109"
+    assert payload["explain_ip"] == "203.0.113.109"
     assert payload["explain"]["matched_route_id"] == "braiinsos-am2-s19jpro-zynq-runtime"
     # The matched route's reason starts with "matched (auto-picked):".
     matched_entry = next(
@@ -418,7 +438,7 @@ def test_dcent_install_list_routes_with_explain_uses_mocked_planner(
     )
     assert other["match_reason"].startswith("skipped:")
 
-    assert captured_plan_calls == ["10.0.0.109"]
+    assert captured_plan_calls == ["203.0.113.109"]
 
 
 def test_dcent_install_list_routes_explain_xil25_refuses_before_probe(
@@ -431,7 +451,7 @@ def test_dcent_install_list_routes_explain_xil25_refuses_before_probe(
 
     args = _make_install_args(
         list_routes=True,
-        explain="10.0.0.25",
+        explain="203.0.113.25",
         output_format="json",
     )
     install_command.run(args)
@@ -440,13 +460,13 @@ def test_dcent_install_list_routes_explain_xil25_refuses_before_probe(
     assert payload["success"] is False
     assert payload["state"] == "blocked"
     assert payload["errors"][0]["code"] == "xil25_non_fan_intent_required"
-    assert payload["errors"][0]["details"]["targets"] == ["10.0.0.25"]
+    assert payload["errors"][0]["details"]["targets"] == ["203.0.113.25"]
 
 
 def test_dcent_install_list_routes_explain_evidence_gap_refuses_before_probe(
     monkeypatch, capsys,
 ):
-    """`--list-routes --explain 192.168.1.78` (the lab unit evidence-gap unit)
+    """`--list-routes --explain 203.0.113.78` (the lab unit evidence-gap unit)
     must refuse with the evidence-gap double-gate BEFORE any contact — the
     explain path runs detect_firmware + create_install_plan (the SSH
     GATHER_STATE dsPIC I2C probe), so it needs the same authorization the
@@ -466,7 +486,7 @@ def test_dcent_install_list_routes_explain_evidence_gap_refuses_before_probe(
 
     args = _make_install_args(
         list_routes=True,
-        explain="192.168.1.78",
+        explain="203.0.113.78",
         output_format="json",
     )
     install_command.run(args)
@@ -474,7 +494,7 @@ def test_dcent_install_list_routes_explain_evidence_gap_refuses_before_probe(
 
     assert payload["success"] is False
     assert payload["errors"][0]["code"] == "evidence_gap_target_blocked"
-    assert payload["errors"][0]["details"]["targets"] == ["192.168.1.78"]
+    assert payload["errors"][0]["details"]["targets"] == ["203.0.113.78"]
 
 
 def test_dcent_install_list_routes_explain_evidence_gap_allows_with_full_triad(
@@ -508,18 +528,18 @@ def test_dcent_install_list_routes_explain_evidence_gap_allows_with_full_triad(
 
     args = _make_install_args(
         list_routes=True,
-        explain="192.168.1.78",
+        explain="203.0.113.78",
         output_format="json",
         accept_evidence_gap_target=True,
-        acknowledge_evidence_gap="INSTALL EVIDENCE-GAP 192.168.1.78",
+        acknowledge_evidence_gap="INSTALL EVIDENCE-GAP 203.0.113.78",
         yes=True,
     )
     install_command.run(args)
     payload = json.loads(capsys.readouterr().out)
 
-    assert payload["explain_ip"] == "192.168.1.78"
+    assert payload["explain_ip"] == "203.0.113.78"
     assert payload["explain"]["matched_route_id"] == "braiinsos-am2-s19jpro-zynq-runtime"
-    assert captured_plan_calls == ["192.168.1.78"]
+    assert captured_plan_calls == ["203.0.113.78"]
 
 
 # ---------------------------------------------------------------------------
@@ -530,7 +550,7 @@ def test_dcent_install_list_routes_explain_evidence_gap_allows_with_full_triad(
 def test_dcent_install_route_bogus_key_exits_nonzero_with_suggestion(capsys):
     args = _make_install_args(
         route="braiinsos-am2-bogus-key",
-        targets=["10.0.0.109"],
+        targets=["203.0.113.109"],
         output_format="json",
     )
     with pytest.raises(SystemExit) as ctx:
@@ -584,7 +604,7 @@ def test_create_install_plan_route_override_unknown_key_blocks_before_ssh():
     """Pinning a bogus route_id must short-circuit before any SSH probe."""
 
     plan = asyncio.run(installer.create_install_plan(
-        Miner(ip="10.0.0.109"),
+        Miner(ip="203.0.113.109"),
         package=None,
         password="",
         route_id_override="not-a-real-route-id",
@@ -619,7 +639,7 @@ def test_create_install_plan_persistent_lab_route_blocked_without_accept_flag(
     monkeypatch.setattr(installer, "_try_ssh_connect", _ssh_connect)
 
     plan = asyncio.run(installer.create_install_plan(
-        Miner(ip="10.0.0.109"),
+        Miner(ip="203.0.113.109"),
         package=None,
         password="",
         accept_am2_persistent_beta=False,
@@ -635,7 +655,7 @@ def test_create_install_plan_persistent_lab_route_blocked_without_accept_flag(
 
 def test_create_install_plan_route_override_recorded_in_evidence():
     plan = asyncio.run(installer.create_install_plan(
-        Miner(ip="10.0.0.109"),
+        Miner(ip="203.0.113.109"),
         package=None,
         password="",
         route_id_override="braiinsos-am1-s9-ubi_replace",

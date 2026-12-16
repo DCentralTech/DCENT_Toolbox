@@ -96,13 +96,13 @@ _WRITER_SPECS: dict[str, _WriterSpec] = {
     "am2-s19j": _WriterSpec(
         board_target="am2-s19j",
         relative_path=(
-            "dcentos/br2_external_dcentos/board/zynq/am2-s19jpro/"
+            "projects/dcentos/br2_external_dcentos/board/zynq/am2-s19jpro/"
             "rootfs-overlay/usr/sbin/sysupgrade"
         ),
-        sha256="37d1e765114e05893ca6b4bff5386024a0edc2510350210db81a41af457f4d76",
+        sha256="1d9c60d0d75b7bfa9b976648d97cc1255bad201e20d33faa018ace7d6df6453d",
         board_marker="am2-s19j",
         field_evidence=(
-            "exact S19j Pro lab unit/.25 AM2 MTD map plus inactive-UBI geometry and "
+            "exact S19j Pro lab units AM2 MTD map plus inactive-UBI geometry and "
             "offline nandsim/readback evidence"
         ),
         exact_field_layout_proven=True,
@@ -110,10 +110,10 @@ _WRITER_SPECS: dict[str, _WriterSpec] = {
     "am2-s19pro": _WriterSpec(
         board_target="am2-s19pro",
         relative_path=(
-            "dcentos/br2_external_dcentos/board/zynq/am2-s19pro/"
+            "projects/dcentos/br2_external_dcentos/board/zynq/am2-s19pro/"
             "rootfs-overlay/usr/sbin/sysupgrade"
         ),
-        sha256="ddf77c0a7e66d575db73a8a66a256f1031f187057b3e0de8c854b6a659ae694b",
+        sha256="f05d677437f6c828786b69a8f8d771949bb5a2630b16d49d7dca948e9aefa327",
         board_marker="am2-s19pro",
         field_evidence=(
             "writer inherits the S19j Pro 23/179/210 UBI template; exact S19 Pro "
@@ -124,14 +124,67 @@ _WRITER_SPECS: dict[str, _WriterSpec] = {
     "am2-s17p": _WriterSpec(
         board_target="am2-s17p",
         relative_path=(
-            "dcentos/br2_external_dcentos/board/zynq/am2-s17pro/"
+            "projects/dcentos/br2_external_dcentos/board/zynq/am2-s17pro/"
             "rootfs-overlay/usr/sbin/sysupgrade"
         ),
-        sha256="d78c2286c4b59f71aba3d6a50074573a40ab3eb9fee64f264ba6b7e778628b14",
+        sha256="9d4c2da1cc15ba260cba74ee800a9bfd975be4e7ba2f7a245fc35e4cb63ebdd1",
         board_marker="am2-s17p",
         field_evidence=(
             "writer inherits the S19j Pro A/B template; held raw S17 vendor runtime "
             "instead proves a six-partition ramfs layout"
+        ),
+        exact_field_layout_proven=False,
+    ),
+    # Wave-19 s17-update (2026-10-17): the remaining BM1397 17-series writers
+    # join the inventory. They are naming-clones of the am2-s17p writer
+    # (board pin + ambiguous-platform override variable differ; shell logic,
+    # am2_ota_* integration, 23/179/210 pre-flight and the fw_setenv flip are
+    # equivalent), so their safety contract is the shared
+    # _ORDERED_WRITER_CONTRACT. Their toolbox routes are registered
+    # (InstallSupportFact planner_outcome="supported") but
+    # exact_field_layout stays unproven: the 23/179/210 template is
+    # INHERITED from the am2-s19j live probe (same Zynq 7007S control
+    # board), never probed on these models — the writer's own on-device
+    # pre-flight still refuses any mismatch.
+    "am2-s17plus": _WriterSpec(
+        board_target="am2-s17plus",
+        relative_path=(
+            "projects/dcentos/br2_external_dcentos/board/zynq/am2-s17plus/"
+            "rootfs-overlay/usr/sbin/sysupgrade"
+        ),
+        sha256="b4e5939ead6aa993125df0233576afc8d6adcbdbcb743fff031c8b7600d6eac2",
+        board_marker="am2-s17plus",
+        field_evidence=(
+            "naming-clone of the am2-s17p writer; 23/179/210 template inherited "
+            "from the am2-s19j live probe, unconfirmed on live S17+ hardware"
+        ),
+        exact_field_layout_proven=False,
+    ),
+    "am2-t17": _WriterSpec(
+        board_target="am2-t17",
+        relative_path=(
+            "projects/dcentos/br2_external_dcentos/board/zynq/am2-t17/"
+            "rootfs-overlay/usr/sbin/sysupgrade"
+        ),
+        sha256="9ed69333b65caf49bbe452f06934cb912f61716972677a690ae893cc0e922e2f",
+        board_marker="am2-t17",
+        field_evidence=(
+            "naming-clone of the am2-s17p writer; 23/179/210 template inherited "
+            "from the am2-s19j live probe, unconfirmed on live T17 hardware"
+        ),
+        exact_field_layout_proven=False,
+    ),
+    "am2-t17plus": _WriterSpec(
+        board_target="am2-t17plus",
+        relative_path=(
+            "projects/dcentos/br2_external_dcentos/board/zynq/am2-t17plus/"
+            "rootfs-overlay/usr/sbin/sysupgrade"
+        ),
+        sha256="f01fdb4db90c903243ca3a2fedc81510b9bf6b1652c5bd157690c15293926688",
+        board_marker="am2-t17plus",
+        field_evidence=(
+            "naming-clone of the am2-s17p writer; 23/179/210 template inherited "
+            "from the am2-s19j live probe, unconfirmed on live T17+ hardware"
         ),
         exact_field_layout_proven=False,
     ),
@@ -389,7 +442,7 @@ def _capsule_evidence(
     spec: _CapsuleSpec,
     trust_root: Optional[Path],
 ) -> Am2CapsuleEvidence:
-    relative = f"research/firmware-archive/{spec.filename}"
+    relative = f"knowledge-base/firmware-archive/{spec.filename}"
     capsule = repo_root / relative
     if capsule.is_symlink():
         state = "unsafe-symlink"
@@ -482,7 +535,7 @@ def inventory_am2_persistence(repo_root: Path) -> Am2PersistentInventory:
         evidence_sources=(
             "exact reviewed DCENT_OS AM2 sysupgrade script hashes",
             "held raw S17/T17/S19 XIL capsule signatures and nested writer hashes",
-            "S19j Pro lab unit/.25 MTD and UBI live-probe records",
+            "S19j Pro lab units MTD and UBI live-probe records",
             "external-recovery full-NAND backup plan/manifest validators",
             "offline nandsim inactive-slot write/readback proof",
             "historical raw-MTD4 incident and libubootenv replacement commits",

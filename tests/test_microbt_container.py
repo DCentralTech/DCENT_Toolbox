@@ -640,3 +640,229 @@ def test_pre_existing_entry_count_paths_still_route_correctly() -> None:
     # entry_count = 7 + struct_version = 0x30 -> GEN3_FAT_MIXED
     buf[0x18:0x1C] = (0x30).to_bytes(4, "little")
     assert wm.identify(bytes(buf)) == wm.Generation.GEN3_FAT_MIXED
+
+
+# ----- Decoded inner-header laws (WHATSMINER-M60-DESK-LANE §1.1, 2026-11-06) -
+#
+# Four laws formalized from read-only arithmetic over held bytes, verified
+# on 8 independent inner headers (4 x 2025 Gen-3 OTA + 3 x 2022 Gen-2 fat,
+# both HELD-BYTES, plus the pinned NeedUpgradeAgain recovery header — the
+# raw 184 header bytes are embedded in the repo module
+# ``microbt_h616_recovery_payload``, so the tail-law test below runs even
+# when the off-host corpora are absent).
+#
+# Corpus-gated tests follow the house held-file-absent skip pattern
+# (``_sample`` above): on a checkout without the firmware-archive they
+# SKIP cleanly; on a host with the corpus they verify against real bytes.
+
+
+def _iter_held_inner_headers(key: str):
+    """Yield ``(entry, inner_header_bytes, encrypted_payload_bytes)`` for
+    every entry of a held Gen-2/Gen-3 specimen (skips if absent)."""
+    sample = _sample(key)
+    data = sample.read_bytes()
+    outer = wm.parse_header(data[: wm.GEN2_OUTER_HEADER_SIZE])
+    assert isinstance(outer, (wm.Gen2OuterHeader, wm.Gen3OuterHeader))
+    for entry in outer.entries:
+        header = data[entry.file_offset : entry.file_offset + wm.INNER_HEADER_SIZE]
+        payload = data[
+            entry.file_offset + wm.INNER_HEADER_SIZE : entry.file_offset + entry.subimage_size
+        ]
+        yield entry, header, payload
+
+
+# Law 1 — tail law: tail(+0xB4, LE u32) == ~CRC32(header[0:0xB4]).
+
+
+def test_tail_law_holds_on_all_held_2025_gen3_and_2022_gen2_headers() -> None:
+    """``verify_inner_tail`` matches + the 0xFFFFFFFF residue on all seven
+    file-held inner headers (4 x Gen-3 2025 + 3 x Gen-2 2022)."""
+    for key in ("gen3", "gen2_fat"):
+        for entry, header, _payload in _iter_held_inner_headers(key):
+            verdict = wm.verify_inner_tail(header)
+            assert verdict.matches, (
+                f"{key} entry {entry.soc_tag}: stored tail "
+                f"{verdict.stored_tail:08x} != computed {verdict.computed_tail:08x}"
+            )
+            assert verdict.residue_ok
+            assert verdict.whole_header_crc32 == wm.INNER_TAIL_WHOLE_CRC_RESIDUE
+
+
+def test_tail_law_holds_on_pinned_recovery_header_hex() -> None:
+    """Always-on (no corpus needed): the pinned NeedUpgradeAgain h616
+    recovery header — complete raw bytes embedded in the repo module —
+    satisfies the tail law with stored tail 0x49969da6 (bytes a69d9649)
+    and the forced whole-header residue 0xffffffff."""
+    from dcent_toolbox.core.microbt_h616_recovery_payload import (
+        H616_NEED_UPGRADE_AGAIN_ARTIFACT,
+    )
+
+    header = bytes.fromhex(H616_NEED_UPGRADE_AGAIN_ARTIFACT.raw_header_hex)
+    assert len(header) == wm.INNER_HEADER_SIZE
+    verdict = wm.verify_inner_tail(header)
+    assert verdict.matches
+    assert verdict.stored_tail == 0x49969DA6
+    assert verdict.residue_ok
+    assert wm.compute_inner_tail(header) == 0x49969DA6
+
+
+def test_tail_verify_detects_a_corrupted_header() -> None:
+    """A single flipped byte inside the checksummed span must fail the
+    tail law (the check is a real integrity check, not a tautology)."""
+    from dcent_toolbox.core.microbt_h616_recovery_payload import (
+        H616_NEED_UPGRADE_AGAIN_ARTIFACT,
+    )
+
+    header = bytearray(bytes.fromhex(H616_NEED_UPGRADE_AGAIN_ARTIFACT.raw_header_hex))
+    header[0] ^= 0x01  # corrupt the checksummed span, tail unchanged
+    verdict = wm.verify_inner_tail(bytes(header))
+    assert verdict.matches is False
+    assert verdict.residue_ok is False
+
+
+def test_tail_helpers_raise_on_short_buffers() -> None:
+    with pytest.raises(wm.TruncatedContainerError):
+        wm.compute_inner_tail(b"\x00" * (wm.INNER_TAIL_OFFSET - 1))
+    with pytest.raises(wm.TruncatedContainerError):
+        wm.whole_inner_header_crc32(b"\x00" * (wm.INNER_HEADER_SIZE - 1))
+    with pytest.raises(wm.TruncatedContainerError):
+        wm.verify_inner_tail(b"\x00" * 100)
+
+
+def test_tail_law_forces_the_whole_header_residue_arithmetically() -> None:
+    """The residue explanation: crc32(data || ~crc32(data)) == 0xFFFFFFFF
+    for any ``data`` under the zlib convention — so the construction, not
+    coincidence, produces the corpus-observed constant."""
+    import zlib
+
+    blob = bytes(range(180))
+    tail = (~zlib.crc32(blob)) & 0xFFFFFFFF
+    assert zlib.crc32(blob + tail.to_bytes(4, "little")) & 0xFFFFFFFF == 0xFFFFFFFF
+
+
+# Law 2 — payload-hash law: payload_hash16 == MD5(encrypted payload).
+
+
+def test_md5_law_holds_on_all_held_entries() -> None:
+    """``payload_hash16 == MD5(encrypted payload)`` on all seven file-held
+    entries — cross-rail (OTA + fat bundle) and cross-generation."""
+    import hashlib
+
+    for key in ("gen3", "gen2_fat"):
+        for entry, header, payload in _iter_held_inner_headers(key):
+            inner = wm.parse_inner_header(header)
+            assert wm.verify_inner_payload_md5(inner, payload), (
+                f"{key} entry {entry.soc_tag}: +0x24 is not MD5(payload)"
+            )
+            # The record's "SHA-256[0:16]" label stays REFUTED:
+            sha16 = hashlib.sha256(payload).digest()[:16]
+            assert sha16 != inner.payload_hash16
+
+
+def test_md5_law_rejects_a_modified_payload() -> None:
+    """Integrity behaviour: one flipped payload byte breaks the MD5 match
+    (and the scope stays integrity-only — never authentication)."""
+    from dcent_toolbox.core.microbt_h616_recovery_payload import (
+        H616_NEED_UPGRADE_AGAIN_ARTIFACT,
+    )
+
+    header = bytes.fromhex(H616_NEED_UPGRADE_AGAIN_ARTIFACT.raw_header_hex)
+    inner = wm.parse_inner_header(header)
+    payload = bytearray(b"\x00" * 64)
+    import hashlib
+
+    payload_digest = hashlib.md5(bytes(payload)).digest()
+    synthetic = wm.InnerHeader(
+        magic1=inner.magic1,
+        magic2=inner.magic2,
+        variant=inner.variant,
+        build_unix=inner.build_unix,
+        model_code=inner.model_code,
+        raw_size=inner.raw_size,
+        enc_size=len(payload),
+        payload_hash16=payload_digest,
+        version_flag=inner.version_flag,
+        aux=inner.aux,
+    )
+    assert wm.verify_inner_payload_md5(synthetic, bytes(payload))
+    payload[0] ^= 0x01
+    assert not wm.verify_inner_payload_md5(synthetic, bytes(payload))
+
+
+# Law 3 — geometry law: subimage_size == 0xB8 + enc_size (diff = 0).
+
+
+def test_geometry_law_holds_exactly_on_all_held_entries() -> None:
+    for key in ("gen3", "gen2_fat"):
+        for entry, header, _payload in _iter_held_inner_headers(key):
+            inner = wm.parse_inner_header(header)
+            assert entry.subimage_size - (
+                wm.INNER_HEADER_SIZE + inner.enc_size
+            ) == 0, f"{key} entry {entry.soc_tag}: geometry diff != 0"
+            assert wm.verify_subimage_geometry(entry.subimage_size, inner.enc_size)
+
+
+def test_geometry_law_rejects_off_by_one() -> None:
+    assert wm.verify_subimage_geometry(wm.INNER_HEADER_SIZE + 100, 100)
+    assert not wm.verify_subimage_geometry(wm.INNER_HEADER_SIZE + 101, 100)
+    assert not wm.verify_subimage_geometry(wm.INNER_HEADER_SIZE + 99, 100)
+
+
+# Law 4 — Gen-3 outer-slot grammar (struct-version word / model-code ASCII / h616).
+
+
+def test_gen3_outer_slots_grammar_on_held_2025_container() -> None:
+    """Slots 0/1 open with the LE u32 struct-version word 0x30 (legacy
+    family decode "0"); slots 2/3 carry ASCII "1011200000" (M60S); all
+    four carry "h616" at +0x10 and every grammar_matches flag is True."""
+    sample = _sample("gen3")
+    with open(sample, "rb") as fh:
+        head = fh.read(wm.ENTRY_TABLE_OFFSET + 4 * wm.ENTRY_STRIDE)
+    slots = wm.parse_gen3_outer_slots(head)
+    assert len(slots) == 4
+    assert [s.family_ascii for s in slots] == [
+        "0",
+        "0",
+        wm.GEN3_SLOT_MODEL_CODE_ASCII,
+        wm.GEN3_SLOT_MODEL_CODE_ASCII,
+    ]
+    assert slots[0].family_word == wm.GEN3_SLOT_STRUCT_VERSION_WORD
+    assert slots[1].family_word == wm.GEN3_SLOT_STRUCT_VERSION_WORD
+    assert all(s.soc_tag == "h616" for s in slots)
+    assert all(s.grammar_matches for s in slots)
+    # The slot record agrees field-for-field with the legacy entry parse.
+    outer = wm.parse_header(head[: wm.GEN2_OUTER_HEADER_SIZE])
+    assert isinstance(outer, wm.Gen3OuterHeader)
+    for slot, entry in zip(slots, outer.entries):
+        assert slot.file_offset == entry.file_offset
+        assert slot.subimage_size == entry.subimage_size
+        assert slot.variant_or_type == entry.variant_or_type
+        assert slot.family_ascii == entry.family_code
+
+
+def test_gen3_outer_slots_refuses_non_gen3_shapes() -> None:
+    with pytest.raises(wm.UnknownContainerError):
+        wm.parse_gen3_outer_slots(b"\x00" * 0x1A9C)  # no magic at all
+    # Gen-2 fat shape (entry_count 3) must be refused — the grammar is
+    # only pinned for the Gen-3 single-SoC table. (Skips with the corpus
+    # absent, per the held-file-absent pattern.)
+    gen2 = _sample("gen2_fat")
+    with open(gen2, "rb") as fh:
+        head = fh.read(wm.ENTRY_TABLE_OFFSET + 4 * wm.ENTRY_STRIDE)
+    with pytest.raises(wm.UnknownContainerError):
+        wm.parse_gen3_outer_slots(head)
+
+
+def test_gen3_outer_slots_flags_a_grammar_violation() -> None:
+    """A mutated family word must flip the per-slot grammar_matches flag
+    (the conformance flag is live, not decorative)."""
+    sample = _sample("gen3")
+    with open(sample, "rb") as fh:
+        head = bytearray(fh.read(wm.ENTRY_TABLE_OFFSET + 4 * wm.ENTRY_STRIDE))
+    # Corrupt slot 0's family word (0x30 -> 0x31).
+    head[wm.ENTRY_TABLE_OFFSET] = 0x31
+    slots = wm.parse_gen3_outer_slots(bytes(head))
+    assert slots[0].grammar_matches is False
+    assert slots[1].grammar_matches is True
+    assert slots[2].grammar_matches is True
+    assert slots[3].grammar_matches is True

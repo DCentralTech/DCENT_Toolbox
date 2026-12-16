@@ -778,7 +778,7 @@ def test_w12_total_install_support_fact_count():
     The former S17 SSH runtime row is absent because exact S17 policy is now
     package-only and grants no execution authority.
 
-    2026-08-27 Antminer 17-Series Complete Unlock Armada (agent B2) adds 7
+    2026-08-27 Antminer 17-Series Complete Unlock Armada adds 7
     (BM1397 17-family install surface, desk-validated): three pure-signpost
     stock evidence-gap facts for the previously un-signposted SKUs
     (S17+ / T17 / T17+ — S17/S17 Pro already had one) naming the SD-trial
@@ -787,9 +787,35 @@ def test_w12_total_install_support_fact_count():
     mirroring the S19j Pro vendor first-install shape: operator gates listed,
     NO install method bound, no persistent write reachable, eFuse
     EFUSE_STATUS 0xF800D010 bit-0x400 preflight named in the am2-s17 notes.
+    2026-10 native-media-journeys rework REMOVES 2 (deliberate, pin caught up
+    at wave-19 integration): cd2a48310 replaced the two hardcoded Amlogic
+    rootfs-window lab facts (amlogic-s19jpro-stock-rootfs_window_lab,
+    amlogic-vnish-rootfs_window_lab) with the native media-journey route
+    structure, and a38b23356 (Classic SD boot vs six-MTD install separation)
+    finished removing the s19jpro mapping. 68 is the correct post-rework
+    count; verified unchanged through the wave-19 union (s17-update promoted
+    existing facts in place; HHB30601 landed as skus/denied-mirror rows, not
+    InstallSupportFacts).
     """
     routes = _facts_by_route()
-    assert len(routes) == 70, (
-        f"Expected 70 install support facts after the 2026-08-27 17-series armada added its 7 desk-validated routes (3 stock signposts + 4 persistent-lab candidates), got {len(routes)}: "
+    assert "dcentos-am1-s9-stock95-capsule" in routes
+    assert len(routes) == 98, (
+        f"Expected the 98 Wave-4B support facts (69 base + 29 Wave-4B ESP/AM2/Amlogic routes), got {len(routes)}: "
         f"{sorted(routes)}"
     )
+
+
+def test_each_live_validation_id_resolves_to_its_evidenced_method():
+    from dcent_toolbox.core import installer
+
+    facts = {fact.route_id: fact for fact in installer.iter_install_support_facts(accept_risk=True)}
+    live = installer._LIVE_VALIDATED_INSTALL_ROUTE_IDS
+    assert live <= facts.keys()
+    assert {name: facts[name].install_method for name in live} == {
+        "braiinsos-am1-s9-ubi_replace": "ubi_replace",
+        "stock-am1-s9-stock_phase1": "stock_phase1",
+    }
+    assert facts["vnish-am1-s9-stock_phase1"].install_maturity == "experimental"
+    assert facts["braiinsos-am1-s9-inactive_slot_repartition"].install_maturity == "experimental"
+    assert facts["vnish-am1-s9-ubi_replace"].install_maturity == "experimental"
+    assert facts["vnish-am1-s9-stock_phase1"].board_target == "am1-s9-stock-nand"

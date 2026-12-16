@@ -29,7 +29,7 @@ Reference the project docs routes (mirrored verbatim — do not paraphrase):
                           until SD recovery + backup + restore proof
 * cv1835 family         → no install route; offline-analysis artifacts only
 
-The lab unit (192.168.1.78) evidence-gap warning is surfaced by the
+The lab unit (203.0.113.78) evidence-gap warning is surfaced by the
 wizard's Step 4 (confirmation), not by the classifier — the
 classifier is target-agnostic except for the per-route prerequisites.
 """
@@ -675,7 +675,7 @@ def _routes_am3_aml(ctx: RouteContext, family: str) -> list[RoutePlan]:
         "LAB ONLY — not a fleet migration path",
         "No post-reboot management reachability proof",
     )
-    if ctx.host == "192.168.1.78":
+    if ctx.host == "203.0.113.78":
         lab_contras = lab_contras + (
             "lab unit is flagged as evidence-gap target in the project docs — "
             "operator must explicitly authorise (double-Y gate)",
@@ -829,6 +829,8 @@ def classify_routes(ctx: RouteContext) -> list[RoutePlan]:
     each route did or didn't fit the target.
     """
     family = (ctx.family or "").strip().lower()
+    exact_cards = {card.target: name for name, card in MODEL_INSTALL_CARDS.items()}
+    family = exact_cards.get(family, family)
     if family == "am1-s9":
         plans = _routes_am1_s9(ctx)
     elif family in {"am2-s17", "am2-s17p", "am2-s19", "am2-s19pro", "am2-s19jpro"}:

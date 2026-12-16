@@ -159,7 +159,7 @@ _FAMILY_BY_PREFIX: tuple[tuple[str, str], ...] = (
 # control board family is often labelled Bitmain "BHB56xx" in marketing notes.
 # P0 honesty (2026-08-11): do NOT fuse S19k Pro with S21 under that umbrella.
 #   * S19k Pro = BM1366 NoPic; exact evidence profiles use BHB56902 (lab unit,
-#     slots 1/2/3) or BHB56903 (.88, slots 2/3). SKU alone is not identity.
+#     slots 1/2/3) or BHB56903 (lab unit, slots 2/3). SKU alone is not identity.
 #   * S21 / S21 Pro / S21 XP keep their own amlogic-* board_targets (BM1368 /
 #     BM1370) — routes must stay distinct
 #   * Refuse BHB68603 (and BHB686*) on the S19k path
@@ -276,6 +276,10 @@ _NONINSTALLABLE_EVIDENCE_BOARDS: tuple[tuple[str, str], ...] = (
     ("am2-xil-s19j", "am2"),
     ("am2-xil-s19xp", "am2"),
     ("am2-xil-t19", "am2"),
+    # The signed native T19 and the exact S23e stock/model path are distinct
+    # from their corresponding vendor-media or generic controller identities.
+    ("am2-t19", "am2"),
+    ("am2-s23e-u2h", "am2"),
     # Exact S19+ product/controller identity from the held Bosminer roster and
     # VNish Xilinx NAND package. Catalog visibility is evidence-only: no
     # BoardDesc, DCENT install fact, PIC/PSU route, or runtime is registered.
@@ -301,9 +305,55 @@ _NONINSTALLABLE_EVIDENCE_BOARDS: tuple[tuple[str, str], ...] = (
     # non-installable evidence (installable would become True and the
     # noninstallable-evidence contract would fail).
     ("amlogic-s19jproplus", "amlogic"),
+    # Exact S19a (BHB28611) and S19j Pro A (BHB42603/31/51) registry
+    # ReleaseChannel::Beta work-engine targets (wave-14 support-matrix-gate,
+    # 2026-10-15): exact native runtimes exist, but both install routes are
+    # denied so neither is an install fact. EXPERIMENTAL skus.conf rows must
+    # resolve here for classification/diagnostics (same contract as the
+    # am1-s9k seed); per-target ASIC truth is pinned in ``_PER_TARGET_ASIC``.
+    ("am2-s19a", "am2"),
+    ("am2-s21e-xp-hydro", "am2"),
+    ("am3-s19jproa", "amlogic"),
     # Exact S21+ product identity. Revision/PIC/PSU/storage remain conflicted,
     # so this is deliberately catalog-only and non-installable.
     ("amlogic-s21plus", "amlogic"),
+    # Exact existing denied matrix keys: diagnostic family only, no
+    # inherited ASIC, board revision, voltage, transport or install fact.
+    ("amlogic-s21proplus", "amlogic"),
+    ("amlogic-s21plusplus", "amlogic"),
+    # S23-generation identity rows (2026-11-05 round-5 registration): both
+    # held contract-verified stock BMUs decode-settled (AMLCtrl_H6HB83XXX /
+    # AMLCtrl_H1HB83XXX carriers); catalog/diagnostic family only — no ASIC,
+    # revision, voltage, transport or install fact inherited from any sibling.
+    ("amlogic-s23", "amlogic"),
+    ("amlogic-u3s23h", "amlogic"),
+    # U2L9H (2026-11-06 round-5 top lane, HAMMER-U3-PARITY §3.5): the
+    # prior-gen U2 Scrypt container on the M60S/BCB100 evidence-only
+    # pattern — held VNish aml corpus + official tree row; diagnostic
+    # family only, no inherited fact, no install route.
+    ("amlogic-u2l9h", "amlogic"),
+    # CV wave 2b (2026-11-05): the three VNish-overlay cells — diagnostic
+    # family only, evidence rows; no inherited fact.
+    ("cv1835-s19xp", "cv1835"),
+    # Independently rooted S19j XP Cvitek stock inputs and the development model.
+    ("cv1835-s19jxp", "cv1835"),
+    ("cv1835-t21", "cv1835"),
+    ("cv1835-s21plus-hydro", "cv1835"),
+    # (2026-11-06 drift pass note: am1-s11 and innosilicon-t2tz surfaced in
+    # the coverage sweep but were NOT added here — both carry install-fact
+    # rows (evidence-gap class), so the no-install-fact contract of this
+    # table does not apply to them.)
+    # WhatsMiner M60S (2026-11-06): REMOVED from this pairing — the W12 lane
+    # gave it an install-fact row (route stock-whatsminer-m60s-evidence-gap,
+    # install_target_state disabled_coming_later), so the "intentionally NO
+    # install fact" contract of this table no longer holds for it. Its
+    # board_family still derives to the H616 refinement ("whatsminer-h616")
+    # with device family "whatsminer"; install stays denied by the fact's own
+    # state, not by catalog absence.
+    # Pre-existing SUPPORT_MATRIX rows surfaced by the 2026-11-06 drift pass
+    # (the M60S registration's row-count move re-ran the coverage sweep):
+    # diagnostic families only, no inherited fact.
+
     # 2026-08-02: DCENT_OS registered `bcb100-s19jpro` as an all-`Denied`
     # `BoardDesc` row, so the `bcb100-s19jpro-passthrough-lab` install fact is
     # no longer published and the exact SKU left the install-fact registry.
@@ -318,6 +368,74 @@ _NONINSTALLABLE_EVIDENCE_BOARDS: tuple[tuple[str, str], ...] = (
     ("cv1835-s21", "cv1835"),
     ("cv1835-t19", "cv1835"),
     ("cv1835-t21", "cv1835"),
+    # Exact host-evidence identities from the release readiness inventory.
+    ("am2-s19kpro-bhb56902-dash", "am2"),
+    ("am2-s19kpro-bhb56903", "am2"),
+    ("am2-s19kpro-bhb56907", "am2"),
+    ("am2-s19xpplus", "am2"),
+    ("am2-xil-s19j-xp-bhb56804-dash", "am2"),
+    ("am3-bb-s19-classic", "am3-bb"),
+    ("am3-bb-s19j-126-nopic", "am3-bb"),
+    ("am3-bb-s19j-88-nopic", "am3-bb"),
+    ("am3-bb-s19j-plus", "am3-bb"),
+    ("am3-bb-s19jpro-a", "am3-bb"),
+    ("am3-bb-s19jpro-nopic", "am3-bb"),
+    ("am3-bb-s19jpro-pic", "am3-bb"),
+    ("am3-bb-s19jpro-plus", "am3-bb"),
+    ("am3-bb-s19jpro-plus-nopic", "am3-bb"),
+    ("am3-bb-s19jxp", "am3-bb"),
+    ("am3-bb-s19kpro", "am3-bb"),
+    ("am3-bb-s19pro", "am3-bb"),
+    ("am3-bb-s19xp", "am3-bb"),
+    ("am3-bb-s19xpplus", "am3-bb"),
+    ("am3-s19-126", "amlogic"),
+    ("am3-s19-88", "amlogic"),
+    ("am3-s19-classic", "amlogic"),
+    ("am3-s19j", "amlogic"),
+    ("am3-s19j-88-nopic", "amlogic"),
+    ("am3-s19jplus", "amlogic"),
+    ("am3-s19jpro-nopic", "amlogic"),
+    ("am3-s19jpro-nopic-bhb42603", "amlogic"),
+    ("am3-s19jpro-nopic-bhb42631", "amlogic"),
+    ("am3-s19jpro-nopic-bhb42651", "amlogic"),
+    ("am3-s19jpro-pic", "amlogic"),
+    ("am3-s19jpro-plus-nopic", "amlogic"),
+    ("am3-s19kpro-nopic", "amlogic"),
+    ("am3-s19pro-aml", "amlogic"),
+    ("am3-s19xp-plus", "amlogic"),
+    ("amlogic-s21imm", "amlogic"),
+    ("amlogic-s21xpimm", "amlogic"),
+    ("bmm100", "stm32mp157c"),
+    ("bmm101", "stm32mp157c"),
+    ("cv1835-s19", "cv1835"),
+    ("cv1835-s19-126", "cv1835"),
+    ("cv1835-s19-88", "cv1835"),
+    ("cv1835-s19j", "cv1835"),
+    ("cv1835-s19j-plus", "cv1835"),
+    ("cv1835-s19jpro-nopic", "cv1835"),
+    ("cv1835-s19jpro-plus-nopic", "cv1835"),
+    ("cv1835-s19jproa", "cv1835"),
+    ("cv1835-s19jproplus", "cv1835"),
+    ("cv1835-s19jxp-bhb56804-dash", "cv1835"),
+    ("cv1835-s19kpro-nopic", "cv1835"),
+    ("cv1835-s19kpro-nopic-bhb56902-dash", "cv1835"),
+    ("cv1835-s19pro", "cv1835"),
+    ("cv1835-s19xp-hydro", "cv1835"),
+    ("cv1835-s19xpplus", "cv1835"),
+    ("cv1835-t21-bhb68701-dash", "cv1835"),
+    ("cv1835-u3s21exph", "cv1835"),
+    ("epic-antminer-umc-s19j", "epic-umc-stm32mp153"),
+    ("epic-antminer-umc-s19jpro", "epic-umc-stm32mp153"),
+    ("epic-antminer-umc-s19jpro-plus", "epic-umc-stm32mp153"),
+    ("epic-antminer-umc-s19jxp", "epic-umc-stm32mp153"),
+    ("epic-antminer-umc-s19kpro", "epic-umc-stm32mp153"),
+    ("epic-antminer-umc-s19xp", "epic-umc-stm32mp153"),
+    ("epic-antminer-umc-s21", "epic-umc-stm32mp153"),
+    ("epic-antminer-umc-s21-plus", "epic-umc-stm32mp153"),
+    ("epic-antminer-umc-s21pro", "epic-umc-stm32mp153"),
+    ("epic-antminer-umc-s21xp", "epic-umc-stm32mp153"),
+    ("epic-antminer-umc-t21", "epic-umc-stm32mp153"),
+    ("t21-xil-bhb68701-dash", "am2"),
 )
 
 # Planning/research rows that do not yet have a production install source.
@@ -361,9 +479,43 @@ _RESEARCH_PREVIEW_BOARDS: tuple[
         "avalon-nano3",
         "avalon-home",
         ("A319x",),
-        ("K230/K210",),
+        ("K230",),
         ("Avalon Nano 3",),
         ("Avalon Nano 3",),
+        ("stock-canaan",),
+        "avalonminer-home",
+    ),
+    # Inventory identity from Canaan's Mini 3 VERSION and estats examples.
+    (
+        "avalon-mini3",
+        "avalon-home",
+        ("A3197S",),
+        (),
+        ("Avalon Mini 3", "Avalon Mini3"),
+        ("Avalon Mini 3", "Avalon Mini3"),
+        ("stock-canaan",),
+        "avalonminer-home",
+    ),
+    # Canaan Avalon Nano 3S (12x A3197S, K230) — admitted-for-development
+    # 2026-11-03 (adversarial campaign lane NANO3S-F, TNA/HPO report finding
+    # T-11): the TNA-OS v0.4.7 acquisition unlocked a desk-recovered A3197S
+    # register/init map (dcent-avalon-a3197s/src/tna_evidence.rs)
+    # and the daemon-side dev-stage profile (``dcent-avalon-proto``
+    # ``nano3s_profile``). Identity-only: NO mining engine, and the only
+    # install-side evidence is the existing KBURN rail's pinned Nano 3S NAND
+    # map + held stock donor (``k230_image_build`` / ``k230_flasher``) —
+    # research-preview carries no customer-install claim.
+    # Round-5 G3 (2026-11-06, NANO3-NANO3S-GAPMAP): the family now ALSO has
+    # a registered dcentrald evidence-retained row (``board_desc.rs``
+    # ``avalon-nano3s``, BoardFamily ``k230``) with every install facet
+    # denied — the catalog posture above is unchanged by it.
+    (
+        "avalon-nano3s",
+        "avalon-home",
+        ("A3197S",),
+        ("K230",),
+        ("Avalon Nano 3S",),
+        ("Avalon Nano 3S",),
         ("stock-canaan",),
         "avalonminer-home",
     ),
@@ -477,6 +629,12 @@ _PER_TARGET_ASIC: dict[str, tuple[str, ...]] = {
     "amlogic-s21pro": ("BM1370",),
     "amlogic-s21xp": ("BM1370",),
     "amlogic-s21plus": ("BM1370",),
+    # Wave-14 support-matrix-gate (2026-10-15): per-target truth for the two
+    # new ENGINE-BETA evidence seeds, pinned from the skus.conf registry rows
+    # (S19a = BHB28611 BM1398 72/chain; S19j Pro A = BHB42603/31/51 A126
+    # BM1362 3x126) so the safety split stays row-exact, not generation-mix.
+    "am2-s19a": ("BM1398",),
+    "am3-s19jproa": ("BM1362",),
 }
 
 
@@ -588,19 +746,19 @@ ESP_BOARD_VERSION_PROFILES: tuple[EspBoardVersionDescriptor, ...] = (
     # honest: no driver exists for those parts, so the firmware refuses
     # mining fail-closed on them. `MSBT0501` rows are the Hammer DC0x
     # SCRYPT boards — the only non-SHA-256 entries in the registry.
-    EspBoardVersionDescriptor("2.2", "bitaxe-max", "Max", "BM1397", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
-    EspBoardVersionDescriptor("102", "bitaxe-max", "Max", "BM1397", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
-    EspBoardVersionDescriptor("0.11", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
-    EspBoardVersionDescriptor("201", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
-    EspBoardVersionDescriptor("202", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
-    EspBoardVersionDescriptor("203", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
-    EspBoardVersionDescriptor("204", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
-    EspBoardVersionDescriptor("205", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("2.2", "bitaxe-max", "Max", "BM1397", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("102", "bitaxe-max", "Max", "BM1397", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("0.11", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("201", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("202", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("203", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("204", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("205", "bitaxe-ultra", "Ultra", "BM1366", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "experimental"),
     EspBoardVersionDescriptor("207", "bitaxe-ultra", "Ultra", "BM1366", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "host", "supported"),
     EspBoardVersionDescriptor("302", "bitaxe-hex-ultra", "HexUltra", "BM1366", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
     EspBoardVersionDescriptor("303", "bitaxe-hex-ultra", "HexUltra", "BM1366", 6, "Tps546", "Emc2302", "Tmp1075", False, "Ssd1306", "host", "experimental"),
-    EspBoardVersionDescriptor("400", "bitaxe-supra", "Supra", "BM1368", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
-    EspBoardVersionDescriptor("401", "bitaxe-supra", "Supra", "BM1368", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "supported"),
+    EspBoardVersionDescriptor("400", "bitaxe-supra", "Supra", "BM1368", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "experimental"),
+    EspBoardVersionDescriptor("401", "bitaxe-supra", "Supra", "BM1368", 1, "Ds4432u", "Emc2101", "Emc2101", True, "Ssd1306", "host", "experimental"),
     EspBoardVersionDescriptor("402", "bitaxe-supra", "Supra", "BM1368", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "host", "supported"),
     EspBoardVersionDescriptor("403", "bitaxe-supra", "Supra", "BM1368", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "host", "supported"),
     EspBoardVersionDescriptor("600", "bitaxe-gamma", "Gamma", "BM1370", 1, "Tps546", "Emc2101", "Emc2101", False, "Ssd1306", "focused-run", "supported"),
@@ -652,6 +810,7 @@ ESP_BOARD_VERSION_PROFILES: tuple[EspBoardVersionDescriptor, ...] = (
     # evidence keeps every row Experimental and grants no live energization.
     EspBoardVersionDescriptor("4006", "nerdqaxe-plus", "NerdQaxePlus", "BM1368", 4, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
     EspBoardVersionDescriptor("4007", "nerdqaxe-pp", "NerdQaxePP", "BM1370", 4, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
+    EspBoardVersionDescriptor("502", "nerdqaxe-pp", "NerdQaxePP", "BM1370", 4, "Tps546", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
     EspBoardVersionDescriptor("4008", "nerdoctaxe-plus", "NerdOctaxePlus", "BM1368", 8, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
     EspBoardVersionDescriptor("4009", "nerdoctaxe-gamma", "NerdOctaxeGamma", "BM1370", 8, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
     EspBoardVersionDescriptor("4010", "nerdnos", "NerdNOS", "BM1397", 1, "None", "None", "None", False, "None", "host", "experimental"),
@@ -662,6 +821,18 @@ ESP_BOARD_VERSION_PROFILES: tuple[EspBoardVersionDescriptor, ...] = (
     # channels 2/3. Headless: two status LEDs, no panel.
     EspBoardVersionDescriptor("4100", "bitforge-nano", "BitForgeNano", "BM1370", 2, "Tps546", "Emc2101", "Emc2101", True, "None", "host", "experimental"),
     EspBoardVersionDescriptor("4200", "bitaxe-naja", "BitaxeNaja", "BM1373", 2, "Tps546", "Emc2103", "Emc2103", False, "None", "host", "experimental"),
+)
+
+# Supplemental ESP32 target rail profiles for touch-accessory and original
+# NerdQAxe targets whose hardware revision IDs share/extend the base Bitaxe
+# TPS546 / Nerd multi-phase lines. Kept separate from ESP_BOARD_VERSION_PROFILES
+# so the 1:1 Rust `BoardVersionProfile::ALL` drift gate stays exact while
+# `esp_rail_risk` and `build_board_catalog` recognize `bitaxe-touch` (602),
+# `bitaxe-gt-touch` (802), and `nerdqaxe` (4000) without false-positive DS4432U gates.
+ESP_SUPPLEMENTAL_RAIL_PROFILES: tuple[EspBoardVersionDescriptor, ...] = (
+    EspBoardVersionDescriptor("602", "bitaxe-touch", "Touch", "BM1370", 1, "Tps546", "Emc2101", "Emc2101", False, "BapTouch", "host", "experimental"),
+    EspBoardVersionDescriptor("802", "bitaxe-gt-touch", "GtTouch", "BM1370", 2, "Tps546", "Emc2103", "Emc2103", False, "BapTouch", "host", "experimental"),
+    EspBoardVersionDescriptor("4000", "nerdqaxe", "NerdQaxe", "BM1366", 4, "Tps5364x", "Emc2302", "Tmp1075", False, "TDisplayS3", "host", "experimental"),
 )
 
 
@@ -729,6 +900,7 @@ def build_board_catalog() -> tuple[BoardDescriptor, ...]:
         BITAXE_DCENTOS_ESP_TARGETS,
         iter_install_support_facts,
     )
+    from dcent_toolbox.core.zynq_stock_boot_inputs import SUPPORTED_TARGETS
 
     acc: dict[str, _Acc] = {}
 
@@ -746,7 +918,8 @@ def build_board_catalog() -> tuple[BoardDescriptor, ...]:
         # First fact to name the family wins; facts for one target agree.
         if not a.board_family and fact.board_family:
             a.board_family = fact.board_family
-        a.installable = True
+        if fact.install_target_state != "disabled_coming_later":
+            a.installable = True
         a._add(a.product_families, (fact.product_family,))
         a._add(a.source_firmwares, (fact.source_firmware,))
         if "install-facts" not in a.sources:
@@ -798,6 +971,14 @@ def build_board_catalog() -> tuple[BoardDescriptor, ...]:
         if "noninstallable-evidence" not in a.sources:
             a.sources.append("noninstallable-evidence")
 
+    # Authenticated stock boot-input profiles identify precise boards. The
+    # catalog can resolve those identities without granting install authority.
+    for target in SUPPORTED_TARGETS:
+        a = get(target)
+        if not a.board_family:
+            a.board_family = "am2"
+        a.sources.append("stock-boot-inputs")
+
     # Pass 6 - research/experimental family rows that are known enough for
     # host-only simulation and support-matrix binding, but not production
     # install/release claims.
@@ -827,7 +1008,7 @@ def build_board_catalog() -> tuple[BoardDescriptor, ...]:
     # Pass 7 — ESP board-version profiles already mirror dcentaxe-hal. Ingest
     # their board_targets so SUPPORT_MATRIX / lookup_board see Hammer, Nerd,
     # Lucky, Gamma Duo/GT, and DCENT_axe without a second transcribed table.
-    for profile in ESP_BOARD_VERSION_PROFILES:
+    for profile in (*ESP_BOARD_VERSION_PROFILES, *ESP_SUPPLEMENTAL_RAIL_PROFILES):
         target = profile.board_target
         if not target:
             continue
@@ -873,16 +1054,37 @@ def iter_boards() -> tuple[BoardDescriptor, ...]:
 
 
 def iter_esp_board_versions() -> tuple[EspBoardVersionDescriptor, ...]:
-    """Return ESP/Bitaxe runtime board_version descriptors."""
+    """Return ESP/Bitaxe runtime board_version descriptors (1:1 Rust mirror)."""
     return ESP_BOARD_VERSION_PROFILES
 
 
-def lookup_esp_board_version(board_version: str) -> Optional[EspBoardVersionDescriptor]:
-    """Return the ESP descriptor for a runtime board_version, or ``None``."""
+def iter_esp_rail_profiles() -> tuple[EspBoardVersionDescriptor, ...]:
+    """Return all ESP32 rail descriptors including Bitaxe Touch (602) & GT-Touch (802)."""
+    return (*ESP_BOARD_VERSION_PROFILES, *ESP_SUPPLEMENTAL_RAIL_PROFILES)
+
+
+def lookup_esp_board_version(
+    board_version: str,
+    *,
+    board_target: Optional[str] = None,
+) -> Optional[EspBoardVersionDescriptor]:
+    """Return the ESP descriptor for a runtime board_version (optionally scoped by target)."""
+    key = board_version.strip()
+    if board_target:
+        target_key = board_target.strip().lower()
+        for desc in iter_esp_rail_profiles():
+            if desc.board_version == key and desc.board_target == target_key:
+                return desc
     global _ESP_BY_VERSION
     if _ESP_BY_VERSION is None:
         _ESP_BY_VERSION = {d.board_version: d for d in ESP_BOARD_VERSION_PROFILES}
-    return _ESP_BY_VERSION.get(board_version.strip())
+    found = _ESP_BY_VERSION.get(key)
+    if found is not None:
+        return found
+    for desc in ESP_SUPPLEMENTAL_RAIL_PROFILES:
+        if desc.board_version == key:
+            return desc
+    return None
 
 
 def lookup_board(board_target: str) -> Optional[BoardDescriptor]:

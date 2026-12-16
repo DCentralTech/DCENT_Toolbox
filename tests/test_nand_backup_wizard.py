@@ -588,7 +588,7 @@ def test_action_authorise_78_double_y_precondition_blocks_modal(
     second Y (after double_y_count reaches 2) opens the canonical
     ProofLadderConfirm. Non-bypassable by the modal path.
     """
-    w, _ = _confirm_ready_wizard("192.168.1.78")
+    w, _ = _confirm_ready_wizard("203.0.113.78")
     app = _FakeApp()
     monkeypatch.setattr(type(w), "app", property(lambda self: app))
 
@@ -611,7 +611,7 @@ def test_action_authorise_78_modal_carries_evidence_gap_warning(
     evidence-gap banner — defence-in-depth on top of the wizard's
     double-Y precondition.
     """
-    w, _ = _confirm_ready_wizard("192.168.1.78")
+    w, _ = _confirm_ready_wizard("203.0.113.78")
     app = _FakeApp()
     monkeypatch.setattr(type(w), "app", property(lambda self: app))
 
@@ -625,7 +625,7 @@ def test_action_authorise_no_app_fallback_but_78_still_gated(monkeypatch):
     """No live App (pure-state path): the fallback still enforces the
     lab unit double-Y precondition before the direct authorise→advance.
     """
-    w, _ = _confirm_ready_wizard("192.168.1.78")
+    w, _ = _confirm_ready_wizard("203.0.113.78")
     monkeypatch.setattr(w, "_run_execute", lambda: None)
     monkeypatch.setattr(w, "_on_step_entered", lambda: None)
 
@@ -643,7 +643,7 @@ def test_action_back_resets_double_y_count():
     """Stepping back from Confirm clears the lab unit double-Y counter so a
     back→forward path never carries a stale partial count.
     """
-    w, _ = _make_wizard(target="192.168.1.78")
+    w, _ = _make_wizard(target="203.0.113.78")
     w.set_step_for_test(STEP_CONFIRM)
     w.state["double_y_count"] = 1
     w.state["operator_ack"] = True

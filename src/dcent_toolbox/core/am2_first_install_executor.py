@@ -56,8 +56,12 @@ class Am2FirstInstallError(ValueError):
     """Input refusal or incomplete target transaction; never inferred success."""
 
 
-def validate_first_install_config(path: Path) -> bytes:
-    """Retain exact idle config bytes before staging; no enabled default."""
+def _starter_binding(files):
+    return {"signed_digest": files["first-boot.sha256"]} if "first-boot.sha256" in files else {}
+
+
+def validate_first_install_config(path: Path, *, signed_digest: bytes | None = None) -> bytes:
+    """Capture exact config bytes under the admitted capsule policy."""
     try:
         info = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
@@ -82,9 +86,51 @@ def validate_first_install_config(path: Path) -> bytes:
     except (OSError, UnicodeError, ValueError) as error:
         raise Am2FirstInstallError("first-install configuration is not a bounded regular UTF-8 TOML file") from error
     mining = document.get("mining")
-    if not isinstance(mining, dict) or mining.get("enabled") is not False:
+    if signed_digest is not None:
+        if (hashlib.sha256(data).hexdigest().encode("ascii") != signed_digest
+                or not isinstance(mining, dict) or mining.get("enabled") is not True):
+            raise Am2FirstInstallError("normal first install requires the exact signed enabled starter")
+        return data
+    if not isinstance(mining, dict):
         raise Am2FirstInstallError("first install requires mining.enabled=false; select Start after verification")
-    return data
+    enabled = mining.get("enabled")
+    if enabled is False:
+        return data
+    if enabled is True and _is_a7_empty_pool_idle_config(document):
+        return data
+    raise Am2FirstInstallError(
+        "first install requires mining.enabled=false (or A7 mining.enabled=true "
+        "with explicit empty pool url); select Start after verification"
+    )
+
+
+def _is_a7_empty_pool_idle_config(document: dict[str, Any]) -> bool:
+    """True when an A7 config enables mining ONLY in idle-until-pool state.
+
+    Requires an explicit empty pool URL (either ``[pool] url = ""`` or a
+    non-empty ``[[pools]]`` list where every entry has ``url = ""``) and zero
+    non-empty pool URLs anywhere in ``pool``/``pools``.
+    """
+    pool = document.get("pool")
+    pools = document.get("pools")
+    saw_explicit_empty = False
+    if pool is not None:
+        if not isinstance(pool, dict):
+            return False
+        if "url" in pool:
+            if not isinstance(pool["url"], str) or pool["url"].strip() != "":
+                return False
+            saw_explicit_empty = True
+    if pools is not None:
+        if not isinstance(pools, list):
+            return False
+        for entry in pools:
+            if not isinstance(entry, dict) or "url" not in entry:
+                return False
+            if not isinstance(entry["url"], str) or entry["url"].strip() != "":
+                return False
+            saw_explicit_empty = True
+    return saw_explicit_empty
 
 
 def _sha(data: bytes) -> str:
@@ -143,7 +189,14 @@ def _parse_kv(text: str) -> dict[str, str]:
     return result
 
 
+def refuse_braiins_2610(text: str) -> None:
+    from .braiins_2610_layout import is_braiins_2610_map, refusal_text
+    if is_braiins_2610_map(text):
+        raise Am2FirstInstallError(refusal_text())
+
+
 def validate_partition_map(text: str) -> None:
+    refuse_braiins_2610(text)
     rows = []
     for line in text.splitlines():
         if line.startswith("dev:"):
@@ -305,7 +358,7 @@ def runtime_board_target(target: str) -> str:
     return "am2-s19j" if target == "am2-s19jpro-zynq" else target
 
 
-def validate_runtime_rootfs(rootfs: bytes, target: str, version: str) -> dict:
+def validate_runtime_rootfs(rootfs: bytes, target: str, version: str, *, recipe="board-default") -> dict:
     """Bind actual packaged daemon bytes to the same trusted capsule key."""
     from . import signed_runtime_image
     from .install_package import _load_release_pubkey_bytes
@@ -315,7 +368,10 @@ def validate_runtime_rootfs(rootfs: bytes, target: str, version: str) -> dict:
         raise Am2FirstInstallError("AM2 runtime has no independently trusted release key")
     try:
         files = signed_runtime_image.squashfs_files(rootfs)
-        return signed_runtime_image.verify_files(files, key, board, "beta", version, "board-default")
+        from .am2_first_install_policy import verified_starter
+        document = signed_runtime_image.verify_files(files, key, board, "beta", version, recipe)
+        verified_starter(document, files, recipe)
+        return document
     except ValueError as error:
         raise Am2FirstInstallError("AM2 signed runtime refused: " + str(error)) from error
 
@@ -389,13 +445,18 @@ def executable_capsule_members(path: Path, target: str, source: str) -> tuple[di
             raise Am2FirstInstallError(f"{member} missing or exceeds the exact AM2 window")
     validate_kernel_image(files[KERNEL_MEMBER], target)
     validate_rootfs_image(files[ROOTFS_MEMBER])
-    validate_runtime_rootfs(files[ROOTFS_MEMBER], target, report.version)
+    starter = {}
+    if getattr(report, "hardware_recipe", "board-default") == "board-default":
+        validate_runtime_rootfs(files[ROOTFS_MEMBER], target, report.version)
+    else:
+        verified = validate_runtime_rootfs(files[ROOTFS_MEMBER], target, report.version, recipe=report.hardware_recipe)
+        starter["first-boot.sha256"] = verified["first_boot_config_sha256"].encode("ascii")
     validate_fpga_image(files.get(FPGA_MEMBER, b""))
     validate_static_arm_writer(files.get(WRITER_MEMBER, b""))
     for firmware in (1, 2):
         validate_boot_template(files.get(f"payload/bootenv{firmware}.json", b"{}"), firmware)
     return {
-        "stage1.sh": expected_stage1,
+        **starter, "stage1.sh": expected_stage1,
         "kernel": files[KERNEL_MEMBER], "rootfs": files[ROOTFS_MEMBER],
         "am2-fabric.itb": files[FPGA_MEMBER], "am2-nand-window": files[WRITER_MEMBER],
         **{f"bootenv{fw}.json": files[f"payload/bootenv{fw}.json"] for fw in (1, 2)},
@@ -678,7 +739,9 @@ def execute_am2_first_install(inputs: Am2FirstInstallInputs, transport: Am2Targe
         raise Am2FirstInstallError("physical recovery image missing")
     if _file_sha(inputs.recovery_image) != inputs.recovery_sha256:
         raise Am2FirstInstallError("recovery image hash mismatch")
-    files["dcentrald.toml"] = validate_first_install_config(inputs.config)
+    files["dcentrald.toml"] = validate_first_install_config(inputs.config, **_starter_binding(files))
+    if "first-boot.sha256" in files:
+        raise Am2FirstInstallError("XIL first install requires independent live PSU topology before deployment")
     scope = uuid.uuid4().hex
     work = "/tmp/dcent-am2-first-install-" + scope
     session = {"schema": TRANSACTION_SCHEMA, "scope": scope, "target_host": transport.target_host,
@@ -801,6 +864,7 @@ def resume_am2_first_install(session_path: Path, transport: Am2TargetTransport, 
         raise Am2FirstInstallError("session has no admitted stage1 identity")
     try:
         transport.open()
+        refuse_braiins_2610(transport.read_file("/proc/mtd", 16384).decode("ascii"))
         # Bind the admitted installed version, so a later Toolbox update cannot
         # strand an older image's still-valid rollback implementation.
         if _sha(transport.read_file(directory + "/stage1.sh", 128 * 1024)) != stage1_sha:

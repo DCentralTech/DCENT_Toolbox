@@ -29,7 +29,7 @@ def _assert_plan_only(plan) -> None:
 
 def test_s19j_pro_model_only_is_observe():
     plan = plan_first_install_readiness_from_mapping(
-        {"ip": "10.0.0.25", "model": "Antminer S19j Pro"}
+        {"ip": "203.0.113.25", "model": "Antminer S19j Pro"}
     )
     assert plan.status == READINESS_OBSERVE
     assert plan.ready_for_plan is False
@@ -41,7 +41,7 @@ def test_s19j_pro_model_only_is_observe():
 def test_unique_am2_s19_is_blocked_evidence_gap():
     plan = plan_first_install_readiness_from_mapping(
         {
-            "ip": "10.0.0.40",
+            "ip": "203.0.113.40",
             "model": "Antminer S19",
             "board_target": "am2-s19",
             "board_family": "am2",
@@ -58,7 +58,7 @@ def test_unique_am2_s19_is_blocked_evidence_gap():
 def test_s19k_unique_is_blocked_not_s21():
     plan = plan_first_install_readiness_from_mapping(
         {
-            "ip": "192.168.1.78",
+            "ip": "203.0.113.78",
             "model": "Antminer S19k Pro",
             "board_family": "amlogic",
             "firmware": "stock",
@@ -89,7 +89,7 @@ def test_unique_s21pro_first_install_is_write_blocked():
 def test_unique_s21_first_install_is_write_blocked_not_plan_ready():
     plan = plan_first_install_readiness_from_mapping(
         {
-            "ip": "10.0.0.80",
+            "ip": "203.0.113.80",
             "model": "Antminer S21",
             "board_target": "amlogic-s21",
             "board_family": "amlogic",
@@ -132,7 +132,7 @@ def test_s21_model_only_is_observe_not_s19k():
 def test_unique_t21_first_install_is_write_blocked():
     plan = plan_first_install_readiness_from_mapping(
         {
-            "ip": "10.0.0.91",
+            "ip": "203.0.113.91",
             "model": "Antminer T21",
             "board_target": "amlogic-t21",
             "board_family": "amlogic",
@@ -172,7 +172,7 @@ def test_cv1835_s21_and_s21_hydro_first_install_are_write_blocked():
 def test_unique_s9_without_package_is_blocked_on_artifact():
     plan = plan_first_install_readiness_from_mapping(
         {
-            "ip": "10.0.0.20",
+            "ip": "203.0.113.20",
             "model": "Antminer S9",
             "board_target": "am1-s9",
             "firmware": "stock",
@@ -203,7 +203,7 @@ def test_unique_s9_without_ssh_facts_stays_prepare_observe():
 def test_invented_https_url_is_refused():
     plan = plan_first_install_readiness_from_mapping(
         {
-            "ip": "10.0.0.20",
+            "ip": "203.0.113.20",
             "model": "Antminer S9",
             "board_target": "am1-s9",
             "firmware": "stock",
@@ -238,7 +238,7 @@ def test_s19k_identity_refuses_s21_package_name():
 
     obs = observations_from_mapping(
         {
-            "ip": "192.168.1.78",
+            "ip": "203.0.113.78",
             "model": "Antminer S19k Pro",
             "board_family": "amlogic",
             "firmware": "stock",
@@ -372,7 +372,7 @@ def test_plan_ready_requires_inspect_ok(monkeypatch, tmp_path):
     monkeypatch.setattr(mod, "build_artifact_stage", fake_stage)
     plan = plan_first_install_readiness_from_mapping(
         {
-            "ip": "10.0.0.20",
+            "ip": "203.0.113.20",
             "model": "Antminer S9",
             "board_target": "am1-s9",
             "firmware": "stock",

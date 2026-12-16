@@ -94,6 +94,7 @@ def test_s19jpro_dcent_route_is_preserved_and_vendor_evidence_is_separate() -> N
     (
         ("S19 88T", "am3-bb-s19-88"),
         ("S19j", "am3-bb-s19j"),
+        ("S19j Pro+", "am3-bb-s19jpro-plus"),
     ),
 )
 def test_selector_returns_vendor_host_artifact_not_install(
@@ -137,11 +138,23 @@ def test_selector_preserves_s19jpro_experimental_dcent_route() -> None:
     assert payload["install_route_selected"] is True
     assert payload["install_route_available"] is True
     assert payload["vendor_host_artifact_available"] is True
-    assert result.recommended_command.startswith("dcent sdcard am3-bb-validate")
+    assert result.recommended_command == (
+        "dcent sdcard install --board-target am3-bb-s19jpro --payload <bbctrl-development.img> --dry-run"
+    )
+    assert any(command.startswith("dcent sdcard am3-bb-validate") for command in result.candidate_commands)
     assert any(
         command.startswith("dcent package am3-bb-evidence am3-bb-s19jpro")
         for command in result.candidate_commands
     )
+
+
+def test_exact_pro_a_selector_prefers_authenticated_stock_boot_inputs() -> None:
+    target = "am3-bb-s19jpro-a"
+    result = select_controlboard_install_route(_observations(model="S19j Pro-A", target=target))
+    assert result.status == "evidence-selected" and result.route_kind == "evidence-analysis"
+    assert result.recommended_command.startswith(f"dcent sdcard boot-inputs inspect --board-target {target} ")
+    assert f"dcent package am3-bb-evidence {target} " in " ".join(result.candidate_commands)
+    assert not result.install_route_available and not result.to_dict()["selector_authorizes_execution"]
 
 
 def test_machine_readable_readiness_has_three_exact_am3_rows() -> None:

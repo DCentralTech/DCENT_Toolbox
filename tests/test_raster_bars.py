@@ -2,7 +2,7 @@
 
 Covers:
 
-* The frozen cross-agent ``RasterBars`` public-API contract (so the
+* The frozen cross-module ``RasterBars`` public-API contract (so the
   coordinator can confirm C1-DROP's mount import matches).
 * :func:`compute_bands` pure geometry/colour math (Textual-free).
 * Frame render is span-budget-bounded (≤ band_count*band_height styled
@@ -10,7 +10,7 @@ Covers:
 * Hashrate → drift-speed scaling, and that a raising/never-raising
   ``get_hashrate`` source is tolerated.
 * One-shot timer cleanup: the ``set_interval`` handle is captured and
-  stopped on unmount (no ghost-timer leak), under ``App.run_test()``.
+  stopped on unmount (no ghost-timer leak), under ``App.run_test``.
 * ``fx=False`` posture: no timer started, single static paint.
 """
 
@@ -41,7 +41,7 @@ def _run(coro) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Cross-agent API contract — C1-DROP codes its mount to exactly this.
+# Cross-module API contract — the drop handler codes its mount to exactly this.
 # ---------------------------------------------------------------------------
 
 

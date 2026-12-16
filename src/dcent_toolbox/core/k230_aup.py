@@ -172,7 +172,7 @@ class K230AupItem:
 
 @dataclass
 class K230Aup:
-    """A parsed K230 Udisk update package (USB_UP.AUP)."""
+    """A parsed raw K230 Udisk or OTA update package."""
 
     vendor: str
     product: str
@@ -208,7 +208,7 @@ class K230Aup:
 
 
 def parse_k230_aup(data: bytes) -> K230Aup:
-    """Parse + structurally validate a USB_UP.AUP package."""
+    """Parse and structurally validate a raw K230 AUP package."""
     if len(data) < K230_AUP_ITEMS_OFFSET:
         raise K230AupError(f"truncated AUP: {len(data)} bytes")
     if struct.unpack_from(">I", data, 0)[0] != 0x10:
@@ -218,12 +218,18 @@ def parse_k230_aup(data: bytes) -> K230Aup:
         return data[off : off + size].split(b"\x00", 1)[0].decode("ascii", "replace")
 
     items: List[K230AupItem] = []
+    names = set()
     for i in range(K230_AUP_ITEM_COUNT_OFFSET_DEFAULT):
         base = K230_AUP_ITEMS_OFFSET + i * K230_AUP_ITEM_SIZE
         rec = data[base : base + K230_AUP_ITEM_SIZE]
         name = rec[:16].split(b"\x00", 1)[0].decode("ascii", "replace")
         if not name:
             break
+        if len(rec) != K230_AUP_ITEM_SIZE:
+            raise K230AupError(f"truncated AUP item record {i}")
+        if name in names:
+            raise K230AupError(f"duplicate AUP item name {name!r}")
+        names.add(name)
         f = struct.unpack_from(">6I", rec, 0x10)
         items.append(
             K230AupItem(

@@ -9,7 +9,7 @@ callers (TUI wizards, fleet workflows, tests):
 
 - `init_gen` — wraps `tools/init_sequence_generator.py` to emit cold-
   boot ASIC init sequences as hex / annotated / python output.
-- `i2c_scan` — orchestrates `i2cdetect` over SSH against a live miner
+- `i2c_scan` — lists kernel-registered I2C clients over SSH
   and decodes the resulting bus matrix using the canonical
   Antminer/Bitmain I²C device map.
 - `fpga_regs` — wraps `tools/fpga_register_scanner.py` decode tables;

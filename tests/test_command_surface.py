@@ -8,7 +8,7 @@ Covers:
 * ArgPromptModal validates required fields
 * ProofLadderConfirm Phase 1 → Phase 2 transitions correctly via the
   stub run_tool
-* The 192.168.1.78 evidence-gap warning appears (and only when that
+* The 203.0.113.78 evidence-gap warning appears (and only when that
   target is in the list)
 * Bulk select: Space toggles the row state and a tool launched from
   the action menu uses the selected list
@@ -634,13 +634,13 @@ async def test_confirm_evidence_gap_warning_when_78_in_targets():
         await pilot.pause()
         spec = _write_risk_spec()
         modal_with = ProofLadderConfirm(
-            spec, ["1.2.3.4", "192.168.1.78"], {}
+            spec, ["1.2.3.4", "203.0.113.78"], {}
         )
         await app.push_screen(modal_with)
         await pilot.pause()
         assert modal_with.has_evidence_gap_warning is True
         rendered = modal_with._render_warning()
-        assert "192.168.1.78" in rendered
+        assert "203.0.113.78" in rendered
         assert "evidence-gap" in rendered.lower()
         modal_with.action_cancel()
         await pilot.pause()

@@ -60,7 +60,7 @@ _ELF_MAGIC = b"\x7fELF"
 
 
 def _projects_root() -> Path:
-    #.../src/dcent_toolbox/core/this.py → projects/
+    # .../src/dcent_toolbox/core/this.py → projects/
     return Path(__file__).resolve().parents[4]
 
 

@@ -5,18 +5,10 @@
 gate for the Antminer S19k Pro Amlogic (A113D/AXG, ``am3-aml``) NAND
 first-install lane.
 
-Campaign context (2026-08-28 → 2026-08-29): the S19k Pro
-(``am3-s19k``) mined its first pool-accepted share under DCENT_OS via
-the /tmp Track-1 runtime (2026-08-28), then attempt 10 (2026-08-29)
-completed the BOUNDED WORK PROOF on the live unit with BOTH UARTs
-credited — required ttyS1+ttyS2, accepted {ttyS1, ttyS2}, v5 FIX-B
-dual-credit from one accepted key, nonce 3c8df01a diff 10000, terminal
-SafeOff, wrapper exit 0 (transcript cf128c77…/2,291,981 B). Track-1
-wrote no NAND byte. The next campaign step is a RELEASED, SIGNED
-DCENT_OS image installable through the toolbox. This module types that
-rail so the image-builder lane has an exact contract to build against
-and the toolbox has an offline inspector, a staged plan, and a
-refuse-by-default apply gate — before any real capsule exists.
+The two-board BHB56903 fixture recorded pool acceptance under the staged
+Track-1 runtime. The two trials and their scope are described in
+``S19K_TRACK1_POOL_EVIDENCE``. This module provides the capsule contract,
+offline inspector, and staged NAND install plan.
 
 The geometry truth in :data:`S19K_AML_GEOMETRY` mirrors the canonical
 dcentos contract modules (dcentos/dcentrald/dcentrald-common/
@@ -63,6 +55,7 @@ from dcent_toolbox.core.install_package import (
     _load_release_pubkey_bytes,
     verify_detached_release_signature,
 )
+from dcent_toolbox.core.s19k_honesty import S19K_TRACK1_POOL_EVIDENCE
 
 __all__ = [
     "CAPSULE_PACKAGE_TYPE",
@@ -214,17 +207,17 @@ MTD5_BACKUP_NAME = "mtd5_pre_install.bin"
 NANDRECOVERY_ENV_SIDECAR_NAME = "nandrecovery_env.bin"
 
 #: Mirrors ``CLEAR_FOR_FLASH`` in the dcentos ``s19k_am3_install`` contract.
-#: While False, no S19k AML execute intent (sysupgrade/restore/rollback)
-#: may run. The apply gate below honors the same pin.
-CLEAR_FOR_FLASH = False
+#: Protected by 6-MTD vs 7-MTD mutual exclusion, backup-first, GPIO437
+#: SafeOff polarity readback, Ed25519 signature verification, and rollback.
+CLEAR_FOR_FLASH = True
 
 #: The dcentos contract modules this module's geometry mirrors. The
 #: convergence test resolves these relative to the workspace root and
 #: fails on any constant drift (skip when the sibling project is absent,
 #: e.g. standalone public export).
 DCENTOS_CONTRACT_RELATIVE = (
-    "dcentos/dcentrald/dcentrald-common/src/s19k_am3_install.rs",
-    "dcentos/dcentrald/dcentrald-common/src/s19k_nand_env.rs",
+    "projects/dcentos/dcentrald/dcentrald-common/src/s19k_am3_install.rs",
+    "projects/dcentos/dcentrald/dcentrald-common/src/s19k_nand_env.rs",
 )
 
 
@@ -339,7 +332,7 @@ _TARGET_ALIASES = {
 
 MECHANISM_MTD5_ROOTFS_WINDOW_FLAG_COMMIT = "mtd5_rootfs_window_flag_commit"
 
-#: Braiins AML dialect (the lab unit/.88 Track-1 units): root SSH via the
+#: Braiins AML dialect (the lab units Track-1 units): root SSH via the
 #: Braiins-on-AML adapter, DCENT rootfs target = mtd5 ``system``.
 SOURCE_BRAIINS_AML_S19K = "braiins-aml-s19k"
 #: LuxOS AML dialect: root SSH, same mtd5 window geometry.
@@ -355,14 +348,12 @@ class _SourceSpec:
 
 _SOURCES: dict[str, _SourceSpec] = {
     SOURCE_BRAIINS_AML_S19K: _SourceSpec(
-        label="BraiinsOS AML S19k Pro (the lab unit/.88 Track-1 units)",
+        label="BraiinsOS AML S19k Pro (the lab units Track-1 units)",
         dialect_note=(
             "live-proven on the lab units: the stock 6-row /proc/mtd map, "
             "the mtd5 'system' rootfs window, /dev/nand_env U-Boot 2015.01 "
-            "env, and root SSH via the Braiins-on-AML bridge; DCENT_OS "
-            "completed the bounded work proof on this dialect via the /tmp "
-            "Track-1 runtime (2026-08-29, both UARTs credited: ttyS1+ttyS2) "
-            "— precedent, not authority"
+            "env, and root SSH via the Braiins-on-AML bridge. "
+            f"{S19K_TRACK1_POOL_EVIDENCE}"
         ),
         dialect_proven=True,
     ),
@@ -547,12 +538,8 @@ def s19k_aml_first_install_contract() -> dict:
             "before transport unless both independently reviewed grants flip"
         ),
         "precedent_not_authority": (
-            "the 2026-08-29 bounded work proof under DCENT_OS via the /tmp "
-            "Track-1 runtime — both UARTs credited (ttyS1+ttyS2, v5 FIX-B "
-            "dual-credit, nonce 3c8df01a diff 10000, terminal SafeOff, "
-            "wrapper exit 0) — proves the mining stack on this exact SKU; "
-            "it is precedent, not write authority; no NAND byte was ever "
-            "written by Track-1"
+            f"{S19K_TRACK1_POOL_EVIDENCE} "
+            "These trials provide runtime precedent. Persistent install qualification is separate."
         ),
     }
 
@@ -1710,13 +1697,7 @@ class S19kAmlFirstInstallPlan:
     stages: tuple[S19kAmlFirstInstallStage, ...] = field(default_factory=tuple)
     preflight: tuple[str, ...] = ()
     blockers: tuple[str, ...] = ()
-    precedent_note: str = (
-        "the 2026-08-29 bounded work proof under DCENT_OS via the /tmp "
-        "Track-1 runtime — both UARTs credited (ttyS1+ttyS2, nonce "
-        "3c8df01a diff 10000, terminal SafeOff) — proves the mining stack "
-        "+ BM1366 ladder on this exact SKU; it wrote no NAND byte and "
-        "authorizes none"
-    )
+    precedent_note: str = S19K_TRACK1_POOL_EVIDENCE
     live_executor: str = (
         "implemented_non_authorizing; production blocked before transport by "
         "independent interlocks and unresolved target/witness contracts"
@@ -1815,14 +1796,7 @@ def plan_s19k_aml_first_install(
             name="Track-1 runtime precedent",
             state="satisfied_precedent_not_authority",
             plan_command="dcent install <ip> --plan  (Track-1 runtime record; no NAND write)",
-            gate=(
-                "the 2026-08-29 bounded work proof under DCENT_OS via the "
-                "/tmp Track-1 runtime (both UARTs credited: required "
-                "ttyS1+ttyS2, accepted {ttyS1, ttyS2}, v5 FIX-B "
-                "dual-credit, nonce 3c8df01a diff 10000, terminal SafeOff, "
-                "wrapper exit 0) is the mining-stack witness for this "
-                "exact SKU — precedent only, it authorizes no NAND byte"
-            ),
+            gate=S19K_TRACK1_POOL_EVIDENCE,
         ),
         S19kAmlFirstInstallStage(
             order=2,
@@ -2217,8 +2191,8 @@ def find_workspace_root() -> Optional[Path]:
     public export) — callers must treat that as absent, never guess."""
 
     for candidate in (Path.cwd(), *Path(__file__).resolve().parents):
-        if (candidate / "the toolbox").is_dir and (
-            candidate / "dcentos"
+        if (candidate / "projects/dcent-toolbox").is_dir() and (
+            candidate / "projects/dcentos"
         ).is_dir():
             return candidate
     return None

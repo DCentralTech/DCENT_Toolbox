@@ -32,7 +32,7 @@ from dcent_toolbox.tui.tools.wrappers import ToolEntry
 
 _SDCARD_WIZARD_SPEC = ToolSpec(
     name="sdcard-wizard",
-    title="SD-card wizard (build -> optional write -> sign)",
+    title="SD-card wizard",
     risk="destructive",
     requires_target=False,
     supports_bulk=False,
@@ -41,10 +41,8 @@ _SDCARD_WIZARD_SPEC = ToolSpec(
         # Wizard collects every selection through its own step UI.
     ),
     description=(
-        "Guided 6-step SD-card workflow: pick board -> template -> "
-        "payload artifacts -> build .img -> optional raw write -> "
-        "optional Ed25519 sign. Raw write defaults to skip; OS-disk "
-        "refusal and >256 GB --yes gates stay in the writer."
+        "Verify and write a signed S19j Pro Classic release, or build "
+        "an image for another supported board. Writing an SD card is optional."
     ),
     category="firmware",
     applies_to_firmware=(),

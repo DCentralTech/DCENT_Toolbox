@@ -90,7 +90,7 @@ def test_load_rules_severity_distribution_is_sane():
 
 
 def test_load_rules_required_corpus_rules_present():
-    """Required IDs per agent spec — each maps to a load-bearing finding."""
+    """Required IDs per specification — each maps to a load-bearing finding."""
     required = {
         "pic-heartbeat-starvation",
         "dspic-fw-86-degraded",

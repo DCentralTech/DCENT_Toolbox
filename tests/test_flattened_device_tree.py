@@ -82,6 +82,20 @@ def test_parse_fdt_returns_typed_bounded_structure() -> None:
     assert document.u32_cells("/", "clock-frequency") == (25_000_000,)
     assert document.u32_cells("/child@1000", "reg") == (0x1000, 0x100)
     assert document.reservations == ()
+    assert not document.structure_regions
+
+
+def test_fdt_token_regions_cover_original_structure_under_an_explicit_cap() -> None:
+    raw = _positive_fdt()
+    document = parse_fdt(raw, record_structure=True)
+    regions = document.structure_regions
+    assert [region.path for region in regions if region.token == FDT_END_NODE] == ["/child@1000", "/"]
+    expected_end = document.header.structure_offset + document.header.structure_size
+    assert regions[0].start == document.header.structure_offset and regions[-1].end == expected_end
+    assert b"".join(raw[item.start:item.end] for item in regions) == raw[regions[0].start:expected_end]
+    assert [region.property_name_offset for region in regions if region.token == FDT_PROP] == [0, 11, 27]
+    with pytest.raises(FdtFormatError, match="structure region count exceeds"):
+        parse_fdt(raw, record_structure=True, limits=FdtLimits(max_structure_regions=len(regions) - 1))
 
 
 def test_parse_fdt_accepts_valid_suffix_shared_property_names() -> None:
@@ -202,3 +216,80 @@ def test_parse_fdt_refuses_invalid_limits_and_non_ascii_strings() -> None:
     malformed = _positive_fdt().replace(compatible, b"vendor,boar\xff\x00", 1)
     with pytest.raises(FdtFormatError, match="not ASCII"):
         parse_fdt(malformed).string_list("/", "compatible")
+
+
+# Independent literal v17 format fixtures: reserve terminator40..56,
+# root/property/END structure56..88, and `value\0` strings at88..91.
+# These bytes do not use _build_fdt, _align4 or any Subject serializer.
+_FDT_STRINGS_ALIGNMENT_STRUCTURE = (
+    "0000000100000000000000030000000400000000123456780000000200000009"
+)
+_FDT_STRINGS_ALIGNMENT_FIXTURES = (
+    (88, bytes.fromhex(
+        "d00dfeed0000005e0000003800000058000000280000001100000010000000000000000600000020"
+        + "00" * 16 + _FDT_STRINGS_ALIGNMENT_STRUCTURE + "76616c756500"
+    )),
+    (89, bytes.fromhex(
+        "d00dfeed0000005f0000003800000059000000280000001100000010000000000000000600000020"
+        + "00" * 16 + _FDT_STRINGS_ALIGNMENT_STRUCTURE + "0076616c756500"
+    )),
+    (90, bytes.fromhex(
+        "d00dfeed00000060000000380000005a000000280000001100000010000000000000000600000020"
+        + "00" * 16 + _FDT_STRINGS_ALIGNMENT_STRUCTURE + "000076616c756500"
+    )),
+    (91, bytes.fromhex(
+        "d00dfeed00000061000000380000005b000000280000001100000010000000000000000600000020"
+        + "00" * 16 + _FDT_STRINGS_ALIGNMENT_STRUCTURE + "00000076616c756500"
+    )),
+)
+
+
+@pytest.mark.parametrize(
+    ("strings_offset", "snapshot"),
+    _FDT_STRINGS_ALIGNMENT_FIXTURES,
+    ids=("aligned", "gap-one", "gap-two", "gap-three"),
+)
+def test_parse_fdt_accepts_strings_block_without_alignment(
+    strings_offset: int, snapshot: bytes
+) -> None:
+    document = parse_fdt(snapshot)
+
+    assert len(snapshot) == strings_offset + 6
+    assert document.header.strings_offset == strings_offset
+    assert document.header.structure_offset == 56
+    assert document.header.reserve_offset == 40
+    assert document.reservations == ()
+    assert document.property_count == 1
+    assert [
+        (node.path, [(prop.name, prop.value) for prop in node.properties])
+        for node in document.nodes
+    ] == [("/", [("value", b"\x12\x34\x56\x78")])]
+    assert document.u32_cells("/", "value") == (0x12345678,)
+
+
+# The existing header-drift and overlapping-block cases already cover bad
+# structure alignment and structure/string overlap. Add the four missing
+# malformed controls against the same independent literal base snapshot.
+_FDT_STRINGS_ALIGNMENT_BASE = _FDT_STRINGS_ALIGNMENT_FIXTURES[0][1]
+
+
+def _fdt_strings_alignment_changed_word(offset: int, value: int) -> bytes:
+    base = _FDT_STRINGS_ALIGNMENT_BASE
+    return base[:offset] + struct.pack(">I", value) + base[offset + 4:]
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "message"),
+    (
+        (_fdt_strings_alignment_changed_word(16, 41), "block alignment is invalid"),
+        (_FDT_STRINGS_ALIGNMENT_BASE[:-1], "magic/total-size mismatch"),
+        (_fdt_strings_alignment_changed_word(12, 92), "strings block is out of bounds"),
+        (_fdt_strings_alignment_changed_word(72, 6), "property-name offset is out of bounds"),
+    ),
+    ids=("reserve-alignment", "truncated", "strings-range", "name-offset-range"),
+)
+def test_parse_fdt_retains_bounds_with_unaligned_strings_support(
+    snapshot: bytes, message: str
+) -> None:
+    with pytest.raises(FdtFormatError, match=message):
+        parse_fdt(snapshot)

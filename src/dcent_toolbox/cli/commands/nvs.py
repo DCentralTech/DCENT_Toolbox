@@ -37,6 +37,7 @@ can change as the firmware writes new keys between reads.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import hashlib
 import io
@@ -305,7 +306,13 @@ def _read_nvs_partition(port: str, offset: int, size: int, baud: int, console: C
             str(size),
             tmp_path,
         ]
-        esptool.main(esptool_args)
+        # Keep machine-readable stdout (JSON/CSV) clean by redirecting esptool
+        # banner/progress prints to stderr whenever the caller passed a stderr console.
+        if getattr(console, "stderr", False) or getattr(console, "file", None) is sys.stderr:
+            with contextlib.redirect_stdout(sys.stderr):
+                esptool.main(esptool_args)
+        else:
+            esptool.main(esptool_args)
         data = Path(tmp_path).read_bytes()
         console.print(f"[green]Read {len(data)} bytes from flash[/green]\n")
         return data
@@ -366,7 +373,11 @@ def _write_nvs_partition(
             str(offset),
             tmp_path,
         ]
-        esptool.main(esptool_args)
+        if getattr(console, "stderr", False) or getattr(console, "file", None) is sys.stderr:
+            with contextlib.redirect_stdout(sys.stderr):
+                esptool.main(esptool_args)
+        else:
+            esptool.main(esptool_args)
         console.print(f"[green]Wrote {len(data)} bytes to the NVS window[/green]\n")
         return True
     except Exception as e:
@@ -602,7 +613,8 @@ def run_dump(args: argparse.Namespace) -> None:
         _print_dump_envelope(console, fmt=fmt, row=row)
         return
 
-    data = _read_nvs_partition(args.port, args.offset, args.size, args.baud, console)
+    read_console = Console(stderr=True) if fmt in ("json", "csv") else console
+    data = _read_nvs_partition(args.port, args.offset, args.size, args.baud, read_console)
     if data is None:
         row = _dump_row(
             port=args.port,
@@ -757,7 +769,8 @@ def run_read(args: argparse.Namespace) -> None:
         _print_read_envelope(console, fmt=fmt, row=row)
         return
 
-    data = _read_nvs_partition(args.port, args.offset, args.size, args.baud, console)
+    read_console = Console(stderr=True) if fmt in ("json", "csv") else console
+    data = _read_nvs_partition(args.port, args.offset, args.size, args.baud, read_console)
     if data is None:
         row = _read_row(
             port=args.port,
@@ -885,7 +898,8 @@ def run_backup(args: argparse.Namespace) -> None:
         _print_backup_envelope(console, fmt=fmt, row=row)
         return
 
-    data = _read_nvs_partition(args.port, args.offset, args.size, args.baud, console)
+    read_console = Console(stderr=True) if fmt in ("json", "csv") else console
+    data = _read_nvs_partition(args.port, args.offset, args.size, args.baud, read_console)
     if data is None:
         row = _backup_row(
             port=args.port,
@@ -936,6 +950,8 @@ def run_backup(args: argparse.Namespace) -> None:
             f"Caveat: {NVS_OBSERVATION_CAVEAT}."
         ),
     )
+    if fmt == "json":
+        row["backup_sha256"] = hashlib.sha256(data).hexdigest()
     _print_backup_envelope(console, fmt=fmt, row=row)
 
 
@@ -1127,7 +1143,8 @@ def run_restore(args: argparse.Namespace) -> None:
             return
 
     # 4. Write the NVS image back.
-    ok = _write_nvs_partition(args.port, offset, size, baud, blob, console)
+    io_console = Console(stderr=True) if fmt in ("json", "csv") else console
+    ok = _write_nvs_partition(args.port, offset, size, baud, blob, io_console)
     if not ok:
         row = _restore_row(
             port=args.port,
@@ -1149,7 +1166,7 @@ def run_restore(args: argparse.Namespace) -> None:
     # 5. Optional read-back verification.
     verify_state = "skipped"
     if verify:
-        readback = _read_nvs_partition(args.port, offset, size, baud, console)
+        readback = _read_nvs_partition(args.port, offset, size, baud, io_console)
         if readback is None:
             verify_state = "readback_unreadable"
         else:

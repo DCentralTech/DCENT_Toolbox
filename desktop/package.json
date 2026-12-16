@@ -6,9 +6,11 @@
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "dev": "node scripts/sync-fleet.mjs && vite",
+    "build": "node scripts/sync-fleet.mjs && vite build",
+    "sync-fleet": "node scripts/sync-fleet.mjs",
     "preview": "vite preview",
+    "test": "node --test \"scripts/**/*.test.mjs\"",
     "tauri": "tauri"
   },
   "dependencies": {

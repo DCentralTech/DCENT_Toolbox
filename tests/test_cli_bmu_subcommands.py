@@ -27,7 +27,8 @@ _SAMPLE_BMU = (
 
 
 def test_subcommands_register():
-    """``extract-bmu``, ``verify-bmu``, and ``decrypt-bmu-s21`` register."""
+    """``extract-bmu``, ``verify-bmu``, ``decrypt-bmu-s21``, and
+    ``oracle-bmu`` register."""
     from dcent_toolbox.cli.commands.bmu import register
     import argparse
 
@@ -39,6 +40,20 @@ def test_subcommands_register():
     assert "extract-bmu" in sub.choices
     assert "verify-bmu" in sub.choices
     assert "decrypt-bmu-s21" in sub.choices  # W15.E4
+    assert "oracle-bmu" in sub.choices  # 2026-10-12 toolbox-oracle lane
+
+
+def test_verify_bmu_help_discloses_vnish_format_only():
+    import argparse
+    from dcent_toolbox.cli.commands.bmu import register
+
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers()
+    register(sub)
+    assert "ECDSA verification unavailable" in " ".join(parser.format_help().split())
+    detail = " ".join(sub.choices["verify-bmu"].format_help().split())
+    assert "recognizes the VNish .SIG format" in detail
+    assert "BLOCKED_R3_PUBKEYS" in detail
 
 
 def _make_synthetic_amlsecu(tmp_path):
@@ -263,3 +278,78 @@ def test_verify_bmu_missing_file_exits_2(tmp_path):
     with pytest.raises(SystemExit) as exc:
         run_verify(args)
     assert exc.value.code == 2
+
+
+# ======================= oracle-bmu (2026-10-12 lane) ==================
+
+def _oracle_args(tmp_path, **over):
+    import argparse
+
+    base = dict(
+        bmu_path=str(tmp_path / "x.bmu"),
+        identities=None,
+        fileparser=None,
+        sysroot=None,
+        pubkey=None,
+        workdir=None,
+        qemu=None,
+        timeout=10.0,
+        output_format="json",
+    )
+    base.update(over)
+    return argparse.Namespace(**base)
+
+
+def test_oracle_bmu_unavailable_exit_3(tmp_path, capsys, monkeypatch):
+    """No qemu-arm on PATH → clear ORACLE_UNAVAILABLE, exit 3 (fail closed,
+    never a silent skip)."""
+    from dcent_toolbox.cli.commands.bmu import run_oracle
+
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    with pytest.raises(SystemExit) as exc:
+        run_oracle(_oracle_args(tmp_path))
+    assert exc.value.code == 3
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["overall"] == "ORACLE_UNAVAILABLE"
+    assert payload["device_contact"] == "none"
+    assert "qemu-user" in payload["detail"]
+
+
+def test_oracle_bmu_missing_file_exit_2(tmp_path, capsys):
+    from dcent_toolbox.cli.commands.bmu import run_oracle
+
+    with pytest.raises(SystemExit) as exc:
+        run_oracle(_oracle_args(tmp_path))
+    assert exc.value.code == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["overall"] == "FAIL_NOT_FOUND"
+
+
+def test_oracle_bmu_fileparser_requires_sysroot_and_pubkey(tmp_path, capsys):
+    """--fileparser without --sysroot/--pubkey → exit 2 (fail closed)."""
+    from dcent_toolbox.cli.commands.bmu import run_oracle
+
+    fp = tmp_path / "FileParser"
+    fp.write_bytes(b"\x7fELF")
+    bmu = tmp_path / "m.bmu"
+    bmu.write_bytes(b"\x26" + b"\x00" * 4095)
+    with pytest.raises(SystemExit) as exc:
+        run_oracle(_oracle_args(tmp_path, bmu_path=str(bmu), fileparser=str(fp)))
+    assert exc.value.code == 2
+
+
+def test_oracle_bmu_underivable_and_no_identity_exit_2(tmp_path, capsys):
+    """A file with no FileParser environment and no --identity → clear
+    NO_CANDIDATES / FAIL_DERIVE refusal, never a wrong answer."""
+    from dcent_toolbox.cli.commands.bmu import run_oracle
+
+    synth = tmp_path / "synth.bmu"
+    header = bytearray(2048)
+    header[0] = 0x26
+    synth.write_bytes(bytes(header))
+    with pytest.raises(SystemExit) as exc:
+        run_oracle(_oracle_args(tmp_path, bmu_path=str(synth)))
+    assert exc.value.code == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["overall"] in ("FAIL_DERIVE", "NO_CANDIDATES")
+    assert payload["device_contact"] == "none"

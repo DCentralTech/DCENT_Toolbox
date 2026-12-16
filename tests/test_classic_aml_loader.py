@@ -17,7 +17,7 @@ TARGETS = tuple(loader.PROFILES)
 def held():
     packages = {}
     for target in TARGETS:
-        directory = ROOT / "dcentos/output/i02-classic-loader-review-cli-v1/prepared"
+        directory = ROOT / "projects/dcentos/output/i02-classic-loader-review-cli-v1/prepared"
         if not directory.exists():
             pytest.skip("retained exact Classic native20 loader package absent from standalone export")
         packages[target] = (directory, {name:(directory/name).read_bytes() for name in loader.FILES})
@@ -105,7 +105,7 @@ def test_foreign_target_and_nopic_entries_refused(held, foreign):
     with pytest.raises(ValueError): loader.inspect_bytes(held[target][1], expected_target=foreign)
     if foreign != "am3-s19kpro":
         files=dict(held[target][1])
-        files["classic-entry.bin"]=(ROOT/"dcentos/output"/("i02-nopic-entry-runtime-"+foreign+"-v1")/"nopic-entry.bin").read_bytes
+        files["classic-entry.bin"]=(ROOT/"projects/dcentos/output"/("i02-nopic-entry-runtime-"+foreign+"-v1")/"nopic-entry.bin").read_bytes()
         with pytest.raises(ValueError): loader.inspect_bytes(files, expected_target=target)
 
 

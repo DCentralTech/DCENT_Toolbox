@@ -19,7 +19,6 @@ graft src/dcent_toolbox
 prune docs
 prune packages
 prune packaging
-exclude CLAUDE.md
 
 # Housekeeping.
 global-exclude __pycache__

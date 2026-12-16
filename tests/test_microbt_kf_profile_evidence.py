@@ -293,9 +293,9 @@ def test_versioned_baud_conflict_is_retained_and_not_resolved() -> None:
         "primary_path": "32_data.fex::etc/config/btminer.default.m56s++.vk40",
         "primary_artifact_sha256": evidence.H616_DATA_ARTIFACT.sha256,
         "primary_value": "12000000",
-        "secondary_path": "dcentos-whatsminer/docs/model_specs.csv",
+        "secondary_path": "projects/dcentos-whatsminer/docs/model_specs.csv",
         "secondary_artifact_sha256": (
-            "30261c4c588469e2532aa098a0017d829c0e79840b43771f1a15b73b39c93ac0"
+            "14e9bd04d00f87185c16257c1bdcd64fcdd227d1392d966807a52c6a79eeb22f"
         ),
         "secondary_line": 10,
         "secondary_value": "6000000",

@@ -4,16 +4,10 @@
 """S19k Pro P0 honesty UX contract (Lead-locked 2026-08-11;
 Lead GO 2026-08-12 Track1 → tryable_beta).
 
-Attempt-10 truth (2026-08-29): the bounded work proof on the live S19k
-Pro is COMPLETE with BOTH UARTs credited — required ttyS1+ttyS2,
-accepted {ttyS1, ttyS2}, v5 FIX-B dual-credit from one accepted key,
-nonce 3c8df01a diff 10000, terminal SafeOff, wrapper exit 0 (transcript
-cf128c77…/2,291,981 B). This supersedes the earlier first-share-only
-framing. Known gap: the stock-restart helper accepts mining-on-
-passthrough only — one-shot deploy modes are refused; recovery from a
-stopped runtime is the sanctioned AC power cycle. None of this changes
-the locked flags below: no NAND byte is written by Track-1 and the
-persistent lane stays fail-closed.
+The August 29 and September 1 Track-1 trials each recorded one pool ACK.
+Each trial captured the same accepted share on both UARTs. The path
+attributed to the submission differed between trials. See
+``S19K_TRACK1_POOL_EVIDENCE`` for the exact fixture scope.
 
 Single source of truth for customer-facing dual-track labels and locked
 flags on doctor / install / assess surfaces. The stock persistent route is
@@ -43,7 +37,7 @@ Identity (never teach ``dcentrald.toml [platform]``):
 BHB SKU honesty (un-fuse dangerous BHB56xx / S19k=S21 language):
   S19k Pro = BM1366 NoPic
   Evidence profiles: held lab unit = 3x BHB56902 at 1/2/3;
-                     live .88 = 2x BHB56903 at 2/3
+                     live lab unit = 2x BHB56903 at 2/3
   A board-name token alone is never physical identity authority.
   Refuse: BHB68603 (and other BHB686*)
   S21 routes remain separate (BM1368 / BM1370) — do not merge.
@@ -64,6 +58,7 @@ __all__ = [
     "ROUTE_STATUS_STOCK_GO",
     "TRACK1_ALIAS",
     "TRACK1_CANONICAL_ROUTE",
+    "S19K_TRACK1_POOL_EVIDENCE",
     "TRACK2_ALIAS",
     "TRACK2_CANONICAL_ROUTE",
     "S19K_ROUTE_ALIASES",
@@ -107,6 +102,13 @@ ROUTE_STATUS_STOCK_GO = "stock_go"
 
 TRACK1_ALIAS = "braiins-ssh-tmp"
 TRACK1_CANONICAL_ROUTE = "braiinsos-amlogic-s19k-runtime"
+S19K_TRACK1_POOL_EVIDENCE = (
+    "On the two-board BHB56903 S19k Pro fixture, DCENT_OS attributed one "
+    "pool-accepted share to ttyS1 in the 2026-08-29 trial and one to ttyS2 "
+    "in the separate 2026-09-01 trial. Both UARTs captured the valid share "
+    "frame for the same acknowledgment within each trial. Both /tmp trials "
+    "ended with checked SafeOff."
+)
 TRACK2_ALIAS = "stock-bitmain-first-install"
 TRACK2_CANONICAL_ROUTE = "amlogic-s19k-stock-rootfs_window_lab"
 
@@ -617,7 +619,7 @@ _AML_S19K_TARGETS = frozenset(
 )
 
 # DCENT_OS gauntlet contract the Toolbox session must honor on a live S19k.
-# Do not SSH/flash 192.168.1.88 from this module. FLASH stays locked.
+# Do not SSH/flash 203.0.113.88 from this module. FLASH stays locked.
 S19K_OS_CONTRACT: dict[str, Any] = {
     "package_target": "am3-s19k",
     "config_board_target_aliases": ("am3-s19k", "am3-s19kpro", "am3-aml-s19kpro"),
@@ -631,7 +633,7 @@ S19K_OS_CONTRACT: dict[str, Any] = {
     "runtime_receipt_schema": "dcentos.s19k-tmp-runtime/v5",
     "persistent_identity_mutation": False,
     "track1_helper": HOST_HELPER_SCRIPT,
-    "operator_reported_host": "192.168.1.88",
+    "operator_reported_host": "203.0.113.88",
     "live_contact": "read-only unless operator authorizes the exact action",
 }
 

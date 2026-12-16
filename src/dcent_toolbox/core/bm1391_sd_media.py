@@ -33,10 +33,34 @@ CONFIG_PINS = {
     "am1-s15": ("e4caf569a759da79eac92f20382bcaf897b69134f06aec230f81d51a9b31fdb6", "08b871953528965886f8f687f029c36b464055e5753bfa2e7d71a1eef11401db"),
     "am1-t15": ("5d2d2223b712b6a38ee92a4ca3f23226bb49f0563da0ac1328d2ff4a7e79f790", "1e27d4f4d428012c6e3829f0def5223fc0ee8b67f754ec796e8913db2237bcf0"),
 }
+CURRENT_CONFIG_PINS = {
+    "am1-s15": "9193d36b5a666e7a1ab5b040225b491d78749ca1938fff06c8ecbce9d493cf2e",
+    "am1-t15": "bb536e135b1080296113ca63a1f644699f1f8240d161e7514b8f43b8ae094410",
+}
+V0110_CONFIG_PINS = {
+    "am1-s15": "a72b6292c2a91f5f07f9e5faf637eb1504968a62a95e5b975b0166800c8a95a0",
+    "am1-t15": "fe7c30f52679f5f09bb09b8af0ccd456b4cf5e3d5011d570e4609bc96df322ef",
+}
 
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def boot_fat_serial(raw: bytes) -> str:
+    """Return the boot FAT32 VBR serial as 0x-prefixed hex (SD-ADV-L2).
+
+    Surfaced, not byte-pinned: measured held evidence carries build-time
+    serials that differ per build for the same target (am1-s15 0x13e954d0
+    checkpoint15 vs am1-s9se 0xb0ee4a39 — mkfs.vfat without -i derives the
+    serial from the wall clock), so a per-target pin would invalidate held
+    media. New compositions pin it deterministically (build_sd_bm1391.sh
+    derives -i from the target's pinned data UUID) and any manifest-claimed
+    serial is bound to the inspected bytes.
+    """
+    if len(raw) < 512:
+        raise ValueError("BM1391 boot FAT volume boot sector required")
+    return f"0x{struct.unpack_from('<I', raw, 67)[0]:08x}"
 
 
 def fat32_files(raw: bytes, *, allow_operator_key=False) -> dict[str, bytes]:
@@ -58,6 +82,10 @@ def _fat32_files(raw: bytes, *, label: bytes, boot_names: tuple[str, ...],
     if (bps != 512 or spc not in (1, 2, 4, 8) or reserved < 2 or fats != 2 or roots or short_sectors or small_fat or
             sectors*512 != len(raw) or not fat_sectors or flags or version or raw[71:82].rstrip() != label):
         raise ValueError("BM1391 FAT32 geometry/label differs")
+    # SD-ADV-L4 (accepted divergence): held vendor S15/T15-era cards are
+    # FAT16; this rail is FAT32, witnessed on the am1-s9 proven port only.
+    if boot_fat_serial(raw) == "0x00000000":
+        raise ValueError("BM1391 boot FAT volume carries no VBR serial")
     data_sector = reserved+fats*fat_sectors
     cluster_size = bps*spc
     clusters = (sectors-data_sector)//spc
@@ -162,6 +190,7 @@ class _ExtFiles:
     """Read protected paths in the exact one-group 4KiB BM1391 filesystems."""
     def __init__(self, raw: bytes, *, data: bool = False, root_label: bytes, data_label: bytes):
         if not isinstance(raw, bytes): raise ValueError("immutable filesystem bytes required")
+        self.data = data
         expected_size = 67108864 if data else 134217728
         features = (0x3c, 0x242, 0x73) if data else (0x38, 2, 3)
         if len(raw) != expected_size or struct.unpack_from("<H", raw, 1080)[0] != 0xef53:
@@ -198,7 +227,8 @@ class _ExtFiles:
             raise ValueError("truncated inode table")
         return value
 
-    def contents(self, number, *, maximum=32*1024*1024, directory=False, expected_links=1):
+    def contents(self, number, *, maximum=32*1024*1024, directory=False, expected_links=1,
+                 allow_sparse=False):
         inode = self.inode(number)
         mode, uid = struct.unpack_from("<HH", inode)
         size = struct.unpack_from("<I", inode, 4)[0]
@@ -209,7 +239,12 @@ class _ExtFiles:
             raise ValueError("protected bounded root file/directory required")
         needed, seen, blocks = (size+4095)//4096, set(), []
         flags = struct.unpack_from("<I", inode, 32)[0]
+        allow_sparse = allow_sparse and not directory and not self.data and not (flags & 0x80000)
+
         def add(block):
+            if allow_sparse and block == 0:
+                blocks.append(0)
+                return
             if block in seen:
                 raise ValueError("inode block alias or cycle")
             seen.add(block); self.block(block); blocks.append(block)
@@ -228,6 +263,9 @@ class _ExtFiles:
             pointers = struct.unpack_from("<15I", inode, 40)
             def indirect(block, depth):
                 if len(blocks) >= needed: return
+                if allow_sparse and block == 0:
+                    blocks.extend([0] * min(needed - len(blocks), 1024 ** depth))
+                    return
                 if block in seen: raise ValueError("inode indirect block cycle")
                 seen.add(block)
                 values = struct.unpack("<1024I", self.block(block))
@@ -243,7 +281,19 @@ class _ExtFiles:
                 indirect(value, depth)
         if len(blocks) != needed:
             raise ValueError("inode data allocation differs from size")
-        return b"".join(self.block(block) for block in blocks)[:size]
+        if 0 in blocks:
+            # A zero ext2 pointer represents a hole. Account for the mapped data,
+            # indirect blocks and any external attributes before supplying zeros.
+            attributes = struct.unpack_from("<I", inode, 104)[0]
+            if attributes:
+                if attributes in seen:
+                    raise ValueError("inode attribute block aliases file data or metadata")
+                self.block(attributes)
+                seen.add(attributes)
+            if struct.unpack_from("<I", inode, 28)[0] != len(seen) * (4096 // 512):
+                raise ValueError("sparse inode allocation differs from its block tree")
+        zero_block = bytes(4096)
+        return b"".join(self.block(block) if block else zero_block for block in blocks)[:size]
 
     def entries(self, number):
         raw, result, at = self.contents(number, maximum=65536, directory=True), {}, 0
@@ -267,10 +317,11 @@ class _ExtFiles:
             if current is None: return None
         return current
 
-    def read(self, path, maximum=32*1024*1024, *, expected_links=1):
+    def read(self, path, maximum=32*1024*1024, *, expected_links=1, allow_sparse=False):
         number = self.find(path)
         if number is None: raise ValueError("required BM1391 root file absent: "+path)
-        return self.contents(number, maximum=maximum, expected_links=expected_links)
+        return self.contents(number, maximum=maximum, expected_links=expected_links,
+                             allow_sparse=allow_sparse)
 
 
 # Populated only from a reviewed current native ARM build, never from the
@@ -315,6 +366,51 @@ SOURCE_HOOKS: dict[str, str] = {
     "usr/libexec/dcentos/dcentrald-session-latch.sh": "a8e96f1409aaafe76061a00989917473853e9f2648bbe257f427e2cfa5dba39d",
     "usr/sbin/dcent-enable-ssh": "ef851aaa061de0c8bc6d04e97170924da05bfdcc3f98859772d5d52179fc3074"
 }
+SUPERVISOR_HOOK = "etc/init.d/S82dcentrald"
+CURRENT_SOURCE_HOOKS = {
+    **SOURCE_HOOKS,
+    SUPERVISOR_HOOK: "ac520d2cde400a39a5cbdffb70d20babc2f8dac80a016e24cc8a7383e8d2b4e9",
+    "usr/libexec/dcentos/dcentrald-process-identity.sh": "6f83987dada84b76f9092ace8b4ddd510d78da66a49df388c440b429831d9068",
+    "usr/libexec/dcentos/dcentrald-session-latch.sh": "91666e0b5d595f8d6cff232376a941de97aa4c61edaf2303f089a003b2c0da52",
+}
+V0110_SOURCE_HOOKS = {
+    **SOURCE_HOOKS,
+    "etc/dcentos-early-init.sh": "ee75c091c97f264906de558fc0a7c06e38e313c07224938b80f36d016273da39",
+    SUPERVISOR_HOOK: "7e41b2ea40befaa643453efce0de8c55aaf9f7ede792772f7a60663eed74ea61",
+    "usr/libexec/dcentos/dcentrald-fan-custody.sh": "89dd180bc3db38916ac47f0c69770bba3d653f1060a7d230105bfb747e9c7a74",
+    "usr/libexec/dcentos/dcentrald-process-identity.sh": "fb0b277bea735fdebf3cdb33c249c33a3a7f5d434dd32b62680c8079f444730a",
+    "usr/libexec/dcentos/dcentrald-session-latch.sh": "b09589a60d35e2fc438b704ce451b3a87eeeed834417459ad5c057a19dde55a1",
+}
+
+
+def _validate_startup_profile(root: ExtFiles, target: str) -> None:
+    if not SOURCE_HOOKS:
+        raise ValueError("reviewed BM1391 startup source pins unavailable")
+    observed = {name: sha(root.read(name, 128 * 1024)) for name in SOURCE_HOOKS}
+    if observed[SUPERVISOR_HOOK] == V0110_SOURCE_HOOKS[SUPERVISOR_HOOK]:
+        pins = V0110_SOURCE_HOOKS
+        single_config = V0110_CONFIG_PINS[target]
+    elif observed[SUPERVISOR_HOOK] == CURRENT_SOURCE_HOOKS[SUPERVISOR_HOOK]:
+        pins = CURRENT_SOURCE_HOOKS
+        single_config = CURRENT_CONFIG_PINS[target]
+    else:
+        pins = SOURCE_HOOKS
+        single_config = None
+    for name, digest in pins.items():
+        if observed[name] != digest:
+            raise ValueError("BM1391 startup source differs: " + name)
+
+    normal = "etc/dcentrald.toml"
+    experimental = "etc/dcentrald-experimental.toml"
+    if single_config is not None:
+        if root.find(experimental) is not None:
+            raise ValueError("current BM1391 startup requires a single baked root config")
+        configs = ((normal, single_config),)
+    else:
+        configs = zip((normal, experimental), CONFIG_PINS[target])
+    for name, digest in configs:
+        if sha(root.read(name, 16384)) != digest:
+            raise ValueError("target-specific idle-first BM1391 root config differs")
 
 
 def boot_identity(files, target):
@@ -389,14 +485,7 @@ def root_identity(root_bytes, data_bytes, target, *, current_snapshot=False):
     for name, value in identities.items():
         if root.read("etc/dcentos/"+name, 256) != (value+"\n").encode():
             raise ValueError("BM1391 root identity/UUID differs: "+name)
-    if not SOURCE_HOOKS:
-        raise ValueError("reviewed BM1391 startup source pins unavailable")
-    for name, digest in SOURCE_HOOKS.items():
-        if sha(root.read(name, 128*1024)) != digest:
-            raise ValueError("BM1391 startup source differs: "+name)
-    for name, digest in zip(("etc/dcentrald.toml", "etc/dcentrald-experimental.toml"), CONFIG_PINS[target]):
-        if sha(root.read(name, 16384)) != digest:
-            raise ValueError("target-specific idle-first BM1391 root config differs")
+    _validate_startup_profile(root, target)
     forbidden = ("data/dcentrald.toml", "data/dcentrald", "data/dcentrald-experimental.toml", "etc/dcentos/external-media-ephemeral-root",
                  "etc/dcentos/xil25-seed", "etc/default/dcentrald-am2-xil-env", "etc/dcentrald/xil_override.toml",
                  "etc/dcentos/rail_gpio", "etc/dcentos/psu_config", "etc/dcentos/partial_yield_floor",
@@ -505,6 +594,11 @@ def validate_bm1391_image(path: Path, target: str, *, current_snapshot=False) ->
     identity = root_identity(parts[1], parts[2], target, current_snapshot=current_snapshot)
     if (manifest.get("root_uuid") != identity["root_uuid"] or manifest.get("data_uuid") != identity["data_uuid"]):
         raise ValueError("manifest filesystem UUID differs from independent inspection")
+    # SD-ADV-L2: a manifest-claimed boot FAT VBR serial must equal the
+    # inspected bytes (absent stays admissible for pre-field manifests).
+    observed_serial = boot_fat_serial(parts[0])
+    if manifest.get("boot_fat_serial") is not None and manifest["boot_fat_serial"] != observed_serial:
+        raise ValueError("manifest boot FAT serial differs from independent inspection")
     qualified = (identity["current_native_runtime_reviewed"] or current_snapshot) and identity["complete_root_artifact_reviewed"]
     return {**validated, **identity,
             "state": "current_native_sd_candidate_verified" if qualified else "structural_candidate_runtime_or_root_review_pending",
@@ -512,6 +606,7 @@ def validate_bm1391_image(path: Path, target: str, *, current_snapshot=False) ->
             "qualified_full_candidate": qualified, "physical_qualification": "pending",
             "nand_writes": False, "device_contact": "none", "network_contact": "none",
             "operator_public_key_file_present": OPERATOR_PUBLIC_KEY in files,
+            "boot_fat_serial": observed_serial,
             "lifecycle": "SD must remain inserted; power off and remove it to return to original NAND firmware"}
 
 

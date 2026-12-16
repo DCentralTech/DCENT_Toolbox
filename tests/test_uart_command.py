@@ -37,6 +37,15 @@ def test_uart_registers_in_cli():
     assert args.func is uart.run_list_ports
 
 
+def test_uart_wait_reports_only_new_adapter_ports(capsys, monkeypatch):
+    port = uart.serial_discovery.SerialPortInfo("COM7", vid=0x10C4, pid=0xEA60)
+    monkeypatch.setattr(uart.serial_discovery, "wait_for_new_adapters", lambda timeout: (port,))
+    assert uart.run_list_ports(_ns(wait_for_adapter=10)) == 0
+    result = _capture(capsys)
+    assert result["state"] == "adapter_attached"
+    assert [row["device"] for row in result["ports"]] == ["COM7"]
+
+
 def test_uart_subcommands_all_wire_a_func():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers()
@@ -130,7 +139,7 @@ def test_flash_unsupported_board_blocked_at_gate0(capsys):
 
 def test_flash_evidence_gap_target_hard_blocked(capsys):
     # Even with an ip supplied, the lab unit evidence-gap target must fail closed.
-    rc = uart.run_flash(_flash_ns(target_ip="192.168.1.78"))
+    rc = uart.run_flash(_flash_ns(target_ip="203.0.113.78"))
     d = _capture(capsys)
     gates = {g["gate"]: g["pass"] for g in d["gates"]}
     assert gates["not_evidence_gap_target"] is False

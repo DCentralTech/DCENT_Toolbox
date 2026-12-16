@@ -39,6 +39,7 @@ from dcent_toolbox.bmu import (
     city_hash64,
     is_single_bmu,
     parse_single_bmu,
+    verify as bmu_verify,
     verify_bmu,
     verify_miner_type,
 )
@@ -249,6 +250,20 @@ def test_verify_single_bmu_full_chain_pass(tmp_path):
     assert sb.chain_ok()
 
 
+def test_stock_bbctrl_root_requires_explicit_family(tmp_path, monkeypatch):
+    subtype = "BBCtrl_BHB42XXX"
+    path = build_single_bmu(tmp_path, miner_type=subtype)
+    monkeypatch.setattr(bmu_verify, "BITMAIN_BBCTRL_ROOT_PUBKEY_PEM", _ROOT_PUB_PEM)
+
+    result = verify_bmu(path, miner_type=subtype)
+    assert result.overall_status() == "PASS_SINGLE_BMU"
+    assert result.single_bmu.root_key_id == bmu_verify.BITMAIN_BBCTRL_ROOT_ID
+
+    assert verify_bmu(path).single_bmu.root_key_id is None
+    assert verify_bmu(path, miner_type="BBCtrl_BHB42621").overall_status() == "FAIL_MINER_TYPE"
+    assert verify_bmu(path, miner_type=subtype, root_key_ids=["s19j-pro"]).single_bmu.root_key_id is None
+
+
 def test_verify_auto_detects_single_bmu(tmp_path):
     """A 0x26/>=2048 file auto-routes to the single-BMU scheme."""
     path = build_single_bmu(tmp_path)
@@ -418,3 +433,31 @@ def test_cli_single_bmu_miner_type_mismatch_exits_nonzero(tmp_path, capsys, monk
     assert payload["overall"] == "FAIL_MINER_TYPE"
     assert payload["single_bmu"]["miner_type_match"] is False
     assert exit_code == 4  # fail closed
+
+
+def test_cli_single_bmu_surfaces_derived_identity(tmp_path, capsys, monkeypatch):
+    """verify-bmu JSON carries the derived identity alongside the envelope
+    metadata (2026-10-12 toolbox-oracle lane): a resolved header hash gets
+    the identity row; an off-table hash gets status=unknown — never a guess.
+
+    The legacy human-form 'Antminer S19 Pro' identity (2021-era) is NOT in
+    the resolved table (which covers the 2021+ subtype/merge grammar), so
+    it must surface as unknown; 'zynq7007_HHB70XXX' resolves.
+    """
+    monkeypatch.setattr(
+        "dcent_toolbox.bmu.verify._SINGLE_BMU_ROOT_KEY_IDS", ("test-root",)
+    )
+    monkeypatch.setitem(BITMAIN_ROOT_PUBKEYS, "test-root", _ROOT_PUB_PEM)
+
+    legacy = build_single_bmu(tmp_path, name="legacy.bmu")
+    payload, _ = _run_verify_json(legacy, capsys, miner_type=DEFAULT_MINER_TYPE)
+    identity_desc = payload["single_bmu"]["miner_type_identity"]
+    assert identity_desc["status"] == "unknown"
+
+    resolved_path = build_single_bmu(
+        tmp_path, miner_type="zynq7007_HHB70XXX", name="resolved.bmu"
+    )
+    payload, _ = _run_verify_json(resolved_path, capsys, miner_type="zynq7007_HHB70XXX")
+    identity_desc = payload["single_bmu"]["miner_type_identity"]
+    assert identity_desc["status"] == "resolved"
+    assert identity_desc["identity"] == "zynq7007_HHB70XXX"

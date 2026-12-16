@@ -113,7 +113,7 @@ def test_probe_bitaxe_legacy_gt_identity_is_not_public_gamma(monkeypatch):
 
     assert result.is_bitaxe is True
     assert result.board_target == "bitaxe-gt"
-    assert result.device_model == "gt"
+    assert result.device_model == "gammaturbo"
 
 
 def test_probe_bitaxe_no_response_returns_false(monkeypatch):
@@ -187,7 +187,7 @@ def test_probe_bitaxe_rejects_dcentos_axeos_compat_payload(monkeypatch):
     import asyncio
 
     is_bitaxe, evidence = asyncio.run(
-        install_command._probe_bitaxe("192.168.1.100", timeout=1.0)
+        install_command._probe_bitaxe("203.0.113.100", timeout=1.0)
     )
     assert is_bitaxe is False
     assert "dcentos-not-bitaxe" in evidence

@@ -57,7 +57,7 @@ def sample_gather_output(family: str = "amlogic") -> str:
         json.dumps([{"url": "stratum+tcp://pool.example.com:3333"}]),
         "---POOLS_CONF_END---",
         "---NETWORK_CONF_BEGIN---",
-        "ip=192.168.1.50",
+        "ip=203.0.113.50",
         "netmask=255.255.255.0",
         "---NETWORK_CONF_END---",
     ]
@@ -86,7 +86,7 @@ def sample_gather_output(family: str = "amlogic") -> str:
 class GatherTransport:
     """Minimal fake StockTransport for the S5 capture path."""
 
-    def __init__(self, output: str | None, host: str = "192.168.1.50") -> None:
+    def __init__(self, output: str | None, host: str = "203.0.113.50") -> None:
         self.host = host
         self.output = output
 
@@ -105,7 +105,7 @@ _AMLOGIC_PARAMS = {
     "mtd_map": 'mtd0: 00040000 00040000 "boot"',
     "env_dump": "bootcmd=storeboot",
     "pools_conf": json.dumps([{"url": "stratum+tcp://pool.example.com:3333"}]),
-    "network_conf": "ip=192.168.1.50",
+    "network_conf": "ip=203.0.113.50",
     "model_id": "Antminer S21",
     "serial": "SN2026-TEST-0001",
     "mac": "aa:bb:cc:dd:ee:ff",
@@ -320,7 +320,7 @@ _AM2_DUMP_PARAMS = {
     "mtd_map": 'mtd0: 00040000 00040000 "boot"',
     "env_dump": "bootcmd=run stock_boot",
     "pools_conf": "[]",
-    "network_conf": "ip=192.168.1.60",
+    "network_conf": "ip=203.0.113.60",
     "model_id": "Antminer S19j Pro",
     "serial": "SN2026-TEST-0002",
     "mac": "11:22:33:44:55:66",

@@ -69,8 +69,10 @@ def detect_hashcore_root_hash(shadow_path: str) -> bool:
         text = p.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
-    if HASHCORE_ROOT_HASH_PREFIX not in text:
-        return False
+    return has_hashcore_root_entry(text)
+
+
+def has_hashcore_root_entry(text: str) -> bool:
     # Tighten the match to the root: line so we don't false-alarm on a
     # different account that happens to share the same hash (the IOC is
     # specifically about root login).
@@ -82,7 +84,7 @@ def detect_hashcore_root_hash(shadow_path: str) -> bool:
         # IOC prefix to appear in that field, not anywhere else on the
         # line (avoids false-positive on a suspicious comment).
         fields = line.split(":")
-        if len(fields) >= 2 and HASHCORE_ROOT_HASH_PREFIX in fields[1]:
+        if len(fields) >= 2 and fields[1].startswith(HASHCORE_ROOT_HASH_PREFIX):
             return True
     return False
 

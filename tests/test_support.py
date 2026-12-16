@@ -64,6 +64,7 @@ def test_build_support_matrix_emits_only_test_backed_install_rows():
     route_ids = {row.route_id for row in install_rows}
 
     assert route_ids == {
+        "dcentos-am1-s9-stock95-capsule",
         "braiinsos-am1-s9-ubi_replace",
         "braiinsos-am1-s9-inactive_slot_repartition",
         "stock-am1-s9-stock_phase1",
@@ -140,8 +141,6 @@ def test_build_support_matrix_emits_only_test_backed_install_rows():
         # W19-followup-2: am2 Zynq sub-variants (S19 Pro BM1398, S19j Pro BM1362).
         "braiinsos-am2-s19pro-runtime",
         "braiinsos-am2-s19jpro-zynq-runtime",
-        # Wave 2B (B4, 2026-05-09): S19j Pro Amlogic rootfs-window lab route.
-        "amlogic-s19jpro-stock-rootfs_window_lab",
         # DevOps Q1.4E (2026-05-15): am2 S19j Pro Zynq persistent-lab route.
         "braiinsos-am2-s19jpro-zynq-persistent-lab",
         # Phase 2K (Completeness-C06, 2026-05-15): am2 S19 Pro Zynq
@@ -197,11 +196,7 @@ def test_build_support_matrix_emits_only_test_backed_install_rows():
             "amlogic-s21-stock-rootfs_window_lab",
             "amlogic-s21pro-stock-rootfs_window_lab",
             "amlogic-t21-stock-evidence-gap",
-            # Phase v2-2A (2026-05-15): W15.D VNish-on-Amlogic rootfs-window
-        # lab route + its evidence-gap sibling (the classifier maps a
-        # VNish-AML S19j Pro to board_target=amlogic-stock because VNish
-        # preserves Bitmain's canonical 7-partition NAND layout).
-        "amlogic-vnish-rootfs_window_lab",
+        # The generic Amlogic target retains only the VNish evidence-gap route.
         "vnish-amlogic-stock-evidence-gap",
         # Phase 4 (XIL S19j Pro OTA breadth, 2026-06-07): am2 Zynq LuxOS /
         # VNish persistent-lab EVIDENCE-GAP routes. am2 LuxOS and VNish sit
@@ -220,6 +215,37 @@ def test_build_support_matrix_emits_only_test_backed_install_rows():
         "luxos-am2-s19pro-zynq-persistent-lab",
         "vnish-am2-s19jpro-zynq-persistent-lab",
         "vnish-am2-s19pro-zynq-persistent-lab",
+        # Wave 4B (v0.11.0): Amlogic 6-MTD/7-MTD/self-update, AM2 first-install,
+        # Nano 3S signpost, and expanded 21-target ESP32 Bitaxe/NerdAxe/NerdQAxe lanes.
+        "braiinsos-am2-s19pro-zynq-first_install",
+        "braiinsos-amlogic-s19k-rootfs_window_lab",
+        "braiinsos-amlogic-s21-rootfs_window_lab",
+        "braiinsos-amlogic-s21pro-rootfs_window_lab",
+        "dcentos-amlogic-s19k-sysupgrade",
+        "dcentos-amlogic-s21-sysupgrade",
+        "dcentos-amlogic-s21pro-sysupgrade",
+        "dcentos-esp-bitaxe-gamma-duo-ota-usb",
+        "dcentos-esp-bitaxe-gt-ota-usb",
+        "dcentos-esp-bitaxe-gt-touch-ota-usb",
+        "dcentos-esp-bitaxe-touch-ota-usb",
+        "dcentos-esp-nerdaxe-gamma-ota-usb",
+        "dcentos-esp-nerdaxe-ota-usb",
+        "dcentos-esp-nerdeko-ota-usb",
+        "dcentos-esp-nerdhaxe-gamma-ota-usb",
+        "dcentos-esp-nerdnos-ota-usb",
+        "dcentos-esp-nerdoctaxe-gamma-ota-usb",
+        "dcentos-esp-nerdoctaxe-plus-ota-usb",
+        "dcentos-esp-nerdqaxe-ota-usb",
+        "dcentos-esp-nerdqaxe-plus-ota-usb",
+        "dcentos-esp-nerdqaxe-pp-ota-usb",
+        "dcentos-esp-nerdqx-ota-usb",
+        "luxos-am2-s19pro-zynq-first_install",
+        "stock-am2-s19pro-zynq-stock8_first_install",
+        "stock-amlogic-s21-7mtd-conversion",
+        "stock-amlogic-s21pro-7mtd-conversion",
+        "stock-avalon-nano3s-evidence-gap",
+        "vnish-amlogic-s21-7mtd-conversion",
+        "vnish-amlogic-s21pro-7mtd-conversion",
     }
 
 
@@ -342,8 +368,8 @@ def test_build_flash_readiness_covers_active_dcentos_lanes():
         ("Antminer S9D / S9 Dual", "Xilinx Zynq AM1 / C5-class"),
         ("Antminer T9+", "Xilinx Zynq AM1 / C5-class"),
         ("Antminer S11", "Xilinx 7010 or Xilinx 7007"),
-        ("Antminer S15", "Ctrl_C43 / XC7Z007SCLG225"),
-        ("Antminer T15", "unresolved"),
+        ("Antminer S15", "Xilinx Zynq AM1 (BM1391 native SD)"),
+        ("Antminer T15", "Xilinx Zynq AM1 (BM1391 native SD)"),
         ("Antminer S9 SE", "Ctrl_C43 / XC7Z007S 256 MiB"),
         ("Bitaxe Max", "ESP32-S3 / BM1397"),
         ("Bitaxe Ultra", "ESP32-S3 / BM1366"),
@@ -352,40 +378,147 @@ def test_build_flash_readiness_covers_active_dcentos_lanes():
         ("Bitaxe Hex Ultra", "ESP32-S3 / 6x BM1366"),
         ("Bitaxe Hex Supra", "ESP32-S3 / 6x BM1368"),
         ("Antminer S17", "Xilinx Zynq AM2"),
-        ("Antminer S17 Pro", "Xilinx Zynq AM2"),
+        ("Antminer S17 Pro", "Xilinx Zynq AM2 (BM1397 native SD)"),
+        ("Antminer S17+", "Xilinx Zynq AM2 (BM1397 native SD)"),
         ("Antminer T17", "Xilinx Zynq AM2 (exact target profile)"),
-        ("Antminer S19", "Xilinx Zynq AM2 (base S19 evidence gap)"),
+        ("Antminer T17", "Xilinx Zynq AM2 (BM1397 native SD)"),
+        ("Antminer T17+", "Xilinx Zynq AM2 (BM1397 native SD)"),
+        ("Antminer S17e", "Xilinx Zynq AM2 (BM1396 native SD)"),
+        ("Antminer T17e", "Xilinx Zynq AM2 (BM1396 native SD)"),
+        ("Antminer S19", "Xilinx Zynq AM2 (BM1398 native SD)"),
+        ("Antminer S19a", "Xilinx Zynq AM2 (BM1398 native SD)"),
+        ("Antminer S19+", "Xilinx Zynq AM2 (BM1398 native SD)"),
         ("Antminer S19 Pro", "Xilinx Zynq AM2"),
         ("Antminer S19j Pro", "Xilinx Zynq AM2"),
         ("Antminer S19j", "Xilinx Zynq AM2 (exact target profile)"),
         ("Antminer S19 XP", "Xilinx Zynq AM2 (exact target profile)"),
         ("Antminer T19", "Xilinx Zynq AM2 (exact target profile)"),
+        ("Antminer T19", "Xilinx Zynq AM2 (BM1398 native SD)"),
         ("Antminer T19", "Cvitek CV1835"),
         ("Antminer S19 88T", "AM335x BeagleBone BB"),
+        ("Antminer S19 (88)", "Xilinx Zynq BHB42801"),
         ("Antminer S19j", "AM335x BeagleBone BB"),
         ("Antminer S19j Pro", "AM335x BeagleBone BB"),
         ("Antminer S19j Pro", "Amlogic A113D / AMLCtrl"),
         ("Antminer S19j Pro", "Cvitek CV1835"),
         ("Antminer S19 XP", "Amlogic A113D / AMLCtrl"),
         ("Antminer S19j XP", "Amlogic A113D / AMLCtrl"),
+        ("Antminer S19j XP", "Cvitek CV1835"),
+        ("Antminer S19j XP", "Xilinx Zynq AM2 (BHB56XXX)"),
         ("Antminer S19j Pro+", "Amlogic A113D / AMLCtrl"),
         ("Antminer S19 XP", "Cvitek CV1835"),
         ("Antminer S19k Pro", "Amlogic A113D / AMLCtrl"),
         ("Antminer S19k Pro", "Cvitek CV1835"),
         ("Antminer S21", "Amlogic A113D"),
         ("Antminer S21 Pro", "Amlogic A113D / AMLCtrl"),
+        ("Antminer S21 Pro+", "Amlogic (stock BMU carrier family)"),
         ("Antminer S21 XP", "Amlogic A113D / AMLCtrl"),
         ("Antminer T21", "Amlogic A113D / AMLCtrl"),
         ("Antminer T21", "Xilinx Zynq AM2 (exact target profile)"),
         ("Antminer T21", "Cvitek CV1835"),
         ("Antminer S21", "Cvitek CV1835"),
         ("Antminer S21 Hydro", "Xilinx Zynq AM2 (exact target profile)"),
-        # F-7 (Sweep-v3 PR-084): BCB100 was previously omitted entirely
-        # from the readiness matrix; it is now an honest (blocked) row.
+        ("Antminer U3S21EXPH", "Xilinx Zynq U3 (FR-1.76 stock bundle)"),
+        ("Antminer S19 Pro Hydro", "Xilinx Zynq HHB426X2"),
+        ("Antminer S19 Pro+ Hydro", "Xilinx Zynq (HHB42XXX stock subtype)"),
+        ("Antminer S19 XP Hydro", "Xilinx Zynq (HHB56XXX stock subtype)"),
+        ("Antminer S19 XP+ Hydro", "Xilinx Zynq HHB68XXX (FR-1.27 stock bundle)"),
+        ("Antminer S19e XP Hydro", "Xilinx Zynq (HHB56XXX stock subtype)"),
+        ("Antminer T19 Pro Hydro", "Xilinx Zynq (HHB56XXX stock subtype)"),
+        ("Antminer T19 Hydro", "Xilinx Zynq HHB28602"),
+        ("Antminer S19 Hydro", "Xilinx Zynq HHB28601"),
+        ("Antminer S19a Pro", "Xilinx Zynq BHB28501"),
+        ("Antminer S19i", "Xilinx Zynq NBS2003"),
+        ("Antminer S21 XP Hydro", "Xilinx Zynq (HHB70XXX stock subtype)"),
+        ("Antminer S21+ Hydro", "Xilinx Zynq (H6HB70701 stock selector)"),
+        ("Antminer S21+ Hydro", "Cvitek CV1835"),
+        ("Antminer S21e Hydro", "Xilinx Zynq (HHB70801 stock selector)"),
+        ("Antminer S21e XP Hydro", "Xilinx Zynq H6HB70602"),
+        ("Antminer S21 Hydro", "Xilinx Zynq (HHB68XXX stock subtype)"),
+        ("Antminer S23e U2H", "Xilinx Zynq U2H (FR-1.8 stock bundle)"),
+        ("Antminer S23 Hydro", "Amlogic (stock BMU carrier family)"),
+        ("Antminer U3S23H", "Amlogic (stock BMU carrier family)"),
         (
-            "Antminer S19 family (BCB100 control board)",
+            "Antminer S19j Pro (BCB100 control board)",
             "Braiins BCB100 / STM32MP157",
         ),
+        ("Antminer S19", "AM335x BeagleBone BB / NBS1902"),
+        ("Antminer S19", "Amlogic model / NBS1902"),
+        ("Antminer S19", "Cvitek CV1835"),
+        ("Antminer S19 (126)", "Amlogic A113D / AMLCtrl"),
+        ("Antminer S19 (126)", "Cvitek CV1835"),
+        ("Antminer S19 (88)", "Amlogic A113D / AMLCtrl"),
+        ("Antminer S19 (88)", "Cvitek CV1835"),
+        ("Antminer S19 Pro", "Amlogic A113D / AMLCtrl"),
+        ("Antminer S19 Pro", "BeagleBone AM335x / BBCtrl_BHB42XXX"),
+        ("Antminer S19 Pro", "Cvitek CV1835"),
+        ("Antminer S19 XP", "AM335x BeagleBone BB / BHB56801, BHB56802"),
+        ("Antminer S19 XP", "ePIC UMC STM32MP153 replacement controller"),
+        ("Antminer S19 XP Hydro", "Cvitek CV1835"),
+        ("Antminer S19 XP+", "AM335x BeagleBone BB / BHB68707"),
+        ("Antminer S19 XP+", "Amlogic A113D / AMLCtrl"),
+        ("Antminer S19 XP+", "Cvitek-labelled Cortex-A53 CPU model / BHB68707"),
+        ("Antminer S19 XP+", "Xilinx Zynq CPU model / BHB68707"),
+        ("Antminer S19J", "Amlogic"),
+        ("Antminer S19J126NoPic", "AM335x BeagleBone BB"),
+        ("Antminer S19J126NoPic", "Xilinx Zynq (BHB42841)"),
+        ("Antminer S19J88NoPic", "AM335x BeagleBone BB"),
+        ("Antminer S19J88NoPic", "Amlogic"),
+        ("Antminer S19J88NoPic", "Xilinx Zynq (BHB42811, BHB42821, BHB42831)"),
+        ("Antminer S19j", "Cvitek CV1835"),
+        ("Antminer S19j", "ePIC UMC STM32MP153 replacement controller"),
+        ("Antminer S19j Pro", "Amlogic"),
+        ("Antminer S19j Pro", "Xilinx Zynq-7007 retail PIC"),
+        ("Antminer S19j Pro", "ePIC UMC STM32MP153 replacement controller"),
+        ("Antminer S19j Pro NoPIC", "AM335x BeagleBone BB / BHB42603, BHB42631, BHB42651"),
+        ("Antminer S19j Pro NoPIC", "Amlogic"),
+        ("Antminer S19j Pro NoPIC", "Cvitek CV1835"),
+        ("Antminer S19j Pro NoPIC", "Xilinx Zynq (BHB42603, BHB42631, BHB42651)"),
+        ("Antminer S19j Pro NoPIC (BHB42603)", "Amlogic"),
+        ("Antminer S19j Pro NoPIC (BHB42631)", "Amlogic"),
+        ("Antminer S19j Pro NoPIC (BHB42651)", "Amlogic"),
+        ("Antminer S19j Pro Plus NoPIC", "AM335x BeagleBone BB / BHB42612"),
+        ("Antminer S19j Pro Plus NoPIC", "Amlogic"),
+        ("Antminer S19j Pro Plus NoPIC", "Cvitek CV1835"),
+        ("Antminer S19j Pro Plus NoPIC", "Xilinx Zynq (BHB42612)"),
+        ("Antminer S19j Pro+", "AM335x BeagleBone BB"),
+        ("Antminer S19j Pro+", "Cvitek CV1835"),
+        ("Antminer S19j Pro+", "ePIC UMC STM32MP153 replacement controller"),
+        ("Antminer S19j Pro-A", "AM335x BeagleBone BB"),
+        ("Antminer S19j Pro-A", "Amlogic A113D / AMLCtrl"),
+        ("Antminer S19j Pro-A", "Cvitek CV1835"),
+        ("Antminer S19j XP", "AM335x BeagleBone BB / BHB56804, BHB56804-"),
+        ("Antminer S19j XP", "Cvitek CV1835, BHB56804- development reference"),
+        ("Antminer S19j XP", "Zynq-7007, BHB56804- development reference"),
+        ("Antminer S19j XP", "ePIC UMC STM32MP153 replacement controller"),
+        ("Antminer S19j+", "AM335x BeagleBone BB"),
+        ("Antminer S19j+", "Amlogic A113D / AMLCtrl"),
+        ("Antminer S19j+", "Cvitek CV1835"),
+        ("Antminer S19k Pro", "AM335x BeagleBone BB / BHB56902, BHB56903, BHB56907, BHB56902-"),
+        ("Antminer S19k Pro", "ePIC UMC STM32MP153 replacement controller"),
+        ("Antminer S19k Pro NoPIC", "Amlogic"),
+        ("Antminer S19k Pro NoPIC", "Cvitek CV1835, BHB56902- development reference"),
+        ("Antminer S19k Pro NoPIC", "Xilinx Zynq, BHB56902- development reference"),
+        ("Antminer S19k Pro NoPIC", "Xilinx Zynq, BHB56903 development reference"),
+        ("Antminer S19k Pro NoPIC", "Xilinx Zynq, BHB56907 development reference"),
+        ("Antminer S19k Pro NoPIC (BHB56902)", "Xilinx Zynq (BHB56902)"),
+        ("Antminer S19k Pro NoPIC (BHB56902, BHB56903, BHB56907)", "Cvitek CV1835"),
+        ("Antminer S21", "ePIC UMC STM32MP153 replacement controller"),
+        ("Antminer S21 Immersion", "Amlogic (stock BMU carrier family)"),
+        ("Antminer S21 Pro", "ePIC UMC STM32MP153 replacement controller"),
+        ("Antminer S21 XP", "ePIC UMC STM32MP153 replacement controller"),
+        ("Antminer S21 XP Hydro HV", "Xilinx Zynq (H6HB70502, original APW11G0)"),
+        ("Antminer S21 XP Immersion", "Amlogic (stock BMU carrier family)"),
+        ("Antminer S21+", "Amlogic (stock BMU carrier family)"),
+        ("Antminer S21+", "ePIC UMC STM32MP153 replacement controller"),
+        ("Antminer S21+ Hydro HV", "Xilinx Zynq (H6HB70704, original APW11G0)"),
+        ("Antminer S21++", "Amlogic (stock BMU carrier family)"),
+        ("Antminer T21", "Cvitek CV1835, BHB68701- development reference"),
+        ("Antminer T21", "Xilinx Zynq, BHB68701- development reference"),
+        ("Antminer T21", "ePIC UMC STM32MP153 replacement controller"),
+        ("Antminer U3S21EXPH", "Cvitek CV1835"),
+        ("Braiins Mini Miner BMM 100", "Braiins ii1 / STM32MP157C"),
+        ("Braiins Mini Miner BMM 101", "Braiins ii2 / STM32MP157C"),
     }
     from dcent_toolbox.core.am2_xilinx_recovery import (
         AM2_XILINX_RECOVERY_PROFILES,
@@ -401,8 +534,16 @@ def test_build_flash_readiness_covers_active_dcentos_lanes():
             ),
         )
         for profile in held_xilinx_media_profiles()
+        if profile.board_target not in {
+            "am2-s17e", "am2-t17e", "am2-s17plus", "am2-t17plus", "am2-xil-s21e-xp-hydro",
+            "am2-xil-s19j-xp",
+        }
     )
     assert keys == expected
+    for target in ("amlogic-s23", "amlogic-u3s23h"):
+        row = next(row for row in rows if row.board_target == target)
+        assert row.install_route_available is False
+        assert row.flash_allowed is False
 
 
 def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
@@ -416,14 +557,14 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     assert s9["public_install_state"] == "route-ready-public-artifact-live-capstone-gated"
     assert "braiinsos-am1-s9-inactive_slot_repartition" in s9["toolbox_routes"]
     assert s9["artifacts"] == [
-        "dcentos/output/beta-xil-20260617/DCENTOS_XIL1_S9_beta20260617.tar"
+        "projects/dcentos/output/beta-xil-20260617/DCENTOS_XIL1_S9_beta20260617.tar"
     ]
     assert "live-install capstone" in ";".join(s9["blockers"])
     assert any("sdcard install --board-target am1-s9" in c for c in s9["sdcard_commands"])
     assert not any("sd_nand_install.sh" in c for c in s9["sdcard_commands"])
     assert "zero-mutation compatibility stub" in ";".join(s9["next_steps"])
 
-    for target in ("am1-s9i", "am1-s9j", "am1-s9d", "am1-t9plus"):
+    for target in ("am1-s9i", "am1-s9j"):
         sibling = next(row for row in rows if row["board_target"] == target)
         assert sibling["toolbox_state"] == "experimental-host-artifact-builder"
         assert sibling["sdcard_state"] == (
@@ -437,32 +578,42 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
         )
         assert sibling["verdict"] == "experimental-removable-boot-route-ready"
         assert sibling["public_install_state"] == "experimental-installable-unwitnessed"
+        assert sibling["flash_allowed"] and sibling["customer_writable"]
+
+    for target in ("am1-s9d", "am1-t9plus"):
+        sibling = next(row for row in rows if row["board_target"] == target)
+        assert sibling["toolbox_state"] == "experimental-host-artifact-builder"
+        assert sibling["sdcard_state"] == "experimental-host-artifact-only"
+        assert sibling["evidence_route_host_file_materialization_available"]
+        assert sibling["install_route_available"] is False
+        assert sibling["flash_allowed"] is False
+        assert sibling["customer_writable"] is False
+        assert all("sdcard write" not in command for command in sibling["sdcard_commands"])
+        donor = {"am1-s9d": "<s9d-3.8.6.zip>", "am1-t9plus": "<t9plus-recovery.zip>"}[target]
+        assert len(sibling["sdcard_commands"]) == 3
+        assert all(f"--recovery-archive {donor}" in command for command in sibling["sdcard_commands"])
+        assert "--bundle <exact-bundle>" in sibling["sdcard_commands"][1]
+        assert "--output <new-regular.img>" in sibling["sdcard_commands"][1]
+        assert "--verify-image <transferred.img>" in sibling["sdcard_commands"][2]
+        assert "--image-sha256 <retained-sha256>" in sibling["sdcard_commands"][2]
+
+    s11 = next(row for row in rows if row["board_target"] == "am1-s11")
+    assert s11["toolbox_state"] == "experimental-host-artifact-builder-untrusted-source"
+    assert s11["sdcard_state"] == "typed-bundle-host-image-builder-media-write-denied"
+    assert s11["artifacts"]
+    assert s11["toolbox_install_class"] == "No raw-media or persistent install authority"
 
     for target in ("am1-s11", "am1-s15", "am1-t15"):
         sibling = next(row for row in rows if row["board_target"] == target)
-        assert sibling["toolbox_state"] == (
-            "experimental-host-artifact-builder-untrusted-source"
-        )
-        assert sibling["sdcard_state"] == (
-            "typed-bundle-host-image-builder-media-write-denied"
-        )
-        assert sibling["artifacts"]
-        assert sibling["toolbox_install_class"] == (
-            "No raw-media or persistent install authority"
-        )
         assert any(f"am1-sibling-evidence {target}" in c for c in sibling["sdcard_commands"])
         assert any("sdcard am1-sibling-artifact" in c for c in sibling["sdcard_commands"])
 
     s19 = next(row for row in rows if row["model"] == "Antminer S19")
-    assert s19["toolbox_state"] == "evidence-gap-plus-exact-vendor-codec-analysis"
     assert s19["board_target"] == "am2-s19"
+    assert "Plain S19 must not be inferred" in ";".join(s19["blockers"])
     assert "stock-am2-s19-evidence-gap" in s19["toolbox_routes"]
-    assert s19["sdcard_state"] == (
-        "exact-xilinx-codec-verified-no-dcent-build-target"
-    )
     assert not any("sdcard xilinx-dcent" in c for c in s19["sdcard_commands"])
     assert any("recovery xilinx am2-xil-s19" in c for c in s19["sdcard_commands"])
-    assert "Plain S19 must not be inferred" in ";".join(s19["blockers"])
 
     s17 = next(row for row in rows if row["model"] == "Antminer S17")
     assert s17["board_target"] == "am2-s17"
@@ -473,19 +624,25 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     assert s17["toolbox_install_class"] == "No runtime or persistent install authority"
     assert s17["sdcard_state"] == "exact-loose-files-verified-first-stage-missing"
     assert any("recovery xilinx am2-xil-s17" in c for c in s17["sdcard_commands"])
+    assert any(
+        command.startswith("dcent sdcard install --board-target am2-s17 ") and command.endswith(" --dry-run")
+        for command in s17["sdcard_commands"]
+    )
+    assert s17["flash_allowed"] is False and s17["mining_claimed"] is False
 
     s17pro = next(row for row in rows if row["model"] == "Antminer S17 Pro")
     assert s17pro["board_target"] == "am2-s17p"
-    assert s17pro["toolbox_state"] == "experimental-sd-builder"
+    assert s17pro["toolbox_state"] == "signed-development-sd-host-validated"
+    assert "no matching detached donor signature" in ";".join(s17pro["blockers"])
+    assert "not a NAND installer" in ";".join(s17pro["blockers"])
     assert s17pro["toolbox_routes"] == []
-    assert s17pro["sdcard_state"] == "builder-implemented-boot-unproven"
+    assert s17pro["sdcard_state"] == "signed-native-sd-model-qualified"
     assert any(
         "am2-build --board-target am2-s17p" in c
         for c in s17pro["sdcard_commands"]
     )
-    assert s17pro["artifacts"] == [
-        "expected build output: dcentos/output/dcentos-s17p-sd.img"
-    ]
+    assert any("dcentos-am2-s17p-DEVELOPMENT_ONLY.img" in item for item in s17pro["artifacts"])
+    assert any("projects/dcentos/output/dcentos-s17p-sd.img" in item for item in s17pro["artifacts"])
 
     s19pro = next(row for row in rows if row["board_target"] == "am2-s19pro")
     assert s19pro["toolbox_state"] == "runtime-lab-only"
@@ -497,7 +654,7 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     assert s19jpro["verdict"] == "lab-gated"
     assert s19jpro["sdcard_state"] == "artifact-generated-signature-untrusted-boot-blocked"
     assert (
-        "dcentos/output/beta-xil-20260617/DCENTOS_XIL3_S19jPro_beta20260617.tar"
+        "projects/dcentos/output/beta-xil-20260617/DCENTOS_XIL3_S19jPro_beta20260617.tar"
         in s19jpro["artifacts"]
     )
     assert any("am2-s19jpro-sd-recovery" in a for a in s19jpro["artifacts"])
@@ -549,6 +706,13 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     cv = next(row for row in rows if row["board_target"] == "cv1835-s19jpro")
     assert cv["toolbox_state"] == "candidate-plus-external-janitor-experimental"
     assert cv["toolbox_routes"] == []
+    assert cv["sdcard_state"] == "board-sd-boot-unqualified"
+    assert cv["sdcard_commands"] == []
+    assert [command.split()[3] for command in cv["source_inspection_commands"]] == [
+        "inspect", "export", "resume", "verify",
+    ]
+    assert all("--board-target cv1835-s19jpro " in command and "--device" not in command
+               for command in cv["source_inspection_commands"])
     assert "dcentos-offline-analysis-cv1835-s19jpro.tar" in cv["artifacts"]
     assert "never starts the staged DCENT candidate" in ";".join(cv["blockers"])
     assert "hash-pinned vendor-overlay helper" in ";".join(cv["blockers"])
@@ -560,7 +724,7 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
     assert s19xp["toolbox_state"] == "package-only-install-denied"
     assert s19xp["verdict"] == "package-only"
     assert s19xp["artifacts"] == [
-        "expected build output: dcentos/output/dcentos-sysupgrade-am3-s19xp.tar",
+        "expected build output: projects/dcentos/output/dcentos-sysupgrade-am3-s19xp.tar",
     ]
     assert s19xp["install_path_class"] == "Experimental package only; install denied"
     assert s19xp["toolbox_install_class"] == "No persistent install authority"
@@ -600,15 +764,19 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
         assert any("recovery xilinx" in c for c in recovery_row["sdcard_commands"])
 
     bcb100 = next(row for row in rows if row["board_target"] == "bcb100-s19jpro")
-    assert bcb100["toolbox_state"] == "host-evidence-analyzer-only-policy-denied"
-    assert bcb100["sdcard_state"] == "boot-selection-evidenced-executable-chain-missing"
+    assert bcb100["toolbox_state"] == "qualified-diagnostic-image-local-preparation"
+    assert bcb100["sdcard_state"] == "diagnostic-model-verified-physical-boot-pending"
     assert bcb100["artifacts"] == []
     assert any("package bcb100-evidence" in c for c in bcb100["sdcard_commands"])
-    assert "No install authority" == bcb100["toolbox_install_class"]
+    assert bcb100["toolbox_install_class"] == "Ordinary-file verification and preparation"
+    assert bcb100["install_route_available"] is False
+    assert not bcb100["evidence_route_block_device_write_authorized"]
+    assert not bcb100["evidence_route_persistent_install_authorized"]
 
     cv_s19k = next(row for row in rows if row["board_target"] == "cv1835-s19kpro")
     assert cv_s19k["toolbox_state"] == "host-evidence-analyzer-only"
     assert cv_s19k["toolbox_routes"] == []
+    assert cv_s19k["sdcard_state"] == "board-sd-boot-unqualified"
     assert cv_s19k["verdict"] == "exact-held-components-install-denied"
     assert any(
         "cv1835-variant-evidence" in command
@@ -617,7 +785,12 @@ def test_flash_readiness_keeps_only_s9_as_ready_for_persistent_flash():
 
     s19k_aml = next(row for row in rows if row["board_target"] == "amlogic-s19k")
     assert s19k_aml["toolbox_state"] == "runtime-only-persistent-evidence-gap"
-    assert "held exact S19k factory-SD package" in ";".join(s19k_aml["blockers"])
+    assert s19k_aml["evidence_route_host_file_materialization_available"] is True
+    assert s19k_aml["evidence_route_block_device_write_authorized"] is False
+    assert s19k_aml["evidence_route_persistent_install_authorized"] is False
+    assert s19k_aml["install_route_available"] is False
+    assert any("dcent recovery amlogic-vendor" in step and "--vendor-source" in step
+               for step in s19k_aml["next_steps"])
     assert "no bound install method" in ";".join(s19k_aml["blockers"])
     support_rows = build_support_matrix_dict()["rows"]
     s19k_route = next(row for row in support_rows if row["route_id"] == "braiinsos-amlogic-s19k-runtime")
@@ -642,14 +815,14 @@ def test_public_dcentos_docs_mirror_flash_readiness_boundaries():
     assert any(row["verdict"] == "upload-supported-boot-pending" for row in rows)
 
     repo_root = _require_monorepo_dcentos()
-    readme = (repo_root / "dcentos/README.md").read_text(encoding="utf-8")
-    llms = (repo_root / "dcentos/llms.txt").read_text(encoding="utf-8")
-    platforms = (repo_root / "dcentos/docs/PLATFORMS.md").read_text(encoding="utf-8")
+    readme = (repo_root / "projects/dcentos/README.md").read_text(encoding="utf-8")
+    llms = (repo_root / "projects/dcentos/llms.txt").read_text(encoding="utf-8")
+    platforms = (repo_root / "projects/dcentos/docs/PLATFORMS.md").read_text(encoding="utf-8")
     toolbox_docs = [
-        repo_root / "README.md",
-        repo_root / "docs/FAQ.md",
-        repo_root / "docs/PLATFORMS.md",
-        repo_root / "llms.txt",
+        repo_root / "projects/dcent-toolbox/README.md",
+        repo_root / "projects/dcent-toolbox/docs/FAQ.md",
+        repo_root / "projects/dcent-toolbox/docs/PLATFORMS.md",
+        repo_root / "projects/dcent-toolbox/llms.txt",
         repo_root / "DEVELOPMENT.md",
     ]
     toolbox_text = "\n".join(path.read_text(encoding="utf-8") for path in toolbox_docs)
@@ -664,7 +837,7 @@ def test_public_dcentos_docs_mirror_flash_readiness_boundaries():
     assert "family/status coverage" in llms
     assert "evidence/lab gated" in llms
 
-    assert "no customer write route" in readme
+    assert "lacks a callable hardware runtime and a customer write route" in readme
     assert "does not inherit S19 Pro install readiness" in platforms
     assert "stock AMLCtrl in-place install remains blocked" in readme
     assert "stock AMLCtrl in-place install remains blocked" in platforms
@@ -678,7 +851,7 @@ def test_public_dcentos_docs_mirror_flash_readiness_boundaries():
         assert "**Antminer S21 XP** | BM1370" in text
         assert "Package-only" in text or "package-only" in text
     assert "ESP release-gated" in readme
-    assert "factory/OTA/live-share proof pending" in readme
+    assert "ESP packaging awaits in-image verification of revision-specific consent." in readme
     assert "Bitaxe Gamma / GT" not in readme
     assert "Gamma/GT class live-verified" not in toolbox_text
     assert "Bitaxe Max/Ultra/Supra/Gamma/GT" not in llms
@@ -693,7 +866,7 @@ def test_public_dcentos_docs_mirror_flash_readiness_boundaries():
 def test_am2_s19jpro_guide_does_not_recommend_retired_25_framed_reset_recipe():
     repo_root = _require_monorepo_dcentos()
     guide = (
-        repo_root / "dcentos/docs/DCENT_OS_INSTALL_GUIDE_AM2_S19JPRO.md"
+        repo_root / "projects/dcentos/docs/DCENT_OS_INSTALL_GUIDE_AM2_S19JPRO.md"
     ).read_text(encoding="utf-8")
 
     assert "Wave-54 bosminer-handoff runbook" in guide
@@ -730,16 +903,15 @@ def test_support_flash_readiness_csv_emits_readiness_header_and_rows():
     assert "Antminer S21,Amlogic A113D,amlogic,amlogic-s21,runtime-or-rootfs-window-lab" in csv_text
 
 
-def test_support_flash_readiness_s17_names_only_experimental_output():
+def test_support_flash_readiness_s17_pro_pins_model_image_and_keeps_legacy_builder():
     rows = build_flash_readiness()
     s17 = next(row for row in rows if row.board_target == "am2-s17p")
 
-    assert s17.artifacts == (
-        "expected build output: dcentos/output/dcentos-s17p-sd.img",
-    )
-    assert s17.sdcard_state == "builder-implemented-boot-unproven"
-    assert any("no matching detached donor signature" in blocker for blocker in s17.blockers)
-    assert any("not a NAND installer" in blocker for blocker in s17.blockers)
+    assert "e5bd04505bd87ac83419c2ab18e6afe05f7e235c00566852fa619fd5d50c478f" in " ".join(s17.artifacts)
+    assert "projects/dcentos/output/dcentos-s17p-sd.img" in " ".join(s17.artifacts)
+    assert s17.sdcard_state == "signed-native-sd-model-qualified"
+    assert s17.sdcard_commands[0].startswith("dcent sdcard install --board-target am2-s17p ")
+    assert not s17.flash_allowed and not s17.mining_claimed
 
 
 def test_build_antminer_roadmap_is_planning_only_and_covers_s9_to_s23():
@@ -782,8 +954,28 @@ def test_build_antminer_roadmap_is_planning_only_and_covers_s9_to_s23():
     assert "rootfs window" in ";".join(t21["next_steps"])
 
     s23 = next(row for row in rows if row["generation"] == "s23")
-    assert s23["toolbox_state"] == "named-only"
+    assert s23["toolbox_state"] == "offline-stock-analysis"
     assert s23["flash_policy"] == "future-do-not-flash"
+
+
+def test_s23_roadmap_guidance_names_registered_readonly_stock_commands():
+    from dcent_toolbox.cli.commands import bmu
+
+    output = io.StringIO()
+    with redirect_stdout(output):
+        support_command.run(argparse.Namespace(output_format="json", antminer_roadmap=True))
+    data = json.loads(output.getvalue())
+    s23 = next(row for row in data["rows"] if row["generation"] == "s23")
+    rendered = " ".join(s23["next_steps"])
+    parser = argparse.ArgumentParser()
+    bmu.register(parser.add_subparsers(dest="command"))
+    extract = parser.parse_args(["extract-bmu", "stock.bmu", "--output-dir", "new-dir", "--json"])
+    describe = parser.parse_args(["describe-amlsecu-boot", "new-dir/datafile.bin", "--json"])
+    assert extract.func is bmu.run_extract and describe.func is bmu.run_describe_amlsecu_boot
+    assert "dcent extract-bmu" in rendered and "dcent describe-amlsecu-boot" in rendered
+    assert "S23 Hyd." in " ".join(s23["blockers"]) and "U3S23H" in " ".join(s23["blockers"])
+    assert s23["image_targets"] == [] and s23["flash_policy"] == "future-do-not-flash"
+    assert "do not establish replacement-OS installation" in " ".join(s23["blockers"])
 
 
 def test_support_run_antminer_roadmap_json_writes_parseable_stdout():

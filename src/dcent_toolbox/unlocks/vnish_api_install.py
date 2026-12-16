@@ -317,22 +317,22 @@ async def vnish_install_dcentos(
 # ======================================================================
 #
 # RE SUMMARY (sources, all local + cross-checked against vendor docs):
-# * research/boot-chains/vnish_v1_2_7_init.md (§"DCENT_OS
+#   * research/boot-chains/vnish_v1_2_7_init.md (§"DCENT_OS
 #     install routes from VNish", lines 95-99) — /firmware/remove "Restores
 #     ONLY MLO + u-boot, leaves kernel/ramdisk. Likely brick-loop without SD
 #     recovery available."
-# * research/.../api-admin/vnish-1.2.7-api-doc.json — the
+#   * research/.../api-admin/vnish-1.2.7-api-doc.json — the
 #     dashd OpenAPI 3.1 spec. operationId "firmwareRemove",
 #     POST /api/v1/firmware/remove, summary "Remove firmware and boot from
 #     stock", 200 => RebootAfter, 400 => "This model has no 'remove firmware'",
 #     bearerAuth | apikeyAuth. (Sibling settings endpoints:
 #     /settings/factory-reset = config reset only, /settings/restore = config
 #     restore only — neither reverts firmware.)
-# * research/.../_dumps/dashd.unpacked.strings.txt — Rust
+#   * research/.../_dumps/dashd.unpacked.strings.txt — Rust
 #     source paths "service/firmware/firmware_remove.rs" + the literal
 #     "Can't start remove_firmware command:" prove dashd spawns the on-miner
 #     /usr/sbin/remove_firmware binary; "#remove_firmware" is the success log.
-# * — verbatim
+#   * — verbatim
 #     /usr/sbin/remove_firmware from the extracted VNish 1.2.6 BB ramdisk
 #     (reproduced as VNISH_REMOVE_FIRMWARE_SCRIPT below).
 #   * Vendor docs (vnish.pro/documentation/73, vnish.group FAQ): the public

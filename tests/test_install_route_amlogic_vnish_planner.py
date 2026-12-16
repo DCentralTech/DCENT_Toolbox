@@ -47,6 +47,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
+import json
 
 from dcent_toolbox.cli.commands import install as install_command
 from dcent_toolbox.core import installer
@@ -139,24 +141,27 @@ def _am3_s19j_vnish_package() -> InstallPackage:
 def _restore_verified_vnish_amlogic_artifacts(tmp_path):
     artifact_dir = tmp_path / "vnish-amlogic-artifacts"
     artifact_dir.mkdir()
-    (artifact_dir / "backup.uimage").write_bytes(b"\x27\x05\x19\x56backup")
+    backup = b"\x27\x05\x19\x56backup"
+    digest = hashlib.sha256(backup).hexdigest()
+    identity = {
+        "miner_ip": "203.0.113.140",
+        "model": "Antminer S19j Pro",
+        "mac": "aa:bb:cc:dd:ee:f0",
+        "firmware": "vnish",
+        "firmware_version": "1.2.7",
+        "board_target": "amlogic-s19j",
+    }
+    (artifact_dir / "backup.uimage").write_bytes(backup)
+    (artifact_dir / "restore_readback.uimage").write_bytes(backup)
     (artifact_dir / "manifest.json").write_text(
-        """{
-  "miner_ip": "192.168.1.140",
-  "model": "Antminer S19j Pro",
-  "mac": "aa:bb:cc:dd:ee:f0",
-  "firmware": "vnish",
-  "firmware_version": "1.2.7",
-  "board_target": "amlogic-s19j",
-  "backup_sha256": "backup"
-}""",
+        json.dumps({**identity, "backup_sha256": digest}),
         encoding="utf-8",
     )
     (artifact_dir / "restore_manifest.json").write_text(
-        """{
-  "match": true,
-  "actual_sha256": "backup"
-}""",
+        json.dumps({
+            **identity, "match": True, "expected_sha256": digest,
+            "actual_sha256": digest, "size": len(backup),
+        }),
         encoding="utf-8",
     )
     return artifact_dir
@@ -233,6 +238,12 @@ def test_install_support_facts_rootfs_window_routes_are_distinct():
         "amlogic-s21-stock-rootfs_window_lab",
         "amlogic-s21pro-stock-rootfs_window_lab",
         "amlogic-vnish-rootfs_window_lab",
+        "braiinsos-amlogic-s19k-rootfs_window_lab",
+        "braiinsos-amlogic-s19xp-rootfs_window_lab",
+        "braiinsos-amlogic-s19jxp-rootfs_window_lab",
+        "braiinsos-amlogic-s21-rootfs_window_lab",
+        "braiinsos-amlogic-s21pro-rootfs_window_lab",
+        "braiinsos-amlogic-s21xp-rootfs_window_lab",
     }
     # Source-firmware and product-family discriminators separate the facts.
     assert by_route["amlogic-vnish-rootfs_window_lab"].source_firmware == "vnish"
@@ -257,7 +268,7 @@ def test_create_install_plan_vnish_amlogic_restore_verified_picks_vnish_rootfs_w
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.140"),
+            Miner(ip="203.0.113.140"),
             _am3_s19j_vnish_package(),
             artifact_dir=str(artifact_dir),
             accept_vnish_aml_rootfs_window=True,
@@ -301,7 +312,7 @@ def test_vnish_amlogic_all_gates_without_risk_ack_stops_on_acknowledgement(
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.140"),
+            Miner(ip="203.0.113.140"),
             _am3_s19j_vnish_package(),
             artifact_dir=str(artifact_dir),
             accept_vnish_aml_rootfs_window=True,
@@ -333,7 +344,7 @@ def test_vnish_amlogic_without_accept_flag_falls_back_to_evidence_gap(monkeypatc
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.140"),
+            Miner(ip="203.0.113.140"),
             _am3_s19j_vnish_package(),
             artifact_dir=str(artifact_dir),
             # accept flag omitted — default False
@@ -360,7 +371,7 @@ def test_vnish_amlogic_without_cgminer_marker_falls_back_to_evidence_gap(
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.140"),
+            Miner(ip="203.0.113.140"),
             _am3_s19j_vnish_package(),
             artifact_dir=str(artifact_dir),
             accept_vnish_aml_rootfs_window=True,
@@ -388,7 +399,7 @@ def test_vnish_amlogic_without_s11board_marker_falls_back_to_evidence_gap(
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.140"),
+            Miner(ip="203.0.113.140"),
             _am3_s19j_vnish_package(),
             artifact_dir=str(artifact_dir),
             accept_vnish_aml_rootfs_window=True,
@@ -411,7 +422,7 @@ def test_vnish_amlogic_non_root_ssh_falls_back_to_evidence_gap(monkeypatch, tmp_
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.140"),
+            Miner(ip="203.0.113.140"),
             _am3_s19j_vnish_package(),
             artifact_dir=str(artifact_dir),
             accept_vnish_aml_rootfs_window=True,
@@ -434,7 +445,7 @@ def test_vnish_amlogic_without_restore_verified_falls_back_to_evidence_gap(
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.140"),
+            Miner(ip="203.0.113.140"),
             _am3_s19j_vnish_package(),
             # No artifact_dir
             accept_vnish_aml_rootfs_window=True,
@@ -598,7 +609,7 @@ def test_cli_install_exposes_accept_vnish_aml_rootfs_window_flag():
     args = parser.parse_args(
         [
             "install",
-            "192.168.1.140",
+            "203.0.113.140",
             "--accept-vnish-aml-rootfs-window",
         ]
     )
@@ -608,7 +619,7 @@ def test_cli_install_exposes_accept_vnish_aml_rootfs_window_flag():
 def test_cli_install_accept_vnish_aml_flag_defaults_false():
     """Default for the flag is False (no silent rootfs-window flash)."""
     parser = _build_install_parser()
-    args = parser.parse_args(["install", "192.168.1.140"])
+    args = parser.parse_args(["install", "203.0.113.140"])
     assert getattr(args, "accept_vnish_aml_rootfs_window", False) is False
 
 

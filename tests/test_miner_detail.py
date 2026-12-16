@@ -402,7 +402,7 @@ async def test_detail_invoke_defaults_plan_only_for_ssh_read_tools():
         seen.append((name, plan_only))
         return _ok_result(name)
 
-    tab = LogsTab("10.0.0.20", run_tool=rec)
+    tab = LogsTab("203.0.113.20", run_tool=rec)
     await tab._invoke("diagnose")
     await tab._invoke("info")
     await tab._invoke("backup-save")
@@ -437,7 +437,7 @@ async def test_logs_tab_plan_result_does_not_render_as_logs():
             targets=list(targets),
         )
 
-    tab = LogsTab("10.0.0.20", run_tool=rec)
+    tab = LogsTab("203.0.113.20", run_tool=rec)
     await tab._do_refresh()
     assert tab._all_lines == []
     assert tab.last_result is not None
@@ -456,7 +456,7 @@ def test_extract_diagnose_log_lines_ignores_plan_and_reads_live():
         summary="plan",
         rows=[{"log_excerpts": ["should not show"]}],
         device_contact="none",
-        targets=["10.0.0.20"],
+        targets=["203.0.113.20"],
     )
     assert extract_diagnose_log_lines(plan) == []
     live = ToolResult(
@@ -466,7 +466,7 @@ def test_extract_diagnose_log_lines_ignores_plan_and_reads_live():
         summary="ok",
         rows=[{"log_excerpts": ["[boot] kernel", "[bmminer] up"]}],
         device_contact="read",
-        targets=["10.0.0.20"],
+        targets=["203.0.113.20"],
     )
     assert extract_diagnose_log_lines(live) == ["[boot] kernel", "[bmminer] up"]
     failed_live = ToolResult(
@@ -476,7 +476,7 @@ def test_extract_diagnose_log_lines_ignores_plan_and_reads_live():
         summary="Diagnostics ran",
         rows=[
             {
-                "ip": "10.0.0.20",
+                "ip": "203.0.113.20",
                 "success": False,
                 "diagnose_state": "failures_present",
                 "detail": "3/5 diagnostic checks passed; 2 failed.",
@@ -497,7 +497,7 @@ def test_extract_diagnose_log_lines_ignores_plan_and_reads_live():
             }
         ],
         device_contact="read",
-        targets=["10.0.0.20"],
+        targets=["203.0.113.20"],
     )
     failed_lines = extract_diagnose_log_lines(failed_live)
     assert "[dmesg] OK" in failed_lines
@@ -523,7 +523,7 @@ def test_request_authorized_live_pushes_confirm():
         def app(self):  # type: ignore[override]
             return self._fake_app
 
-    tab = _Tab("10.0.0.20")
+    tab = _Tab("203.0.113.20")
     tab._fake_app = _App()
     tab.request_authorized_live("diagnose")
     assert len(tab._fake_app.pushed) == 1
@@ -536,7 +536,7 @@ def test_request_authorized_live_pushes_confirm():
 def test_apply_authorized_live_diagnose_populates_log_lines():
     from dcent_toolbox.tui.widgets.detail_tabs.logs import LogsTab
 
-    tab = LogsTab("10.0.0.20")
+    tab = LogsTab("203.0.113.20")
     live = ToolResult(
         ok=True,
         proof_ladder_state="completed",
@@ -544,7 +544,7 @@ def test_apply_authorized_live_diagnose_populates_log_lines():
         summary="ok",
         rows=[{"log_excerpts": ["[boot] kernel", "[error] timeout"]}],
         device_contact="read",
-        targets=["10.0.0.20"],
+        targets=["203.0.113.20"],
     )
     tab._apply_authorized_live("diagnose", live)
     assert tab._all_lines == ["[boot] kernel", "[error] timeout"]
@@ -556,12 +556,12 @@ def test_apply_authorized_live_diagnose_populates_log_lines():
         proof_scope="not_target_contacted",
         summary="plan",
         device_contact="none",
-        targets=["10.0.0.20"],
+        targets=["203.0.113.20"],
     )
     tab._apply_authorized_live("diagnose", plan)
     # Plan-gated / cancelled results must not wipe a prior live fetch.
     assert tab._all_lines == ["[boot] kernel", "[error] timeout"]
-    fresh = LogsTab("10.0.0.21")
+    fresh = LogsTab("203.0.113.21")
     fresh._apply_authorized_live("diagnose", plan)
     assert fresh._all_lines == []
 
@@ -580,7 +580,7 @@ async def test_plan_refresh_does_not_wipe_authorized_live_lines():
             targets=list(targets),
         )
 
-    tab = LogsTab("10.0.0.20", run_tool=rec)
+    tab = LogsTab("203.0.113.20", run_tool=rec)
     live = ToolResult(
         ok=False,
         proof_ladder_state="failures_present",
@@ -596,7 +596,7 @@ async def test_plan_refresh_does_not_wipe_authorized_live_lines():
             }
         ],
         device_contact="read",
-        targets=["10.0.0.20"],
+        targets=["203.0.113.20"],
     )
     tab._apply_authorized_live("diagnose", live)
     assert "[dmesg] OK" in tab._all_lines
@@ -711,7 +711,7 @@ def _plan_result(name: str) -> ToolResult:
         summary=f"Plan: would run {name}",
         rows=[{"detail": "plan only", "pools": [], "boards": []}],
         device_contact="none",
-        targets=["10.0.0.20"],
+        targets=["203.0.113.20"],
     )
 
 
@@ -733,7 +733,7 @@ def test_unwrap_shipped_cli_envelopes():
 
     info = unwrap_info_row(
         {
-            "ip": "10.0.0.20",
+            "ip": "203.0.113.20",
             "info_state": "info_collected",
             "miner": {
                 "model": "Antminer S9",
@@ -817,7 +817,7 @@ async def test_g46_tabs_refresh_is_plan_only_and_does_not_paint_plan_as_live():
         (SecurityTab, "audit"),
     ]
     for cls, tool in cases:
-        tab = cls("10.0.0.20", run_tool=rec)
+        tab = cls("203.0.113.20", run_tool=rec)
         await tab._do_refresh()
         assert tab._live_fetched is False
         assert (tool, True) in seen
@@ -834,7 +834,7 @@ def test_g46_authorized_live_applies_shipped_envelopes():
     from dcent_toolbox.tui.widgets.detail_tabs.pools import PoolsTab
     from dcent_toolbox.tui.screens.detail import MinerDetailScreen
 
-    overview = OverviewTab("10.0.0.20")
+    overview = OverviewTab("203.0.113.20")
     live_info = ToolResult(
         ok=True,
         proof_ladder_state="info_collected",
@@ -851,7 +851,7 @@ def test_g46_authorized_live_applies_shipped_envelopes():
             }
         ],
         device_contact="read",
-        targets=["10.0.0.20"],
+        targets=["203.0.113.20"],
     )
     overview._apply_authorized_live("info", live_info)
     assert overview._live_fetched is True
@@ -862,11 +862,11 @@ def test_g46_authorized_live_applies_shipped_envelopes():
     overview._apply_authorized_live("info", _plan_result("info"))
     assert overview.last_result is live_info
 
-    boards = BoardsTab("10.0.0.20")
+    boards = BoardsTab("203.0.113.20")
     boards._apply_authorized_live("info", live_info)
     assert boards._extract_sku(live_info) == "BHB42601"
 
-    thermal = ThermalTab("10.0.0.20")
+    thermal = ThermalTab("203.0.113.20")
     thermal._apply_authorized_live(
         "fan-get",
         ToolResult(
@@ -876,13 +876,13 @@ def test_g46_authorized_live_applies_shipped_envelopes():
             summary="ok",
             rows=[{"status": {"mode": "auto", "fan_speeds_rpm": [3120], "fan_percent": 25}}],
             device_contact="read",
-            targets=["10.0.0.20"],
+            targets=["203.0.113.20"],
         ),
     )
     assert thermal._live_fetched is True
     assert thermal._mode == "auto"
 
-    tuning = TuningTab("10.0.0.20")
+    tuning = TuningTab("203.0.113.20")
     tuning._apply_authorized_live(
         "tune-get",
         ToolResult(
@@ -892,12 +892,12 @@ def test_g46_authorized_live_applies_shipped_envelopes():
             summary="ok",
             rows=[{"frequency": "525", "voltage": "1380", "tuning": {"frequency": "525"}}],
             device_contact="read",
-            targets=["10.0.0.20"],
+            targets=["203.0.113.20"],
         ),
     )
     assert tuning._current_profile == "custom"
 
-    security = SecurityTab("10.0.0.20")
+    security = SecurityTab("203.0.113.20")
     security._apply_authorized_live(
         "audit",
         ToolResult(
@@ -921,13 +921,13 @@ def test_g46_authorized_live_applies_shipped_envelopes():
                 }
             ],
             device_contact="read",
-            targets=["10.0.0.20"],
+            targets=["203.0.113.20"],
         ),
     )
     findings = security._extract_findings(security.last_result.rows)
     assert findings[0]["title"] == "VNish backdoor"
 
-    pools = PoolsTab("10.0.0.20")
+    pools = PoolsTab("203.0.113.20")
     live_pools = _ok_result(
         "pools-get",
         pools=[{"url": "stratum+tcp://p:3333", "worker": "w", "priority": 0}],
@@ -951,7 +951,7 @@ async def test_g46_plan_refresh_keeps_authorized_overview():
     async def rec(name, targets, args, *, plan_only=False, on_log=None):
         return _plan_result(name)
 
-    tab = OverviewTab("10.0.0.20", run_tool=rec)
+    tab = OverviewTab("203.0.113.20", run_tool=rec)
     live = _ok_result("info", hashrate_ghs=9000.0, accepted=1, rejected=0)
     tab._apply_authorized_live("info", live)
     assert tab._live_fetched is True
@@ -970,7 +970,7 @@ async def test_pools_get_plan_only_wrapper_does_not_call_cli(monkeypatch):
         "dcent_toolbox.tui.tools.wrappers.core.call_cli_handler",
         boom,
     )
-    result = await run_tool("pools-get", ["10.0.0.20"], {}, plan_only=True)
+    result = await run_tool("pools-get", ["203.0.113.20"], {}, plan_only=True)
     assert result.ok is True
     assert result.device_contact == "none"
     assert result.proof_ladder_state == "dry_run_ready"

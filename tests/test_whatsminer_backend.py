@@ -583,3 +583,61 @@ def test_send_raw_caps_response_at_max_response_size(monkeypatch):
     assert reader.calls < reader.max_chunks  # proves it stopped early
     # Bounded data still flows through the parser (non-JSON → wrapped dict).
     assert isinstance(result, dict)
+
+
+# ---------------------------------------------------------------------------
+# B9 protocol hardening regressions (no unhandled ValueError / token refusal)
+# ---------------------------------------------------------------------------
+
+def test_set_config_op_non_integer_and_bool_fail_closed():
+    backend = WhatsMinerBackend()
+    miner = _miner(owner_password="passwd")
+    for key in ("power_pct", "target_freq"):
+        out = _run(backend.set_config_op(miner, key, "not-a-number"))
+        assert out.status == OUTCOME_UNSUPPORTED and not out.ok and not out.device_contact
+    assert _run(backend.set_power_pct_op(miner, True)).status == OUTCOME_UNSUPPORTED  # type: ignore[arg-type]
+    assert _run(backend.set_target_freq_op(miner, False)).status == OUTCOME_UNSUPPORTED  # type: ignore[arg-type]
+
+
+def test_get_token_write_disabled_is_classified_api_not_allowed(monkeypatch):
+    async def fake_api(self, ip, cmd, timeout=5.0):
+        return {"STATUS": "E", "Msg": "can't access write cmd"}
+
+    monkeypatch.setattr(WhatsMinerBackend, "_api_command", fake_api)
+    out = _run(WhatsMinerBackend().reboot_op(_miner(owner_password="admin")))
+    assert out.status == OUTCOME_API_NOT_ALLOWED and not out.ok
+    assert "WhatsMiner Tool" in out.message
+
+
+def test_set_pools_op_rejects_empty_or_control_char_fields():
+    backend = WhatsMinerBackend()
+    miner = _miner(owner_password="passwd")
+    for bad in (
+        PoolConfig(url="", worker="w1", password="x"),
+        PoolConfig(url="stratum+tcp://a:3333", worker="", password="x"),
+        PoolConfig(url="stratum+tcp://a:3333\n", worker="w1", password="x"),
+        PoolConfig(url="stratum+tcp://a:3333", worker="w1\x00", password="x"),
+    ):
+        out = _run(backend.set_pools_op(miner, [bad]))
+        assert out.status == OUTCOME_UNSUPPORTED and not out.device_contact
+
+
+def test_send_raw_wraps_non_dict_json_reply(monkeypatch):
+    from dcent_toolbox.backends import whatsminer as wm
+
+    class _ListReader:
+        def __init__(self):
+            self.sent = False
+
+        async def read(self, n):
+            if self.sent:
+                return b""
+            self.sent = True
+            return b"[1, 2, 3]"
+
+    async def fake_open(ip, port):
+        return _ListReader(), _FakeWriter()
+
+    monkeypatch.setattr(wm.asyncio, "open_connection", fake_open)
+    res = _run(WhatsMinerBackend()._send_raw("10.0.0.1", {"cmd": "summary"}))
+    assert isinstance(res, dict) and res["STATUS"] == "E"

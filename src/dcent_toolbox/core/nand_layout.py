@@ -61,6 +61,28 @@ AM2_REQUIRED_FULL_NAND_DEVS = (AM2_UBOOT_ENV_MTD, AM2_FIRMWARE1_MTD, AM2_FIRMWAR
 # write-path partitions is not a full-NAND recovery artifact.
 AM2_EXPECTED_FULL_NAND_DEVS = tuple(f"/dev/mtd{index}" for index in range(10))
 
+# ── S9 BraiinsOS 10-partition exact map (phase-2 write gate) ────────────────
+# The ONLY /proc/mtd the stock→DCENT_OS two-reboot flow may write after the
+# phase-1 reboot: names+sizes are the mtdparts table phase 1 pins
+# (uboot_env.BRAIINS_MTDPARTS); erasesize 0x20000 is the live-captured S9
+# /proc/mtd eraseblock (research/s9/S9_STOCK_LIVE_PROBE.md;
+# live Braiins-layout S9 units show exactly these 10 rows —
+# research/s9/S9_SYSTEM_DEEP_PROBE.md §13). Phase 2 runs
+# `ubidetach/ubiformat /dev/mtd7`, so any other geometry is refused BEFORE
+# that write: on the Braiins OS 26.10 twelve-partition Zynq map mtd7 is
+# `stock1` and mtd8 is `antminer_configs` (the recover-to-stock regions) —
+# see internal development notes
+# Mirrors the AM2 strict pins (am2_first_install_executor.EXPECTED_PARTITIONS
+# / nand_layout.AM2_EXPECTED_FULL_NAND_DEVS) — do not weaken to a row count.
+S9_BRAIINS_EXPECTED_PARTITIONS = (
+    ("boot", 512 * 1024), ("uboot", 2560 * 1024),
+    ("fpga1", 2 * 1024**2), ("fpga2", 2 * 1024**2),
+    ("uboot_env", 512 * 1024), ("miner_cfg", 512 * 1024),
+    ("recovery", 22 * 1024**2), ("firmware1", 95 * 1024**2),
+    ("firmware2", 95 * 1024**2), ("factory", 36 * 1024**2),
+)
+S9_BRAIINS_EXPECTED_ERASESIZE = 0x20000  # 128 KiB raw eraseblock (live S9 /proc/mtd)
+
 # ── S9 BraiinsOS 10-partition role map (documentation-grade) ────────────────
 # The roles the install path touches (see stage1_builder.py). mtd5 (miner_cfg)
 # and mtd9 (factory) are NEVER written.

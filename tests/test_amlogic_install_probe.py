@@ -242,3 +242,23 @@ def test_t21_never_inherits_s21_rootfs_geometry_or_writer() -> None:
     assert "t21 Amlogic persistent installation is policy-denied" in " ".join(decision.blockers)
     assert any("controller-bound" in item for item in decision.required_evidence)
     assert any("rollback" in item for item in decision.required_evidence)
+
+
+def test_vr05_s19jpro_a_normalizes_to_its_own_profile():
+    # VR-05 (round-5, 2026-11-05): the held VNish jpro-a fw-info strings
+    # ("Antminer S19j Pro A" / "s19jpro-a") must resolve to the s19jproa
+    # profile and its am3-s19jproa package target — never the plain-jpro
+    # profile or a silent amlogic-s19j fallback.
+    from dcent_toolbox.core.amlogic_install_probe import (
+        MODEL_PROFILES,
+        normalize_amlogic_model,
+    )
+
+    for raw in ("s19jpro-a", "s19jproa", "Antminer S19j Pro A", "antminer s19j pro a"):
+        assert normalize_amlogic_model(raw) == "s19jproa", raw
+    profile = MODEL_PROFILES["s19jproa"]
+    assert profile.model_id == "s19jproa"
+    assert profile.dcent_package_target == "am3-s19jproa"
+    # The plain jpro profile must NOT swallow the A revision.
+    assert normalize_amlogic_model("s19jpro") == "s19jpro"
+    assert normalize_amlogic_model("Antminer S19j Pro") == "s19jpro"

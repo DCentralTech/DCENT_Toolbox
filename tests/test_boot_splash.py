@@ -239,6 +239,38 @@ class TestSystemCheckLines:
 
 class TestBootSplashScreen:
     @pytest.mark.asyncio
+    async def test_toolbox_particle_mark_fits_and_resizes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from dcent_toolbox.tui.app import DcentToolboxTUI
+        from dcent_toolbox.tui.screens.main import MainScreen
+
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        app = DcentToolboxTUI(
+            enable_audio=False, enable_fx=False, show_splash=True
+        )
+        async with app.run_test(size=(80, 24)) as pilot:
+            assert isinstance(app.screen, BootSplashScreen)
+            logo = app.screen.query_one("#boot-splash-logo", DecodeChars)
+            assert logo.completed
+            assert logo.region.height == 11
+            await pilot.pause()
+            screenshot = app.export_screenshot()
+            assert "#f7951e" in screenshot
+            assert "#82736b" in screenshot
+
+            await pilot.resize_terminal(64, 18)
+            assert logo.completed
+            assert logo.region.height == 6
+
+            await pilot.resize_terminal(120, 40)
+            assert logo.completed
+            assert logo.region.height == 17
+
+            await pilot.press("space")
+            assert isinstance(app.screen, MainScreen)
+
+    @pytest.mark.asyncio
     async def test_auto_dismiss(self) -> None:
         """The splash self-dismisses around auto_dismiss_ms."""
         from textual.app import App

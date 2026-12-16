@@ -35,6 +35,11 @@ from typing import Any, Callable
 #: The single generic acknowledgement flag for maturity-tier warnings.
 ACCEPT_RISK_FLAG = "--accept-risk"
 
+#: Distinct named severe-condition override flags (NEVER implied by --accept-risk or --yes).
+HISTORICAL_RECOVERY_FLAG = "--historical-recovery"
+ACCEPT_LINEAGE_MISMATCH_FLAG = "--accept-lineage-mismatch"
+SKIP_BACKUP_FLAG = "--skip-backup"
+
 #: Raw ``install_authorization`` values that need no extra acknowledgement.
 ADMITTED_TIERS = frozenset({"public_beta", "production"})
 
@@ -52,6 +57,10 @@ RISK_ACK_BLOCKER_PREFIX = "Risk acknowledgement required"
 
 ACK_METHOD_FLAG = "flag"
 ACK_METHOD_PROMPT = "prompt"
+
+
+INSTALL_ISSUE_URL = "https://github.com/DCentralTech/DCENT_OS/issues"
+INSTALL_SUPPORT_COMMAND = "dcent support bundle --evidence <install-report.json>"
 
 
 def tier_label(authorization: str) -> str:
@@ -183,12 +192,24 @@ class RiskWarning:
         lines += [f"  {item}" for item in self.extra]
         if self.acknowledged:
             lines.append(f"  Acknowledged ({self.acknowledgement_method}).")
+            if self.board_target == "avalon-nano3s":
+                try:
+                    from .nano3s_install_warning import ISSUE_URL, SUPPORT_PLAN
+                except ImportError:
+                    ISSUE_URL = INSTALL_ISSUE_URL
+                    SUPPORT_PLAN = "dcent support bundle --dry-run DEVICE"
+                lines.extend([
+                    f"  Report an issue at {ISSUE_URL}",
+                    f"  Preview a redacted local archive with {SUPPORT_PLAN}",
+                ])
+            else:
+                lines.append(f"  Report an issue at {INSTALL_ISSUE_URL}. Attach evidence with {INSTALL_SUPPORT_COMMAND}.")
         elif self.acknowledgement_required:
             lines.append(f"  {self.how_to_proceed()}")
         return lines
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result: dict[str, Any] = {
             "board_target": self.board_target,
             "tier": self.tier,
             "tier_label": self.tier_label,
@@ -202,7 +223,34 @@ class RiskWarning:
             "acknowledged": self.acknowledged,
             "acknowledgement_method": self.acknowledgement_method,
             "acknowledge_flag": ACCEPT_RISK_FLAG,
+            "issue_url": INSTALL_ISSUE_URL,
+            "support_command": INSTALL_SUPPORT_COMMAND,
         }
+        if self.acknowledged and self.board_target == "avalon-nano3s":
+            try:
+                from .nano3s_install_warning import ISSUE_URL, SUPPORT_PLAN
+            except ImportError:
+                ISSUE_URL = INSTALL_ISSUE_URL
+                SUPPORT_PLAN = "dcent support bundle --dry-run DEVICE"
+            result["owner_support"] = {"issue_url": ISSUE_URL, "redacted_bundle_plan": SUPPORT_PLAN}
+        return result
+
+
+def risk_review_subject(row: dict) -> dict:
+    """Identify the device, artifact, route and warning reviewed in a plan."""
+    warning = row.get("risk_warning") or {}
+    return {
+        "ip": row.get("ip"),
+        "identity": row.get("identity"),
+        "artifact_state": row.get("artifact_state"),
+        "origin": row.get("origin_observations"),
+        "assumed_origin": row.get("assumed_origin"),
+        "method": row.get("method"),
+        "package": row.get("package"),
+        "board_target": row.get("board_target"),
+        "route_id": (row.get("planner") or {}).get("route_id"),
+        "warning": {k: v for k, v in warning.items() if k not in ("acknowledged", "acknowledgement_method")},
+    }
 
 
 def warning_for_row(

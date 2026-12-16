@@ -10,6 +10,7 @@ A download does not run unless a catalog pin already carries a verified URL
 
 from __future__ import annotations
 
+import hashlib
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,7 @@ from dcent_toolbox.core.artifact_contract import (
     SYSUPGRADE_AUTHORITY_PROFILE,
     UnreadableArtifactArchiveError,
     inspect_archive_contract,
+    inspect_archive_contract_bytes,
     install_rejection,
 )
 from dcent_toolbox.core.artifact_locator import (
@@ -36,6 +38,9 @@ from dcent_toolbox.core.device_capabilities import (
     DeviceObservation,
     build_capability_profile,
 )
+from dcent_toolbox.core.install_methods import canonical_install_policy_target
+from dcent_toolbox.core.install_package import _load_from_tar, read_published_sysupgrade_pair
+from dcent_toolbox.core.published_sysupgrade import published_sysupgrade_target
 
 
 FETCH_STATUS_NO_VERIFIED_URL = "no_verified_url"
@@ -49,6 +54,7 @@ INSPECT_STATUS_UNREADABLE = "unreadable"
 INSPECT_STATUS_UNSIGNED_OR_LAB = "unsigned_or_lab"
 INSPECT_STATUS_HASH_MISMATCH = "hash_mismatch"
 INSPECT_STATUS_BOARD_MISMATCH = "board_mismatch"
+INSPECT_STATUS_ARCHIVE_SIGNATURE_INVALID = "archive_signature_invalid"
 INSPECT_STATUS_OK = "ok"
 INSPECT_STATUS_NOT_APPLICABLE = "not_applicable"
 
@@ -66,6 +72,7 @@ class ArtifactInspectResult:
     hash_verified: bool = False
     signature_status: str = "not_verified"
     board_match: Optional[bool] = None
+    archive_signature_status: str = "not_checked"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -80,6 +87,7 @@ class ArtifactInspectResult:
             "hash_verified": self.hash_verified,
             "signature_status": self.signature_status,
             "board_match": self.board_match,
+            "archive_signature_status": self.archive_signature_status,
         }
 
 
@@ -207,8 +215,27 @@ def inspect_located_artifact(locate: ArtifactLocateResult) -> ArtifactInspectRes
             hash_verified=False,
         )
 
+    published = None
+    archive_signature_status = "not_checked"
+    if match.get("detached_release_pair") == "present" or published_sysupgrade_target(Path(path).name):
+        try:
+            published = read_published_sysupgrade_pair(Path(path))
+        except ValueError as exc:
+            return ArtifactInspectResult(
+                present=True, inspected=True, inspect_ok=False, status=INSPECT_STATUS_ARCHIVE_SIGNATURE_INVALID,
+                path=path, reason=str(exc), content_sha256=digest, pin_sha256=pin_sha,
+                archive_signature_status="invalid",
+            )
+        archive_signature_status = "signed"
+        if hashlib.sha256(published).hexdigest() != digest:
+            return ArtifactInspectResult(
+                present=True, inspected=True, inspect_ok=False, status=INSPECT_STATUS_HASH_MISMATCH,
+                path=path, reason="Archive changed after local discovery.", content_sha256=digest, pin_sha256=pin_sha,
+                archive_signature_status=archive_signature_status,
+            )
+
     try:
-        contract = inspect_archive_contract(path)
+        contract = (inspect_archive_contract_bytes(published) if published is not None else inspect_archive_contract(path))
     except FileNotFoundError:
         return ArtifactInspectResult(
             present=False,
@@ -231,6 +258,7 @@ def inspect_located_artifact(locate: ArtifactLocateResult) -> ArtifactInspectRes
             content_sha256=digest,
             pin_sha256=pin_sha,
             hash_verified=hash_verified,
+            archive_signature_status=archive_signature_status,
         )
 
     if contract is None:
@@ -244,9 +272,12 @@ def inspect_located_artifact(locate: ArtifactLocateResult) -> ArtifactInspectRes
             content_sha256=digest,
             pin_sha256=pin_sha,
             hash_verified=hash_verified,
+            archive_signature_status=archive_signature_status,
         )
 
     board = locate.board_target
+    if published is not None:
+        board = canonical_install_policy_target(board)
     contract_board = (contract.board_target or contract.board or "").strip()
     board_match = bool(board) and contract_board == board
     if board and contract_board and contract_board != board:
@@ -263,6 +294,7 @@ def inspect_located_artifact(locate: ArtifactLocateResult) -> ArtifactInspectRes
             pin_sha256=pin_sha,
             hash_verified=hash_verified,
             board_match=False,
+            archive_signature_status=archive_signature_status,
         )
 
     rejection = install_rejection(contract)
@@ -284,6 +316,22 @@ def inspect_located_artifact(locate: ArtifactLocateResult) -> ArtifactInspectRes
             pin_sha256=pin_sha,
             hash_verified=hash_verified,
             board_match=board_match if board else None,
+            archive_signature_status=archive_signature_status,
+        )
+
+    if published is not None:
+        try:
+            package = _load_from_tar(Path(path), published_bytes=published)
+            errors = package.validate()
+        except (RuntimeError, ValueError, tarfile.TarError) as exc:
+            errors = [str(exc)]
+        return ArtifactInspectResult(
+            present=True, inspected=True, inspect_ok=not errors,
+            status=INSPECT_STATUS_UNREADABLE if errors else INSPECT_STATUS_OK, path=path,
+            reason="; ".join(errors) if errors else "Published archive, signed manifest, and declared payloads verified.",
+            content_sha256=digest, pin_sha256=pin_sha, hash_verified=hash_verified,
+            signature_status="not_verified" if errors else "signed", board_match=board_match,
+            archive_signature_status=archive_signature_status,
         )
 
     # A readable authority contract plus matching pin hash is inspect_ok.
@@ -358,7 +406,7 @@ def plan_artifact_fetch(
             expected_sha256="",
             url=None,
             url_status="not_applicable",
-            reason="Control board is not unique; refusing to fetch a package.",
+            reason=locate.reason or "Control board is not unique; refusing to fetch a package.",
             next_action=locate.next_action or "dcent fingerprint <miner-ip>",
         )
 
@@ -373,6 +421,12 @@ def plan_artifact_fetch(
     pin_source = pin.source if pin else ""
 
     if locate.status == ARTIFACT_STATUS_FOUND:
+        selected = locate.matches[0]
+        if selected.get("detached_release_pair") == "present":
+            expected_name = selected["filename"]
+            local_pin = pin_by_filename(expected_name)
+            expected_sha = local_pin.sha256 if local_pin else ""
+            pin_source = local_pin.source if local_pin else ""
         return ArtifactFetchPlan(
             status=FETCH_STATUS_NOT_NEEDED,
             expected_filename=expected_name,

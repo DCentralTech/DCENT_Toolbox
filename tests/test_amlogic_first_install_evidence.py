@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+import hashlib
 from pathlib import Path
 import struct
 
+from dcent_toolbox.bmu.identity import identity_for_header_hash
 from dcent_toolbox.bmu.parser import (
     BMU_MAGIC,
     PARTITION_TABLE_OFFSET,
@@ -18,6 +21,7 @@ from dcent_toolbox.core.amlogic_first_install_evidence import (
     FirstInstallEvidenceStatus,
     inspect_amlogic_first_install_source,
 )
+from dcent_toolbox.core import amlogic_first_install_evidence as source_inspector
 
 
 def _signed_payload(version: str = "20250831") -> bytes:
@@ -268,3 +272,41 @@ def test_single_bmu_date_does_not_infer_model_controller_or_encryption(
     assert assessment.stock_firmware_date == "2025-04-22"
     assert assessment.lock_status == "usb_window_needs_handler_evidence"
     assert assessment.first_install_authorized is False
+
+
+def test_known_stock_board_binds_the_full_file_before_model_selection(tmp_path, monkeypatch):
+    source = tmp_path / "unrelated-name.bmu"
+    miner_type_hash = 0x97605662F4CB290B
+    identity = identity_for_header_hash(miner_type_hash)
+    assert identity is not None
+    candidate = bytearray(SINGLE_BMU_HEADER_LEN + 256)
+    candidate[0] = SINGLE_BMU_MAGIC
+    candidate[2:10] = miner_type_hash.to_bytes(8, "little")
+    candidate[13:21] = b"20260819"
+    source.write_bytes(candidate)
+
+    result = inspect_amlogic_first_install_source(source).to_dict()
+    assert result["status"] == "unbound_single_bmu"
+    assert "stock_board_target" not in result
+    assert "matching full-file SHA-256" in result["blockers"][0]
+
+    # Substitute only the reviewed artifact digest to exercise the production
+    # match without requiring a proprietary binary in the standalone suite.
+    pinned = replace(identity, artifact_sha256=hashlib.sha256(candidate).hexdigest())
+    monkeypatch.setattr(source_inspector, "identity_for_header_hash", lambda _hash: pinned)
+    result = inspect_amlogic_first_install_source(source).to_dict()
+    assert result["status"] == "exact_stock_controller_evidence"
+    assert result["stock_board_target"] == "amlogic-s23"
+    assert result["stock_artifact_sha256_verified"] is True
+    assert result["stock_signature_chain_verified"] is False
+    assert result["package_target"] is None
+    assert result["probe_observations"]["pcb_observations"] == []
+    assert result["probe_observations"]["storage_observations"] == []
+    assert result["probe_observations"]["vendor_package_target_observations"] == [identity.identity]
+    assert result["first_install_authorized"] is False
+
+    candidate[-1] ^= 1
+    source.write_bytes(candidate)
+    result = inspect_amlogic_first_install_source(source).to_dict()
+    assert result["status"] == "unbound_single_bmu"
+    assert "stock_board_target" not in result

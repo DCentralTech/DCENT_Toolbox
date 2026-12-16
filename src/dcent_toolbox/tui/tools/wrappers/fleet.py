@@ -161,6 +161,8 @@ _FLEET_UPDATE_SPEC = ToolSpec(
     supports_bulk=True,
     has_plan_mode=True,
     args=(
+        ArgSpec("plan_device", "str", description="Space-separated IP=PCB_REVISION entries for the offline plan"),
+        ArgSpec("accept_ds4432u_risk", "str", description="Space-separated exact DS4432U scopes from the per-device plan"),
         ArgSpec(
             "firmware",
             "path",
@@ -231,6 +233,8 @@ async def _run_fleet_update(
     ns = build_namespace(
         range=range_spec,
         firmware=firmware,
+        plan_device=(args.get("plan_device") or "").split(),
+        accept_ds4432u_risk=(args.get("accept_ds4432u_risk") or "").split(),
         max_concurrent=int(args.get("max_concurrent", 5)),
         filter=args.get("filter"),
         timeout=float(args.get("timeout", 2.0)),
@@ -582,14 +586,367 @@ async def _run_diff(
 
 
 # ---------------------------------------------------------------------------
+# fleet-convert (wave-17 fleet-gui lane: batch DCENT_OS conversion via
+# dcent-migrate — the wave-16 census #1 install-parity gap, weight 147)
+# ---------------------------------------------------------------------------
+
+
+_FLEET_CONVERT_SPEC = ToolSpec(
+    name="fleet-convert",
+    title="Batch fleet conversion to DCENT_OS (dcent-migrate)",
+    risk="destructive",
+    requires_target=False,
+    supports_bulk=True,
+    has_plan_mode=True,
+    args=(
+        ArgSpec(
+            "plan",
+            "str",
+            required=True,
+            description=(
+                "Targets: comma-separated IPs or CSV file "
+                "(ip[,ssh_port][,http_port][,firmware_class][,board][,label])"
+            ),
+        ),
+        ArgSpec(
+            "artifact",
+            "path",
+            description=(
+                "Install capsule tar.gz (dcent-migrate shape: install.sh + "
+                "READBACK.tsv + .sha256 sidecar). Required for execute; "
+                "plan mode never touches devices."
+            ),
+        ),
+        ArgSpec(
+            "records",
+            "path",
+            description="Scan records file (dcent-migrate --scan --records) for probe-free classification",
+        ),
+        ArgSpec(
+            "max_parallel",
+            "int",
+            default=3,
+            description="Max simultaneous device conversions",
+        ),
+        ArgSpec(
+            "identity",
+            "path",
+            description="SSH identity file passed through to dcent-migrate",
+        ),
+        ArgSpec(
+            "ssh_user",
+            "str",
+            default="root",
+            description="Device ssh user (default root)",
+        ),
+        ArgSpec(
+            "timeout",
+            "int",
+            default=600,
+            description="Per-device convert timeout (s)",
+        ),
+        ArgSpec(
+            "output_dir",
+            "path",
+            description="Batch report directory (default fleet-convert-reports/<id>)",
+        ),
+    ),
+    description=(
+        "Convert a batch of miners to DCENT_OS by driving the proven "
+        "dcent-migrate converter per device. One device's failure NEVER "
+        "aborts another (isolation law); failures are quarantined in the "
+        "batch report. Plan mode = the per-device plan matrix with zero "
+        "device contact. Execute runs the full guarded journey per device "
+        "(sidecar verify, /tmp staging, install.sh, readback verify). "
+        "Proof ladder: success = readback_verified only; boot/mining/"
+        "persistence proof stays per-board install-matrix truth."
+    ),
+    applies_to_firmware=(),  # fleet view is heterogeneous (all firmwares)
+    category="fleet",
+)
+
+
+async def _run_fleet_convert(
+    *,
+    targets: list[str],
+    args: dict[str, Any],
+    plan_only: bool,
+    on_log: Optional[Callable[[str], None]],
+) -> ToolResult:
+    plan_spec = args.get("plan") or (",".join(targets) if targets else "")
+    safeguard_targets = list(targets) or [str(plan_spec)]
+    emit_safeguard_warning(safeguard_targets, "destructive", on_log)
+
+    ns = build_namespace(
+        plan_targets=str(plan_spec),
+        dry_run=bool(plan_only),
+        records=args.get("records"),
+        artifact=args.get("artifact"),
+        identity=args.get("identity"),
+        ssh_user=str(args.get("ssh_user", "root") or "root"),
+        max_parallel=int(args.get("max_parallel", 3) or 3),
+        timeout=int(args.get("timeout", 600) or 600),
+        output_dir=args.get("output_dir"),
+        continue_on_error=True,  # the isolation default; explicit here
+        yes=True,  # the TUI ProofLadderConfirm IS the confirmation gate
+        output_format="json",
+    )
+    captured = await call_cli_handler(cli_fleet.run_convert, ns, on_log=on_log)
+    envelope, rows = parse_envelope_and_rows(captured)
+
+    if plan_only:
+        n_planned = sum(1 for r in rows if r.get("verdict") == "dry_run_planned")
+        n_refused = sum(1 for r in rows if r.get("verdict") == "dry_run_refused")
+        return make_result(
+            ok=bool(rows),
+            proof_ladder_state="batch_plan_ready",
+            proof_scope="not_target_contacted",
+            summary=(
+                f"Batch plan: {n_planned} device(s) would convert, "
+                f"{n_refused} refused at plan time; zero device contact"
+            ),
+            rows=rows,
+            raw_output=captured,
+            device_contact="none",
+            targets=safeguard_targets,
+        )
+
+    summary_env = envelope.get("summary", {}) if isinstance(envelope, dict) else {}
+    converted = int(summary_env.get("converted", 0))
+    quarantined = int(summary_env.get("quarantined", 0))
+    total = int(summary_env.get("total", len(rows)))
+    aborted = bool(summary_env.get("aborted", False))
+    if total and converted == total:
+        state, ok = "batch_converted_readback_verified", True
+    elif aborted:
+        state, ok = "batch_aborted_inflight_finished", False
+    elif converted > 0:
+        state, ok = "batch_partial_quarantined", False
+    else:
+        state, ok = "batch_all_failed_quarantined", False
+    summary = (
+        f"Batch convert: {converted}/{total} converted (readback-verified), "
+        f"{quarantined} quarantined; isolation held — no failure aborted another device"
+        + ("; batch ABORTED by operator signal" if aborted else "")
+    )
+    return make_result(
+        ok=ok,
+        proof_ladder_state=state,
+        proof_scope="execution_attempted_only",
+        summary=summary,
+        rows=rows,
+        raw_output=captured,
+        device_contact="destructive",
+        targets=safeguard_targets,
+    )
+
+
+# ---------------------------------------------------------------------------
+# fleet-rollback (wave-18 FLEET-ROLLBACK lane: batch rollback through the
+# dcent-rollback revert rail — the fleet surface's install/uninstall symmetry)
+# ---------------------------------------------------------------------------
+
+
+_FLEET_ROLLBACK_SPEC = ToolSpec(
+    name="fleet-rollback",
+    title="Batch fleet rollback (dcent-rollback revert rail)",
+    risk="destructive",
+    requires_target=False,
+    supports_bulk=True,
+    has_plan_mode=True,
+    args=(
+        ArgSpec(
+            "plan",
+            "str",
+            required=True,
+            description=(
+                "Targets: comma-separated IPs or CSV file "
+                "(ip[,ssh_port][,http_port][,firmware_class][,board][,label]) "
+                "— same grammar as fleet-convert"
+            ),
+        ),
+        ArgSpec(
+            "states",
+            "path",
+            description=(
+                "Saved 'dcent-rollback --targets <ip>' documents (directory "
+                "of <ip>.json or one JSON {ip: document} file). Required "
+                "for plan mode: the zero-contact eligibility source."
+            ),
+        ),
+        ArgSpec(
+            "kind",
+            "str",
+            default="",
+            description=(
+                "Pin the rollback kind (zynq_slot_flip | "
+                "am2_native_env_replay); default = best eligible per device"
+            ),
+        ),
+        ArgSpec(
+            "max_parallel",
+            "int",
+            default=3,
+            description="Max simultaneous device rollbacks",
+        ),
+        ArgSpec(
+            "identity",
+            "path",
+            description="SSH identity file passed through to dcent-rollback",
+        ),
+        ArgSpec(
+            "ssh_user",
+            "str",
+            default="root",
+            description="Device ssh user (default root)",
+        ),
+        ArgSpec(
+            "timeout",
+            "int",
+            default=600,
+            description="Per-device rollback timeout (s)",
+        ),
+        ArgSpec(
+            "output_dir",
+            "path",
+            description="Batch report directory (default fleet-rollback-reports/<id>)",
+        ),
+    ),
+    description=(
+        "Roll a batch of miners back to their previous firmware by driving "
+        "the proven dcent-rollback rail per device. One device's failure "
+        "NEVER aborts another (isolation law); failures are quarantined in "
+        "the batch report. Plan mode = the per-device eligibility matrix "
+        "from saved probe documents with ZERO device contact. Execute "
+        "submits each device through the rail's own gates (read-only "
+        "probe, fresh plan, device-side executor re-verification, "
+        "fw_setenv-only mutation). Proof ladder: success = the executor's "
+        "own committed classification only; not-eligible classes are "
+        "reported honestly, never promised a one-click rollback."
+    ),
+    applies_to_firmware=(),  # fleet view is heterogeneous (all firmwares)
+    category="fleet",
+)
+
+
+async def _run_fleet_rollback(
+    *,
+    targets: list[str],
+    args: dict[str, Any],
+    plan_only: bool,
+    on_log: Optional[Callable[[str], None]],
+) -> ToolResult:
+    plan_spec = args.get("plan") or (",".join(targets) if targets else "")
+    safeguard_targets = list(targets) or [str(plan_spec)]
+    emit_safeguard_warning(safeguard_targets, "destructive", on_log)
+
+    ns = build_namespace(
+        plan_targets=str(plan_spec),
+        dry_run=bool(plan_only),
+        states=args.get("states"),
+        kind=args.get("kind") or None,
+        identity=args.get("identity"),
+        ssh_user=str(args.get("ssh_user", "root") or "root"),
+        max_parallel=int(args.get("max_parallel", 3) or 3),
+        timeout=int(args.get("timeout", 600) or 600),
+        output_dir=args.get("output_dir"),
+        continue_on_error=True,  # the isolation default; explicit here
+        yes=True,  # the TUI ProofLadderConfirm IS the confirmation gate
+        output_format="json",
+    )
+    captured = await call_cli_handler(cli_fleet.run_rollback, ns, on_log=on_log)
+    envelope, rows = parse_envelope_and_rows(captured)
+
+    if plan_only:
+        n_planned = sum(1 for r in rows if r.get("verdict") == "dry_run_planned")
+        n_refused = sum(1 for r in rows if r.get("verdict") == "dry_run_refused")
+        return make_result(
+            ok=bool(rows),
+            proof_ladder_state="batch_plan_ready",
+            proof_scope="not_target_contacted",
+            summary=(
+                f"Batch plan: {n_planned} device(s) would roll back, "
+                f"{n_refused} refused at plan time; zero device contact"
+            ),
+            rows=rows,
+            raw_output=captured,
+            device_contact="none",
+            targets=safeguard_targets,
+        )
+
+    summary_env = envelope.get("summary", {}) if isinstance(envelope, dict) else {}
+    rolled = int(summary_env.get("rolled_back", 0))
+    quarantined = int(summary_env.get("quarantined", 0))
+    total = int(summary_env.get("total", len(rows)))
+    aborted = bool(summary_env.get("aborted", False))
+    if total and rolled == total:
+        state, ok = "batch_rolled_back_executor_committed", True
+    elif aborted:
+        state, ok = "batch_aborted_inflight_finished", False
+    elif rolled > 0:
+        state, ok = "batch_partial_quarantined", False
+    else:
+        state, ok = "batch_all_failed_quarantined", False
+    summary = (
+        f"Batch rollback: {rolled}/{total} rolled back (executor-committed), "
+        f"{quarantined} quarantined; isolation held — no failure aborted "
+        "another device; never-destructive: refusing devices were not mutated"
+        + ("; batch ABORTED by operator signal" if aborted else "")
+    )
+    return make_result(
+        ok=ok,
+        proof_ladder_state=state,
+        proof_scope="execution_attempted_only",
+        summary=summary,
+        rows=rows,
+        raw_output=captured,
+        device_contact="destructive",
+        targets=safeguard_targets,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Registry export
 # ---------------------------------------------------------------------------
+
+
+_FLEET_RAIL_SPEC = ToolSpec(
+    name="fleet-rail", title="Review mining power consent", category="fleet", risk="destructive",
+    requires_target=True, supports_bulk=False, has_plan_mode=True,
+    args=(ArgSpec("accept_crash_cut_gap", "str", description="--accept-crash-cut-gap scope from the running image"),
+          ArgSpec("revoke_crash_cut_gap", "str", description="--revoke-crash-cut-gap scope from the running image"),
+          ArgSpec("accept_ds4432u_risk", "str", description="--accept-ds4432u-risk exact scope from plan"),
+          ArgSpec("revoke_ds4432u_risk", "str", description="--revoke-ds4432u-risk exact scope from plan"),
+          ArgSpec("pcb_revision", "str", description="Revision printed on the selected PCB"),
+          ArgSpec("password", "secret", description="Owner password for this device")),
+    description="Read the voltage and cutoff warning and confirm the PCB revision for this running image.",
+    applies_to_firmware=(),
+)
+
+
+async def _run_fleet_rail(*, targets, args, plan_only, on_log):
+    rows = []
+    if len(targets) == 1:
+        rows.append(await cli_fleet.device_rail_decision(
+            targets[0], [args.get("accept_ds4432u_risk")], [args.get("revoke_ds4432u_risk")],
+            plan_only=plan_only, confirmed_revision=args.get("pcb_revision"),
+            owner_password=lambda _: args.get("password") or "",
+            show=on_log or (lambda message: None), crash_accepted=[args.get("accept_crash_cut_gap")],
+            crash_revoked=[args.get("revoke_crash_cut_gap")]))
+    submitted = any(row["submitted"] for row in rows)
+    return make_result(ok=submitted or (plan_only and bool(rows) and bool(rows[0]["scope"])),
+        proof_ladder_state="decision_saved" if submitted else "review",
+        proof_scope="running_device", summary=rows[0]["detail"] if rows else "Select one device.",
+        rows=rows, raw_output="", device_contact="write" if submitted else "read", targets=targets)
 
 
 ENTRIES: list[ToolEntry] = [
     ToolEntry(_FLEET_STATUS_SPEC, _run_fleet_status),
     ToolEntry(_FLEET_UPDATE_SPEC, _run_fleet_update),
+    ToolEntry(_FLEET_CONVERT_SPEC, _run_fleet_convert),
+    ToolEntry(_FLEET_ROLLBACK_SPEC, _run_fleet_rollback),
     ToolEntry(_FLEET_EXPORT_SPEC, _run_fleet_export),
+    ToolEntry(_FLEET_RAIL_SPEC, _run_fleet_rail),
     ToolEntry(_LEADERBOARD_SPEC, _run_leaderboard),
     ToolEntry(_DIFF_SPEC, _run_diff),
 ]
@@ -599,6 +956,8 @@ __all__ = [
     "ENTRIES",
     "_FLEET_STATUS_SPEC",
     "_FLEET_UPDATE_SPEC",
+    "_FLEET_CONVERT_SPEC",
+    "_FLEET_ROLLBACK_SPEC",
     "_FLEET_EXPORT_SPEC",
     "_LEADERBOARD_SPEC",
     "_DIFF_SPEC",

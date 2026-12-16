@@ -13,11 +13,15 @@ Does NOT modify existing ssh.py — backward compatible.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import io
+import math
+import threading
 import time as _time
 from typing import Callable
 
 from dcent_toolbox.transport.ssh import (
+    SSHAuthenticationError,
     SSHHostKeyMismatchError,
     _quote_remote_path,
     configure_paramiko_known_hosts,
@@ -32,6 +36,20 @@ try:
     HAS_PARAMIKO = True
 except ImportError:
     HAS_PARAMIKO = False
+
+
+class _SSHChannelExecutionError(Exception):
+    """Separate worker failures from exceptions raised by progress callbacks."""
+
+
+class _SSHProgressCallbackError(Exception):
+    def __init__(self, error: Exception):
+        super().__init__(str(error))
+        self.error = error
+
+
+class _SSHUploadConnectionChangedError(RuntimeError):
+    """An upload must not continue or verify on a replacement connection."""
 
 
 class SSHSession:
@@ -96,6 +114,17 @@ class SSHSession:
                 warn_bad_host_key(self.ip, e)
                 client.close()
                 raise SSHHostKeyMismatchError(str(e)) from e
+            except paramiko.BadAuthenticationType:
+                # Unsupported password auth is not a rejected password.
+                # Preserve this type for the bounded transport-failure path;
+                # another username may still offer password authentication.
+                client.close()
+                raise
+            except paramiko.AuthenticationException:
+                client.close()
+                # Authentication proves the transport negotiated. A second
+                # connection with weaker algorithms cannot fix a password.
+                raise SSHAuthenticationError("SSH account authentication rejected") from None
             except paramiko.ssh_exception.SSHException:
                 # Retry with legacy kex/cipher algorithms for VNish miners.
                 # Paramiko 3.x disables some legacy algorithms by default;
@@ -124,6 +153,18 @@ class SSHSession:
                     warn_bad_host_key(self.ip, e)
                     client.close()
                     raise SSHHostKeyMismatchError(str(e)) from e
+                except paramiko.BadAuthenticationType:
+                    client.close()
+                    raise
+                except paramiko.AuthenticationException:
+                    client.close()
+                    raise SSHAuthenticationError("SSH account authentication rejected") from None
+                except Exception:
+                    client.close()
+                    raise
+            except Exception:
+                client.close()
+                raise
             # Enable keepalive (every 15s) to detect dead connections
             transport = client.get_transport()
             if transport:
@@ -149,21 +190,132 @@ class SSHSession:
         transport = self._client.get_transport()
         return transport is not None and transport.is_active()
 
-    async def exec_command(self, cmd: str, timeout: float = 30.0) -> tuple[int, str]:
-        """Execute a command and return (exit_code, stdout).
+    async def _execute_channel(
+        self, cmd: str, timeout: float, on_line: Callable[[str], None] | None = None,
+    ) -> tuple[int, str]:
+        """Drain both SSH streams under one deadline and own channel cleanup.
 
-        For simple commands that don't need streaming.
+        Stderr shares the SSH receive window with stdout. It must be drained
+        even though the public probe interface deliberately returns stdout
+        only. Closing this channel never establishes the remote command's
+        outcome: a detached flash writer can continue after a disconnect.
         """
         if not self.is_connected:
             raise RuntimeError("SSH session not connected")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("SSH execution timeout must be finite and positive")
+        client = self._client
+        transport = client.get_transport()
+        loop = asyncio.get_running_loop()
+        deadline = _time.monotonic() + timeout
+        stopped = threading.Event()
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
 
-        def _exec():
-            stdin, stdout, stderr = self._client.exec_command(cmd, timeout=timeout)
-            output = stdout.read().decode("utf-8", errors="replace")
-            exit_code = stdout.channel.recv_exit_status()
-            return exit_code, output
+        def remaining():
+            seconds = deadline - _time.monotonic()
+            if stopped.is_set() or seconds <= 0:
+                raise TimeoutError("SSH execution deadline reached")
+            return seconds
 
-        return await asyncio.to_thread(_exec)
+        def stop_unresolved_worker():
+            stopped.set()
+            if not task.done():
+                # Channel.close sends user messages and can itself block on
+                # stalled key exchange. Retire this exact transport instead:
+                # public Transport.close disables sending, closes the socket
+                # and unlinks its channels, unblocking the owned worker. An
+                # unresolved connection must never serve the next command.
+                if self._client is client and client.get_transport() is transport:
+                    self._client = None
+                transport.close()
+
+        def enqueue(line):
+            if on_line is not None:
+                try:
+                    loop.call_soon_threadsafe(queue.put_nowait, line)
+                except RuntimeError:
+                    pass  # A cancelled caller may already have closed its loop.
+
+        def execute():
+            channel = None
+            try:
+                channel = transport.open_session(timeout=remaining())
+                # Cancellation can occur while open_session is pending. The
+                # newly acquired channel must still be closed by this worker.
+                channel.settimeout(remaining())
+                channel.exec_command(cmd)
+                decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+                output = []
+                pending = ""
+
+                def accept(data, final=False):
+                    nonlocal pending
+                    text = decoder.decode(data, final=final)
+                    output.append(text)
+                    if on_line is not None:
+                        pending += text
+                        while "\n" in pending:
+                            line, pending = pending.split("\n", 1)
+                            enqueue(line)
+
+                while True:
+                    seconds = remaining()
+                    progressed = False
+                    if channel.recv_ready():
+                        accept(channel.recv(32768))
+                        progressed = True
+                    if channel.recv_stderr_ready():
+                        channel.recv_stderr(32768)
+                        progressed = True
+                    # Exit status can precede final output. Require peer EOF
+                    # or close as well as empty buffers; otherwise a late
+                    # readback record could be silently discarded.
+                    if (channel.exit_status_ready()
+                            and (channel.eof_received or channel.closed)
+                            and not channel.recv_ready()
+                            and not channel.recv_stderr_ready()):
+                        break
+                    if not progressed:
+                        stopped.wait(min(.05, seconds))
+                accept(b"", final=True)
+                if pending:
+                    enqueue(pending)
+                return channel.recv_exit_status(), "".join(output)
+            except TimeoutError:
+                raise
+            except Exception as error:
+                raise _SSHChannelExecutionError(str(error)) from error
+            finally:
+                try:
+                    if channel is not None:
+                        channel.close()
+                finally:
+                    enqueue(None)
+
+        task = loop.run_in_executor(None, execute)
+        # On timeout/cancellation the worker can finish just after its awaiter.
+        # Consume any exception without cancelling that still-owned worker.
+        task.add_done_callback(lambda done: done.exception() if not done.cancelled() else None)
+        try:
+            if on_line is not None:
+                while True:
+                    line = await asyncio.wait_for(queue.get(), timeout=remaining())
+                    if line is None:
+                        break
+                    try:
+                        on_line(line)
+                    except Exception as error:
+                        raise _SSHProgressCallbackError(error) from error
+            done, _ = await asyncio.wait((task,), timeout=remaining())
+            if not done:
+                raise TimeoutError("SSH execution deadline reached")
+            return task.result()
+        finally:
+            stop_unresolved_worker()
+
+    async def exec_command(self, cmd: str, timeout: float = 30.0) -> tuple[int, str]:
+        """Execute a command and return its exit status and stdout only."""
+        return await self._execute_channel(cmd, timeout)
 
     async def exec_streaming(
         self,
@@ -171,99 +323,23 @@ class SSHSession:
         on_line: Callable[[str], None] | None = None,
         timeout: float = 600.0,
     ) -> tuple[int, str]:
-        """Execute a command with line-by-line stdout streaming.
+        """Execute with stdout lines delivered on the asyncio thread.
 
-        Args:
-            cmd: Shell command to execute.
-            on_line: Callback for each line of stdout (called from asyncio thread).
-            timeout: Maximum execution time in seconds.
-
-        Returns:
-            (exit_code, full_stdout)
+        ``timeout`` bounds the whole operation, including channel setup and
+        every progress line. Transport failure or timeout returns status -1;
+        callers must retain remote transaction custody when outcome is unknown.
+        Cancellation and callback errors propagate after channel cleanup.
         """
-        if not self.is_connected:
-            raise RuntimeError("SSH session not connected")
-
-        loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[str | None] = asyncio.Queue()
-
-        def _exec():
-            try:
-                transport = self._client.get_transport()
-                channel = transport.open_session()
-                channel.settimeout(timeout)
-                channel.exec_command(cmd)
-
-                full_output = []
-                buf = ""
-
-                def _process_chunk(chunk_data: str):
-                    nonlocal buf
-                    buf += chunk_data
-                    while "\n" in buf:
-                        line, buf = buf.split("\n", 1)
-                        full_output.append(line)
-                        loop.call_soon_threadsafe(queue.put_nowait, line)
-
-                while True:
-                    if channel.recv_ready():
-                        chunk = channel.recv(4096).decode("utf-8", errors="replace")
-                        if not chunk:
-                            break
-                        _process_chunk(chunk)
-                    elif channel.exit_status_ready():
-                        # Process exited — drain any remaining buffered data
-                        while channel.recv_ready():
-                            chunk = channel.recv(4096).decode("utf-8", errors="replace")
-                            if not chunk:
-                                break
-                            _process_chunk(chunk)
-                        break
-                    else:
-                        _time.sleep(0.1)
-
-                # Flush remaining buffer
-                if buf:
-                    full_output.append(buf)
-                    loop.call_soon_threadsafe(queue.put_nowait, buf)
-
-                exit_code = channel.recv_exit_status()
-                channel.close()
-
-                # Signal completion
-                loop.call_soon_threadsafe(queue.put_nowait, None)
-
-                return exit_code, "\n".join(full_output)
-
-            except Exception as e:
-                # Always signal queue completion so consumer doesn't hang
-                log.warning(f"exec_streaming thread error: {e}")
-                try:
-                    loop.call_soon_threadsafe(queue.put_nowait, None)
-                except Exception:
-                    pass
-                return -1, f"SSH exec error: {e}"
-
-        # Start exec in thread
-        exec_task = loop.run_in_executor(None, _exec)
-
-        # Process lines from queue while exec runs
-        if on_line is not None:
-            while True:
-                try:
-                    line = await asyncio.wait_for(queue.get(), timeout=timeout)
-                except asyncio.TimeoutError:
-                    break
-                if line is None:
-                    break
-                on_line(line)
-
         try:
-            exit_code, full_output = await asyncio.wait_for(exec_task, timeout=timeout + 30)
-        except asyncio.TimeoutError:
-            log.warning(f"exec_streaming timed out after {timeout + 30}s")
+            return await self._execute_channel(cmd, timeout, on_line)
+        except _SSHProgressCallbackError as error:
+            raise error.error from None
+        except TimeoutError:
+            log.warning(f"exec_streaming timed out after {timeout}s")
             return -1, "Execution timed out"
-        return exit_code, full_output
+        except _SSHChannelExecutionError as error:
+            log.warning(f"exec_streaming transport error: {error}")
+            return -1, f"SSH exec error: {error}"
 
     async def _verify_remote_size(self, remote_path: str, expected: int) -> None:
         """Fail-closed remote byte-count gate.
@@ -327,6 +403,113 @@ class SSHSession:
                     f"chmod failed on {self.ip}:{remote_path} (rc={rc})"
                 )
 
+    async def _upload_sftp_owned(
+        self,
+        transfer: Callable[[paramiko.SFTPClient], None],
+        remote_path: str,
+        expected_size: int,
+    ) -> None:
+        """Own the captured SFTP worker and retire its transport on cancellation.
+
+        Cancelling an asyncio await does not stop a running executor thread.
+        Keep its future shielded and its client/transport fixed before queueing,
+        so cancellation cannot leave it writing through a reusable connection
+        or redirect a delayed worker onto a replacement client.
+        """
+        client = self._client
+        if client is None:
+            raise RuntimeError("SSH session not connected")
+        transport = client.get_transport()
+        if transport is None or not transport.is_active():
+            raise RuntimeError("SSH session not connected")
+        stopped = threading.Event()
+        retirement_attempted = False
+
+        def same_connection():
+            return self._client is client and client.get_transport() is transport
+
+        def require_connection():
+            if not same_connection():
+                raise _SSHUploadConnectionChangedError(
+                    "SSH connection changed during upload; remote outcome unknown"
+                )
+
+        def retire():
+            nonlocal retirement_attempted
+            if retirement_attempted:
+                return
+            retirement_attempted = True
+            stopped.set()
+            if same_connection():
+                self._client = None
+            # SFTP/Channel.close can wait behind stalled key exchange. Public
+            # Transport.close disables sending and unlinks the owned channels,
+            # releasing the worker without touching a replacement connection.
+            try:
+                transport.close()
+            except Exception as error:
+                # Keep the original cancellation/custody error out of the
+                # generic SFTP-to-Node fallback. Detachment refuses reuse;
+                # a throwing close does not establish worker retirement.
+                log.warning(
+                    f"SSH upload retirement failed ({type(error).__name__}); "
+                    "remote outcome unknown"
+                )
+
+        def _upload_sftp():
+            sftp = None
+            try:
+                if stopped.is_set():
+                    raise RuntimeError("SSH upload stopped before worker start")
+                require_connection()
+                sftp = transport.open_sftp_client()
+                if stopped.is_set():
+                    raise RuntimeError("SSH upload stopped during channel setup")
+                transfer(sftp)
+            finally:
+                if sftp is not None:
+                    sftp.close()
+
+        loop = asyncio.get_running_loop()
+        task = loop.run_in_executor(None, _upload_sftp)
+        task.add_done_callback(lambda done: done.exception() if not done.cancelled() else None)
+
+        async def retire_and_settle():
+            retire()
+            try:
+                # Observe the owned worker without cancelling its future or
+                # extending cleanup indefinitely. A repeated caller cancel
+                # must still propagate the original custody/cancel error.
+                await asyncio.wait((task,), timeout=.2)
+            except asyncio.CancelledError:
+                pass
+            if not task.done():
+                log.warning("SSH upload worker cleanup unresolved; remote outcome unknown")
+
+        try:
+            await asyncio.shield(task)
+            # No await separates this identity check from the size probe's
+            # normal channel capture. Check again when that probe returns.
+            require_connection()
+            await self._verify_remote_size(remote_path, expected_size)
+            require_connection()
+        except asyncio.CancelledError:
+            await retire_and_settle()
+            raise
+        except _SSHUploadConnectionChangedError:
+            await retire_and_settle()
+            raise
+        except Exception as error:
+            if not same_connection():
+                await retire_and_settle()
+                raise _SSHUploadConnectionChangedError(
+                    "SSH connection changed during upload; remote outcome unknown"
+                ) from error
+            raise
+        finally:
+            if not task.done():
+                retire()
+
     async def upload_bytes(
         self,
         data: bytes,
@@ -351,23 +534,20 @@ class SSHSession:
         if not self.is_connected:
             raise RuntimeError("SSH session not connected")
 
-        # Try SFTP first (sftp-capable targets — fast path, unchanged).
+        # Own the SFTP fast path on its captured connection.
         try:
-            def _upload_sftp():
-                sftp = self._client.open_sftp()
-                try:
-                    with sftp.file(remote_path, "wb") as f:
-                        f.write(data)
-                    sftp.chmod(remote_path, mode)
-                finally:
-                    sftp.close()
+            def transfer(sftp):
+                with sftp.file(remote_path, "wb") as f:
+                    f.write(data)
+                sftp.chmod(remote_path, mode)
 
-            await asyncio.to_thread(_upload_sftp)
             # Even on the SFTP path, never trust a flash-bound payload
             # without a size check (a short SFTP write must fail closed).
-            await self._verify_remote_size(remote_path, len(data))
+            await self._upload_sftp_owned(transfer, remote_path, len(data))
             log.debug(f"Uploaded {len(data)} bytes via SFTP to {self.ip}:{remote_path}")
             return
+        except _SSHUploadConnectionChangedError:
+            raise  # Never start an independent fallback after losing custody.
         except Exception as sftp_err:
             log.debug(
                 f"SFTP unavailable/failed ({sftp_err}); using robust "
@@ -405,7 +585,7 @@ class SSHSession:
     ) -> None:
         """Upload a local file: SFTP fast path then robust fallback.
 
-        SFTP-capable targets keep the unchanged fast path. Targets without
+        SFTP-capable targets use the owned persistent fast path. Targets without
         an sftp-server fall back to the proven `tools/sftp_put.js`
         chunked-backpressure transport with a fail-closed remote size
         verification (the same robust mechanism `upload_bytes` uses).
@@ -417,19 +597,16 @@ class SSHSession:
 
         local_size = _P(local_path).stat().st_size
 
-        # SFTP fast path (unchanged for sftp-capable targets).
+        # SFTP fast path with the same worker/cancellation custody as bytes.
         try:
-            def _upload():
-                sftp = self._client.open_sftp()
-                try:
-                    sftp.put(local_path, remote_path)
-                finally:
-                    sftp.close()
+            def transfer(sftp):
+                sftp.put(local_path, remote_path)
 
-            await asyncio.to_thread(_upload)
-            await self._verify_remote_size(remote_path, local_size)
+            await self._upload_sftp_owned(transfer, remote_path, local_size)
             log.debug(f"Uploaded {local_path} to {self.ip}:{remote_path}")
             return
+        except _SSHUploadConnectionChangedError:
+            raise
         except Exception as sftp_err:
             log.debug(
                 f"SFTP unavailable/failed ({sftp_err}); using robust "
@@ -482,6 +659,92 @@ def _node_subprocess_env() -> dict:
     return env
 
 
+_NODE_ABORT_GRACE_SECONDS = 5.0
+
+
+async def _retire_node_upload(spawn_task, communicate_task, abort_nonce=None):
+    """Join the one directly spawned Node and its retained pipe readers.
+
+    This owns a single child, not a descendant process tree. The current
+    sftp_put.js helper does not spawn local children. Keep this task alive
+    through caller cancellation; killing without joining the existing
+    communicate task can abandon readers or deadlock on full pipes.
+    """
+    try:
+        proc = await spawn_task
+    except BaseException:
+        # No Process was handed to us. The original spawn exception still
+        # propagates from the operation (or its cancellation is preserved).
+        return
+    if communicate_task is None:
+        communicate_task = asyncio.create_task(proc.communicate())
+    stop_requested = proc.returncode is None
+    try:
+        if proc.returncode is None:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass  # The same child exited between the check and signal.
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(communicate_task),
+                    timeout=_NODE_ABORT_GRACE_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        try:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+        finally:
+            try:
+                stdout, _ = await communicate_task
+            finally:
+                await proc.wait()
+    marker = ("DCENT_NODE_UPLOAD_ABORT_ACK_V1 " + abort_nonce).encode() if abort_nonce else None
+    confirmed = (proc.returncode == 75 and marker is not None
+                 and stdout.splitlines().count(marker) == 1)
+    return {
+        "local_child_reaped": proc.returncode is not None,
+        "remote_exec_exit_acknowledged": confirmed,
+        # An SSH exec acknowledgement does not independently inspect arbitrary
+        # remote descendants or filesystem writers. Keep that distinction for
+        # future installer consumers, even when all helper channels closed.
+        "remote_quiescence": "not_independently_observed" if stop_requested or confirmed else "not_requested",
+        "helper_exit_code": proc.returncode,
+        "nonce_matched": confirmed,
+    }
+
+
+async def _join_node_retirement(retirement_task, operation_cancelled: bool) -> None:
+    """Defer repeated cancellation until actual retirement has settled.
+
+    Python 3.9-compatible: no Task.uncancel/TaskGroup. A cancellation that
+    arrives during a successful operation's final join must still cancel
+    the operation rather than allowing a late True result.
+    """
+    cancelled = operation_cancelled
+    while not retirement_task.done():
+        try:
+            await asyncio.shield(retirement_task)
+        except asyncio.CancelledError:
+            cancelled = True
+            if retirement_task.cancelled():
+                break
+        except BaseException:
+            break  # Retrieve the original retirement failure below.
+    if cancelled:
+        try:
+            retirement_task.result()
+        except BaseException as error:
+            raise asyncio.CancelledError() from error
+        raise asyncio.CancelledError()
+    retirement_task.result()
+
+
 async def _node_sftp_put(
     ip: str, user: str, password: str, local_path: str, remote_path: str,
     timeout: float,
@@ -500,33 +763,51 @@ async def _node_sftp_put(
     # Use the robust shared resolver (env override + bounded ancestor walk)
     # — the old parent×4/×5 guess missed the repo-root tools/ dir in the
     # src/... layout (same bug as _node_ssh_exec).
-    from dcent_toolbox.transport.ssh import find_node_tool, _terminate
+    from dcent_toolbox.transport.ssh import find_node_tool
 
     node_sftp = find_node_tool("sftp_put.js")
     if not node_sftp:
         return False
     # Pass the password via env, NOT argv (argv is world-visible in ps / /proc /
     # Task Manager). sftp_put.js reads DCENT_SSH_PASSWORD, falls back to argv.
-    env = {**_node_subprocess_env(), "DCENT_SSH_PASSWORD": password}
-    proc = None
+    import secrets
+
+    abort_nonce = secrets.token_hex(16)
+    env = {**_node_subprocess_env(), "DCENT_SSH_PASSWORD": password,
+           "DCENT_NODE_ABORT_NONCE": abort_nonce}
+    # Keep ownership even if cancellation occurs after the OS creates the
+    # child but before create_subprocess_exec hands its Process to this task.
+    spawn_task = asyncio.create_task(asyncio.create_subprocess_exec(
+        "node", str(node_sftp), ip, user, local_path, remote_path,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=env,
+    ))
+    communicate_task = None
+    operation_cancelled = False
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "node", str(node_sftp), ip, user, local_path, remote_path,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=env,
+        proc = await asyncio.shield(spawn_task)
+        communicate_task = asyncio.create_task(proc.communicate())
+        _, stderr = await asyncio.wait_for(
+            asyncio.shield(communicate_task), timeout=timeout + 10,
         )
-        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout + 10)
         if proc.returncode != 0 and node_stderr_indicates_host_key_refusal(stderr):
             raise SSHHostKeyMismatchError(
                 stderr.decode("utf-8", errors="replace").strip()
             )
         return proc.returncode == 0
+    except asyncio.CancelledError:
+        operation_cancelled = True
+        raise
     except asyncio.TimeoutError:
-        await _terminate(proc)  # proc bound (timeout is from wait_for)
         return False
     except FileNotFoundError:
-        return False  # node binary missing; proc may be unbound
+        return False
+    finally:
+        retirement_task = asyncio.create_task(
+            _retire_node_upload(spawn_task, communicate_task, abort_nonce)
+        )
+        await _join_node_retirement(retirement_task, operation_cancelled)
 
 
 class NodeSSHSession:

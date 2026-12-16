@@ -22,7 +22,7 @@ turn a profile into a real socket a real transport connects to.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Optional
 
 
@@ -115,6 +115,9 @@ class DeviceProfile:
     # HTTP/SSH and a different one over CGMiner.
     cgminer_type: str = ""
     cgminer_prod: str = ""            # Avalon PROD field; empty for Bitmain
+    avalon_model: str = ""
+    avalon_hwtype: str = ""
+    avalon_swtype: str = ""
     bmminer_version: str = "bmminer 1.0"
     api_version: str = "3.1"
     # live health
@@ -297,12 +300,19 @@ class DeviceProfile:
         record = {
             "CGMiner": self.bmminer_version,
             "API": self.api_version,
-            "BMMiner": self.bmminer_version,
-            "Type": self.cgminer_type,
-            "Miner": self.firmware_version,
         }
-        if self.cgminer_prod:
-            record["PROD"] = self.cgminer_prod
+        if self.avalon_hwtype:
+            record.update(
+                PROD=self.cgminer_prod, MODEL=self.avalon_model,
+                HWTYPE=self.avalon_hwtype, SWTYPE=self.avalon_swtype,
+                CGVERSION=self.firmware_version, LVERSION=self.firmware_version,
+                BVERSION=self.firmware_version,
+            )
+        else:
+            record.update(BMMiner=self.bmminer_version, Type=self.cgminer_type,
+                          Miner=self.firmware_version)
+            if self.cgminer_prod:
+                record["PROD"] = self.cgminer_prod
         return {"STATUS": _status_ok("versions"), "VERSION": [record], "id": 1}
 
     def summary_reply(self) -> dict:
@@ -351,6 +361,16 @@ class DeviceProfile:
             stats[f"fan{i + 1}"] = rpm
         for i, t in enumerate(self.temps):
             stats[f"temp{i + 1}"] = t
+        if self.avalon_hwtype:
+            temp = max((t for t in self.temps if t), default=-273)
+            fields = [f"TMax[{temp}]", f"PS[0 0 0 0 {self.power_w} 0 0]",
+                      f"MGHS[{self.hashrate_ghs}]"]
+            fields.extend(f"Fan{index}[{rpm}]" for index, rpm in enumerate(self.fan_rpm, 1))
+            summary = " ".join(fields)
+            if self.avalon_model == "Q":
+                stats["MM ID0:Summary"] = "'STATS':{" + summary + "}"
+            else:
+                stats["MM ID0"] = summary
         return {"STATUS": _status_ok("stats"), "STATS": [stats], "id": 1}
 
     def ascset_reply(self, parameter: Optional[str] = None) -> dict:
@@ -389,6 +409,8 @@ class DeviceProfile:
         }
         if verb in reads:
             return reads[verb]()
+        if verb == "estats" and self.avalon_hwtype:
+            return self.stats_reply()
         if verb == "ascset":
             return self.ascset_reply(parameter)
         # any other verb is treated as a privileged write
@@ -696,10 +718,20 @@ _PROFILE_SEEDS: tuple = (
         fan_rpm=(0, 0), power_w=0.0)),
     ("avalon-q-k230", "stock-canaan", "Avalon Q", "A3197/A3198", dict(
         make="canaan", read_only_cgminer=True, speaks_ssh=False,
-        firmware_version="avalon-phase1-shim", soc="k230", arch="riscv64",
+        firmware_version="25052801_14a19a2", soc="k230", arch="riscv64",
         kernel_ver="5.10.0-k230", cgminer_prod="Avalon Q",
+        avalon_model="Q", avalon_hwtype="Q_MM1v1_X1", avalon_swtype="MM319",
+        bmminer_version="4.11.1", api_version="3.7",
         hashrate_ghs=0.0, accepted=0, rejected=0, hw_errors=0,
-        board_count=1, temps=(0.0,), fan_rpm=(0, 0), power_w=0.0)),
+        board_count=1, temps=(0.0,), fan_rpm=(0, 0, 0, 0), power_w=0.0)),
+    ("avalon-mini3", "stock-canaan", "Avalon Mini 3", "A3197S", dict(
+        make="canaan", read_only_cgminer=True, speaks_ssh=False,
+        firmware_version="25061801_6cfb09a", soc="", arch="", kernel_ver="",
+        cgminer_prod="Avalon Mini3", avalon_model="Mini3",
+        avalon_hwtype="M_MM1v1_X1", avalon_swtype="MM319",
+        bmminer_version="4.11.1", api_version="3.7",
+        hashrate_ghs=0.0, accepted=0, rejected=0, hw_errors=0,
+        board_count=1, temps=(0.0,), fan_rpm=(0,), power_w=0.0)),
     ("avalon-nano3", "stock-canaan", "Avalon Nano 3", "A319x", dict(
         make="canaan", read_only_cgminer=True, speaks_ssh=False,
         firmware_version="avalon-phase1-shim", soc="k230", arch="riscv64",

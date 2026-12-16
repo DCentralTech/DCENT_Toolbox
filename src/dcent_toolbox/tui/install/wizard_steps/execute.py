@@ -24,6 +24,33 @@ class ExecuteStep:
     def render(state: dict[str, Any]) -> str:
         lines: list[str] = []
         result = state.get("execute_result")
+        if result is not None:
+            try:
+                from dcent_toolbox.core.nano3s_install_warning import result_support_lines
+            except ImportError:
+                result_support_lines = None
+            support_lines = result_support_lines(state) if result_support_lines is not None else []
+            lines.extend(support_lines)
+            if not support_lines and any(
+                isinstance(row, dict)
+                and isinstance(row.get("plan"), dict)
+                and (
+                    row["plan"].get("risk_acknowledged") is True
+                    or (
+                        isinstance(row["plan"].get("risk_warning"), dict)
+                        and row["plan"]["risk_warning"].get("acknowledged") is True
+                    )
+                )
+                for row in (getattr(result, "rows", ()) or ())
+            ):
+                from dcent_toolbox.core.install_risk import (
+                    INSTALL_ISSUE_URL,
+                    INSTALL_SUPPORT_COMMAND,
+                )
+                lines.append(
+                    f"Report an issue at {INSTALL_ISSUE_URL}. "
+                    f"Attach evidence with {INSTALL_SUPPORT_COMMAND}."
+                )
         running = state.get("execute_running", False)
         if running and result is None:
             lines.append(

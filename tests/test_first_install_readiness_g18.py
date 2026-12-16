@@ -88,7 +88,7 @@ def _authority_members() -> list[tuple[str, bytes]]:
 
 def _s9_facts() -> dict:
     return {
-        "ip": "10.0.0.20",
+        "ip": "203.0.113.20",
         "model": "Antminer S9",
         "board_target": "am1-s9",
         "firmware": "stock",
@@ -299,7 +299,7 @@ def test_stock_s19_stays_blocked_even_with_local_s9_package(tmp_path: Path, monk
     monkeypatch.setenv(LOCAL_PIN_ENV, str(tmp_path / "pins.json"))
     plan = plan_first_install_readiness_from_mapping(
         {
-            "ip": "10.0.0.40",
+            "ip": "203.0.113.40",
             "model": "Antminer S19",
             "board_target": "am2-s19",
             "board_family": "am2",

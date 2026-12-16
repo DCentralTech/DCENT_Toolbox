@@ -127,7 +127,7 @@ def _restore_verified_amlogic_artifacts(tmp_path, model: str, board_target: str)
     (artifact_dir / "backup.uimage").write_bytes(b"\x27\x05\x19\x56backup")
     (artifact_dir / "manifest.json").write_text(
         '{\n'
-        '  "miner_ip": "192.168.1.150",\n'
+        '  "miner_ip": "203.0.113.150",\n'
         f'  "model": "{model}",\n'
         '  "mac": "aa:bb:cc:dd:ee:ff",\n'
         '  "firmware": "stock",\n'
@@ -226,7 +226,7 @@ def test_se_f1_qa_f006_s21pro_restore_verified_does_not_commit_rootfs_window(
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.150", model="Antminer S21 Pro"),
+            Miner(ip="203.0.113.150", model="Antminer S21 Pro"),
             _am3_s21_package(),
             artifact_dir=str(artifact_dir),
         )
@@ -295,7 +295,7 @@ def test_se_f1b_planner_branch_bails_for_bm1370_hint_even_if_target_is_amlogic_s
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.150", model="Antminer S21 Pro"),
+            Miner(ip="203.0.113.150", model="Antminer S21 Pro"),
             _am3_s21_package(),
             artifact_dir=str(artifact_dir),
         )
@@ -451,7 +451,7 @@ def test_create_install_plan_amlogic_s21pro_picks_bm1370_route(monkeypatch):
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.150", model="Antminer S21 Pro"),
+            Miner(ip="203.0.113.150", model="Antminer S21 Pro"),
             package=None,
         )
     )
@@ -536,7 +536,7 @@ def test_phase2k_c06_am2_s19pro_persistent_lab_opt_in_gated(monkeypatch):
 
     plan = asyncio.run(
         installer.create_install_plan(
-            Miner(ip="192.168.1.129", model="Antminer S19 Pro"),
+            Miner(ip="203.0.113.129", model="Antminer S19 Pro"),
             package=None,
         )
     )

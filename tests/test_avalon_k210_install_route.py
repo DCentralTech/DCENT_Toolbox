@@ -116,13 +116,19 @@ def test_avalon_k210_product_string_refuses_unmapped_and_foreign_models():
     assert _avalon_k210_product_target("") == ""
 
 
-def test_canonical_board_target_maps_k210_and_preserves_older_avalon_rows():
+def test_canonical_board_target_maps_k210_and_k230_avalon_rows():
     assert _canonical_board_target("avalon-k210-a1246") == "avalon-k210-a1246"
     assert _canonical_board_target("avalon-k210-a1246n") == "avalon-k210-a1246n"
     assert _canonical_board_target("avalon-stock") == "avalon-stock"
-    # Pre-existing avalon rows keep their "unknown" canonicalisation.
-    assert _canonical_board_target("avalon-q-k230") == "unknown"
-    assert _canonical_board_target("avalon-nano3") == "unknown"
+    # K230 Avalon targets canonicalize cleanly to their exact board_target.
+    assert _canonical_board_target("avalon-q-k230") == "avalon-q-k230"
+    assert _canonical_board_target("Avalon Q") == "avalon-q-k230"
+    assert _canonical_board_target("avalon-nano3") == "avalon-nano3"
+    assert _canonical_board_target("Avalon Nano 3") == "avalon-nano3"
+    assert _canonical_board_target("avalon-nano3s") == "avalon-nano3s"
+    assert _canonical_board_target("Avalon Nano 3S") == "avalon-nano3s"
+    # Unmapped AvalonMiner models still refuse to borrow a wrong target.
+    assert _canonical_board_target("AvalonMiner 1166") == "unknown"
 
 
 # ── 2. Detected A1246 / A1246N resolve an EXACT named disabled route ───────

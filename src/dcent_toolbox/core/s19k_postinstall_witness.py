@@ -65,7 +65,7 @@ __all__ = [
 
 
 POSTINSTALL_WITNESS_SOURCE_RELATIVE: Final = (
-    "src/dcent_toolbox/core/s19k_postinstall_witness.py"
+    "projects/dcent-toolbox/src/dcent_toolbox/core/s19k_postinstall_witness.py"
 )
 POSTINSTALL_WITNESS_CANDIDATE_IMPLEMENTED: Final = True
 POSTINSTALL_WITNESS_PRODUCTION_APPROVED: Final = False

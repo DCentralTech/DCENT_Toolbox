@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 
 from rich.console import Console
 
@@ -29,7 +30,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         help="Translate a vendor firmware config (pools/tuning) onto DCENT_OS (local-only)",
         description=(
             "Read a source firmware config file (stock cgminer.conf / VNish "
-            "config.json / BraiinsOS bosminer.toml / LuxOS TOML) and emit the "
+            "config.json / BraiinsOS bosminer.toml / LuxOS TOML / ePIC config.toml) and emit the "
             "DCENT_OS-shaped config: pools + best-effort tuning + warnings. "
             "Local-only; contacts no miner."
         ),
@@ -37,7 +38,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("config_file", help="Path to the source firmware config file")
     p.add_argument(
         "--from", dest="source_firmware", default="",
-        help="Source firmware (stock/vnish/braiinsos/luxos); auto-detected if omitted",
+        help=("Source firmware (stock/vnish/braiinsos/luxos/epic). Select epic for UMC OS. "
+              "With no selection, detect JSON or group TOML."),
     )
     p.set_defaults(func=run)
 
@@ -54,7 +56,7 @@ def run(args: argparse.Namespace) -> int:
             console.print(f"[red]Could not read {args.config_file}: {exc}[/red]")
         return 1
 
-    envelope = to_dcentos_config(result)
+    envelope = to_dcentos_config(result, include_posture=False, include_network=False)
 
     if fmt == "json":
         print(json.dumps(envelope, indent=2))
@@ -68,6 +70,9 @@ def run(args: argparse.Namespace) -> int:
         for p in envelope["pools"]:
             w.writerow([p["url"], p["user"], p["password"]])
         print(out.getvalue().rstrip())
+        warnings = result.warnings if result.source_firmware == "epic" else result.pool_password_warnings
+        for warning in warnings:
+            print(warning, file=sys.stderr)
     else:
         if result.pools:
             console.print(

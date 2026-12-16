@@ -66,6 +66,7 @@ TOPIC_REGISTRY: Dict[str, HelpTopic] = {
             "support",
             "diag bundle",
             "doctor",
+            "preflight",
             "env-vars",
             "completion",
             "tui",
@@ -90,6 +91,9 @@ TOPIC_REGISTRY: Dict[str, HelpTopic] = {
             "\n"
             "# 2) The canonical first step for ANY miner\n"
             "dcent doctor 192.168.1.100         # parallel 8-check diagnostic + suggested next commands\n"
+            "\n"
+            "# 2b) Planning to INSTALL DCENT_OS? Check readiness first (computer + model + reachability)\n"
+            "dcent preflight 192.168.1.100 --model am1-s9   # plain-language PASS/FIX, read-only\n"
             "\n"
             "# 3) Open the interactive dashboard (keygen TUI)\n"
             "dcent tui                          # neighbour-first; press R to scan, Enter on a row\n"
@@ -188,10 +192,14 @@ TOPIC_REGISTRY: Dict[str, HelpTopic] = {
             "require the companion signed manifest and DCENT_OTA_PUBLIC_KEY_HEX. "
             "Install support is route- and "
             "board-specific, NOT 'any Antminer software-only'; "
-            "run `dcent install --list-routes` and `dcent support "
+            "run `dcent preflight <ip> --model <model>` for the plain-language "
+            "is-my-miner-supported answer (installable / engine-beta / "
+            "management-only, from the generated matrix), then "
+            "`dcent install --list-routes` and `dcent support "
             "--flash-readiness` to see which path is proven for a unit."
         ),
         commands_in_topic=[
+            "preflight",
             "doctor",
             "detect",
             "fingerprint",
@@ -513,6 +521,7 @@ TOPIC_REGISTRY: Dict[str, HelpTopic] = {
             "audit",
             "extract-bmu",
             "verify-bmu",
+            "verify-fwtool",
             "decrypt-bmu-s21",
             "backup",
             "nfo",
@@ -522,8 +531,8 @@ TOPIC_REGISTRY: Dict[str, HelpTopic] = {
             "dcent fingerprint 192.168.1.100                # control board + chip family\n"
             "dcent probe 192.168.1.100                      # config / kernel / live state\n"
             "\n"
-            "# 2) Pull hash-board EEPROM (XXTEA or XOR, decrypted)\n"
-            "dcent eeprom 192.168.1.100 --board 0\n"
+            "# 2) Read the 32-byte headers from qualified hashboard EEPROM slots\n"
+            "dcent eeprom 192.168.1.100\n"
             "\n"
             "# 3) NAND/eMMC map for offline analysis; Ctrl+N in TUI does recovery-grade dumps\n"
             "dcent backup nand 192.168.1.100\n"
@@ -570,6 +579,7 @@ TOPIC_REGISTRY: Dict[str, HelpTopic] = {
             "sdcard validate",
             "sdcard guide",
             "sdcard matrix",
+            "sdcard devices",
             "sdcard write",
             "sdcard install",
             "sdcard am1-artifact",
@@ -592,6 +602,7 @@ TOPIC_REGISTRY: Dict[str, HelpTopic] = {
             "dcent sdcard validate ./boot\n"
             "\n"
             "# 4) Write physical SD media (local only; no miner contact)\n"
+            "dcent sdcard devices --wait-for-card 30\n"
             "dcent sdcard write dcentos-s9.img --device /dev/sdX --dry-run\n"
             "dcent sdcard write dcentos-s9.img --device /dev/sdX\n"
             "# OS-disk writes are refused outright. Add --yes only for an intentional >256 GB device.\n"
@@ -637,6 +648,7 @@ TOPIC_REGISTRY: Dict[str, HelpTopic] = {
             "unpack",
             "extract-bmu",
             "verify-bmu",
+            "verify-fwtool",
             "decrypt-bmu-s21",
             "package",
             "build",
@@ -776,8 +788,8 @@ TOPIC_REGISTRY: Dict[str, HelpTopic] = {
             "dcent password 192.168.1.100\n"
             "dcent password 192.168.1.100 --extra mypass,otherpass\n"
             "\n"
-            "# 5) Forensics: hash-board EEPROM dump (XXTEA/XOR decrypted)\n"
-            "dcent eeprom 192.168.1.100 --board 0 --json"
+            "# 5) Inspect the header of each qualified hashboard EEPROM slot\n"
+            "dcent eeprom 192.168.1.100 --json"
         ),
         see_also=["unlock", "re", "recovery"],
     ),
@@ -857,8 +869,8 @@ TOPIC_REGISTRY: Dict[str, HelpTopic] = {
             "dcent audit 192.168.1.100\n"
             "dcent clean 192.168.1.100 --set-password mypass\n"
             "\n"
-            "# XXTEA/XOR hash-board EEPROM decrypt + (re-encrypt where supported)\n"
-            "dcent eeprom 192.168.1.100 --board 0\n"
+            "# Inspect a previously saved 256-byte hashboard EEPROM page offline\n"
+            "dcent eeprom --file hashboard.bin\n"
             "\n"
             "# Bitmain BMU container parser + RSA-2048 / VNish ECDSA verifier\n"
             "dcent extract-bmu s19j_firmware.bmu --output-dir bmu-parts/\n"
@@ -922,6 +934,7 @@ TOPIC_ALIASES: Dict[str, str] = {
     "sd-card": "sdcard",
     "sd-card-write": "sdcard",
     "sdcard-write": "sdcard",
+    "sdcard-devices": "sdcard",
     "fleet-operations": "fleet",
     "space-heater": "tuning",
     "heater": "tuning",

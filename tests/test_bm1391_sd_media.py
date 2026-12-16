@@ -20,8 +20,7 @@ import pytest
 from dcent_toolbox.core import bm1391_sd_media as media
 
 WORKSPACE = Path(__file__).resolve().parents[3]
-SCRIPTS = WORKSPACE / "dcentos/scripts"
-DONOR = WORKSPACE / "tmp/bm1391-evidence/s15-msk-sd/bin"
+SCRIPTS = WORKSPACE / "projects/dcentos/scripts"
 ROOT_UUID = "d362a466-39dc-4208-b7fd-203de7d7ad4a"
 PUBLIC_KEY = b"ssh-ed25519 "+base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20"+bytes(range(32)))+b" fixture-only\n"
 
@@ -68,16 +67,20 @@ def test_cli_exact_target_and_missing_regular_input_refusal_are_cross_platform(t
 def samples(tmp_path_factory):
     if sys.platform != "linux" or not all(shutil.which(name) for name in ("mke2fs", "mkfs.vfat", "mcopy", "debugfs", "mkimage", "fdtput")):
         pytest.skip("offline Linux filesystem authoring tools required; never opens a block device")
-    if not DONOR.is_dir():
-        pytest.skip("pinned retained S15 boot donor unavailable")
     sys.path.insert(0, str(SCRIPTS))
     import prepare_bm1391_sd_image as producer
     from test_prepare_bm1391_sd_image import fixture
+    try:
+        donor = producer.boot_source.held_boot_donor()
+    except ValueError as error:
+        pytest.skip(str(error))
+    if not donor.is_dir():
+        pytest.skip("pinned retained S15 boot donor unavailable")
     directory, result = tmp_path_factory.mktemp("bm1391-media"), {}
     for target in media.TARGETS:
         folder = directory/target
         folder.mkdir()
-        producer.boot_source.prepare_boot(folder, DONOR, target)
+        producer.boot_source.prepare_boot(folder, donor, target)
         root, binaries = fixture(folder)
         for binary in binaries.iterdir(): binary.write_bytes(synthetic_elf())
         producer.prepare_root(root, target, binaries, ROOT_UUID, media.DATA_UUIDS[target], producer.ADMITTED_AM2_BASE_SHA256)
@@ -143,6 +146,29 @@ def test_actual_fat_ext2_ext4_and_exact_source_boot_are_independently_verified(s
     assert not result["qualified_full_candidate"]
     assert not result["release_authentication_verified"]
     assert result["physical_qualification"] == "pending"
+
+
+def test_boot_fat_serial_is_surfaced_and_manifest_claims_are_bound(samples, tmp_path):
+    """SD-ADV-L2: the VBR serial is surfaced and claim-checked, not pinned.
+
+    Held-era serials are build-time-derived, so no per-target byte pin
+    exists; any serial the manifest DOES claim must equal inspection, and
+    the assembled manifest (which records it from the actual partition
+    bytes) must self-validate.
+    """
+    assert media.boot_fat_serial((samples["am1-s15"]/"boot.vfat").read_bytes())[:2] == "0x"
+    result = media.validate_bm1391_image(samples["am1-s15"], "am1-s15")
+    observed = result["boot_fat_serial"]
+    assert observed == manifest(samples["am1-s15"]/"dcentos-sd.img").get("boot_fat_serial", observed)
+    for field, claimed in (("boot_fat_serial", "0xdeadbeef"), ("root_uuid", "00000000-0000-0000-0000-000000000000")):
+        trial = tmp_path / field
+        trial.mkdir()
+        path = clone(samples, trial)
+        data = manifest(path)
+        data[field] = claimed
+        Path(str(path)+".manifest.json").write_text(json.dumps(data))
+        with pytest.raises(ValueError, match="differs from independent inspection"):
+            media.validate_bm1391_image(path, "am1-s15")
 
 
 def test_nonexecuted_header_fixture_cannot_gain_runtime_authority_from_its_manifest(samples, tmp_path, monkeypatch):
@@ -231,7 +257,9 @@ def test_fat_cluster_alias_and_lfn_checksum_corruption_are_refused(samples):
         media.fat32_files(changed)
 
 
-@pytest.mark.parametrize("defect", ("target-config", "high-uid", "foreign-startup"))
+@pytest.mark.parametrize("defect", (
+    "target-config", "high-uid", "foreign-startup", "foreign-session-helper", "extra-root-config",
+))
 def test_rehashed_root_corruption_is_not_blessed_by_embedded_hashes(samples, tmp_path, monkeypatch, defect):
     reviewed_fixtures(monkeypatch, samples)
     path = clone(samples, tmp_path)
@@ -247,6 +275,15 @@ def test_rehashed_root_corruption_is_not_blessed_by_embedded_hashes(samples, tmp
         inode = reader.find("etc/dcentos/board_target")
         struct.pack_into("<H", raw, reader.table*4096+(inode-1)*reader.inode_size+120, 1)
         root.write_bytes(raw)
+    elif defect in ("foreign-session-helper", "extra-root-config"):
+        replacement = tmp_path/"unexpected"
+        replacement.write_text("fixture-only alternate bytes\n")
+        if defect == "foreign-session-helper":
+            destination = "/usr/libexec/dcentos/dcentrald-session-latch.sh"
+            command("debugfs", "-w", "-R", "rm "+destination, root)
+        else:
+            destination = "/etc/dcentrald-experimental.toml"
+        command("debugfs", "-w", "-R", 'write "'+str(replacement)+'" '+destination, root)
     else:
         replacement = tmp_path/"foreign.sh"; replacement.write_text("#!/bin/sh\nexit 0\n")
         command("debugfs", "-w", "-R", 'write "'+str(replacement)+'" /etc/init.d/S99unknown', root)
@@ -256,7 +293,7 @@ def test_rehashed_root_corruption_is_not_blessed_by_embedded_hashes(samples, tmp
         with pytest.raises(ValueError, match="complete root artifact"):
             media.prepare_bm1391_media(path, "am1-s15", output=tmp_path/"never")
     else:
-        with pytest.raises(ValueError, match="root config|protected bounded"):
+        with pytest.raises(ValueError, match="root config|protected bounded|startup source differs"):
             media.validate_bm1391_image(path, "am1-s15")
 
 

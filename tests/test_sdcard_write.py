@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
+import hashlib
 import io
 import json
 import os
@@ -28,6 +30,7 @@ import pytest
 
 from dcent_toolbox.cli.commands import sdcard as sdcard_cmd
 from dcent_toolbox.core import sdcard_writer
+from dcent_toolbox.core.sdcard_devices import DeviceDiscoveryError, DeviceSelectionError, SdcardDevice
 from dcent_toolbox.core.sdcard_writer import (
     DEFAULT_CHUNK_SIZE_BYTES,
     OVERSIZED_DEVICE_BYTES,
@@ -59,6 +62,7 @@ def test_write_help_exits_zero(capsys):
     assert "--no-verify" in out
     assert "--yes" in out
     assert "--dry-run" in out
+    assert "every image byte" in out
 
 
 def test_write_requires_device_arg():
@@ -110,6 +114,340 @@ def test_sample_offsets_includes_endpoints():
     assert len([o for o in offsets if 0 < o < 96 * 1024 * 1024]) >= 1
 
 
+@pytest.mark.parametrize("image_size", [1, 16, 17, 31, 32, 33, 257])
+def test_readback_samples_include_final_image_byte(image_size):
+    chunk = 16
+    offsets = sdcard_writer._sample_offsets(image_size, chunk)
+    assert offsets[0] == 0
+    assert all(0 <= offset < image_size for offset in offsets)
+    assert any(offset <= image_size - 1 < offset + chunk for offset in offsets)
+
+
+def test_readback_detects_corruption_in_unaligned_image_tail():
+    # The normal 4-MiB verification size with a partial final chunk. This
+    # mirrors the actual source/destination readback helper without opening
+    # a device or using a mocked hash. Previously only the first chunk was
+    # sampled and corruption of this final byte was reported as a match.
+    chunk = sdcard_writer.VERIFY_SAMPLE_CHUNK_BYTES
+    original = b"\x5a" * (chunk + 257)
+    changed = bytearray(original)
+    changed[-1] ^= 1
+    offsets = sdcard_writer._sample_offsets(len(original), chunk)
+    source = sdcard_writer._hash_sample_at_offsets_handle(
+        io.BytesIO(original), len(original), offsets, chunk,
+    )
+    clean = sdcard_writer._hash_sample_at_offsets_handle(
+        io.BytesIO(original), len(original), offsets, chunk,
+    )
+    corrupt = sdcard_writer._hash_sample_at_offsets_handle(
+        io.BytesIO(changed), len(changed), offsets, chunk,
+    )
+    assert source == clean
+    assert source != corrupt
+
+
+@pytest.mark.parametrize("corrupt_tail", [False, True])
+def test_guarded_writer_verifies_partial_final_sector(tmp_path, monkeypatch, corrupt_tail):
+    size = sdcard_writer.VERIFY_SAMPLE_CHUNK_BYTES + 512
+    image = tmp_path / "unaligned-chunk.img"
+    image.write_bytes(b"\x5a" * size)
+    destination = tmp_path / "temporary-card.img"
+    with destination.open("wb") as handle:
+        handle.truncate(size + 512)
+    monkeypatch.setattr(sdcard_writer, "probe_device", lambda *_: (size + 512, False))
+    # Every I/O operation below targets these temporary regular files. Inline
+    # dispatch avoids the host's Python 3.14 default-executor shutdown stall;
+    # the real guarded writer, copy, hash and readback bodies remain in use.
+    async def temporary_file_io(function, *args, **kwargs):
+        return function(*args, **kwargs)
+    monkeypatch.setattr(asyncio, "to_thread", temporary_file_io)
+    copy = sdcard_writer._stream_copy_blocking
+    def copy_with_fault(source, target, *args):
+        result = copy(source, target, *args)
+        if corrupt_tail:
+            target.seek(size - 1)
+            target.write(b"\x5b")
+            target.flush()
+        return result
+    monkeypatch.setattr(sdcard_writer, "_stream_copy_blocking", copy_with_fault)
+    result = asyncio.run(write_sdcard(image, str(destination), platform="linux"))
+    assert result.bytes_written == size
+    assert result.success is (not corrupt_tail), result.errors
+    assert result.sha256_match is (not corrupt_tail)
+    if corrupt_tail:
+        assert any("post-write full-image SHA256 mismatch" in error for error in result.errors)
+
+
+@pytest.fixture
+def file_backed_writer(tmp_path, monkeypatch):
+    """Run all platform writers on regular files, including real sync/hash I/O."""
+
+    async def temporary_file_io(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", temporary_file_io)
+    monkeypatch.setattr(sdcard_writer, "_windows_dismount_volumes", lambda *_: [])
+    monkeypatch.setattr(sdcard_writer, "_windows_disk_offline", lambda *_, **__: (True, "fixture"))
+    monkeypatch.setattr(
+        sdcard_writer.subprocess, "run",
+        lambda *_, **__: types.SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+
+    def prepare(platform, size):
+        image = tmp_path / "source.img"
+        image.write_bytes(b"\x5a" * size)
+        card = tmp_path / "card.img"
+        # Trailing bytes on larger media must remain outside the image hash.
+        card.write_bytes(b"\xa5" * (size + 8192))
+        device = r"\\.\PhysicalDrive9" if platform == "windows" else str(card)
+        monkeypatch.setattr(sdcard_writer, "probe_device", lambda *_: (size + 8192, False))
+        original_open = sdcard_writer._open_destination
+
+        def open_card(path, identity):
+            assert path == device
+            return original_open(str(card), None if platform == "windows" else identity)
+
+        monkeypatch.setattr(sdcard_writer, "_open_destination", open_card)
+        return image, card, device
+
+    return prepare
+
+
+@pytest.mark.parametrize("platform", ["linux", "macos", "windows"])
+def test_full_readback_rejects_corruption_outside_every_old_sample(
+    file_backed_writer, monkeypatch, platform,
+):
+    chunk = sdcard_writer.VERIFY_SAMPLE_CHUNK_BYTES
+    size = chunk * 10 + 512
+    image, card, device = file_backed_writer(platform, size)
+    old_offsets = sdcard_writer._sample_offsets(size, chunk)
+    # Select a byte provably outside ALL five regions the old verifier read.
+    gap = next(offset for offset in range(0, size, chunk) if offset not in old_offsets) + 37
+    assert not any(offset <= gap < offset + chunk for offset in old_offsets)
+    copy = sdcard_writer._stream_copy_blocking
+
+    def copy_with_unsampled_corruption(source, destination, *args):
+        result = copy(source, destination, *args)
+        destination.seek(gap)
+        destination.write(b"\x00")
+        destination.flush()
+        os.fsync(destination.fileno())
+        return result
+
+    monkeypatch.setattr(sdcard_writer, "_stream_copy_blocking", copy_with_unsampled_corruption)
+    result = asyncio.run(write_sdcard(image, device, platform=platform))
+    # The historical test really would have passed for these exact bytes.
+    with image.open("rb") as source, card.open("rb") as destination:
+        assert sdcard_writer._hash_sample_at_offsets_handle(source, size, old_offsets, chunk) == (
+            sdcard_writer._hash_sample_at_offsets_handle(destination, size, old_offsets, chunk)
+        )
+    assert result.success is False
+    assert result.sha256_match is False
+    assert result.bytes_written == size
+    assert result.verification_scope == "full_image_sha256"
+    assert result.plan["readback_bytes"] == size
+    assert any("full-image SHA256 mismatch" in error for error in result.errors)
+
+
+@pytest.mark.parametrize("platform", ["linux", "macos", "windows"])
+@pytest.mark.parametrize("verify", [False, True])
+def test_failed_sync_never_accepts_media(file_backed_writer, monkeypatch, platform, verify):
+    size = 4096 + 512
+    image, _card, device = file_backed_writer(platform, size)
+
+    def media_io_error(_descriptor):
+        raise OSError(errno.EIO, "authored media sync failure")
+
+    monkeypatch.setattr(sdcard_writer.os, "fsync", media_io_error)
+    result = asyncio.run(write_sdcard(image, device, platform=platform, verify=verify))
+    assert result.success is False
+    assert result.bytes_written == size
+    assert result.sha256_match is None
+    assert result.sha256_readback is None
+    assert result.verification_scope == "not_performed"
+    assert any("durability is unconfirmed" in error and "do not boot" in error for error in result.errors)
+
+
+@pytest.mark.parametrize("platform", ["linux", "macos", "windows"])
+@pytest.mark.parametrize("fault", ["flush", "read-error", "read-eof", "write-error", "seek"])
+def test_destination_failures_preserve_written_count_and_refuse(
+    file_backed_writer, monkeypatch, platform, fault,
+):
+    size = 4096 + 512
+    image, _card, device = file_backed_writer(platform, size)
+    open_card = sdcard_writer._open_destination
+
+    class FaultyCard:
+        def __init__(self, target):
+            self.target = target
+            self.written = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.target.close()
+
+        def __getattr__(self, name):
+            return getattr(self.target, name)
+
+        def seek(self, *args):
+            if fault == "seek":
+                raise OSError(errno.EIO, "authored seek failure")
+            return self.target.seek(*args)
+
+        def write(self, value):
+            if fault == "write-error" and self.written:
+                raise OSError(errno.EIO, "authored write failure")
+            count = self.target.write(value)
+            self.written += count
+            return count
+
+        def flush(self):
+            if fault == "flush":
+                raise OSError(errno.EIO, "authored flush failure")
+            return self.target.flush()
+
+        def read(self, count):
+            if fault == "read-error":
+                raise OSError(errno.EIO, "authored read failure")
+            if fault == "read-eof":
+                return b""
+            return self.target.read(count)
+
+    monkeypatch.setattr(
+        sdcard_writer, "_open_destination", lambda *args: FaultyCard(open_card(*args)),
+    )
+    result = asyncio.run(write_sdcard(image, device, platform=platform, chunk_size_bytes=4096))
+    assert result.success is False
+    assert result.bytes_written == (0 if fault == "seek" else 4096 if fault == "write-error" else size)
+    assert result.sha256_match is None
+    assert result.sha256_readback is None
+
+
+@pytest.mark.parametrize("platform", ["linux", "macos", "windows"])
+def test_full_readback_matches_standard_digest_and_excludes_larger_card_tail(
+    file_backed_writer, platform,
+):
+    size = 4096 + 512
+    image, card, device = file_backed_writer(platform, size)
+    result = asyncio.run(write_sdcard(image, device, platform=platform, chunk_size_bytes=4096))
+    assert result.success is True, result.errors
+    assert result.sha256_source == result.sha256_readback == hashlib.sha256(image.read_bytes()).hexdigest()
+    assert result.sha256_readback_sample == result.sha256_readback  # documented legacy alias
+    assert result.manifest["verification_scope"] == "full_image_sha256"
+    assert result.plan["readback_bytes"] == size
+    assert card.read_bytes()[size:] == b"\xa5" * 8192
+    assert sdcard_cmd._classify_write_result(result) == (
+        "write_ok", "block_device_write_and_full_image_readback",
+    )
+    assert "Full-image readback matched" in sdcard_cmd._write_next_action("write_ok", result)
+
+
+def test_full_readback_accepts_legal_short_reads():
+    content = b"authored exact image extent"
+
+    class ShortReader(io.BytesIO):
+        def read(self, count):
+            return super().read(min(count, 3))
+
+    assert sdcard_writer._hash_written_image(ShortReader(content + b"ignored"), len(content), 7) == (
+        hashlib.sha256(content).hexdigest()
+    )
+
+
+@pytest.mark.parametrize("fault", ["scope", "source_digest", "match", "missing_source", "invalid_digest"])
+def test_partial_full_readback_metadata_never_upgrades_legacy_proof(fault):
+    fields = {
+        "success": True, "sha256_match": True, "verification_scope": "full_image_sha256",
+        "sha256_readback": "a" * 64, "sha256_source": "a" * 64,
+    }
+    if fault == "scope":
+        fields.pop("verification_scope")
+    elif fault == "source_digest":
+        fields["sha256_source"] = "b" * 64
+    elif fault == "match":
+        fields["sha256_match"] = False
+    elif fault == "missing_source":
+        fields.pop("sha256_source")
+    else:
+        fields["sha256_source"] = fields["sha256_readback"] = "invalid"
+    assert not sdcard_writer.full_image_readback_verified(types.SimpleNamespace(**fields))
+
+
+@pytest.mark.parametrize("advice_supported", [False, True])
+def test_linux_cache_advice_occurs_after_sync_and_before_readback(
+    file_backed_writer, monkeypatch, advice_supported,
+):
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Linux cache advice is never issued on another host")
+    size = 4096 + 512
+    image, _card, device = file_backed_writer("linux", size)
+    phases = []
+    sync = os.fsync
+    readback = sdcard_writer._hash_written_image
+
+    def record_sync(descriptor):
+        sync(descriptor)
+        phases.append("synced")
+
+    def record_advice(descriptor, offset, length, _advice):
+        assert phases == ["synced"]
+        assert (offset, length) == (0, size)
+        phases.append("advised")
+        if not advice_supported:
+            raise OSError(errno.EINVAL, "authored advisory unavailability")
+
+    def record_readback(*args):
+        assert phases == ["synced", "advised"]
+        phases.append("readback")
+        return readback(*args)
+
+    monkeypatch.setattr(sdcard_writer.os, "fsync", record_sync)
+    monkeypatch.setattr(sdcard_writer.os, "posix_fadvise", record_advice, raising=False)
+    monkeypatch.setattr(sdcard_writer.os, "POSIX_FADV_DONTNEED", 4, raising=False)
+    monkeypatch.setattr(sdcard_writer, "_hash_written_image", record_readback)
+    result = asyncio.run(write_sdcard(image, device, platform="linux"))
+    assert result.success is True, result.errors
+    assert phases == ["synced", "advised", "readback"]
+    assert any("advisory only" in note for note in result.plan["io_notes"])
+
+
+def test_source_read_error_reports_already_written_bytes(file_backed_writer, monkeypatch):
+    image, _card, device = file_backed_writer("linux", 8192)
+    original = sdcard_writer._open_source_image
+    copy = sdcard_writer._stream_copy_blocking
+    copying = False
+
+    class FaultySource:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+        def read(self, size):
+            if copying and self.stream.tell() >= 4096:
+                raise OSError(errno.EIO, "authored source read failure")
+            return self.stream.read(size)
+
+    def open_source(*args):
+        stream, info = original(*args)
+        return FaultySource(stream), info
+
+    def copy_source(*args):
+        nonlocal copying
+        copying = True
+        return copy(*args)
+
+    monkeypatch.setattr(sdcard_writer, "_open_source_image", open_source)
+    monkeypatch.setattr(sdcard_writer, "_stream_copy_blocking", copy_source)
+    result = asyncio.run(write_sdcard(image, device, platform="linux", chunk_size_bytes=4096))
+    assert result.success is False
+    assert result.bytes_written == 4096
+    assert any("source read failed" in error for error in result.errors)
+
+
 def test_parse_physical_drive_number():
     fn = sdcard_writer._parse_physical_drive_number
     assert fn(r"\\.\PhysicalDrive2") == 2
@@ -153,6 +491,19 @@ def test_write_refuses_empty_device(tmp_path):
     ))
     assert result.success is False
     assert any("device argument is empty" in e.lower() for e in result.errors)
+
+
+@pytest.mark.parametrize("chunk_size", [0, -1, True, 1.5])
+def test_invalid_chunk_size_refuses_before_source_or_device_io(tmp_path, monkeypatch, chunk_size):
+    def no_io(*_):
+        raise AssertionError("invalid chunk size must not open or probe any input")
+
+    monkeypatch.setattr(sdcard_writer, "_open_source_image", no_io)
+    monkeypatch.setattr(sdcard_writer, "probe_device", no_io)
+    result = asyncio.run(write_sdcard(tmp_path / "source.img", "fixture", chunk_size_bytes=chunk_size))
+    assert result.success is False
+    assert result.bytes_written == 0
+    assert result.errors == ["chunk_size_bytes must be a positive integer"]
 
 
 def test_write_refuses_symlink_source_before_device_probe(tmp_path, monkeypatch):
@@ -586,17 +937,17 @@ def test_write_linux_verify_mismatch_flags_failure(tmp_path, monkeypatch):
         lambda dev, plat: (32 * 1024 * 1024, False),
     )
 
-    real_sample = sdcard_writer._hash_sample_at_offsets_handle
+    real_readback = sdcard_writer._hash_written_image
 
-    def mismatching_device_sample(handle, image_size, offsets, sample_chunk):
+    def mismatching_device_readback(handle, image_size, chunk_size):
         if isinstance(handle.name, str) and Path(handle.name) == dev_path:
             return "ff" * 32
-        return real_sample(handle, image_size, offsets, sample_chunk)
+        return real_readback(handle, image_size, chunk_size)
 
     monkeypatch.setattr(
         sdcard_writer,
-        "_hash_sample_at_offsets_handle",
-        mismatching_device_sample,
+        "_hash_written_image",
+        mismatching_device_readback,
     )
 
     result = asyncio.run(write_sdcard(
@@ -771,6 +1122,95 @@ def test_run_write_dry_run_json(tmp_path, monkeypatch, capsys):
     assert data["result"]["proof_scope"] == "local_plan_only"
     assert "raw removable SD device" in data["result"]["next_action"]
     assert data["plan"]["platform"] == "linux"
+
+
+@pytest.mark.parametrize(("size", "yes", "state", "code"), [
+    (1024, False, "eligible", 0),
+    (1, True, "image_does_not_fit", 2),
+    (OVERSIZED_DEVICE_BYTES + 1, False, "oversized", 2),
+    (OVERSIZED_DEVICE_BYTES + 1, True, "eligible", 0),
+])
+def test_checked_preview_reports_card_capacity_without_opening_device(tmp_path, monkeypatch, capsys, size, yes, state, code):
+    img = _make_image(tmp_path, size=8)
+    card = SdcardDevice("/dev/sdz", size, "USB", "Fixture Reader")
+    monkeypatch.setattr(sdcard_writer, "inspect_sdcard_device", lambda *args: card)
+    for name in ("probe_device", "_capture_destination_identity", "_open_destination", "_write_windows", "_write_unix"):
+        monkeypatch.setattr(sdcard_writer, name, lambda *args, **kwargs: pytest.fail("Preview accessed raw device"))
+    arguments = ["sdcard", "write", str(img), "--device", card.device, "--dry-run", "--check-device"]
+    args = _build_full_parser().parse_args([*arguments, *(["--yes"] if yes else [])])
+    args.output_format = "json"
+    assert args.func(args) == code
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["result"]["proof_scope"] == "local_plan_and_host_disk_metadata"
+    assert payload["result"]["bytes_written"] == 0
+    assert payload["result"]["destination_check"]["state"] == state
+    assert payload["manifest"]["destination_check"]["observed"]["model"] == card.model
+    assert payload["plan"]["device_size_bytes"] == size
+    assert payload["plan"]["device_probe_state"] == "host_disk_metadata"
+
+
+def test_checked_preview_rejects_hash_before_reading_inventory(tmp_path, monkeypatch):
+    img = _make_image(tmp_path, size=8)
+    monkeypatch.setattr(sdcard_writer, "inspect_sdcard_device", lambda *args: pytest.fail("Untrusted image reached inventory"))
+    result = asyncio.run(write_sdcard(img, "/dev/sdz", dry_run=True, check_device=True, expected_sha256="0" * 64))
+    assert not result.success and result.destination_check is None
+    assert "signature/hash verification failed" in result.errors[0]
+
+
+@pytest.mark.parametrize(("fault", "state", "scope"), [
+    (DeviceSelectionError("startup_disk", "Startup disk reported"), "os_disk_refused", "local_plan_and_host_disk_metadata"),
+    (DeviceSelectionError("not_writable_candidate", "Card unplugged"), "device_check_refused", "local_plan_and_host_disk_metadata"),
+    (DeviceDiscoveryError("Storage inventory unavailable"), "device_check_refused", "local_plan_only"),
+])
+def test_checked_preview_refuses_uncertain_device_even_with_yes(tmp_path, monkeypatch, capsys, fault, state, scope):
+    img = _make_image(tmp_path, size=8)
+
+    def fail(*args):
+        raise fault
+
+    monkeypatch.setattr(sdcard_writer, "inspect_sdcard_device", fail)
+    args = _build_full_parser().parse_args(
+        ["sdcard", "write", str(img), "--device", "/dev/sdz", "--dry-run", "--check-device", "--yes"],
+    )
+    args.output_format = "json"
+    assert args.func(args) == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["result"]["write_state"] == state
+    assert payload["result"]["proof_scope"] == scope
+    assert payload["result"]["bytes_written"] == 0
+
+
+@pytest.mark.parametrize(("platform", "device"), [("windows", r"\\.\PhysicalDrive9"), ("macos", "/dev/rdisk9")])
+def test_checked_writer_refuses_changed_card_before_dismount(tmp_path, monkeypatch, platform, device):
+    img = _make_image(tmp_path, size=8)
+    cards = iter([SdcardDevice(device, 4096, "USB", "first"), SdcardDevice(device, 4096, "USB", "second")])
+    monkeypatch.setattr(sdcard_writer, "inspect_sdcard_device", lambda *args: next(cards))
+    monkeypatch.setattr(sdcard_writer, "_windows_dismount_volumes", lambda *args: pytest.fail("Dismounted changed device"))
+    monkeypatch.setattr(sdcard_writer.subprocess, "run", lambda *args, **kwargs: pytest.fail("Unmounted changed device"))
+    monkeypatch.setattr(sdcard_writer, "_open_destination", lambda *args: pytest.fail("Opened changed device"))
+    result = asyncio.run(write_sdcard(img, device, platform=platform, check_device=True))
+    assert not result.success and result.bytes_written == 0
+    assert result.destination_check["state"] == "destination_changed"
+
+
+def test_checked_write_keeps_full_readback_through_existing_writer(tmp_path, monkeypatch):
+    img = _make_image(tmp_path, size=512)
+    spare = tmp_path / "simulated-card"
+    spare.write_bytes(b"\0" * 2048)
+    card = SdcardDevice(str(spare), spare.stat().st_size, "USB", "Fixture Reader")
+    observations = []
+
+    def inspect(device, platform):
+        observations.append((device, platform))
+        return card
+
+    monkeypatch.setattr(sdcard_writer, "inspect_sdcard_device", inspect)
+    monkeypatch.setattr(sdcard_writer, "probe_device", lambda *args: pytest.fail("Used the legacy probe"))
+    result = asyncio.run(write_sdcard(img, card.device, check_device=True, platform="linux"))
+    assert observations == [(card.device, "linux")] * 2
+    assert sdcard_writer.full_image_readback_verified(result)
+    assert spare.read_bytes() == img.read_bytes() + b"\0" * 1536
+    assert result.manifest["destination_check"]["state"] == "eligible"
 
 
 def test_run_write_missing_image_json(tmp_path, capsys):

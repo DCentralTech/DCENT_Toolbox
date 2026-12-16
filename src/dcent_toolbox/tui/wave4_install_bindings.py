@@ -5,7 +5,7 @@
 
 The integrator merges :data:`BINDINGS` into ``DcentToolboxTUI.BINDINGS``
 and adds the ``I Install`` token to the F-key footer string in
-``screens.main``. This file exists so that the wave4-install agent
+``screens.main``. This file exists so that the install-bindings module
 does not touch ``tui.app`` or ``tui.screens.main`` directly — that
 keeps the merge conflict surface to zero.
 

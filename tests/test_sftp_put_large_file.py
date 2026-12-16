@@ -82,6 +82,9 @@ class _FakeProc:
     async def communicate(self):
         return (b"", b"")
 
+    async def wait(self):
+        return self.returncode
+
 
 def _patch_subprocess(returncode: int):
     async def _fake_create(*args, **kwargs):
@@ -123,18 +126,25 @@ def test_node_sftp_put_timeout_is_false_fail_closed(tmp_path):
         class _P:
             returncode = None
 
-            async def communicate(self):
-                await asyncio.sleep(60)
+            def __init__(self):
+                self.terminal = asyncio.Event()
 
-            # On timeout `_node_sftp_put` reaps the proc via
-            # `_terminate(proc)` → `proc.kill()` + `await proc.wait()`.
-            # A real subprocess has both; the fake must too, or the
-            # timeout path raises AttributeError instead of returning
-            # the fail-closed False.
+            async def communicate(self):
+                await self.terminal.wait()
+                return (b"", b"")
+
+            # A real Process settles its retained communicator on terminal
+            # exit. Model both TERM and KILL instead of an unrelated sleep.
+            def terminate(self):
+                self.returncode = -15
+                self.terminal.set()
+
             def kill(self):
                 self.returncode = -9
+                self.terminal.set()
 
             async def wait(self):
+                await self.terminal.wait()
                 return self.returncode
 
         return _P()
@@ -179,7 +189,7 @@ def _patch_exec_with_rc(handler):
 def test_upload_file_size_match_succeeds(tmp_path):
     f = tmp_path / "pkg.tar"
     f.write_bytes(b"A" * 26439680)  # the real lab unit package size
-    sess = NodeSSHSession("10.0.0.109")
+    sess = NodeSSHSession("203.0.113.109")
     sess._connected = True
 
     def remote(cmd: str):
@@ -197,7 +207,7 @@ def test_upload_file_truncated_remote_raises_fail_closed(tmp_path):
     upload_file MUST raise (fail closed at upload time)."""
     f = tmp_path / "pkg.tar"
     f.write_bytes(b"A" * 26439680)
-    sess = NodeSSHSession("10.0.0.109")
+    sess = NodeSSHSession("203.0.113.109")
     sess._connected = True
 
     def remote(cmd: str):
@@ -215,7 +225,7 @@ def test_upload_file_sftp_put_false_raises_fail_closed(tmp_path):
     behaviour), `_node_sftp_put` -> False -> upload_file RAISES."""
     f = tmp_path / "pkg.tar"
     f.write_bytes(b"A" * 4096)
-    sess = NodeSSHSession("10.0.0.109")
+    sess = NodeSSHSession("203.0.113.109")
     sess._connected = True
 
     def remote(cmd: str):
@@ -230,7 +240,7 @@ def test_upload_bytes_truncated_remote_raises_fail_closed():
     """`upload_bytes` (used for staged scripts) has the same integrity
     gate as `upload_file` — a short remote raises before chmod."""
     data = b"Z" * (5 * 1024 * 1024)
-    sess = NodeSSHSession("10.0.0.109")
+    sess = NodeSSHSession("203.0.113.109")
     sess._connected = True
 
     def remote(cmd: str):
@@ -286,6 +296,12 @@ def test_executor_node_direct_upload_path_is_size_verified(tmp_path):
             return f"__DCENT_NODE_DIRECT_PROBE__\n\n{_RC_MARKER}0"
         if "__DCENT_NODE_PROBE__" in inner:
             return f"__DCENT_NODE_PROBE__\n\n{_RC_MARKER}0"
+        if inner.startswith("df -Pk /tmp "):
+            # Supply the real staging preflight's POSIX df contract so this
+            # control reaches upload integrity, before any flash operation.
+            return ("Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+                    "tmpfs 1048576 4096 1044480 1% /tmp\n"
+                    f"\n{_RC_MARKER}0")
         # NodeSSHSession.upload_file's integrity readback is
         # `wc -c < <remote> 2>/dev/null || echo -1` (path NOT shell-
         # quoted). Match that exact form.
@@ -313,7 +329,7 @@ def test_executor_node_direct_upload_path_is_size_verified(tmp_path):
                 ):
                     result = _run(
                         firmware_backup.write_target_sysupgrade(
-                            Miner(ip="10.0.0.109", model="Antminer S19j Pro"),
+                            Miner(ip="203.0.113.109", model="Antminer S19j Pro"),
                             image,
                             tmp_path / "artifacts",
                             password="root",
@@ -367,7 +383,9 @@ _HARNESS = r"""
 const { Server } = require('ssh2');
 const { generateKeyPairSync } = require('crypto');
 const fs=require('fs'),os=require('os'),path=require('path');
+const { execFile } = require('child_process');
 const TRUNC = parseInt(process.env.HARNESS_TRUNCATE_AT||'0',10);
+const FAIL_CHMOD = process.env.HARNESS_CHMOD_FAILURE === '1';
 const STORE = fs.mkdtempSync(path.join(os.tmpdir(),'pyh-'));
 const key=generateKeyPairSync('rsa',{modulusLength:2048,
   privateKeyEncoding:{type:'pkcs1',format:'pem'},
@@ -387,6 +405,27 @@ const srv=new Server({hostKeys:[key.privateKey]},(c)=>{
         st.on('end',()=>ws.end(()=>{st.exit(0);st.end();})); }
       else if(mW){ let z=-1; try{z=fs.statSync(path.join(STORE,'f')).size;}catch(e){}
         st.write(String(z)+'\n'); st.exit(0); st.end(); }
+      else if(info.command.startsWith('chmod +x ')) {
+        // The normal Windows protocol fixture emulates its remote POSIX shell;
+        // the real-shell failure regression below requires a POSIX test host.
+        if (process.platform === 'win32') {
+          st.write('__DCENT_PUT_OK__\n'); st.exit(0); st.end(); return;
+        }
+        // Execute the actual helper shell syntax against an owned ordinary file.
+        // The failure case maps to an absent owned path, making real chmod fail;
+        // a trailing unconditional echo must not turn that failure into success.
+        const remote = "'/tmp/pkg.tar'";
+        if (!info.command.includes(remote)) { st.exit(125); st.end(); return; }
+        const target = path.join(STORE, FAIL_CHMOD ? 'absent' : 'f');
+        const quoted = "'" + target.replace(/'/g, "'\\''") + "'";
+        const command = info.command.replace(remote, quoted);
+        execFile('/bin/sh', ['-c', command], { timeout:5000, maxBuffer:65536 }, (error, out, err) => {
+          if(out) st.write(out);
+          if(err) st.stderr.write(err);
+          st.exit(error ? (Number.isInteger(error.code) ? error.code : 125) : 0);
+          st.end();
+        });
+      }
       else { st.write('__DCENT_PUT_OK__\n'); st.exit(0); st.end(); }
     });
   }); });
@@ -396,7 +435,8 @@ srv.listen(0,'127.0.0.1',function(){console.log('READY '+this.address().port);})
 
 
 def _run_sftp_put_against_harness(
-    sp: Path, tools_dir: Path, tmp_path: Path, truncate_at: int
+    sp: Path, tools_dir: Path, tmp_path: Path, truncate_at: int,
+    *, chmod_failure: bool = False,
 ) -> int:
     import os
     import time
@@ -413,6 +453,8 @@ def _run_sftp_put_against_harness(
     env = dict(os.environ)
     if truncate_at:
         env["HARNESS_TRUNCATE_AT"] = str(truncate_at)
+    if chmod_failure:
+        env["HARNESS_CHMOD_FAILURE"] = "1"
     hp = subprocess.Popen(
         ["node", str(harness)],
         cwd=str(tools_dir),
@@ -444,11 +486,19 @@ def _run_sftp_put_against_harness(
         )
         return r.returncode
     finally:
-        hp.kill()
         try:
-            harness.unlink()
-        except OSError:
-            pass
+            if hp.poll() is None:
+                hp.kill()
+            hp.wait(timeout=5)
+        finally:
+            if hp.stdout is not None:
+                hp.stdout.close()
+            if hp.stderr is not None:
+                hp.stderr.close()
+            try:
+                harness.unlink()
+            except OSError:
+                pass
 
 
 def test_sftp_put_js_full_transfer_exits_zero(tmp_path):
@@ -475,6 +525,21 @@ def test_sftp_put_js_truncated_transfer_exits_nonzero(tmp_path):
         "a TRUNCATED transfer MUST exit non-zero — a short upload must "
         "NEVER be reported as success on a NAND-flash path"
     )
+
+
+def test_sftp_put_js_remote_chmod_failure_exits_nonzero(tmp_path):
+    import os
+
+    if os.name == "nt":
+        pytest.skip("actual POSIX-shell failure control requires a POSIX test host")
+    env = _have_node_and_ssh2()
+    if env is None:
+        pytest.skip("node/ssh2 unavailable; real ARM wire control is separate")
+    sp, tools_dir = env
+    rc = _run_sftp_put_against_harness(
+        sp, tools_dir, tmp_path, truncate_at=0, chmod_failure=True
+    )
+    assert rc != 0, "remote chmod failure must not be masked by its confirmation echo"
 
 
 if __name__ == "__main__":

@@ -208,10 +208,17 @@ async def _cgminer_self_test(profile):
 
         version = await get_version(srv.host, port=srv.port)
         vblock = first_block(version, "VERSION") if isinstance(version, dict) else {}
-        model_ok = str(vblock.get("Type", "")) == profile.cgminer_type
+        if profile.avalon_hwtype:
+            expected_identity = {
+                "PROD": profile.cgminer_prod, "MODEL": profile.avalon_model,
+                "HWTYPE": profile.avalon_hwtype, "SWTYPE": profile.avalon_swtype,
+            }
+        else:
+            expected_identity = {"Type": profile.cgminer_type}
+        reported_identity = {key: vblock.get(key) for key in expected_identity}
         checks.append((
-            "identity-coherent", model_ok,
-            f"CGMiner Type={vblock.get('Type')!r} (expected {profile.cgminer_type!r})",
+            "identity-coherent", reported_identity == expected_identity,
+            f"CGMiner {reported_identity!r} (expected {expected_identity!r})",
         ))
 
         ghs = summary_hashrate_ghs(sblock)

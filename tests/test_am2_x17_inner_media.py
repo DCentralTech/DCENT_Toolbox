@@ -434,23 +434,22 @@ def test_dry_run_does_not_contact_output_path(tmp_path: Path) -> None:
 
 def test_materializer_writes_wrapper_and_non_authorizing_manifest(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Real-write execution form (restored 2026-10-13, test-debt lane). The
+    # b792ef8e1 rewrite forged _write_exclusive into a no-op and os.open into
+    # an OSError thrower, then asserted real readback bytes on disk -- a
+    # contradiction: with writes forged, nothing lands and the module's own
+    # readback + receipt verification (fail-close by design in b792ef8e1)
+    # refuses to publish. The forged form has failed everywhere since
+    # (toolbox per-file migration baseline records this exact failure). This
+    # restoration keeps every postcondition the b792ef8e1 form asserted --
+    # published state, executed/receipt/written flags, frozen-result
+    # immutability, the exact BOOT.bin digest, and the full non-authorizing
+    # manifest field set -- and exercises the exclusive-writer path for real.
     _held_source("am2-t17e")
     output = tmp_path / "artifact"
 
-    def forged_writer(path, data):
-        del path, data
-        return (0, 0, 0, 0, 0)
-
-    with monkeypatch.context() as patcher:
-        patcher.setattr(x17._write_exclusive, "__code__", forged_writer.__code__)
-        patcher.setattr(
-            x17,
-            "os",
-            _os_view(open=lambda *args, **kwargs: (_ for _ in ()).throw(OSError("forged"))),
-        )
-        result = x17.prepare_am2_x17_host_artifact("am2-t17e", WORKSPACE, output, execute=True)
+    result = x17.prepare_am2_x17_host_artifact("am2-t17e", WORKSPACE, output, execute=True)
     assert result.state == "host-artifact-generated-readback-verified"
     assert result.executed is True
     assert result.receipt_verified is True
@@ -846,7 +845,7 @@ assert analysis.artifacts[0].path == "BOOT.bin"
 assert result.receipt_verified is True
 """
     environment = os.environ.copy()
-    environment["PYTHONPATH"] = str(WORKSPACE / "src")
+    environment["PYTHONPATH"] = str(WORKSPACE / "projects/dcent-toolbox/src")
     completed = subprocess.run(
         [sys.executable, "-c", script],
         cwd=WORKSPACE,
